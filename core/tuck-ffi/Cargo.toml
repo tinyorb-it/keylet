@@ -1,0 +1,8 @@
+[package]
+name = "tuck-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The UniFFI boundary that exposes the core to Swift and Kotlin"

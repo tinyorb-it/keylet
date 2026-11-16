@@ -1,0 +1,11 @@
+{
+  "manifest_version": 3,
+  "name": "Tuck",
+  "version": "0.0.1",
+  "description": "Tuck password manager (not built yet).",
+  "permissions": ["nativeMessaging"],
+  "action": {
+    "default_title": "Tuck",
+    "default_popup": "popup.html"
+  }
+}

@@ -1,0 +1,8 @@
+[package]
+name = "tuck-import"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Import and export between Tuck and other password managers and formats (CSV, 1Password, Bitwarden, Chrome, the FIDO CXF format)"

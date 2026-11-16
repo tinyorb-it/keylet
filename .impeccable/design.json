@@ -1,0 +1,650 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-16T06:14:06.745Z",
+  "title": "Design System: Tuck",
+  "extensions": {
+    "colorMeta": {
+      "lining": {
+        "role": "primary",
+        "displayName": "Lining Violet",
+        "canonical": "#5B45E0",
+        "tonalRamp": [
+          "#110044",
+          "#26007B",
+          "#3D07B2",
+          "#5840DB",
+          "#7769FF",
+          "#9891FF",
+          "#BCBDFF",
+          "#E0E5FF"
+        ]
+      },
+      "lining-dark": {
+        "role": "primary",
+        "displayName": "Lining Violet (dark)",
+        "canonical": "#9D8FFF",
+        "tonalRamp": [
+          "#120535",
+          "#291463",
+          "#422990",
+          "#614EB8",
+          "#8273E0",
+          "#A698FF",
+          "#C9C0FF",
+          "#EAE6FF"
+        ]
+      },
+      "lining-ink": {
+        "role": "primary",
+        "displayName": "Lining Ink",
+        "canonical": "#3D2BB5",
+        "tonalRamp": [
+          "#0D0041",
+          "#210775",
+          "#361DAA",
+          "#5149D2",
+          "#7070FC",
+          "#9297FF",
+          "#B7C1FF",
+          "#DDE7FF"
+        ]
+      },
+      "paper": {
+        "role": "neutral",
+        "displayName": "Paper",
+        "canonical": "#F7F7FA",
+        "tonalRamp": [
+          "#111112",
+          "#29292A",
+          "#424244",
+          "#636365",
+          "#868688",
+          "#AAAAAD",
+          "#CDCDD0",
+          "#EEEEF0"
+        ]
+      },
+      "paper-dark": {
+        "role": "neutral",
+        "displayName": "Paper (dark)",
+        "canonical": "#0F1014",
+        "tonalRamp": [
+          "#111114",
+          "#28292C",
+          "#414247",
+          "#626368",
+          "#84868B",
+          "#A9AAB0",
+          "#CCCDD2",
+          "#EDEEF2"
+        ]
+      },
+      "ink": {
+        "role": "neutral",
+        "displayName": "Ink",
+        "canonical": "#14161C",
+        "tonalRamp": [
+          "#101115",
+          "#27292E",
+          "#404249",
+          "#60636B",
+          "#83868E",
+          "#A8ABB3",
+          "#CBCDD4",
+          "#EDEEF3"
+        ]
+      },
+      "ink-dark": {
+        "role": "neutral",
+        "displayName": "Ink (dark)",
+        "canonical": "#ECEEF3",
+        "tonalRamp": [
+          "#111213",
+          "#28292C",
+          "#414246",
+          "#616367",
+          "#84868A",
+          "#A9ABAF",
+          "#CCCED1",
+          "#EDEEF1"
+        ]
+      },
+      "ink-2": {
+        "role": "neutral",
+        "displayName": "Soft Ink",
+        "canonical": "#323847",
+        "tonalRamp": [
+          "#0F1118",
+          "#242934",
+          "#3C4252",
+          "#5C6374",
+          "#7F8697",
+          "#A3ABBD",
+          "#C7CEDD",
+          "#EAEEF9"
+        ]
+      },
+      "ink-2-dark": {
+        "role": "neutral",
+        "displayName": "Soft Ink (dark)",
+        "canonical": "#CDD2DD",
+        "tonalRamp": [
+          "#101216",
+          "#26292F",
+          "#3E424B",
+          "#5F636D",
+          "#828690",
+          "#A6ABB5",
+          "#CACED6",
+          "#ECEEF5"
+        ]
+      },
+      "ok": {
+        "role": "status",
+        "displayName": "OK",
+        "canonical": "#0A6A3F",
+        "tonalRamp": [
+          "#001906",
+          "#003416",
+          "#005229",
+          "#1D7549",
+          "#47996B",
+          "#6EBF8F",
+          "#9FDFB7",
+          "#CFFBDF"
+        ]
+      },
+      "warn": {
+        "role": "status",
+        "displayName": "Warn",
+        "canonical": "#6E3D00",
+        "tonalRamp": [
+          "#210B00",
+          "#421E00",
+          "#653400",
+          "#895622",
+          "#AF7947",
+          "#D69E6B",
+          "#F2C39B",
+          "#FFE8CC"
+        ]
+      },
+      "danger": {
+        "role": "status",
+        "displayName": "Danger",
+        "canonical": "#B02432",
+        "tonalRamp": [
+          "#300000",
+          "#5B0003",
+          "#880011",
+          "#B12533",
+          "#DB5055",
+          "#FF7778",
+          "#FFA7A5",
+          "#FFD5D2"
+        ]
+      },
+      "monogram-rose": {
+        "role": "monogram",
+        "displayName": "Monogram Rose",
+        "canonical": "#BE123C",
+        "tonalRamp": [
+          "#330001",
+          "#600008",
+          "#8E0017",
+          "#B90538",
+          "#E4425A",
+          "#FF6B7D",
+          "#FFA0A8",
+          "#FFD1D4"
+        ]
+      },
+      "monogram-orange": {
+        "role": "monogram",
+        "displayName": "Monogram Orange",
+        "canonical": "#C2410C",
+        "tonalRamp": [
+          "#300000",
+          "#5B0000",
+          "#860000",
+          "#AF2E00",
+          "#D9572A",
+          "#FF7E52",
+          "#FFAC89",
+          "#FFD9C0"
+        ]
+      },
+      "monogram-amber": {
+        "role": "monogram",
+        "displayName": "Monogram Amber",
+        "canonical": "#A16207",
+        "tonalRamp": [
+          "#240800",
+          "#471B00",
+          "#6B3000",
+          "#905200",
+          "#B67628",
+          "#DE9B51",
+          "#F9C289",
+          "#FFE7C0"
+        ]
+      },
+      "monogram-green": {
+        "role": "monogram",
+        "displayName": "Monogram Green",
+        "canonical": "#15803D",
+        "tonalRamp": [
+          "#001A00",
+          "#003603",
+          "#005512",
+          "#017835",
+          "#3B9D58",
+          "#64C37C",
+          "#99E2A8",
+          "#CBFED4"
+        ]
+      },
+      "monogram-teal": {
+        "role": "monogram",
+        "displayName": "Monogram Teal",
+        "canonical": "#0F766E",
+        "tonalRamp": [
+          "#001815",
+          "#00332E",
+          "#005049",
+          "#07736B",
+          "#3D978E",
+          "#65BDB3",
+          "#99DDD5",
+          "#CCF9F3"
+        ]
+      },
+      "monogram-blue": {
+        "role": "monogram",
+        "displayName": "Monogram Blue",
+        "canonical": "#0369A1",
+        "tonalRamp": [
+          "#00132C",
+          "#002B53",
+          "#00467C",
+          "#0369A1",
+          "#3A8DC8",
+          "#61B3F0",
+          "#96D6FF",
+          "#C9F5FF"
+        ]
+      },
+      "monogram-indigo": {
+        "role": "monogram",
+        "displayName": "Monogram Indigo",
+        "canonical": "#4338CA",
+        "tonalRamp": [
+          "#0D0043",
+          "#1F017A",
+          "#3318B0",
+          "#4D47D9",
+          "#6B6FFF",
+          "#8D96FF",
+          "#B2C1FF",
+          "#DAE8FF"
+        ]
+      },
+      "monogram-purple": {
+        "role": "monogram",
+        "displayName": "Monogram Purple",
+        "canonical": "#7E22CE",
+        "tonalRamp": [
+          "#1E003F",
+          "#3D0073",
+          "#5E00A7",
+          "#7F24D0",
+          "#A353F9",
+          "#C87BFF",
+          "#E5ACFF",
+          "#FFDAFF"
+        ]
+      },
+      "glass-fill": {
+        "role": "translucent",
+        "displayName": "glass fill",
+        "canonical": null,
+        "note": "Alpha value; see DESIGN.md frontmatter. No tonal ramp."
+      },
+      "glass-fill-dark": {
+        "role": "translucent",
+        "displayName": "glass fill dark",
+        "canonical": null,
+        "note": "Alpha value; see DESIGN.md frontmatter. No tonal ramp."
+      },
+      "vibrant-fill": {
+        "role": "translucent",
+        "displayName": "vibrant fill",
+        "canonical": null,
+        "note": "Alpha value; see DESIGN.md frontmatter. No tonal ramp."
+      },
+      "vibrant-fill-2": {
+        "role": "translucent",
+        "displayName": "vibrant fill 2",
+        "canonical": null,
+        "note": "Alpha value; see DESIGN.md frontmatter. No tonal ramp."
+      },
+      "hairline": {
+        "role": "translucent",
+        "displayName": "hairline",
+        "canonical": null,
+        "note": "Alpha value; see DESIGN.md frontmatter. No tonal ramp."
+      },
+      "segment-on": {
+        "role": "translucent",
+        "displayName": "segment on",
+        "canonical": null,
+        "note": "Alpha value; see DESIGN.md frontmatter. No tonal ramp."
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Site name in the hero (rounded)."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Sheet titles (rounded)."
+      },
+      "code": {
+        "displayName": "Code",
+        "purpose": "Live 2-step digits, tabular (rounded)."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Row titles and button labels."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Account names, secondary lines, status."
+      },
+      "input": {
+        "displayName": "Input",
+        "purpose": "Search and form fields."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Results-group headings and form field captions only."
+      },
+      "secret": {
+        "displayName": "Secret",
+        "purpose": "Generated and revealed secrets in SF Mono."
+      }
+    },
+    "shadows": [
+      {
+        "name": "panel-light",
+        "value": "0 34px 90px -18px rgba(15,16,20,.26), 0 10px 28px -6px rgba(15,16,20,.12), 0 0 0 .5px rgba(20,22,40,.12)",
+        "purpose": "The Pocket panel floating over the desktop (light)."
+      },
+      {
+        "name": "panel-dark",
+        "value": "0 34px 90px -14px rgba(0,0,0,.65), 0 10px 28px -6px rgba(0,0,0,.4), 0 0 0 .5px rgba(255,255,255,.1)",
+        "purpose": "The Pocket panel (dark)."
+      },
+      {
+        "name": "primary-button",
+        "value": "inset 0 1px 0 rgba(255,255,255,.42), inset 0 0 0 1px rgba(255,255,255,.14), 0 8px 18px -8px rgba(15,16,20,.32)",
+        "purpose": "The single lining-violet action."
+      },
+      {
+        "name": "hero-monogram",
+        "value": "0 10px 24px -8px rgba(15,16,20,.34), inset 0 1px 0 rgba(255,255,255,.3)",
+        "purpose": "Site monogram in the hero."
+      }
+    ],
+    "glass": [
+      {
+        "name": "light",
+        "backdropFilter": "blur(28px) saturate(1.6) contrast(.8) brightness(1.08)",
+        "fill": "rgba(255,255,255,.8)",
+        "edge": "linear-gradient(180deg,rgba(255,255,255,.98),rgba(255,255,255,.34) 38%,rgba(255,255,255,.16) 70%,rgba(255,255,255,.5))",
+        "specularOpacity": 0.55,
+        "primaryHighlight": 0.24
+      },
+      {
+        "name": "dark",
+        "backdropFilter": "blur(28px) saturate(1.6) contrast(1) brightness(.56)",
+        "fill": "rgba(22,22,27,.68)",
+        "edge": "linear-gradient(180deg,rgba(255,255,255,.55),rgba(255,255,255,.14) 38%,rgba(255,255,255,.06) 70%,rgba(255,255,255,.22))",
+        "specularOpacity": 0.4,
+        "primaryHighlight": 0.3
+      },
+      {
+        "name": "refraction",
+        "value": "SVG feDisplacementMap on a rounded-rect SDF map; scales 46/40/34 (R/G/B), crisp blur 3, soft blur 24; Chromium only, Frosted fallback",
+        "purpose": "Liquid refraction on web reference; native uses system glass."
+      }
+    ],
+    "fallbacks": [
+      {
+        "name": "reduce-transparency",
+        "value": "Opaque paper panel, no blur, no refraction, no specular"
+      },
+      {
+        "name": "increase-contrast",
+        "value": "Glass fill .88, vibrant fills .13/.22 light and .16/.25 dark, solid ink-2 hairlines and edge, ink-2 #2C313E / #D5DAE4"
+      },
+      {
+        "name": "reduce-motion",
+        "value": "Crossfades instead of scale/morph, no press scale, stepped code ring, specular fixed"
+      }
+    ],
+    "motion": [
+      {
+        "name": "ease-out",
+        "value": "cubic-bezier(0.23, 1, 0.32, 1)",
+        "purpose": "Press, copy morph, panel pop, sheet morph, fades."
+      },
+      {
+        "name": "ease-in-out",
+        "value": "cubic-bezier(0.77, 0, 0.175, 1)",
+        "purpose": "Reserved for on-screen movement."
+      },
+      {
+        "name": "ease-drawer",
+        "value": "cubic-bezier(0.32, 0.72, 0, 1)",
+        "purpose": "Spring fallback where linear() is unsupported."
+      },
+      {
+        "name": "spring",
+        "value": "linear(0,.1 3.2%,.36 8.6%,.68 15%,.93 22%,1.04 28.5%,1.07 33%,1.06 38%,1.02 46%,.995 56%,.99 66%,1 80%,1)",
+        "purpose": "The tuck (360ms)."
+      },
+      {
+        "name": "spring-soft",
+        "value": "linear(0,.26 5%,.62 12%,.87 20%,.99 30%,1.025 40%,1.02 50%,1.007 62%,1)",
+        "purpose": "Panel height fit (260ms)."
+      },
+      {
+        "name": "press",
+        "value": "160ms transform, 120ms colour",
+        "purpose": "Buttons and footer controls."
+      },
+      {
+        "name": "panel-open",
+        "value": "180ms (150ms fade under Reduce Motion)",
+        "purpose": "Panel appears on pointer open; never on keyboard."
+      },
+      {
+        "name": "sheet",
+        "value": "300ms open, 240ms close",
+        "purpose": "Clip-path morph from the triggering icon."
+      },
+      {
+        "name": "copy-morph",
+        "value": "150ms",
+        "purpose": "Copy icon to check."
+      },
+      {
+        "name": "totp-drain",
+        "value": "30s linear",
+        "purpose": "Code ring."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "panel-max",
+        "value": "min(360px, 100vw - 24px)"
+      },
+      {
+        "name": "coarse-pointer",
+        "value": "(pointer: coarse)"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one lining-violet action in a view (\"Copy password\").",
+      "html": "<button class=\"ds-btn-primary\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"8.5\" y=\"8.5\" width=\"11\" height=\"11\" rx=\"3\"/><path d=\"M15.5 8.5V7A2.5 2.5 0 0 0 13 4.5H7A2.5 2.5 0 0 0 4.5 7v6A2.5 2.5 0 0 0 7 15.5h1.5\"/></svg>Copy password<span class=\"ds-kbd\">⏎</span></button>",
+      "css": ":host,.ds{--paper:#F7F7FA;--ink:#14161C;--ink-2:#323847;--lining:#5B45E0;--on-lining:#fff;--ok:#0A6A3F;--vf:rgba(20,22,28,.07);--vf-2:rgba(20,22,28,.12);--vh:rgba(20,22,28,.12);--hl:rgba(255,255,255,.7);font:13px/1.35 system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink)} .ds-btn-primary{display:inline-flex;align-items:center;justify-content:center;gap:8px;width:300px;height:48px;border:0;border-radius:16px;font:600 15px system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--on-lining);background:linear-gradient(180deg,rgba(255,255,255,.24),rgba(255,255,255,0) 52%),var(--lining);box-shadow:inset 0 1px 0 rgba(255,255,255,.42),inset 0 0 0 1px rgba(255,255,255,.14),0 8px 18px -8px rgba(15,16,20,.32);cursor:pointer;transition:transform 160ms cubic-bezier(.23,1,.32,1),background-color 120ms ease} .ds-btn-primary:hover{background:linear-gradient(180deg,rgba(255,255,255,.24),rgba(255,255,255,0) 52%),color-mix(in srgb,var(--lining) 90%,var(--ink))} .ds-btn-primary:active{transform:scale(.97)} .ds-btn-primary:focus-visible{outline:2px solid var(--lining);outline-offset:2px} .ds-kbd{margin-left:auto;font:600 11px/1 system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;padding:3px 5px;border-radius:5px;background:rgba(0,0,0,.16);color:var(--on-lining)}"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Untinted action on vibrant fill (\"Use passkey\").",
+      "html": "<button class=\"ds-btn-sec\">Use passkey</button>",
+      "css": ":host,.ds{--paper:#F7F7FA;--ink:#14161C;--ink-2:#323847;--lining:#5B45E0;--on-lining:#fff;--ok:#0A6A3F;--vf:rgba(20,22,28,.07);--vf-2:rgba(20,22,28,.12);--vh:rgba(20,22,28,.12);--hl:rgba(255,255,255,.7);font:13px/1.35 system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink)} .ds-btn-sec{display:inline-flex;align-items:center;justify-content:center;width:300px;height:48px;border:0;border-radius:16px;font:600 15px system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink);background:var(--vf);box-shadow:inset 0 0 0 1px var(--vh),inset 0 1px 0 var(--hl);cursor:pointer;transition:transform 160ms cubic-bezier(.23,1,.32,1),background-color 120ms ease} .ds-btn-sec:hover{background:var(--vf-2)} .ds-btn-sec:active{transform:scale(.97);background:var(--vf-2)} .ds-btn-sec:focus-visible{outline:2px solid var(--lining);outline-offset:2px}"
+    },
+    {
+      "name": "Search Field",
+      "kind": "input",
+      "refersTo": "field-search",
+      "description": "44px pill command and search field across the top of the panel.",
+      "html": "<label class=\"ds-field\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"11\" cy=\"11\" r=\"6.5\"/><path d=\"M16 16l4.5 4.5\"/></svg><input placeholder=\"Search, or type a command\"></label>",
+      "css": ":host,.ds{--paper:#F7F7FA;--ink:#14161C;--ink-2:#323847;--lining:#5B45E0;--on-lining:#fff;--ok:#0A6A3F;--vf:rgba(20,22,28,.07);--vf-2:rgba(20,22,28,.12);--vh:rgba(20,22,28,.12);--hl:rgba(255,255,255,.7);font:13px/1.35 system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink)} .ds-field{display:flex;align-items:center;gap:8px;width:300px;height:44px;padding:0 10px 0 12px;border-radius:22px;background:var(--vf);box-shadow:inset 0 0 0 1px var(--vh);color:var(--ink-2)} .ds-field input{flex:1;min-width:0;height:100%;border:0;background:transparent;outline:none;font:14px system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink)} .ds-field input::placeholder{color:var(--ink-2);opacity:1} .ds-field:focus-within{box-shadow:inset 0 0 0 1.5px color-mix(in srgb,var(--ink) 55%,transparent)}"
+    },
+    {
+      "name": "Result Row",
+      "kind": "custom",
+      "refersTo": "row",
+      "description": "Login row with monogram, title, account and trailing meta.",
+      "html": "<div class=\"ds-row\" tabindex=\"0\"><span class=\"ds-mono\">G</span><span class=\"ds-txt\"><span class=\"ds-t\">github.com</span><span class=\"ds-s\">sam-rivera</span></span></div>",
+      "css": ":host,.ds{--paper:#F7F7FA;--ink:#14161C;--ink-2:#323847;--lining:#5B45E0;--on-lining:#fff;--ok:#0A6A3F;--vf:rgba(20,22,28,.07);--vf-2:rgba(20,22,28,.12);--vh:rgba(20,22,28,.12);--hl:rgba(255,255,255,.7);font:13px/1.35 system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink)} .ds-row{display:flex;align-items:center;gap:10px;width:300px;min-height:46px;padding:5px 8px;border-radius:10px;cursor:default} .ds-row:hover{background:var(--vf)} .ds-row:focus-visible{outline:2px solid var(--lining);outline-offset:2px;background:var(--vf-2);box-shadow:inset 0 0 0 1px var(--vh)} .ds-mono{width:28px;height:28px;border-radius:8.4px;background:#4338CA;color:#fff;display:grid;place-items:center;font:700 13px/1 ui-rounded,'SF Pro Rounded',system-ui,-apple-system,sans-serif} .ds-txt{display:flex;flex-direction:column;min-width:0} .ds-t{font-weight:600;font-size:13.5px} .ds-s{font-size:12px;color:var(--ink-2)}"
+    },
+    {
+      "name": "Badge",
+      "kind": "chip",
+      "refersTo": "badge",
+      "description": "Passkey / 2-step status pill under the site name.",
+      "html": "<span class=\"ds-badge\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z\"/></svg>2-step</span>",
+      "css": ":host,.ds{--paper:#F7F7FA;--ink:#14161C;--ink-2:#323847;--lining:#5B45E0;--on-lining:#fff;--ok:#0A6A3F;--vf:rgba(20,22,28,.07);--vf-2:rgba(20,22,28,.12);--vh:rgba(20,22,28,.12);--hl:rgba(255,255,255,.7);font:13px/1.35 system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink)} .ds-badge{display:inline-flex;align-items:center;gap:4px;height:22px;padding:0 8px 0 6px;border-radius:999px;background:var(--vf);box-shadow:inset 0 0 0 1px var(--vh);color:var(--ink);font:600 11.5px system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif} .ds-badge svg{width:13px;height:13px;color:var(--ink-2)}"
+    },
+    {
+      "name": "Toggle Chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "Generator option; pressed state shows a ring and check.",
+      "html": "<button class=\"ds-chip\" aria-pressed=\"true\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"M5 12.5l4.5 4.5L19 7.5\"/></svg>Digits</button>",
+      "css": ":host,.ds{--paper:#F7F7FA;--ink:#14161C;--ink-2:#323847;--lining:#5B45E0;--on-lining:#fff;--ok:#0A6A3F;--vf:rgba(20,22,28,.07);--vf-2:rgba(20,22,28,.12);--vh:rgba(20,22,28,.12);--hl:rgba(255,255,255,.7);font:13px/1.35 system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink)} .ds-chip{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 12px;border:0;border-radius:10px;background:var(--vf);box-shadow:inset 0 0 0 1px var(--vh);font:600 12.5px system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink-2);cursor:pointer} .ds-chip svg{width:13px;height:13px} .ds-chip[aria-pressed=\"true\"]{background:var(--vf-2);color:var(--ink);box-shadow:inset 0 0 0 1.5px var(--ink-2)} .ds-chip:focus-visible{outline:2px solid var(--lining);outline-offset:2px}"
+    },
+    {
+      "name": "Code Well",
+      "kind": "custom",
+      "refersTo": "code-well",
+      "description": "Live 2-step code with a draining ring.",
+      "html": "<div class=\"ds-code\"><span class=\"ds-digits\">482 913</span><svg class=\"ds-ring\" viewBox=\"0 0 26 26\"><circle class=\"bg\" cx=\"13\" cy=\"13\" r=\"9\"/><circle class=\"fg\" cx=\"13\" cy=\"13\" r=\"9\"/></svg></div>",
+      "css": ":host,.ds{--paper:#F7F7FA;--ink:#14161C;--ink-2:#323847;--lining:#5B45E0;--on-lining:#fff;--ok:#0A6A3F;--vf:rgba(20,22,28,.07);--vf-2:rgba(20,22,28,.12);--vh:rgba(20,22,28,.12);--hl:rgba(255,255,255,.7);font:13px/1.35 system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink)} .ds-code{display:flex;align-items:center;gap:12px;width:300px;padding:10px 10px 10px 16px;border-radius:16px;background:var(--vf)} .ds-digits{flex:1;font:600 28px/1 ui-rounded,'SF Pro Rounded',system-ui,-apple-system,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:.03em} .ds-ring{width:26px;height:26px;transform:rotate(-90deg)} .ds-ring circle{fill:none;stroke-width:3} .ds-ring .bg{stroke:var(--vf-2)} .ds-ring .fg{stroke:var(--lining);stroke-dasharray:56.55;stroke-dashoffset:18}"
+    },
+    {
+      "name": "Device Stack",
+      "kind": "custom",
+      "refersTo": "avatar-device",
+      "description": "Footer: overlapping device avatars with status dots and sync count.",
+      "html": "<div class=\"ds-stack\"><span class=\"ds-av\" style=\"--c:#4338CA\"></span><span class=\"ds-av\" style=\"--c:#0F766E\"></span><span class=\"ds-av\" style=\"--c:#C2410C\"></span><span class=\"ds-lab\">3 of 4 synced</span></div>",
+      "css": ":host,.ds{--paper:#F7F7FA;--ink:#14161C;--ink-2:#323847;--lining:#5B45E0;--on-lining:#fff;--ok:#0A6A3F;--vf:rgba(20,22,28,.07);--vf-2:rgba(20,22,28,.12);--vh:rgba(20,22,28,.12);--hl:rgba(255,255,255,.7);font:13px/1.35 system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink)} .ds-stack{display:flex;align-items:center;height:36px;padding:0 10px 0 5px;border-radius:18px} .ds-av{position:relative;width:26px;height:26px;margin-left:-6px;border-radius:50%;background:var(--c);box-shadow:0 0 0 2px #F4F5FB} .ds-av:first-child{margin-left:0} .ds-av::after{content:\"\";position:absolute;right:-1px;bottom:-1px;width:8px;height:8px;border-radius:50%;background:var(--ok);box-shadow:0 0 0 2px #F4F5FB} .ds-lab{margin-left:9px;font:500 11.5px system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink-2)}"
+    },
+    {
+      "name": "Footer Icon Button",
+      "kind": "button",
+      "refersTo": "icon-button-footer",
+      "description": "36px footer control that opens a sheet in the same glass.",
+      "html": "<button class=\"ds-ib\" aria-label=\"Generate\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.75\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"4.5\" y=\"4.5\" width=\"15\" height=\"15\" rx=\"4\"/><circle cx=\"9\" cy=\"9\" r=\"1\"/><circle cx=\"15\" cy=\"15\" r=\"1\"/><circle cx=\"12\" cy=\"12\" r=\"1\"/></svg></button>",
+      "css": ":host,.ds{--paper:#F7F7FA;--ink:#14161C;--ink-2:#323847;--lining:#5B45E0;--on-lining:#fff;--ok:#0A6A3F;--vf:rgba(20,22,28,.07);--vf-2:rgba(20,22,28,.12);--vh:rgba(20,22,28,.12);--hl:rgba(255,255,255,.7);font:13px/1.35 system-ui,-apple-system,'SF Pro Text','Segoe UI',Roboto,sans-serif;color:var(--ink)} .ds-ib{display:grid;place-items:center;width:36px;height:36px;border:0;border-radius:12px;background:transparent;color:var(--ink-2);cursor:pointer;transition:transform 160ms cubic-bezier(.23,1,.32,1),background-color 120ms ease} .ds-ib svg{width:20px;height:20px} .ds-ib:hover{background:var(--vf);color:var(--ink);box-shadow:inset 0 0 0 1px var(--vh),inset 0 1px 0 var(--hl)} .ds-ib:active{transform:scale(.97);background:var(--vf-2)} .ds-ib:focus-visible{outline:2px solid var(--lining);outline-offset:2px}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Pocket",
+    "overview": "\n**Creative North Star: \"The Pocket\"**\n\nOne small pocket-sized sheet of glass answers one question first: *which secret for the site I'm on?* The same structure appears in the Mac menu bar, the browser popup, on phones and in the Windows/Linux tray. It is friendly and rounded, close to Blip in feel without copying its brand, artwork or trade dress (PRODUCT.md), and it sits on the platform's own material rather than painting a card of its own.\n\nThe panel is one regular Liquid Glass surface (radius 24). Content sits directly on it: monochrome ink labels, groups held by vibrant fills and 1px hairlines, never a second blurred layer. Colour is rationed. The only hues are the site's monogram, a faint wash of that monogram colour behind the hero, and one lining-violet prominent button. Rounded type carries the site name and the code digits; monospace carries secrets. Motion is quick and physical (the tuck, sheets that grow out of their footer icon) and disappears entirely when the user opens or types by keyboard.",
+    "keyCharacteristics": [
+      "One glass surface, no glass-on-glass; groups are fills and hairlines.",
+      "Ink is monochrome; colour comes only from the monogram, its wash, and the single lining-violet action.",
+      "Rounded face for names and code digits, SF Mono for secrets, system UI face for everything else.",
+      "Sheets (Codes, Generate, Devices, Settings, New login) morph inside the same glass from the control that opened them.",
+      "Each platform draws the material itself: system glass on Apple, tonal surfaces on Android, the Reduce Transparency rendering in the Chrome popup."
+    ],
+    "rules": [
+      {
+        "name": "The One Tint Rule",
+        "body": "A view has at most one lining-violet filled control. Every other button is a vibrant fill with a hairline.",
+        "section": "colors"
+      },
+      {
+        "name": "The Colour From The Site Rule",
+        "body": "Apart from lining violet and status, hue enters the panel only through the site monogram, its wash and device avatars. Ink labels are never coloured.",
+        "section": "colors"
+      },
+      {
+        "name": "The Ink On Glass Rule",
+        "body": "On the translucent panel use the darker/lighter in-glass ink and status values; the pre-glass paper-based values fail over a bright backdrop.",
+        "section": "colors"
+      },
+      {
+        "name": "The Three Voices Rule",
+        "body": "Rounded for names and code digits, system for operation, mono for secrets. A fourth face is not added.",
+        "section": "typography"
+      },
+      {
+        "name": "The Not By Colour Rule",
+        "body": "Secret character classes differ by weight and underline as well as colour.",
+        "section": "typography"
+      },
+      {
+        "name": "The One Pane Rule",
+        "body": "Glass belongs only to the panel (the functional layer). Groups inside it use vibrant fills and hairlines, never a nested blur.",
+        "section": "elevation"
+      },
+      {
+        "name": "The System Glass Rule",
+        "body": "Native Apple builds use the OS material; do not imitate it with blur, gradients and rim lights.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Silent Keyboard Rule",
+        "body": "Keyboard-opened and keyboard-driven changes are instant.",
+        "section": "components"
+      },
+      {
+        "name": "The Same Glass Rule",
+        "body": "Detail, pairing and settings views open inside the panel, grown from their trigger; no separate window or surface layer.",
+        "section": "components"
+      }
+    ],
+    "dos": [
+      "**Do** answer first: the site's monogram, its name, and one primary action at the top of the first view.",
+      "**Do** draw groups with vibrant fills and 1px hairlines, and keep exactly one Lining Violet filled control per view.",
+      "**Do** use the in-glass ink and status values (#323847, #0A6A3F, #6E3D00, #B02432 light; #CDD2DD dark) over translucent surfaces.",
+      "**Do** give every icon-only control an accessible name and a 44px coarse-pointer hit area.",
+      "**Do** provide the three fallbacks: Reduce Transparency (opaque paper), Increase Contrast (solid hairlines, stronger fills), Reduce Motion (crossfades and stepped ring).",
+      "**Do** use the system material on Apple, Material 3 tonal surfaces on Android, and Reduce Transparency rendering in the Chrome popup.",
+      "**Do** keep the voice warm and plain (\"Copied. Clears in 30 seconds.\", \"Saved and tucked away.\")."
+    ],
+    "donts": [
+      "**Don't** stack glass on glass or give inner groups their own backdrop blur.",
+      "**Don't** add a second accent colour or colour ink labels; hue belongs to the monogram, its wash and the one action.",
+      "**Don't** animate anything the keyboard triggered.",
+      "**Don't** use the Frosted/Liquid CSS recipe on native Apple builds; call the system API.",
+      "**Don't** copy Blip's brand, artwork or trade dress.",
+      "**Don't** carry meaning by colour alone (secret characters, sync dots, status text).",
+      "**Don't** reuse an icon outside its meaning (clock only for Codes, shield only for 2-step, dice only for Generate)."
+    ]
+  }
+}

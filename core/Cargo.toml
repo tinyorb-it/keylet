@@ -1,0 +1,22 @@
+[workspace]
+resolver = "3"
+members = [
+    "tuck-crypto",
+    "tuck-vault",
+    "tuck-store",
+    "tuck-sync",
+    "tuck-pair",
+    "tuck-otp",
+    "tuck-gen",
+    "tuck-import",
+    "tuck-passkey",
+    "tuck-ffi",
+    "tuck-ble-desktop",
+]
+
+[workspace.package]
+version = "0.0.0"
+edition = "2024"
+rust-version = "1.99"
+license = "GPL-3.0-only"
+publish = false

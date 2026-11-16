@@ -1,0 +1,4 @@
+packages:
+  - ui
+  - extension
+  - desktop

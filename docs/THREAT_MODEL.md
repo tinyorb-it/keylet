@@ -88,7 +88,7 @@ Web pages the user visits (autofill + passkeys)                               bo
 ### 5.3 Pairing (A7, A1)
 | Threat | Mitigation | Residual risk |
 |---|---|---|
-| BLE MITM / sniffing | BLE pairing not used. SPAKE2 keyed by the 128-bit QR secret, key confirmation, AEAD channel, emoji SAS (CRYPTO §8) | None known while the secret stays secret |
+| BLE MITM / sniffing | BLE pairing not used. CPace keyed by the 128-bit QR secret (or the ≈ 62-bit 6-word code, which is safe only because CPace allows one online guess per session), key confirmation, AEAD channel, emoji SAS (CRYPTO §8) | None known while the secret stays secret |
 | Shoulder-surfing or photographing the QR | 120 s lifetime, one use, emoji confirmation on the sponsor, a sponsor-side "Pair with *iPhone 17*?" prompt | An attacker who photographs it *and* races within 120 s *and* fools the user at the emoji step |
 | Guessing the 6-word code online | ≈ 62 bits, one guess per PAKE session, 120 s, attempt limit | Negligible |
 | Rogue joiner added silently | Every `device_add` is a signed op shown on all devices ("New device: iPhone 17, added from MacBook Air") with one-tap removal | The user ignores the notice |
@@ -154,10 +154,11 @@ Web pages the user visits (autofill + passkeys)                               bo
 
 ## 7. Assumptions to verify
 1. The OS keystores behave as documented: "after first unlock, this device only" items are not in backups or migrations.
-2. The iOS/macOS AutoFill extension memory limit allows Argon2id at ≥ 32 MiB (CRYPTO §14 Q4).
-3. iroh 1.0 lets us replace local discovery (CRYPTO §14 Q3).
+2. The iOS AutoFill extension's ~120 MB limit allows Argon2id at 32 MiB (the iPhone class); the macOS figure is measured in spike 0.5d (CRYPTO §14 Q4).
+3. iroh 1.x built with `Builder::empty()` never broadcasts or publishes the EndpointId, and a QUIC Initial does not expose it in clear (spike 0.5a; CRYPTO §14 Q3).
 4. Chrome's `chrome.tabs` origin can't be spoofed by page script (true for MV3 with the `tabs`/`activeTab` permission; re-check per Chrome release).
-5. An X-Wing implementation is mature enough by Phase 1, or we ship the interim suite (CRYPTO §14 Q1).
+5. The X-Wing combiner is implemented correctly (draft-11 vectors in Phase 1.1); its X25519 half protects sealed boxes even if the ML-KEM half is flawed (CRYPTO §14 Q1).
+6. Windows Hello RSA signatures stay stable for the life of an enrolment; if not, unlock falls back to the password (CRYPTO §14 Q5).
 
 ## 8. Review checklist (run at Phase 5.6 and before the audit)
 - [ ] Every byte that leaves a device is listed in CRYPTO §4 or §9 and is ciphertext.

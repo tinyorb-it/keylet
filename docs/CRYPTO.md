@@ -1,6 +1,6 @@
 # Tuck — Cryptography Specification
 
-- **Version:** draft 1 (Phase 0.3), 2026-11-16
+- **Version:** draft 2 (Phase 0.3; the §14 questions are closed), 2026-11-16
 - **Status:** Design spec. Not implemented, not reviewed. External review is required before v1.0 (PLAN.md Phase 9).
 - **Companion:** `docs/THREAT_MODEL.md` (what this protects against and why)
 
@@ -24,8 +24,8 @@ Notation: `‖` concatenation · `u8/u16/u32/u64` big-endian unsigned integers �
 | Key derivation | HKDF-SHA-256 | `hkdf`, `sha2` |
 | Symmetric AEAD | XChaCha20-Poly1305 | `chacha20poly1305` |
 | Signatures | Ed25519 (RFC 8032), `verify_strict` | `ed25519-dalek` |
-| Public-key sealing | HPKE (RFC 9180) base mode: KEM **X-Wing** (X25519 + ML-KEM-768 hybrid), KDF HKDF-SHA256, AEAD ChaCha20Poly1305 | `hpke` + `x-wing` (see §14 Q1) |
-| PAKE | SPAKE2 over Ed25519 group | `spake2` (see §14 Q2) |
+| Public-key sealing | HPKE (RFC 9180) base mode: KEM **X-Wing** (X25519 + ML-KEM-768 hybrid), KDF HKDF-SHA256, AEAD ChaCha20Poly1305 | `hpke` 0.15 (KEM ID 0x647A, draft-connolly-cfrg-xwing-kem-11) over RustCrypto `x-wing`/`ml-kem` + `x25519-dalek`, exact versions pinned (§14 Q1) |
+| PAKE | CPace, CPACE-RISTR255-SHA512 (draft-irtf-cfrg-cpace-21) | own implementation in `tuck-pair` on `curve25519-dalek` (ristretto255) + `sha2` (§14 Q2) |
 | Passkeys | ECDSA P-256 / SHA-256 (ES256); Ed25519 (EdDSA) when the RP allows | `p256`, `ed25519-dalek` |
 | TOTP/HOTP | HMAC-SHA1/256/512 (RFC 4226/6238) | `hmac`, `sha1`, `sha2` |
 | Constant-time compare | — | `subtle` |
@@ -106,8 +106,8 @@ Default params by device class. Each device picks its own, because nothing passw
 | Class | m | t | p | Target |
 |---|---|---|---|---|
 | Desktop (Mac, Windows, Linux) | 256 MiB | 3 | 4 | ≈ 0.5 s |
-| Phone/tablet | 64 MiB | 3 | 2 | ≈ 0.5 s |
-| Constrained (AutoFill extension memory, see §14 Q4) | 32 MiB | 6 | 1 | ≈ 0.6 s |
+| Android phone/tablet | 64 MiB | 3 | 2 | ≈ 0.5 s |
+| Constrained: iPhone/iPad, whose AutoFill extension must be able to run it (§14 Q4) | 32 MiB | 6 | 1 | ≈ 0.6 s |
 
 The app benchmarks at setup and may raise `t` (never lower it below the table). Wrong password = AEAD failure on `wrap_pw`, with no separate verifier stored. The UI applies exponential back-off after 5 failures.
 
@@ -118,7 +118,7 @@ The app benchmarks at setup and may raise `t` (never lower it below the table). 
 |---|---|---|
 | Biometric (Apple) | Secure Enclave P-256 key with `kSecAccessControlBiometryCurrentSet` + `.privateKeyUsage`. Seal with `SecKeyCreateEncryptedData(.eciesEncryptionCofactorX963SHA256AESGCM, VK ‖ epoch)` | Re-enrolling biometrics invalidates it, so the password is needed once |
 | Biometric (Android) | Keystore AES-256-GCM key, `setUserAuthenticationRequired(true)`, `setInvalidatedByBiometricEnrollment(true)`, StrongBox when available, used through `BiometricPrompt.CryptoObject` | |
-| Windows Hello | `KeyCredentialManager` key signs a fixed challenge `H("tuck/v1/hello" ‖ vault_id ‖ device_id)`. `HKDF(sig, …)` wraps VK, plus a DPAPI layer | Same approach as Bitwarden. Review in spike 0.5 |
+| Windows Hello | `KeyCredentialManager` key (RSA, PKCS#1 v1.5, so signatures are deterministic) signs a fixed challenge `H("tuck/v1/hello" ‖ vault_id ‖ device_id)`. `HKDF(H(sig), salt = vault_id, info = "tuck/v1/hello" ‖ device_id, 32)` wraps VK as an Envelope, plus a DPAPI layer | Same pattern as KeePassXC. If the signature ever changes, the AEAD fails, and Tuck asks for the password once and re-enrols. Never stored in Windows Credential Manager (§14 Q5) |
 | Linux | Secret Service item + polkit prompt | Weakest platform; documented in the threat model |
 | Recovery | `Sealed(kind 0x13)` of `VK ‖ epoch` to `RPK` (§7) | Lets any device rotate VK without knowing RK |
 
@@ -134,7 +134,9 @@ Neither VK nor any item key changes. B's biometric wrap stays valid. The server 
 DSK, DKSK and NSK are stored with "available after first unlock, this device only" protection (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` on Apple, Android Keystore-wrapped, DPAPI/TPM on Windows, Secret Service on Linux). They must be usable while the vault is locked, to receive sync data, password changes and pairing. They can't decrypt vault content: that needs VK.
 
 ### 5.5 Local database
-SQLite (WAL). Every column holding user data is an Envelope. In plaintext: `item_id`, `epoch`, `hlc`, row sizes padded to 256-byte buckets, `device_id`, `seq`. No titles, URLs or usernames are ever stored in plaintext. The search index is built in memory after unlock and dropped on lock.
+SQLite (WAL). Every column holding user data is an Envelope. In plaintext: `item_id`, `epoch`, `hlc`, row sizes padded with Padmé, with a 256 B floor (§14 Q6), `device_id`, `seq`. No titles, URLs or usernames are ever stored in plaintext. The search index is built in memory after unlock and dropped on lock.
+
+Padding is applied inside the AEAD plaintext, not around the envelope: the plaintext is `data ‖ 0x80 ‖ 0x00…` (ISO/IEC 7816-4) up to `padded(len(data) + 1, floor)` bytes (§14 Q6), and unpadding rejects a missing `0x80`, non-zero bytes after it, or a length that isn't the canonical `padded()` value. Item payloads use the 256 B floor. The `wrap_pw` envelope (§5.1) carries `epoch` both in its header and inside its plaintext, and the two must match on unwrap. `tuck-crypto` accepts stored Argon2id parameters only if they meet the floor of at least one device class; the `insecure-test-kdf` cargo feature (tiny parameters, tests only) is inert in release builds.
 
 ## 6. Vault state, op-log and sync messages
 
@@ -144,6 +146,24 @@ ItemPayload (CBOR map) := { 0: type u8, 1: fields [ Field ], 2: created hlc, 3: 
 Field := { 0: field_id u16, 1: kind u8 (text|secret|url|totp|passkey|card_number|…), 2: value bstr|tstr, 3: hlc u64 }
 StoredItem := item_id[16] ‖ Envelope(0x02, wrapped IK) ‖ Envelope(0x01, ItemPayload under IK)
 ```
+**Milestone A payload (flat `Login`, implemented in `tuck-vault`).** Until the field model above is needed for sync, a login is one CBOR map with these integer keys. Keys 1-5 stay reserved for the field model, so the two never collide. Decoding rejects anything not in deterministic form (RFC 8949 §4.2.1), and decoders **must preserve unknown integer keys** and write them back unchanged, so newer clients' fields survive edits by older ones.
+
+| Key | Field | CBOR type | Notes |
+|---|---|---|---|
+| 0 | type | uint | 0 = Login |
+| 16 | title | tstr | |
+| 17 | username | tstr | |
+| 18 | password | tstr | |
+| 19 | urls | array of tstr | first is the primary URL |
+| 20 | notes | tstr | |
+| 21 | totp | tstr | optional; `otpauth://` URI or bare base32 secret, as entered |
+| 22 | favorite | bool | |
+| 23 | created_ms | int | Unix milliseconds |
+| 24 | modified_ms | int | Unix milliseconds |
+| 25 | trashed_ms | int | optional; present = in trash |
+
+Every key except 21 and 25 is always written. Floats and CBOR tags are not supported yet. Items are stored as `item_id` ‖ `Envelope(0x02, KWK, IK)` ‖ `Envelope(0x01, IK, pad(CBOR, floor 256))`, with a fresh `IK` per item that stays the same across edits.
+
 Field-level last-writer-wins: per field, the higher `hlc` wins. Ties break on the greater `device_id`. Every replaced `secret`-kind value is appended to the item's password history (also encrypted), so concurrent edits never lose a password.
 
 ### 6.2 Hybrid logical clock
@@ -235,10 +255,11 @@ Valid for 120 s. One use. Regenerated on dismiss.
 
 ### 8.4 Handshake
 ```
-1. SPAKE2 (Ed25519 group), A = scanner, B = displayer
-     password  = secret (QR) | UTF-8 of the normalized 6 words (fallback)
-     idA = "tuck/v1/pair/scanner", idB = "tuck/v1/pair/displayer"
-     → K (32)
+1. CPace (draft-irtf-cfrg-cpace-21, CPACE-RISTR255-SHA512), initiator A = scanner, responder B = displayer
+     PRS = secret (QR) | UTF-8 of the normalized 6 words (fallback)
+     CI  = "tuck/v1/pair/scanner" ‖ "tuck/v1/pair/displayer";  ADa = ADb = empty
+     sid = rand(16), chosen by A and sent in clear with A's first message
+     → ISK (64);  K = HKDF(ISK, salt = sid, info = "tuck/v1/pair/k", 32)
 2. Key confirmation: A sends HMAC(HKDF(K,…,"cA"), T), B sends HMAC(HKDF(K,…,"cB"), T)
      T = transcript hash of all messages so far. Abort on mismatch (wrong code or attacker).
 3. Channel keys: k_ab = HKDF(K, "tuck/v1/pair/ab"), k_ba = HKDF(K, "tuck/v1/pair/ba")
@@ -256,21 +277,22 @@ Valid for 120 s. One use. Regenerated on dismiss.
 The joiner asks for the master password and checks it against `pw_verify = { salt_pw_S, params_S, tag = HMAC(HKDF(MKey_S, "tuck/v1/pw-verify"), vault_id) }`, sent only inside the pairing channel. After a match, the joiner derives its own `salt_pw`/`params` and writes its `wrap_pw` (§5.1). This is the only password-derived value that ever crosses devices. It goes only to a device the user just paired in person, and that device will hold an equally guessable `wrap_pw` anyway.
 
 ### 8.7 Fallback transport
-For the 6-word code, or a QR on a device without Bluetooth: the same SPAKE2 handshake over the home network. Peers find each other with an mDNS service whose instance name is `HKDF(code, "tuck/v1/pair/lan")[0..8]` (hex). The "Bluetooth only" setting disables this path.
+For the 6-word code, or a QR on a device without Bluetooth: the same CPace handshake over the home network. Peers find each other with an mDNS service whose instance name is `HKDF(code, "tuck/v1/pair/lan")[0..8]` (hex). The "Bluetooth only" setting disables this path.
 
 ## 9. Sync transport
 
 ### 9.1 Home-network discovery
-mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0..8]` (hex). It rotates every 10 minutes, so only devices holding VK can recognize a sibling, and no device name or stable ID is broadcast. (Replaces iroh's default local discovery, which broadcasts the stable EndpointId; see §14 Q3.)
+mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0..8]` (hex). It rotates every 10 minutes, so only devices holding VK can recognize a sibling, and no device name or stable ID is broadcast. Tuck never attaches iroh's own mDNS or DNS/pkarr address lookup, so the stable EndpointId is never broadcast or published (§14 Q3).
 
-### 9.2 Peer connections (iroh 1.0)
+### 9.2 Peer connections (iroh 1.x)
+- Endpoint built with `Builder::empty()` (no address lookup, no default relays). Tuck then sets its relay to the Tuck Sync relay only, never n0's public relays, and adds one app-supplied `AddressLookup`. It is fed by §9.1 (LAN addresses) and the device records (relay URL). "Sync only at home" sets no relay at all.
 - QUIC through iroh, ALPN `"tuck/sync/1"`, authenticated by NPK (EndpointId).
 - **Vault membership proof**, both directions, immediately after connecting: `sig = Ed25519(DSK, "tuck/v1/peer" ‖ exporter)`, where `exporter` = TLS keying-material exporter (label `"EXPORTER-tuck-peer"`, 32 bytes). This binds the proof to this connection. Close if the DPK/NPK pair isn't an active device record.
 - Messages: `VV` (version vector) → `WANT` (ranges) → `OPS` (Envelopes 0x03, still OLK-encrypted inside QUIC) → `ACK`.
 
 ### 9.3 Tuck Sync (drop box)
 - Address: `MBID` (§3). Auth: `Authorization: Bearer base64url(MBT)`. The server compares `H(MBT)` in constant time. **No accounts and no device keys on the server.**
-- `POST /mb/{MBID}/ops` uploads Envelope 0x03 blobs, padded to 1 KiB buckets. `GET /mb/{MBID}/ops?after=cursor` downloads. `POST /mb/{MBID}/ack` per device cursor (the device ID is an HMAC under MK, not the raw `device_id`).
+- `POST /mb/{MBID}/ops` uploads Envelope 0x03 blobs, padded with Padmé, with a 1 KiB floor (§14 Q6). `GET /mb/{MBID}/ops?after=cursor` downloads. `POST /mb/{MBID}/ack` per device cursor (the device ID is an HMAC under MK, not the raw `device_id`).
 - Deletion: when every registered cursor has passed a blob, or after 90 days.
 - The "home network first" rule: wait 30 s for direct ACKs, then upload only if some active device hasn't acknowledged.
 - Push: devices register APNs/FCM tokens under the mailbox. Pings carry no payload (`{}` / content-available only).
@@ -306,14 +328,72 @@ mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0
 - Entropy shown = exact bits from the generator's settings. zxcvbn is used only for passwords the user types.
 - TOTP: RFC 6238 with SHA-1/256/512, 6–8 digits, 30/60 s periods. Steam Guard variant. Clock skew handled with the device clock and HLC hints.
 
-## 14. Open questions (to settle before Phase 1 code freeze)
+## 14. Decisions on the Phase 0 open questions (closed 2026-11-16)
+Facts as researched on 2026-11-16 (sources below). Each decision still has one check, in a spike or in Phase 1.1.
 
-1. **X-Wing maturity.** Is there an audited Rust X-Wing + HPKE implementation by Phase 1? If not, ship `DHKEM(X25519)` as **suite 0x02-interim** and switch to X-Wing at suite 0x01 when available. The envelope `suite` byte makes this a clean upgrade. Owner: crypto review.
-2. **SPAKE2 vs CPace.** The CFRG recommends CPace for balanced PAKE. `spake2` is what magic-wormhole uses. Decide after a crate review.
-3. **iroh discovery.** Confirm iroh 1.0 allows a custom discovery service so the stable EndpointId is never broadcast on the LAN (spike 0.5a).
-4. **AutoFill extension memory.** Measure the iOS/macOS credential provider extension memory limit (spike 0.5d) and confirm 32–64 MiB Argon2 fits. Otherwise the extension unlocks by biometric only and sends password unlocks to the main app.
-5. **Windows Hello key derivation.** Confirm that `KeyCredentialManager` signatures are deterministic for the same challenge (RSA PKCS#1 v1.5 is; ECDSA is not), or switch to a TPM-bound wrapping key.
-6. **Metadata padding sizes.** 256 B for DB rows and 1 KiB for mailbox blobs are guesses. Measure real item-size distributions in the beta.
+1. **X-Wing ships in suite 0x01. No interim suite.**
+   - **The facts.**
+     - X-Wing is still an individual draft (draft-connolly-cfrg-xwing-kem-11, Sep 2026). IANA has registered HPKE KEM ID 0x647A for it.
+     - Nothing in Rust is audited. `hpke` 0.15 (rozbb) has X-Wing in its default features. The RustCrypto `x-wing` crate says it follows draft 06.
+   - **Why ship it anyway.** A hybrid is as strong as its *stronger* half.
+     - If the ML-KEM code is wrong, X25519 (`x25519-dalek`, audited) still protects every sealed box. An unaudited ML-KEM costs nothing against today's attackers.
+     - Dropping it leaves every recorded sealed box open to a future quantum computer. That includes the long-lived Recovery backup (§7.2).
+   - **Conditions.**
+     - Pin exact crate versions.
+     - Phase 1.1 must pass the draft-11 X-Wing vectors and the HPKE vectors for 0x647A. If it doesn't, `tuck-crypto` implements the X-Wing combiner itself over `ml-kem` + `x25519-dalek` (one SHA3-256 call) and keeps `hpke` for the rest.
+     - The external review (PLAN Phase 9) covers it.
+   - **If the RFC changes the wire format,** that becomes a new suite byte. Old suites stay readable forever, because backups are long-lived.
+2. **CPace, not SPAKE2.**
+   - **Why the PAKE carries real weight.** The 6-word fallback is only about 62 bits. A transcript that allowed offline guessing could be brute-forced, so resistance to offline guessing matters here. CPace allows one online guess per session.
+   - **Why CPace.** It is the CFRG's choice of balanced PAKE. draft-irtf-cfrg-cpace-21 is in the RFC Editor queue, and it needs no trusted setup constants.
+   - **Why not the existing crates.**
+     - The RustCrypto `spake2` crate is a pre-release (0.5.0-pre.0). It warns it may not be constant-time, and it is unaudited.
+     - The only Rust CPace crate (`pake-cpace` 0.1.7) hasn't had a release since Dec 2023.
+   - **So** `tuck-pair` implements CPACE-RISTR255-SHA512 itself, in about 200 lines on the audited `curve25519-dalek` (ristretto255) and `sha2`. It is checked against the draft's test vectors and is in the external review's scope.
+   - The 128-bit QR path doesn't rely on the PAKE for its strength. Only the 6-word path does.
+3. **iroh: Tuck uses none of iroh's own discovery.**
+   - **The current API.** iroh 1.x is out (1.4.1 on docs.rs), and "discovery" is now called "address lookup". `Endpoint::builder().empty()` starts with no address lookup and no relays.
+   - **What Tuck adds.** Only its own relay (Tuck Sync) and one `AddressLookup` of its own, fed by §9.1 and the device records.
+   - **What Tuck never adds.**
+     - iroh's mDNS lookup, which is a separate crate (`iroh-mdns-address-lookup`).
+     - DNS/pkarr publishing (`PkarrPublisher`).
+     - So the EndpointId is never broadcast or published.
+   - **Spike 0.5a still checks two things.**
+     - A dial works from direct addresses alone.
+     - A packet capture shows whether the peer's EndpointId appears in clear in the QUIC Initial, for example in the TLS SNI.
+   - **If it does,** devices switch to daily transport keys that only vault members can compute: `NSK_day = Ed25519 seed HKDF(DK, salt = device_id, info = "tuck/v1/nsk" ‖ u32(day), 32)`. Any member can derive any device's daily key. That is acceptable because identity is proved by the DSK signature in §9.2, not by the transport key.
+4. **AutoFill memory: iPhone/iPad use the Constrained class, and the extension prefers biometrics.**
+   - **The facts.** Password-manager vendors report an iOS AutoFill limit of about 120 MB in total. KeePassium recommends at most 32 MB for Argon2, and Strongbox requires less than 64 MB.
+   - **iPhone/iPad.** They derive `wrap_pw` with the Constrained params (32 MiB, t = 6), in both the app and the extension, which share one `wrap_pw` through the app group.
+   - **The extension's normal path** is Face ID or Touch ID (§5.2), with no Argon2. The PLAN §8 budget of under 40 MB applies to that path. A password unlock may peak around 75 MB.
+   - **Android** keeps 64 MiB, because its autofill service runs in the app's own process.
+   - **macOS.** No figure was found, so spike 0.5d measures it. Until then, the macOS extension unlocks with Touch ID or else through the unlocked menu-bar app (PLAN 5.4). It runs the 256 MiB derivation itself only if the spike shows headroom.
+5. **Windows Hello: keep the signature-derived key, hardened.**
+   - **Why it works.** Microsoft's Windows Hello guide says KeyCredential keys are RSA, verified with PKCS#1 padding, which is deterministic. KeePassXC derives its quick-unlock key the same way.
+   - **The hardening.** Microsoft doesn't promise determinism, so the derived key only ever unwraps an Envelope. If the signature changes (PIN reset, TPM clear, an OS change), the AEAD fails. Tuck then asks for the master password once and re-enrols.
+   - Nothing is kept in Windows Credential Manager, where other local processes can read it.
+   - Phase 7.2 tests stability across a reboot, a Windows feature update and a PIN change.
+6. **Padding: Padmé with floors.**
+   - Every padded length uses Padmé (Nikitin et al., "PURBs", PETS 2019). It leaks O(log log L) bits of the length and adds at most 12%.
+   - The floors are 256 B for DB rows and 1 KiB for mailbox blobs.
+   - The beta measures item sizes only to tune the floors.
+   ```
+   padme(L):  E = ⌊log2 L⌋, S = ⌊log2 E⌋ + 1, z = E − S, mask = 2^z − 1  →  (L + mask) & ~mask
+   padded(L, floor) = floor if L ≤ floor, else padme(L)
+   ```
+
+Sources:
+- X-Wing draft: https://datatracker.ietf.org/doc/draft-connolly-cfrg-xwing-kem/
+- IANA HPKE registry: https://www.iana.org/assignments/hpke/hpke.xhtml
+- rust-hpke: https://github.com/rozbb/rust-hpke
+- RustCrypto KEMs: https://github.com/RustCrypto/KEMs
+- CPace draft: https://datatracker.ietf.org/doc/draft-irtf-cfrg-cpace/
+- RustCrypto PAKEs: https://github.com/RustCrypto/PAKEs
+- iroh endpoint builder: https://docs.rs/iroh/latest/iroh/endpoint/struct.Builder.html
+- iroh address lookup: https://docs.rs/iroh/latest/iroh/address_lookup/index.html
+- KeePassium AutoFill memory article: https://support.keepassium.com/kb/autofill-memory/
+- Microsoft Windows Hello guide: https://learn.microsoft.com/en-us/windows/apps/develop/security/windows-hello
+- KeePassXC Windows Hello pull request: https://github.com/keepassxreboot/keepassxc/pull/7384
 
 ## 15. Test vectors (to be produced in Phase 1.1, `core/vectors/`)
-Argon2id per class · every HKDF label · Envelope encode/decode for every `kind` · Sealed box for every `kind` · SignedOp sign/verify · op merge cases (concurrent field edits, delete vs edit, device remove vs add) · QR and Recovery Kit encodings with CRC · SPAKE2 transcript + SAS emoji · TOTP RFC 6238 appendix B · passkey authenticatorData encodings. Every FFI target (Rust, Swift, Kotlin) must pass the same vectors.
+Argon2id per class · every HKDF label · Envelope encode/decode for every `kind` · Sealed box for every `kind` · SignedOp sign/verify · op merge cases (concurrent field edits, delete vs edit, device remove vs add) · QR and Recovery Kit encodings with CRC · CPace (the draft's ristretto255 vectors plus our transcript) + SAS emoji · X-Wing draft-11 vectors and HPKE with KEM 0x647A · Padmé lengths · TOTP RFC 6238 appendix B · passkey authenticatorData encodings. Every FFI target (Rust, Swift, Kotlin) must pass the same vectors.

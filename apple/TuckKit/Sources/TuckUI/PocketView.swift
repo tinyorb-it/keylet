@@ -75,6 +75,7 @@ public struct PocketView: View {
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openVaultWindow) private var openVaultWindow
+    @Environment(\.pocketPresentation) private var presentation
 
     public init(model: AppModel) { self.model = model }
 
@@ -92,9 +93,13 @@ public struct PocketView: View {
                     .id(model.sessionID)
             }
         }
-        .frame(width: TuckTokens.Layout.panelWidth, height: TuckTokens.Layout.panelHeight)
+        .frame(width: TuckTokens.Layout.panelWidth)
+        .frame(maxHeight: .infinity, alignment: .top)
+        .clipShape(RoundedRectangle(cornerRadius: TuckTokens.Radii.sheet, style: .continuous))
         .background { panelBackground }
+        .scaleEffect(presentation.isShown ? 1 : 0.96, anchor: .top)
         .tint(TuckTokens.Colors.lining)
+        .onPreferenceChange(PocketFitKey.self) { fit in presentation.report(fit) }
     }
 
     /// One regular system glass sheet; the opaque paper fallback applies under Reduce Transparency.
@@ -103,7 +108,10 @@ public struct PocketView: View {
         if reduceTransparency {
             shape.fill(TuckTokens.Colors.paper)
         } else {
+            // The glass is composited by the window server, so the window's own pixels would be fully transparent and
+            // clicks would fall through to the app underneath. A near-invisible fill keeps the whole panel hittable.
             Color.clear.glassEffect(.regular, in: shape)
+                .background(shape.fill(Color.black.opacity(0.004)))
         }
     }
 
@@ -134,10 +142,25 @@ private struct PocketMain: View {
     @State private var selection = 0
     @State private var sheet: PocketSheet?
     @State private var searchTask: Task<Void, Never>?
+    /// Nil until a search for the current typing session has finished, so "nothing found" never flashes mid-search.
+    @State private var settled = false
+    /// The home body's measured height; kept while searching so home ↔ results never flashes another height.
+    @State private var homeBody: CGFloat?
+    @State private var fitTrigger = PocketTrigger.keyboard
     @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.pocketPresentation) private var presentation
+    @Environment(\.dismissPocket) private var dismissPocket
 
     private var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    /// What the panel height should hug (see `PocketLayout`).
+    private var fitKind: PocketFitKind {
+        if sheet != nil { return .sheet }
+        guard isSearching else { return .home(bodyHeight: homeBody) }
+        if !results.isEmpty { return .results(count: results.count) }
+        return settled ? .empty : .home(bodyHeight: homeBody)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -149,16 +172,24 @@ private struct PocketMain: View {
                 } else if isSearching {
                     resultsList
                 } else if let hero = model.hero {
-                    HeroView(model: model, item: hero.item, reason: hero.reason)
+                    HeroView(model: model, item: hero.item, reason: hero.reason, onHeight: { homeBody = $0 })
                 } else {
-                    EmptyHero(model: model, add: { open(.editor(.new), viaKeyboard: false) })
+                    EmptyHero(model: model, add: { open(.editor(.new), viaKeyboard: false) }, onHeight: { homeBody = $0 })
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
             footer
         }
+        .preference(key: PocketFitKey.self, value: PocketFit(kind: fitKind, trigger: fitTrigger))
         .onAppear { searchFocused = true }
+        .onChange(of: presentation.showTick) {
+            // Every opening starts fresh: nothing typed, no sheet, search focused.
+            fitTrigger = .keyboard
+            query = ""
+            sheet = nil
+            searchFocused = true
+        }
         .onChange(of: model.findTick) {
             if sheet != nil { sheet = nil }
             searchFocused = true
@@ -192,7 +223,7 @@ private struct PocketMain: View {
                     return .handled
                 }
             if isSearching {
-                Button { query = ""; searchFocused = true } label: {
+                Button { fitTrigger = .pointer; query = ""; searchFocused = true } label: {
                     Image(systemName: "xmark.circle.fill")
                 }
                 .buttonStyle(.plain)
@@ -213,7 +244,8 @@ private struct PocketMain: View {
         searchTask?.cancel()
         selection = 0
         let q = query
-        guard isSearching else { results = []; return }
+        if isSearching { fitTrigger = .keyboard }  // typing never animates; the clear button sets .pointer itself
+        guard isSearching else { results = []; settled = false; return }
         model.noteActivity()
         searchTask = Task {
             let found = await model.search(q)
@@ -223,6 +255,7 @@ private struct PocketMain: View {
                 $0.label.lowercased().contains(lower) || $0.keywords.contains(lower)
             }
             results = found.map(PocketResult.item) + commands.map(PocketResult.command)
+            settled = true
             selection = 0
         }
     }
@@ -249,8 +282,9 @@ private struct PocketMain: View {
 
     private func escape() -> KeyPress.Result {
         if sheet != nil { close(viaKeyboard: true); return .handled }
-        if isSearching { query = ""; return .handled }
-        return .ignored
+        if isSearching { fitTrigger = .keyboard; query = ""; return .handled }
+        dismissPocket()
+        return .handled
     }
 
     // MARK: Results
@@ -258,31 +292,44 @@ private struct PocketMain: View {
     private var resultsList: some View {
         VStack(spacing: 0) {
             if results.isEmpty {
-                VStack(spacing: TuckTokens.Spacing.sm) {
-                    Text("Nothing like that yet.").tuckType(TuckTokens.Typography.title)
-                    Text("No match for “\(query)”. Want to make one?")
-                        .tuckType(TuckTokens.Typography.body)
-                        .foregroundStyle(TuckInk2())
-                    Button("New login", systemImage: "plus") { open(.editor(.new), viaKeyboard: false) }
-                        .tuckPrimaryButton()
-                }
-                .padding(TuckTokens.Spacing.xl)
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if settled { emptyState }
             } else {
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 2) {
-                            ForEach(Array(results.enumerated()), id: \.offset) { index, result in
-                                resultRow(result, selected: index == selection)
-                                    .id(index)
-                            }
-                        }
-                        .padding(.horizontal, TuckTokens.Spacing.sm)
-                    }
-                    .onChange(of: selection) { proxy.scrollTo(selection) }
-                }
+                resultsScroll
                 keysBar
             }
+        }
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: TuckTokens.Spacing.sm) {
+            Text("Nothing like that yet.").tuckType(TuckTokens.Typography.title)
+            Text("No match for “\(query)”. Want to make one?")
+                .tuckType(TuckTokens.Typography.body)
+                .foregroundStyle(TuckInk2())
+                .lineLimit(2)
+                .multilineTextAlignment(.center)
+            Button("New login", systemImage: "plus") { open(.editor(.new), viaKeyboard: false) }
+                .tuckPrimaryButton()
+        }
+        .padding(TuckTokens.Spacing.xl)
+        .frame(maxWidth: .infinity)
+        .frame(height: PocketLayout.emptyBodyHeight)
+        .frame(maxHeight: .infinity)
+    }
+
+    private var resultsScroll: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 2) {
+                    ForEach(Array(results.enumerated()), id: \.offset) { index, result in
+                        resultRow(result, selected: index == selection)
+                            .id(index)
+                    }
+                }
+                .padding(.horizontal, TuckTokens.Spacing.sm)
+                .padding(.vertical, PocketLayout.listVerticalPadding / 2)
+            }
+            .onChange(of: selection) { proxy.scrollTo(selection) }
         }
     }
 
@@ -323,7 +370,7 @@ private struct PocketMain: View {
         }
         .tuckType(TuckTokens.Typography.body)
         .foregroundStyle(TuckInk2())
-        .padding(.vertical, TuckTokens.Spacing.sm)
+        .frame(height: PocketLayout.keysBarHeight)
         .accessibilityHidden(true)
     }
 
@@ -392,6 +439,7 @@ private struct PocketMain: View {
     }
 
     private func change(viaKeyboard: Bool, duration: Double, _ body: () -> Void) {
+        fitTrigger = viaKeyboard ? .keyboard : .pointer
         if viaKeyboard || reduceMotion {
             var t = Transaction(animation: nil)
             t.disablesAnimations = true
@@ -408,6 +456,8 @@ struct HeroView: View {
     let model: AppModel
     let item: ItemSummary
     let reason: HeroSelection.Reason
+    /// Natural height of the hero (so the Mac panel can hug it).
+    var onHeight: ((CGFloat) -> Void)?
     @State private var ticker = CodeTicker()
 
     private var copied: CopyKind? {
@@ -416,10 +466,8 @@ struct HeroView: View {
 
     var body: some View {
         VStack(spacing: TuckTokens.Spacing.md) {
-            Text(reason == .recent ? "Recent" : reason == .favourite ? "Favourite" : "Your first login")
-                .tuckType(TuckTokens.Typography.label)
-                .foregroundStyle(TuckInk2())
             Monogram(item: item, size: TuckTokens.Layout.monogramHero)
+                .accessibilityHidden(true)
             VStack(spacing: 2) {
                 Text(item.title)
                     .tuckType(TuckTokens.Typography.headline)
@@ -432,6 +480,9 @@ struct HeroView: View {
                         .textSelection(.disabled)
                 }
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(reason.accessibilityPrefix + item.title)
+            .accessibilityValue(item.username)
             if item.hasTotp {
                 Label("2-step", systemImage: "shield")
                     .tuckType(TuckTokens.Typography.body)
@@ -471,10 +522,12 @@ struct HeroView: View {
                 .accessibilityLabel("Copy one-time code")
                 .help("Copy one-time code (Option-Return)")
             }
-            Spacer(minLength: 0)
         }
         .padding(.horizontal, TuckTokens.Spacing.xl)
         .padding(.top, TuckTokens.Spacing.md)
+        .padding(.bottom, TuckTokens.Spacing.lg)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { onHeight?($0) }
+        .frame(maxHeight: .infinity, alignment: .top)
         .background(alignment: .top) {
             RadialGradient(
                 colors: [MonogramHash.color(for: item).opacity(0.16), .clear],
@@ -491,6 +544,7 @@ struct HeroView: View {
 private struct EmptyHero: View {
     let model: AppModel
     let add: () -> Void
+    var onHeight: ((CGFloat) -> Void)?
 
     var body: some View {
         VStack(spacing: TuckTokens.Spacing.md) {
@@ -507,7 +561,9 @@ private struct EmptyHero: View {
                 .tuckPrimaryButton()
         }
         .padding(TuckTokens.Spacing.xl)
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { onHeight?($0) }
+        .frame(maxHeight: .infinity)
     }
 }
 
@@ -564,5 +620,16 @@ private struct ResultRow: View {
             .scaleEffect(0.85)
             .accessibilityLabel(label)
             .help(label)
+    }
+}
+
+private extension HeroSelection.Reason {
+    /// The hero no longer shows an eyebrow label; VoiceOver still hears why this login leads.
+    var accessibilityPrefix: String {
+        switch self {
+        case .recent: "Recently used: "
+        case .favourite: "Favourite: "
+        case .first: "Your first login: "
+        }
     }
 }

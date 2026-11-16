@@ -269,6 +269,9 @@ struct DevicesSheet: View {
 struct SettingsSheet: View {
     let model: AppModel
     @Environment(\.openVaultWindow) private var openVaultWindow
+    #if os(iOS)
+    @State private var kitRequest: RecoveryKitRequest?
+    #endif
 
     var body: some View {
         @Bindable var settings = model.settings
@@ -301,6 +304,8 @@ struct SettingsSheet: View {
                     .accessibilityLabel("Clear clipboard after")
                 }
 
+                recoveryKitRow
+
                 #if os(iOS)
                 Text("Tuck also locks as soon as you leave the app when auto-lock is 1 min, and whenever the device locks. Copied items stay on this device and clear on their own.")
                     .tuckType(TuckTokens.Typography.body)
@@ -316,6 +321,55 @@ struct SettingsSheet: View {
             }
             .padding(.horizontal, TuckTokens.Spacing.lg)
         }
+        .task { await model.refreshRecovery() }
+        #if os(iOS)
+        .sheet(item: $kitRequest) { request in
+            RecoveryKitSheet(model: model, request: request) { kitRequest = nil }
+                .tint(TuckTokens.Colors.lining)
+                .privacyCover()
+        }
+        #endif
+    }
+
+    private var recoveryKitRequest: RecoveryKitRequest { model.hasRecovery ? .replace : .setUp }
+
+    /// A calm row when a kit exists, a warning-style one when it doesn't.
+    private var recoveryKitRow: some View {
+        VStack(alignment: .leading, spacing: TuckTokens.Spacing.sm) {
+            Text("Recovery Kit").tuckType(TuckTokens.Typography.label).foregroundStyle(TuckInk2())
+            if model.hasRecovery {
+                Text("The way back in if you forget your master password.")
+                    .tuckType(TuckTokens.Typography.body).foregroundStyle(TuckInk2())
+                    .fixedSize(horizontal: false, vertical: true)
+                Button { openKit() } label: {
+                    Label("Make a new Recovery Kit", systemImage: "doc.badge.plus")
+                }
+                .buttonStyle(TuckButtonStyle())
+            } else {
+                Text("Without one, a forgotten master password can't be recovered.")
+                    .tuckType(TuckTokens.Typography.body)
+                    .foregroundStyle(TuckTokens.Colors.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button { openKit() } label: {
+                    Label("Set up a Recovery Kit", systemImage: "exclamationmark.triangle")
+                }
+                .buttonStyle(TuckButtonStyle())
+            }
+        }
+        .padding(TuckTokens.Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.card))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func openKit() {
+        #if os(macOS)
+        // The Pocket is a small panel, so the kit (and its print panel) opens in the vault window.
+        model.recoveryKitRequest = recoveryKitRequest
+        openVaultWindow()
+        #else
+        kitRequest = recoveryKitRequest
+        #endif
     }
 }
 

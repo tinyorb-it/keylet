@@ -31,13 +31,53 @@ public actor VaultService {
 
     public var isUnlocked: Bool { vault?.isUnlocked() ?? false }
 
-    /// Creates a new vault and leaves it unlocked.
-    public func create(password: String) throws {
+    /// Creates a new vault, leaves it unlocked and returns its Recovery Kit text.
+    ///
+    /// The kit is shown once and never stored: the caller keeps it in view state only.
+    public func create(password: String) throws -> String {
         guard !vaultExists else { throw VaultError.vaultAlreadyExists }
         do {
             try VaultLocation.prepareDirectory(url.deletingLastPathComponent())
-            vault = try TuckVault.create(path: url.path, password: password, kdfClass: kdfClass)
+            let created = try TuckVault.create(path: url.path, password: password, kdfClass: kdfClass)
+            vault = created
+            guard let kit = created.takeRecoveryKit() else {
+                throw VaultError.internalFailure("missing recovery kit")
+            }
+            return kit
         } catch { throw VaultError(error) }
+    }
+
+    // MARK: Recovery Kit
+
+    /// Whether this vault has a Recovery Kit. Works while locked.
+    public var hasRecovery: Bool {
+        guard let v = try? vault ?? openVault() else { return false }
+        return v.hasRecovery()
+    }
+
+    /// Forgot the master password: unlocks with the kit text and sets a new master password.
+    public func recover(kit: String, newPassword: String) throws {
+        guard vaultExists else { throw VaultError.noVault }
+        do {
+            let v = try vault ?? openVault()
+            try v.recover(kitText: RecoveryKit.normalized(kit), newPassword: newPassword)
+        } catch { throw VaultError(error) }
+    }
+
+    /// Makes a new kit (the old one stops working) and returns its text, to be shown once.
+    public func rotateRecovery() throws -> String {
+        try call { try $0.rotateRecovery() }
+    }
+
+    /// Live feedback on kit text while it is typed or pasted. No vault needed.
+    public static func checkKit(_ text: String) -> RecoveryKitCheck {
+        checkRecoveryKit(text: RecoveryKit.normalized(text))
+    }
+
+    private func openVault() throws -> TuckVault {
+        let v = try TuckVault.open(path: url.path)
+        vault = v
+        return v
     }
 
     public func unlock(password: String) throws {

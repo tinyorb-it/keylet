@@ -390,6 +390,8 @@ Each step lists its tier (per `lean-run`: **haiku** = scout/read, **sonnet** = b
 > - ✅ UniFFI bridge + TuckKit `VaultService`.
 > - ✅ macOS app: menu-bar Pocket + vault window, built and smoke-tested with demo data.
 > - ✅ iOS app: builds for simulator and device; not yet run (no simulator runtime or device).
+> - ✅ 2.2 Pocket as NSStatusItem + NSPanel, with ⌥⇧Space; it fits its content.
+> - ✅ Recovery Key: X-Wing/HPKE sealing (draft-11 + HPKE vectors pass) + kit UI.
 - [ ] **1.1 `tuck-crypto`** — key hierarchy, envelopes, HPKE hybrid, zeroize. *opus designs / sonnet builds* · Done: test vectors pass in Rust, Swift and Kotlin.
 - [ ] **1.2 `tuck-vault` + `tuck-store`** — item model (all §3.1 M types), encrypted SQLite, trash, history, in-memory search index. *sonnet* · Done: 10 000-item benchmark meets §8.
 - [ ] **1.3 `tuck-otp` + `tuck-gen`** — TOTP/HOTP (RFC 6238/4226 vectors), generator, passphrase, zxcvbn. *sonnet* · Done: RFC vectors pass. Generator output passes statistical sanity checks.

@@ -91,6 +91,10 @@ private struct VaultBrowser: View {
             }
             .frame(width: 420, height: 580)
         }
+        .sheet(item: $model.recoveryKitRequest) { request in
+            RecoveryKitSheet(model: model, request: request) { model.recoveryKitRequest = nil }
+                .frame(width: 460, height: 620)
+        }
         .onChange(of: query) { runSearch() }
         .onChange(of: section) { selection = nil }
         .onChange(of: model.findTick) { searchFocused = true }

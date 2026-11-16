@@ -7,6 +7,8 @@ public struct UnlockView: View {
     var compact = false
 
     @State private var password = ""
+    @State private var recovering = false
+    @State private var showNoKitNote = false
     @FocusState private var focused: Bool
 
     public init(model: AppModel, compact: Bool = false) {
@@ -15,6 +17,14 @@ public struct UnlockView: View {
     }
 
     public var body: some View {
+        if recovering {
+            RecoveryView(model: model) { recovering = false; focused = true }
+        } else {
+            unlock
+        }
+    }
+
+    private var unlock: some View {
         VStack(spacing: TuckTokens.Spacing.md) {
             Image(systemName: "lock.fill")
                 .font(.system(size: compact ? 28 : 36))
@@ -49,6 +59,20 @@ public struct UnlockView: View {
             }
             .tuckPrimaryButton()
             .disabled(password.isEmpty || model.isWorking)
+
+            Button("Forgot your password?") { forgot() }
+                .buttonStyle(.plain)
+                .tuckType(TuckTokens.Typography.body)
+                .foregroundStyle(TuckInk2())
+                .frame(minHeight: TuckMetrics.control)
+                .disabled(model.isWorking)
+            if showNoKitNote {
+                Text("This vault doesn't have a Recovery Kit, so a forgotten master password can't be recovered. Tuck can't reset it for you.")
+                    .tuckType(TuckTokens.Typography.body)
+                    .foregroundStyle(TuckInk2())
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .frame(maxWidth: 320)
         .padding(TuckTokens.Spacing.xl)
@@ -56,6 +80,17 @@ public struct UnlockView: View {
         .tuckScrollableCentered()
         .background(compact ? Color.clear : TuckTokens.Colors.paper)
         .onAppear { focused = true }
+        .task { await model.refreshRecovery() }
+    }
+
+    private func forgot() {
+        if model.hasRecovery {
+            model.clearError()
+            password = ""
+            recovering = true
+        } else {
+            showNoKitNote.toggle()
+        }
     }
 
     @ViewBuilder private var status: some View {

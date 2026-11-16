@@ -11,8 +11,15 @@ enum DebugBootstrap {
 
     @MainActor
     static func run(model: AppModel, launch: LaunchOptions) async {
+        if launch.showRecoveryKit, model.phase == .noVault {
+            model.debugOnboardingKit = await model.beginVault(password: password)
+            return
+        }
         guard launch.seedDemo else { return }
-        if model.phase == .noVault { await model.createVault(password: password) }
+        if model.phase == .noVault {
+            // The kit is shown once and never stored; DEBUG seeding prints it so a demo vault can be recovered.
+            if let kit = await model.createVault(password: password) { print("DEBUG recovery kit: \(kit)") }
+        }
         if model.phase == .locked { await model.unlock(password: password) }
         guard model.phase == .unlocked, model.items.isEmpty else { return }
         for demo in demos {

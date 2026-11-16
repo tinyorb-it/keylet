@@ -5,12 +5,14 @@ import TuckKit
 public struct OnboardingView: View {
     let model: AppModel
 
-    private enum Step { case welcome, choose, confirm }
+    private enum Step { case welcome, choose, confirm, kit }
 
     @State private var step = Step.welcome
     @State private var password = ""
     @State private var confirmation = ""
     @State private var revealed = false
+    /// The Recovery Kit, held in view state only, from creation until this step is done.
+    @State private var kit: String?
     @FocusState private var focused: Field?
     private enum Field { case password, confirm }
 
@@ -26,6 +28,8 @@ public struct OnboardingView: View {
             case .welcome: welcome
             case .choose: choose
             case .confirm: confirm
+            case .kit:
+                if let kit { KitFlowView(kit: kit, onFinish: finish) }
             }
         }
         .frame(maxWidth: 400)
@@ -33,6 +37,16 @@ public struct OnboardingView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .tuckScrollableCentered()
         .background(TuckTokens.Colors.paper)
+        .onDisappear { kit = nil }
+        #if DEBUG
+        .task(id: model.debugOnboardingKit) {
+            if let debugKit = model.debugOnboardingKit {
+                kit = debugKit
+                step = .kit
+                model.debugOnboardingKit = nil
+            }
+        }
+        #endif
     }
 
     // MARK: Steps
@@ -119,7 +133,6 @@ public struct OnboardingView: View {
             if let error = model.errorMessage {
                 Text(error).tuckType(TuckTokens.Typography.body).foregroundStyle(TuckTokens.Colors.danger)
             }
-            // TODO(Recovery Kit): the Recovery Kit step goes here, between confirming the password and creating the vault.
             AdaptiveButtonRow {
                 Button("Back") { step = .choose; confirmation = "" }
                     .buttonStyle(TuckButtonStyle()).fixedSize()
@@ -178,8 +191,18 @@ public struct OnboardingView: View {
     private func create() {
         let pw = password
         Task {
-            await model.createVault(password: pw)
-            if model.phase == .unlocked { password = ""; confirmation = "" }
+            guard let created = await model.beginVault(password: pw) else { return }
+            password = ""
+            confirmation = ""
+            kit = created
+            step = .kit
+        }
+    }
+
+    private func finish() {
+        Task {
+            await model.completeOnboarding()
+            kit = nil
         }
     }
 }

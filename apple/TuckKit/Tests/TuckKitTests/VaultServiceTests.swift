@@ -23,7 +23,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
 
         #expect(await !service.vaultExists)
-        try await service.create(password: "correct horse")
+        _ = try await service.create(password: "correct horse")
         #expect(await service.vaultExists)
         #expect(await service.isUnlocked)
 
@@ -49,7 +49,7 @@ import Testing
     @Test func wrongPasswordIsReported() async throws {
         let (service, dir) = try makeService()
         defer { try? FileManager.default.removeItem(at: dir) }
-        try await service.create(password: "right")
+        _ = try await service.create(password: "right")
         await service.lock()
 
         await #expect(throws: VaultError.wrongPassword) {
@@ -66,7 +66,7 @@ import Testing
         // Never opened.
         await #expect(throws: VaultError.locked) { try await service.items() }
 
-        try await service.create(password: "pw")
+        _ = try await service.create(password: "pw")
         let id = try await service.add(input())
         await service.lock()
         await #expect(throws: VaultError.locked) { try await service.items() }
@@ -78,7 +78,7 @@ import Testing
     @Test func totpMatchesRFC6238() async throws {
         let (service, dir) = try makeService()
         defer { try? FileManager.default.removeItem(at: dir) }
-        try await service.create(password: "pw")
+        _ = try await service.create(password: "pw")
         let id = try await service.add(input(totp: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"))
         let code = try await service.totp(id: id, at: Date(timeIntervalSince1970: 59))
         #expect(code?.code == "287082")
@@ -91,9 +91,9 @@ import Testing
     @Test func createTwiceFails() async throws {
         let (service, dir) = try makeService()
         defer { try? FileManager.default.removeItem(at: dir) }
-        try await service.create(password: "pw")
+        _ = try await service.create(password: "pw")
         await #expect(throws: VaultError.vaultAlreadyExists) {
-            try await service.create(password: "pw")
+            _ = try await service.create(password: "pw")
         }
     }
 

@@ -14,6 +14,12 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
     case noVault
     /// A vault already exists at the expected location.
     case vaultAlreadyExists
+    /// The Recovery Kit is well-formed but belongs to a different vault.
+    case wrongRecoveryKey
+    /// The Recovery Kit text is malformed (a character is wrong or missing).
+    case invalidRecoveryKey
+    /// This vault has no Recovery Kit yet.
+    case noRecovery
 
     public var errorDescription: String? {
         switch self {
@@ -26,6 +32,9 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
         case .internalFailure: "Something went wrong inside Tuck. Please try again."
         case .noVault: "There's no vault on this device yet."
         case .vaultAlreadyExists: "A vault already exists on this device."
+        case .wrongRecoveryKey: "That Recovery Kit doesn't match this vault."
+        case .invalidRecoveryKey: "Check the Recovery Kit — a character looks wrong."
+        case .noRecovery: "This vault has no Recovery Kit yet."
         }
     }
 
@@ -41,6 +50,9 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
             case .InvalidInput(let message): self = .invalidInput(message)
             case .Io(let message): self = .storage(message)
             case .Internal(let message): self = .internalFailure(message)
+            case .WrongRecoveryKey: self = .wrongRecoveryKey
+            case .InvalidRecoveryKey: self = .invalidRecoveryKey
+            case .NoRecovery: self = .noRecovery
             }
         } else {
             self = .internalFailure(String(describing: type(of: error)))

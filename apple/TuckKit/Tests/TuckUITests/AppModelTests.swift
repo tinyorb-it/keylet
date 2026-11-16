@@ -101,6 +101,47 @@ import TuckKit
         #expect(model.phase == .unlocked)
     }
 
+    @Test func onboardingHoldsTheKitStepUntilCompleted() async throws {
+        let (model, _, dir) = try makeModel()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        let kit = await model.beginVault(password: password)
+        #expect(kit != nil)
+        #expect(model.phase == .noVault)
+        await model.completeOnboarding()
+        #expect(model.phase == .unlocked)
+        #expect(model.hasRecovery)
+    }
+
+    @Test func lockingDuringTheKitStepSendsYouToUnlock() async throws {
+        let (model, _, dir) = try makeModel()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        _ = await model.beginVault(password: password)
+        model.lock()
+        #expect(model.phase == .locked)
+        await model.completeOnboarding()
+        #expect(model.phase == .locked)
+    }
+
+    @Test func recoveryWithTheKitThenANewKit() async throws {
+        let (model, _, dir) = try makeModel()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        let kit = try #require(await model.beginVault(password: password))
+        await model.completeOnboarding()
+        model.lock()
+
+        #expect(await model.recover(kit: "7KQ2-9WXM", newPassword: "a different long passphrase") == .invalidRecoveryKey)
+        #expect(model.phase == .locked)
+        #expect(await model.recover(kit: kit, newPassword: "a different long passphrase") == nil)
+        #expect(model.phase == .locked)   // held on the recovery screen
+        let fresh = try #require(await model.rotateRecovery())
+        #expect(fresh != kit)
+        await model.completeRecovery()
+        #expect(model.phase == .unlocked)
+    }
+
     @Test func wrongPasswordShowsMessageAndBacksOffAfterFive() async throws {
         let clock = Clock()
         let (model, _, dir) = try makeModel(clock: clock)

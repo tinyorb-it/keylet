@@ -24,6 +24,15 @@ public enum EditorRequest: Identifiable, Hashable, Sendable {
     }
 }
 
+/// A request to show the Recovery Kit flow from Settings.
+public enum RecoveryKitRequest: Identifiable, Hashable, Sendable {
+    /// The vault has no kit yet.
+    case setUp
+    /// Replace the current kit.
+    case replace
+    public var id: String { self == .setUp ? "set-up" : "replace" }
+}
+
 /// UI state on top of `VaultService`: vault phase, the item list, copy, back-off and auto-lock.
 /// Holds no passwords. Anything decrypted is cleared on `lock()`.
 @MainActor @Observable
@@ -44,6 +53,15 @@ public final class AppModel {
     /// Changes on every lock so views can drop any state they derived from decrypted data.
     public private(set) var sessionID = UUID()
 
+    /// True when the vault has a Recovery Kit. Assumed true until checked so no warning flashes.
+    public private(set) var hasRecovery = true
+    /// Set by Settings (macOS shows it in the vault window); the flow itself lives in view state.
+    public var recoveryKitRequest: RecoveryKitRequest?
+    #if DEBUG
+    /// DEBUG only (`--show-recovery-kit`): opens onboarding at the kit step with this kit.
+    public var debugOnboardingKit: String?
+    #endif
+
     /// Set by ⌘N; the vault window presents the editor when it sees this.
     public var editorRequest: EditorRequest?
     /// Bumped by ⌘F; search fields focus themselves when it changes.
@@ -56,6 +74,9 @@ public final class AppModel {
     @ObservationIgnored private var backoff = UnlockBackoff()
     @ObservationIgnored private var lastActivity: Date
     @ObservationIgnored private var started = false
+    /// True while the vault is open in the service but the UI is still on a step that must finish
+    /// first (the Recovery Kit after creating a vault, or after recovering). A lock ends it.
+    @ObservationIgnored private var sessionHeld = false
     @ObservationIgnored private var idleTask: Task<Void, Never>?
     /// The in-flight `service.lock()`; unlock waits for it so a quick re-unlock can't race it.
     @ObservationIgnored private var pendingLock: Task<Void, Never>?
@@ -84,18 +105,80 @@ public final class AppModel {
 
     public func clearError() { errorMessage = nil }
 
-    public func createVault(password: String) async {
-        guard phase == .noVault, !isWorking else { return }
+    /// Creates the vault and goes straight to the unlocked app. Returns the Recovery Kit text, which
+    /// the caller must not keep (onboarding uses `beginVault` so it can show the kit first).
+    @discardableResult
+    public func createVault(password: String) async -> String? {
+        guard let kit = await beginVault(password: password) else { return nil }
+        await completeHeldSession()
+        return kit
+    }
+
+    /// Creates the vault but stays on the setup screen so the Recovery Kit can be shown once.
+    /// The kit text goes to the caller's view state only. Call `completeOnboarding()` afterwards.
+    public func beginVault(password: String) async -> String? {
+        guard phase == .noVault, !isWorking else { return nil }
         isWorking = true
         errorMessage = nil
         defer { isWorking = false }
         do {
-            try await service.create(password: password)
-            await enterUnlocked()
+            let kit = try await service.create(password: password)
+            sessionHeld = true
+            hasRecovery = true
+            return kit
         } catch {
             errorMessage = message(for: error)
+            return nil
         }
     }
+
+    /// Leaves the setup screen for the unlocked app (after the kit step).
+    public func completeOnboarding() async { await completeHeldSession() }
+
+    /// Forgot the master password: sets a new one from the Recovery Kit. The app stays on the
+    /// recovery screen so it can offer a new kit; call `completeRecovery()` afterwards.
+    /// Returns `nil` on success, or the error (also shown via `errorMessage`).
+    public func recover(kit: String, newPassword: String) async -> VaultError? {
+        guard phase == .locked, !isWorking else { return .locked }
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        await pendingLock?.value
+        do {
+            try await service.recover(kit: kit, newPassword: newPassword)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            sessionHeld = true
+            return nil
+        } catch {
+            errorMessage = message(for: error)
+            return (error as? VaultError) ?? .internalFailure(String(describing: type(of: error)))
+        }
+    }
+
+    public func completeRecovery() async { await completeHeldSession() }
+
+    private func completeHeldSession() async {
+        guard sessionHeld else { return }
+        sessionHeld = false
+        await enterUnlocked()
+    }
+
+    /// Makes a new Recovery Kit (the old one stops working) and returns its text, for view state only.
+    public func rotateRecovery() async -> String? {
+        errorMessage = nil
+        do {
+            let kit = try await service.rotateRecovery()
+            hasRecovery = true
+            return kit
+        } catch {
+            handle(error)
+            return nil
+        }
+    }
+
+    /// Re-reads whether the vault has a Recovery Kit.
+    public func refreshRecovery() async { hasRecovery = await service.hasRecovery }
 
     public func unlock(password: String) async {
         guard phase == .locked, !isWorking, remainingLockout() == 0 else { return }
@@ -128,9 +211,11 @@ public final class AppModel {
         trashedItems = []
         lastCopy = nil
         editorRequest = nil
+        recoveryKitRequest = nil
         errorMessage = nil
         sessionID = UUID()
-        if phase == .unlocked || phase == .starting { phase = .locked }
+        if phase == .unlocked || phase == .starting || sessionHeld { phase = .locked }
+        sessionHeld = false
         let service = service
         pendingLock = Task { await service.lock() }
     }
@@ -138,6 +223,7 @@ public final class AppModel {
     private func enterUnlocked() async {
         phase = .unlocked
         lastActivity = now()
+        await refreshRecovery()
         await refresh()
         startIdleWatch()
     }

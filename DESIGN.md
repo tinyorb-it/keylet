@@ -16,12 +16,12 @@ colors:
   lining-on-dark: "#0F1014"
   lining-ink: "#3D2BB5"
   lining-ink-dark: "#BDB4FF"
-  ok: "#0A6A3F"
+  ok: "#03673C"
   ok-dark: "#4ADE96"
   warn: "#6E3D00"
   warn-dark: "#FFB547"
-  danger: "#B02432"
-  danger-dark: "#FF7A80"
+  danger: "#AD202F"
+  danger-dark: "#FF8589"
   glass-fill: "rgba(255,255,255,.8)"
   glass-fill-dark: "rgba(22,22,27,.68)"
   glass-fill-contrast: "rgba(255,255,255,.88)"
@@ -224,7 +224,7 @@ Cool near-white paper and near-black ink, one violet accent, and eight saturated
 - **Segment On** (rgba(255,255,255,.88) light / rgba(255,255,255,.13) dark): selected segment of segmented controls.
 
 ### Status
-- **OK** (#0A6A3F / #4ADE96), **Warn** (#6E3D00 / #FFB547), **Danger** (#B02432 / #FF7A80): copy confirmations, sync dots, "code expires soon", strength meter, offline device lines. The light-mode values are deeper than the pre-glass #16794A / #9A5B00 / #C62E3A for the same legibility reason. Status never stands alone: it comes with an icon, a word, or an underline/weight change.
+- **OK** (#03673C / #4ADE96), **Warn** (#6E3D00 / #FFB547), **Danger** (#AD202F / #FF8589): copy confirmations, sync dots, "code expires soon", strength meter, offline device lines. The light-mode values are deeper than the pre-glass #16794A / #9A5B00 / #C62E3A for the same legibility reason. Status never stands alone: it comes with an icon, a word, or an underline/weight change.
 
 ### Monogram hues
 Eight saturated hues, assigned to a site by a stable hash of its domain, each with white text (#FFFFFF): Rose #BE123C, Orange #C2410C, Amber #A16207, Green #15803D, Teal #0F766E, Blue #0369A1, Indigo #4338CA, Purple #7E22CE. The same hue washes the top of the panel (radial gradient, 30% light / 36% dark of the hue, fading to transparent by 72%) and fills device avatars.
@@ -338,7 +338,7 @@ Saving a new login folds its form into one row at the top of the results: a ghos
 ### Do:
 - **Do** answer first: the site's monogram, its name, and one primary action at the top of the first view.
 - **Do** draw groups with vibrant fills and 1px hairlines, and keep exactly one Lining Violet filled control per view.
-- **Do** use the in-glass ink and status values (#323847, #0A6A3F, #6E3D00, #B02432 light; #CDD2DD dark) over translucent surfaces.
+- **Do** use the in-glass ink and status values (#323847, #03673C, #6E3D00, #AD202F light; #CDD2DD dark) over translucent surfaces.
 - **Do** give every icon-only control an accessible name and a 44px coarse-pointer hit area.
 - **Do** provide the three fallbacks: Reduce Transparency (opaque paper), Increase Contrast (solid hairlines, stronger fills), Reduce Motion (crossfades and stepped ring).
 - **Do** use the system material on Apple, Material 3 tonal surfaces on Android, and Reduce Transparency rendering in the Chrome popup.
@@ -360,13 +360,6 @@ Saving a new login folds its form into one row at the top of the results: a ghos
 - Not canonized: the uppercase tracked Label is recorded only for results-group headings and form field captions as built; it is not a pattern for eyebrows or kickers on new surfaces.
 - Not canonized: the pre-glass Focus/list stylesheet (tab bar, pinned card, `.crow`, frosted `.glass` field) still ships in the file but is overridden or unused by the Liquid panel.
 
-## Token sync needed
+## Token sync
 
-`design/tokens.json` (feeds `tools/gen-tokens.mjs`) predates the glass round and lacks or contradicts the built world:
-1. **Glass values**: panel fill, blur 28px, saturate 1.6, contrast .8/1, brightness 1.08/.56, refraction scales (46/40/34, blur 3/24), edge gradient, highlight, specular opacity, primary highlight .24/.30, panel and button shadows.
-2. **Vibrant fills and hairline**: fill .07/.08, fill 2 .12/.13, hairline .12/.14, segment-on, avatar ring, contrast-mode variants.
-3. **In-glass inks and status**: ink-2 #323847/#CDD2DD, ok #0A6A3F, warn #6E3D00, danger #B02432 (light), lining-ink #3D2BB5/#BDB4FF, Increase Contrast ink-2 #2C313E/#D5DAE4. tokens.json still has #5A6070/#A3A9B7, #16794A, #9A5B00, #C62E3A, and its contrast pairs test ink-2 against paper, not against glass.
-4. **Monogram hues**: the build uses eight different values (#BE123C, #C2410C, #A16207, #15803D, #0F766E, #0369A1, #4338CA, #7E22CE) than tokens.json (#D13A47 … #C93D8F); the build is source of truth.
-5. **Radii**: add field pill 22, button 12, button-xl 16, chip 10, monogram ratio .3 (hero 26 at 84px). Existing row 10 / card 16 / sheet 24 match.
-6. **Motion**: durations press 160 (colour 120), pop 150–180, copy 150, sheet open 300 / close 240, height fit 260, tuck 360, drain 30s; two `linear()` springs (tuck, soft) instead of tokens.json's single `{duration .4, bounce .15}`.
-7. **Type and spacing**: size/weight ramp above, tabular code digits, SF Mono secret style; spacing scale 4/8/12/16/20; panel 360×560, footer 58, hero monogram 84 (brief said 72).
+`design/tokens.json` (feeds `tools/gen-tokens.mjs`) is in sync with the build as of 2026-11-16: glass recipe, vibrant fills and hairline (with Increase Contrast variants), in-glass inks and status, the eight monogram hues (keys rose, orange, amber, green, teal, blue, indigo, purple, as named here since the prototype's palette is unnamed), radii, spacing, layout sizes (hero monogram 84, now also in the surface brief), motion durations and the two `linear()` springs, and the type ramp. Glass and shadows are emitted to web CSS only (Apple uses the system material, Android tonal surfaces); native gets the springs as durations only. Left out on purpose: the desktop wallpapers, menu bar and hint pill (staging), the scrim, and the pre-glass Focus/list stylesheet. `tools/check-contrast.mjs` also tests every in-glass text colour against a worst case (the panel over a uniform black, grey or white backdrop, through its contrast/brightness filters); to pass it, light ok and danger were deepened (#0A6A3F → #03673C, #B02432 → #AD202F) and dark danger lightened (#FF7A80 → #FF8589), about 1% OKLCH lightness each, hue unchanged.

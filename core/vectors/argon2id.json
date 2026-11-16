@@ -1,0 +1,9 @@
+{
+  "description": "MKey = Argon2id v1.3 (NFKC(password) as UTF-8, salt_pw, m, t, p, out 32), Constrained class. password_utf8 is the raw input before NFKC.",
+  "salt_pw": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+  "m_kib": 32768, "t": 6, "p": 1,
+  "cases": [
+    {"name": "ascii", "password_utf8": "636f727265637420686f727365206261747465727920737461706c65", "mkey": "539d1cbe55dd9b064d7198829a64df07991977154791d3c676a84ba7a7690e9b"},
+    {"name": "nfd", "password_utf8": "63616665cc8120e29895", "mkey": "8c1a8bb9f8a9665c5880fc97ebf0f3166baab0c460844b15c8d620b91701624c"}
+  ]
+}

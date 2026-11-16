@@ -1,0 +1,345 @@
+//! §5.1: master password -> Argon2id -> LUK -> `wrap_pw`.
+
+use crate::{
+    DeviceId, Error, Kind, Luk, MKey, VaultId, VaultKey, aad, keys::hkdf32, labels, open, seal,
+};
+use argon2::{Algorithm, Argon2, Params, Version};
+use unicode_normalization::UnicodeNormalization;
+use zeroize::Zeroizing;
+
+/// Argon2id parameters, stored per device in the local header.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KdfParams {
+    /// Memory in KiB.
+    pub m_kib: u32,
+    /// Iterations.
+    pub t: u32,
+    /// Lanes.
+    pub p: u32,
+}
+
+/// Device class selecting the default (and minimum) Argon2id parameters.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KdfClass {
+    /// Mac, Windows, Linux: 256 MiB, t=3, p=4.
+    Desktop,
+    /// Android phone/tablet: 64 MiB, t=3, p=2.
+    Phone,
+    /// iPhone/iPad (AutoFill memory cap): 32 MiB, t=6, p=1.
+    Constrained,
+}
+
+impl KdfClass {
+    /// The §5.1 table row for this class, which is also its floor.
+    pub const fn params(self) -> KdfParams {
+        match self {
+            Self::Desktop => KdfParams {
+                m_kib: 256 * 1024,
+                t: 3,
+                p: 4,
+            },
+            Self::Phone => KdfParams {
+                m_kib: 64 * 1024,
+                t: 3,
+                p: 2,
+            },
+            Self::Constrained => KdfParams {
+                m_kib: 32 * 1024,
+                t: 6,
+                p: 1,
+            },
+        }
+    }
+}
+
+/// True only in debug builds with the `insecure-test-kdf` feature: release builds ignore it.
+const ALLOW_INSECURE: bool = cfg!(all(feature = "insecure-test-kdf", debug_assertions));
+
+impl KdfParams {
+    /// Tiny parameters for fast tests. Only exists with the `insecure-test-kdf` feature, and
+    /// [`KdfParams::validate`] still rejects them in release builds.
+    #[cfg(feature = "insecure-test-kdf")]
+    pub const INSECURE_TEST: Self = Self {
+        m_kib: 8,
+        t: 1,
+        p: 1,
+    };
+
+    /// Upper bounds: a tampered header must not be able to make unlock allocate gigabytes
+    /// or spin for minutes (the device benchmark may raise `t`, never past these).
+    const CEILING: Self = Self {
+        m_kib: 1024 * 1024,
+        t: 64,
+        p: 16,
+    };
+
+    fn within_ceiling(self) -> bool {
+        self.m_kib <= Self::CEILING.m_kib && self.t <= Self::CEILING.t && self.p <= Self::CEILING.p
+    }
+
+    fn at_least(self, floor: Self) -> bool {
+        self.m_kib >= floor.m_kib && self.t >= floor.t && self.p >= floor.p
+    }
+
+    /// Checks these parameters are not below `class`'s floor.
+    pub fn validate_for(self, class: KdfClass) -> Result<(), Error> {
+        if !self.within_ceiling() {
+            return Err(Error::InvalidKdfParams);
+        }
+        if ALLOW_INSECURE || self.at_least(class.params()) {
+            self.to_argon2().map(|_| ())
+        } else {
+            Err(Error::InvalidKdfParams)
+        }
+    }
+
+    /// Checks these parameters meet the floor of at least one class (used when reading a stored
+    /// header, where the class itself is not recorded).
+    pub fn validate(self) -> Result<(), Error> {
+        [KdfClass::Desktop, KdfClass::Phone, KdfClass::Constrained]
+            .into_iter()
+            .find(|c| self.validate_for(*c).is_ok())
+            .map(|_| ())
+            .ok_or(Error::InvalidKdfParams)
+    }
+
+    fn to_argon2(self) -> Result<Params, Error> {
+        Params::new(self.m_kib, self.t, self.p, Some(32)).map_err(|_| Error::InvalidKdfParams)
+    }
+}
+
+/// `MKey = Argon2id(NFKC(password), salt_pw, m, t, p, out = 32)`. Validates `params` first.
+pub fn derive_mkey(password: &str, salt_pw: &[u8; 16], params: KdfParams) -> Result<MKey, Error> {
+    params.validate()?;
+    let pw: Zeroizing<Vec<u8>> = Zeroizing::new(password.nfkc().collect::<String>().into_bytes());
+    let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params.to_argon2()?);
+    let mut out = Zeroizing::new([0u8; 32]);
+    argon
+        .hash_password_into(&pw, salt_pw, &mut *out)
+        .map_err(|_| Error::Kdf)?;
+    Ok(MKey::from_bytes(*out))
+}
+
+/// `LUK = HKDF(MKey, salt = vault_id, info = "tuck/v1/luk" ‖ device_id, 32)`.
+pub fn derive_luk(mkey: &MKey, vault_id: &VaultId, device_id: &DeviceId) -> Luk {
+    let info = [labels::LUK, device_id].concat();
+    Luk::from_bytes(*hkdf32(mkey.expose(), vault_id, &info))
+}
+
+/// Builds `wrap_pw = Envelope(0x05, LUK, VK ‖ u32(epoch))` (the envelope epoch is `epoch` too).
+pub fn wrap_vk(
+    luk: &Luk,
+    vk: &VaultKey,
+    epoch: u32,
+    vault_id: &VaultId,
+    device_id: &DeviceId,
+) -> Result<Vec<u8>, Error> {
+    let mut pt = Zeroizing::new(Vec::with_capacity(36));
+    pt.extend_from_slice(vk.expose());
+    pt.extend_from_slice(&epoch.to_be_bytes());
+    seal(
+        Kind::LocalPasswordWrap,
+        luk,
+        epoch,
+        &pt,
+        &aad::local_pw_wrap(vault_id, device_id),
+    )
+}
+
+/// Opens `wrap_pw`, returning `(VK, epoch)`. A wrong LUK (wrong password) yields
+/// [`Error::WrongPassword`]. `epoch` is read from the envelope header and cross-checked with the
+/// epoch inside the plaintext.
+pub fn unwrap_vk(
+    luk: &Luk,
+    wrap_pw: &[u8],
+    vault_id: &VaultId,
+    device_id: &DeviceId,
+) -> Result<(VaultKey, u32), Error> {
+    let (kind, epoch) = crate::peek_header(wrap_pw)?;
+    if kind != Kind::LocalPasswordWrap {
+        return Err(Error::WrongKind);
+    }
+    let pt = open(
+        Kind::LocalPasswordWrap,
+        luk,
+        epoch,
+        wrap_pw,
+        &aad::local_pw_wrap(vault_id, device_id),
+    )
+    .map_err(|e| {
+        if e == Error::Decrypt {
+            Error::WrongPassword
+        } else {
+            e
+        }
+    })?;
+    if pt.len() != 36 || pt[32..] != epoch.to_be_bytes() {
+        return Err(Error::Malformed);
+    }
+    let mut vk = [0u8; 32];
+    vk.copy_from_slice(&pt[..32]);
+    let key = VaultKey::from_bytes(vk);
+    zeroize::Zeroize::zeroize(&mut vk);
+    Ok((key, epoch))
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn rejects_params_above_ceiling() {
+        let huge = KdfParams {
+            m_kib: 4 * 1024 * 1024,
+            t: 3,
+            p: 4,
+        };
+        assert_eq!(huge.validate(), Err(Error::InvalidKdfParams));
+        let slow = KdfParams {
+            m_kib: 256 * 1024,
+            t: 1000,
+            p: 4,
+        };
+        assert_eq!(slow.validate(), Err(Error::InvalidKdfParams));
+    }
+
+    use super::*;
+    use argon2::{AssociatedData, ParamsBuilder};
+    use hkdf::Hkdf;
+    use sha2::Sha256;
+
+    #[test]
+    fn hkdf_rfc5869_case1() {
+        let ikm = [0x0b; 22];
+        let salt: Vec<u8> = (0..=0x0c).collect();
+        let info: Vec<u8> = (0xf0..=0xf9).collect();
+        let mut okm = [0u8; 42];
+        Hkdf::<Sha256>::new(Some(&salt), &ikm)
+            .expand(&info, &mut okm)
+            .unwrap();
+        assert_eq!(
+            hex::encode(okm),
+            "3cb25f25faacd57a90434f64d0362f2a2d2d0a90cf1a5a4c5db02d56ecc4c5bf34007208d5b887185865"
+        );
+    }
+
+    #[test]
+    fn argon2id_rfc9106_section_5_3() {
+        let secret = [3u8; 8];
+        let params = ParamsBuilder::new()
+            .m_cost(32)
+            .t_cost(3)
+            .p_cost(4)
+            .data(AssociatedData::new(&[4u8; 12]).unwrap())
+            .output_len(32)
+            .build()
+            .unwrap();
+        let a =
+            Argon2::new_with_secret(&secret, Algorithm::Argon2id, Version::V0x13, params).unwrap();
+        let mut out = [0u8; 32];
+        a.hash_password_into(&[1u8; 32], &[2u8; 16], &mut out)
+            .unwrap();
+        assert_eq!(
+            hex::encode(out),
+            "0d640df58d78766c08c037a34a8b53c9d01ef0452d75b65eb52520e96b01e659"
+        );
+    }
+
+    #[test]
+    fn class_table_and_floors() {
+        assert_eq!(
+            KdfClass::Desktop.params(),
+            KdfParams {
+                m_kib: 262144,
+                t: 3,
+                p: 4
+            }
+        );
+        assert_eq!(
+            KdfClass::Phone.params(),
+            KdfParams {
+                m_kib: 65536,
+                t: 3,
+                p: 2
+            }
+        );
+        assert_eq!(
+            KdfClass::Constrained.params(),
+            KdfParams {
+                m_kib: 32768,
+                t: 6,
+                p: 1
+            }
+        );
+        if !ALLOW_INSECURE {
+            let low = KdfParams {
+                m_kib: 32768,
+                t: 5,
+                p: 1,
+            };
+            assert_eq!(low.validate(), Err(Error::InvalidKdfParams));
+            assert!(
+                KdfClass::Phone
+                    .params()
+                    .validate_for(KdfClass::Constrained)
+                    .is_err()
+            );
+        }
+        assert!(KdfClass::Constrained.params().validate().is_ok());
+        assert!(
+            KdfParams {
+                m_kib: 32768,
+                t: 7,
+                p: 1
+            }
+            .validate_for(KdfClass::Constrained)
+            .is_ok()
+        );
+    }
+
+    #[test]
+    fn wrap_roundtrip_and_wrong_password() {
+        let (vid, did) = ([1u8; 16], [2u8; 16]);
+        let salt = [9u8; 16];
+        let p = KdfParams {
+            m_kib: 8,
+            t: 1,
+            p: 1,
+        };
+        // Tiny params only work when the insecure test feature is on.
+        let Ok(mk) = derive_mkey("correct horse", &salt, p) else {
+            return;
+        };
+        let luk = derive_luk(&mk, &vid, &did);
+        let vk = VaultKey::from_bytes([5; 32]);
+        let w = wrap_vk(&luk, &vk, 2, &vid, &did).unwrap();
+        let (vk2, ep) = unwrap_vk(&luk, &w, &vid, &did).unwrap();
+        assert_eq!((vk2.expose(), ep), (vk.expose(), 2));
+        let bad = derive_luk(&derive_mkey("wrong", &salt, p).unwrap(), &vid, &did);
+        assert_eq!(
+            unwrap_vk(&bad, &w, &vid, &did).err(),
+            Some(Error::WrongPassword)
+        );
+        assert_eq!(
+            unwrap_vk(&luk, &w, &[0; 16], &did).err(),
+            Some(Error::WrongPassword)
+        );
+    }
+
+    #[test]
+    fn nfkc_normalisation() {
+        let salt = [9u8; 16];
+        let p = KdfParams {
+            m_kib: 8,
+            t: 1,
+            p: 1,
+        };
+        let (Ok(a), Ok(b)) = (
+            derive_mkey("e\u{301}", &salt, p),
+            derive_mkey("\u{e9}", &salt, p),
+        ) else {
+            return;
+        };
+        assert_eq!(a.expose(), b.expose());
+        let c = derive_mkey("E\u{301}", &salt, p).unwrap(); // no case folding
+        assert_ne!(a.expose(), c.expose());
+    }
+}

@@ -1,0 +1,157 @@
+import SwiftUI
+import TuckKit
+
+/// Everything about one login: fields with copy buttons, reveal, live code, edit and trash.
+/// Shared by the macOS detail pane and the iOS detail screen.
+struct ItemDetailView: View {
+    let model: AppModel
+    let item: ItemSummary
+    let onGone: () -> Void
+
+    @State private var record: LoginRecord?
+    @State private var revealed = false
+    @State private var ticker = CodeTicker()
+    @State private var confirmDelete = false
+    @Environment(\.scenePhase) private var scenePhase
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TuckTokens.Spacing.lg) {
+                HStack(spacing: TuckTokens.Spacing.lg) {
+                    Monogram(item: item, size: 56)
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(item.title).tuckType(TuckTokens.Typography.display)
+                        if let host = item.primaryHost {
+                            Text(host).tuckType(TuckTokens.Typography.body).foregroundStyle(TuckInk2())
+                        }
+                    }
+                    Spacer()
+                }
+
+                if let record {
+                    VStack(spacing: 1) {
+                        if !record.username.isEmpty { fieldRow("Username", record.username) }
+                        secretRow(record.password)
+                        if item.hasTotp { codeRow }
+                        ForEach(record.urls, id: \.self) { fieldRow("Website", $0) }
+                        if !record.notes.isEmpty { fieldRow("Notes", record.notes) }
+                    }
+                    .clipShape(RoundedRectangle(cornerRadius: TuckTokens.Radii.card))
+                }
+
+                actions
+            }
+            .padding(TuckTokens.Spacing.xl)
+            .frame(maxWidth: 520, alignment: .leading)
+        }
+        .task(id: "\(item.id)-\(item.modifiedMs)") {
+            revealed = false
+            record = await model.login(id: item.id)
+        }
+        .task(id: item.id) {
+            ticker = CodeTicker()
+            if item.hasTotp && !item.trashed { await ticker.run(ids: [item.id], model: model) }
+        }
+        .onChange(of: scenePhase) { if scenePhase != .active { revealed = false } }
+        .confirmationDialog("Delete this login forever?", isPresented: $confirmDelete) {
+            Button("Delete Forever", role: .destructive) {
+                Task { await model.deleteForever(id: item.id); onGone() }
+            }
+        } message: {
+            Text("This can't be undone.")
+        }
+    }
+
+    @ViewBuilder private var actions: some View {
+        if item.trashed {
+            ActionStack {
+                Button("Restore", systemImage: "arrow.uturn.backward") {
+                    Task { await model.restore(id: item.id); onGone() }
+                }
+                .tuckPrimaryButton()
+                Button("Delete Forever", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                    .buttonStyle(TuckButtonStyle())
+                    .foregroundStyle(TuckTokens.Colors.danger)
+                    .fixedSize()
+            }
+        } else {
+            ActionStack {
+                Button("Edit", systemImage: "pencil") { model.editorRequest = .edit(item.id) }
+                    .tuckPrimaryButton()
+                Button("Move to Trash", systemImage: "trash") {
+                    Task { await model.trash(id: item.id); onGone() }
+                }
+                .buttonStyle(TuckButtonStyle())
+                .fixedSize()
+            }
+        }
+    }
+
+    private func rowChrome<V: View>(_ title: String, @ViewBuilder _ value: () -> V, trailing: () -> some View) -> some View {
+        HStack(spacing: TuckTokens.Spacing.md) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).tuckType(TuckTokens.Typography.label).foregroundStyle(TuckInk2())
+                value()
+            }
+            Spacer(minLength: 0)
+            trailing()
+        }
+        .padding(TuckTokens.Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(TuckFill())
+        .accessibilityElement(children: .contain)
+    }
+
+    private func copyButton(_ label: String, _ text: String) -> some View {
+        Button { model.copyText(text) } label: { Image(systemName: "doc.on.doc") }
+            .buttonStyle(TuckIconButtonStyle())
+            .accessibilityLabel("Copy \(label.lowercased())")
+            .help("Copy \(label.lowercased())")
+    }
+
+    private func fieldRow(_ title: String, _ value: String) -> some View {
+        rowChrome(title) {
+            Text(value).tuckType(TuckTokens.Typography.body).textSelection(.enabled)
+        } trailing: {
+            copyButton(title, value)
+        }
+    }
+
+    private func secretRow(_ password: String) -> some View {
+        rowChrome("Password") {
+            Text(revealed ? password : String(repeating: "•", count: min(max(password.count, 8), 20)))
+                .tuckType(TuckTokens.Typography.secret)
+                .textSelection(.enabled)
+        } trailing: {
+            HStack(spacing: 2) {
+                Button { revealed.toggle() } label: { Image(systemName: revealed ? "eye.slash" : "eye") }
+                    .buttonStyle(TuckIconButtonStyle())
+                    .accessibilityLabel(revealed ? "Hide password" : "Show password")
+                    .help(revealed ? "Hide password" : "Show password")
+                copyButton("Password", password)
+            }
+        }
+    }
+
+    private var codeRow: some View {
+        rowChrome("One-time code") {
+            LiveCodeLabel(code: ticker.codes[item.id], style: TuckTokens.Typography.headline)
+        } trailing: {
+            Button { Task { await model.copy(.code, itemID: item.id) } } label: { Image(systemName: "doc.on.doc") }
+                .buttonStyle(TuckIconButtonStyle())
+                .accessibilityLabel("Copy one-time code")
+                .help("Copy one-time code")
+        }
+    }
+}
+
+/// Buttons in a row, primary first; stacked when they don't fit side by side (large text sizes, narrow phones).
+private struct ActionStack<Content: View>: View {
+    @ViewBuilder let content: Content
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack { content; Spacer() }
+            VStack(alignment: .leading, spacing: TuckTokens.Spacing.sm) { content }
+        }
+    }
+}

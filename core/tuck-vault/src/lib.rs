@@ -1,13 +1,47 @@
-//! The vault data model: item types, fields, per-item keys and the Vault Key lifecycle. Items
-//! are encrypted with the AAD `vault_id || item_id || schema_version`, and concurrent edits
-//! keep history rather than losing data. This crate contains no I/O.
+//! The Tuck vault: item model, encrypted persistence and the lock/unlock lifecycle.
+//!
+//! A [`LockedVault`] holds only a path. [`LockedVault::unlock`] derives the keys, decrypts every
+//! item into memory and builds the search index; [`UnlockedVault::lock`] drops and zeroizes all
+//! of it. Items are stored as two envelopes each (CRYPTO §4, §6.1) with Padmé-padded payloads.
 
 #![forbid(unsafe_code)]
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn skeleton_compiles() {
-        assert_eq!(env!("CARGO_PKG_NAME"), "tuck-vault");
+pub mod cbor;
+mod index;
+mod model;
+mod vault;
+
+pub use index::host_of;
+pub use model::{Item, ItemData, ItemKind, Login};
+pub use vault::{ItemSummary, LockedVault, UnlockedVault, Vault};
+
+pub use tuck_crypto::{KdfClass, KdfParams};
+
+/// Vault errors. Never contain key material or plaintext.
+#[derive(Debug, thiserror::Error)]
+pub enum Error {
+    /// The master password is wrong (or the password wrap was altered).
+    #[error("wrong password")]
+    WrongPassword,
+    /// Stored data failed authentication or could not be parsed.
+    #[error("vault data is corrupt")]
+    Corrupt,
+    /// No item with that id.
+    #[error("item not found")]
+    NotFound,
+    /// A cryptographic operation failed.
+    #[error("crypto error: {0}")]
+    Crypto(tuck_crypto::Error),
+    /// The database failed.
+    #[error("storage error: {0}")]
+    Store(#[from] tuck_store::Error),
+}
+
+impl From<tuck_crypto::Error> for Error {
+    fn from(e: tuck_crypto::Error) -> Self {
+        match e {
+            tuck_crypto::Error::WrongPassword => Self::WrongPassword,
+            other => Self::Crypto(other),
+        }
     }
 }

@@ -1,0 +1,306 @@
+import Foundation
+import Observation
+import SwiftUI
+import TuckKit
+
+public enum CopyKind: Sendable { case password, username, code }
+
+/// What the last copy was, so views can flash "Copied" and VoiceOver can announce it.
+public struct CopyEvent: Equatable, Sendable {
+    public let id = UUID()
+    public let itemID: String
+    public let kind: CopyKind
+}
+
+/// The one thing the editor is asked to do.
+public enum EditorRequest: Identifiable, Hashable, Sendable {
+    case new
+    case edit(String)
+    public var id: String {
+        switch self {
+        case .new: "new"
+        case .edit(let id): "edit-\(id)"
+        }
+    }
+}
+
+/// UI state on top of `VaultService`: vault phase, the item list, copy, back-off and auto-lock.
+/// Holds no passwords. Anything decrypted is cleared on `lock()`.
+@MainActor @Observable
+public final class AppModel {
+    public enum Phase: Equatable, Sendable { case starting, noVault, locked, unlocked }
+
+    public private(set) var phase: Phase = .starting
+    /// Live items in display order (favourites first). Cleared on lock.
+    public private(set) var items: [ItemSummary] = []
+    public private(set) var trashedItems: [ItemSummary] = []
+    /// True while Argon2 or another vault call is running off the main actor.
+    public private(set) var isWorking = false
+    public private(set) var errorMessage: String?
+    public private(set) var lockedOutUntil: Date?
+    public private(set) var lastCopy: CopyEvent?
+    /// Increments on every write to the clipboard; drives haptic feedback.
+    public private(set) var copyTick = 0
+    /// Changes on every lock so views can drop any state they derived from decrypted data.
+    public private(set) var sessionID = UUID()
+
+    /// Set by ⌘N; the vault window presents the editor when it sees this.
+    public var editorRequest: EditorRequest?
+    /// Bumped by ⌘F; search fields focus themselves when it changes.
+    public private(set) var findTick = 0
+
+    public let settings: TuckSettings
+    public let service: VaultService
+    @ObservationIgnored private let clipboard: any Clipboard
+    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private var backoff = UnlockBackoff()
+    @ObservationIgnored private var lastActivity: Date
+    @ObservationIgnored private var started = false
+    @ObservationIgnored private var idleTask: Task<Void, Never>?
+    /// The in-flight `service.lock()`; unlock waits for it so a quick re-unlock can't race it.
+    @ObservationIgnored private var pendingLock: Task<Void, Never>?
+
+    public init(
+        service: VaultService,
+        settings: TuckSettings = TuckSettings(),
+        clipboard: any Clipboard,
+        now: @escaping @MainActor () -> Date = { Date() }
+    ) {
+        self.service = service
+        self.settings = settings
+        self.clipboard = clipboard
+        self.now = now
+        self.lastActivity = now()
+    }
+
+    // MARK: Lifecycle
+
+    /// Works out whether there is a vault. Safe to call more than once.
+    public func start() async {
+        guard !started else { return }
+        started = true
+        phase = await service.vaultExists ? .locked : .noVault
+    }
+
+    public func clearError() { errorMessage = nil }
+
+    public func createVault(password: String) async {
+        guard phase == .noVault, !isWorking else { return }
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            try await service.create(password: password)
+            await enterUnlocked()
+        } catch {
+            errorMessage = message(for: error)
+        }
+    }
+
+    public func unlock(password: String) async {
+        guard phase == .locked, !isWorking, remainingLockout() == 0 else { return }
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        await pendingLock?.value
+        do {
+            try await service.unlock(password: password)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            await enterUnlocked()
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            errorMessage = message(for: error)
+        }
+    }
+
+    /// Seconds left before another unlock attempt is allowed.
+    public func remainingLockout() -> TimeInterval { backoff.remaining(at: now()) }
+
+    /// Locks the vault and drops every decrypted value this model holds.
+    public func lock() {
+        idleTask?.cancel()
+        idleTask = nil
+        items = []
+        trashedItems = []
+        lastCopy = nil
+        editorRequest = nil
+        errorMessage = nil
+        sessionID = UUID()
+        if phase == .unlocked || phase == .starting { phase = .locked }
+        let service = service
+        pendingLock = Task { await service.lock() }
+    }
+
+    private func enterUnlocked() async {
+        phase = .unlocked
+        lastActivity = now()
+        await refresh()
+        startIdleWatch()
+    }
+
+    // MARK: Auto-lock
+
+    /// Call on user interaction; resets the idle timer.
+    public func noteActivity() { lastActivity = now() }
+
+    /// Locks if idle for longer than the setting. Returns true if it locked.
+    @discardableResult
+    public func lockIfIdle() -> Bool {
+        guard phase == .unlocked else { return false }
+        let limit = TimeInterval(settings.autoLockMinutes * 60)
+        guard now().timeIntervalSince(lastActivity) >= limit else { return false }
+        lock()
+        return true
+    }
+
+    private func startIdleWatch() {
+        idleTask?.cancel()
+        idleTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled else { return }
+                if self.lockIfIdle() { return }
+            }
+        }
+    }
+
+    // MARK: Items
+
+    public func refresh() async {
+        guard phase == .unlocked else { return }
+        do {
+            let all = try await service.items()
+            let live = all.filter { !$0.trashed }
+            items = HeroSelection.displayOrder(live)
+            trashedItems = all.filter(\.trashed).sorted { $0.modifiedMs > $1.modifiedMs }
+        } catch {
+            handle(error)
+        }
+    }
+
+    public var hero: (item: ItemSummary, reason: HeroSelection.Reason)? {
+        HeroSelection.pick(from: items, lastUsedID: settings.lastUsedItemID)
+    }
+
+    public func search(_ query: String) async -> [ItemSummary] {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        guard phase == .unlocked, !trimmed.isEmpty else { return [] }
+        do {
+            return try await service.search(trimmed).filter { !$0.trashed }
+        } catch {
+            handle(error)
+            return []
+        }
+    }
+
+    public func login(id: String) async -> LoginRecord? {
+        do { return try await service.login(id: id) } catch { handle(error); return nil }
+    }
+
+    public func totp(id: String) async -> TotpCode? {
+        try? await service.totp(id: id)
+    }
+
+    /// Adds (`id == nil`) or updates a login. Returns the id on success.
+    @discardableResult
+    public func save(_ input: LoginInput, id: String?) async -> String? {
+        do {
+            let saved: String
+            if let id {
+                try await service.update(id: id, input)
+                saved = id
+            } else {
+                saved = try await service.add(input)
+            }
+            await refresh()
+            return saved
+        } catch {
+            handle(error)
+            return nil
+        }
+    }
+
+    public func trash(id: String) async { await mutate { try await $0.trash(id: id) } }
+    public func restore(id: String) async { await mutate { try await $0.restore(id: id) } }
+    public func deleteForever(id: String) async { await mutate { try await $0.deleteForever(id: id) } }
+
+    private func mutate(_ body: (VaultService) async throws -> Void) async {
+        do {
+            try await body(service)
+            await refresh()
+        } catch {
+            handle(error)
+        }
+    }
+
+    public func requestFind() { findTick += 1 }
+
+    // MARK: Copy
+
+    public func copy(_ kind: CopyKind, itemID: String) async {
+        noteActivity()
+        let text: String?
+        switch kind {
+        case .password: text = await login(id: itemID)?.password
+        case .username: text = await login(id: itemID)?.username
+        case .code: text = await totp(id: itemID)?.code
+        }
+        guard let text, !text.isEmpty else { return }
+        write(text)
+        settings.lastUsedItemID = itemID
+        let event = CopyEvent(itemID: itemID, kind: kind)
+        lastCopy = event
+        announce(kind)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.6))
+            guard let self, self.lastCopy == event else { return }
+            self.lastCopy = nil
+        }
+    }
+
+    /// Copies text that is not a stored item field (a generated password, a field in the detail pane).
+    public func copyText(_ text: String) {
+        noteActivity()
+        write(text)
+    }
+
+    private func write(_ text: String) {
+        copyTick += 1
+        let seconds = settings.clipboardClearSeconds
+        let delay: TimeInterval? = seconds > 0 ? TimeInterval(seconds) : nil
+        let token = clipboard.copyConcealed(text, expiresIn: delay)
+        guard let delay, !clipboard.expiresNatively else { return }
+        let clipboard = clipboard
+        Task {
+            try? await Task.sleep(for: .seconds(delay))
+            clipboard.clearIfUnchanged(since: token)
+        }
+    }
+
+    private func announce(_ kind: CopyKind) {
+        let what = switch kind {
+        case .password: "Password copied"
+        case .username: "Username copied"
+        case .code: "Code copied"
+        }
+        AccessibilityNotification.Announcement(what).post()
+    }
+
+    // MARK: Errors
+
+    private func handle(_ error: any Error) {
+        if let e = error as? VaultError, e == .locked {
+            lock()
+            return
+        }
+        errorMessage = message(for: error)
+    }
+
+    private func message(for error: any Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? "Something went wrong. Please try again."
+    }
+}

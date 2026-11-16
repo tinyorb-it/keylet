@@ -1,0 +1,28 @@
+{
+  "description": "HKDF-SHA256(ikm=vk, salt=vault_id, info=label || u32_be(epoch), L=32); mbid = first 16 bytes of the mailbox-id key",
+  "vk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "vault_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+  "cases": [
+    {"label": "tuck/v1/kwk", "epoch": 0, "key": "55b0549b6ceab910968a8fdef4372de0d7e28e3a224322e23003a90c267a4d19"},
+    {"label": "tuck/v1/olk", "epoch": 0, "key": "ac9d2dc5b575bf784e66397b2dd6882df9ae1e434cc52afe14810e45b09a96f1"},
+    {"label": "tuck/v1/mailbox-token", "epoch": 0, "key": "f60be38708cebe75f57165146713a3f154c49f79b2d166a5bb0a35f8f2cfca22"},
+    {"label": "tuck/v1/backup-write", "epoch": 0, "key": "be00f1dee351d84ade79a62dd46dd0f12704683b4c180ecd9ea4e19218e802c8"},
+    {"label": "tuck/v1/discovery", "epoch": 0, "key": "914f09920d086efc90ce6c52cb09c13c3c81e248eb4d8713bee8fdb79860af9f"},
+    {"label": "tuck/v1/meta", "epoch": 0, "key": "1b349e0878fa5ab0fa0414e0ada3a3e95ecea1a1e0c0e9aebdb7e8bcc873b08a"},
+    {"label": "tuck/v1/mailbox-id", "epoch": 0, "key": "8615f71a635d15dfee1b8990fc8a49b77866bf5b099e76e2d07756d7de88dfa8", "mbid": "8615f71a635d15dfee1b8990fc8a49b7"},
+    {"label": "tuck/v1/kwk", "epoch": 1, "key": "03863510211605d093326f3ffb3313078c3435725c6841f35b4a8c71007bd07a"},
+    {"label": "tuck/v1/olk", "epoch": 1, "key": "a5f10ab70f3ac497220ad627fe96c7b428000503543295dbb5e38b29eca19ede"},
+    {"label": "tuck/v1/mailbox-token", "epoch": 1, "key": "d685f82a29ce3ab82ed4cd384e8c76ba144ee8d22e1dcce66a5fc00d567d7e69"},
+    {"label": "tuck/v1/backup-write", "epoch": 1, "key": "b02d66a4fbe4ca278feb2504fcbffef11fc0ea9f607deaf6c3b43b45940e7858"},
+    {"label": "tuck/v1/discovery", "epoch": 1, "key": "3aafe8748b9405a742a982eb2d0110e7cc97e06701f3f3f0640b45079c12c0f0"},
+    {"label": "tuck/v1/meta", "epoch": 1, "key": "d41aeee0154d624d6be3a1a9d461d2217428c7858bbcf173ee36571b4d507b8d"},
+    {"label": "tuck/v1/mailbox-id", "epoch": 1, "key": "3a9a212a63714019441b75d85ef5195da5198eb14ad266fa833c181a122fb229", "mbid": "3a9a212a63714019441b75d85ef5195d"},
+    {"label": "tuck/v1/kwk", "epoch": 16909060, "key": "488be00b4ccdde32b11e13b9265a430a8f278da40a577fea5d9eed8e9fb5fd6b"},
+    {"label": "tuck/v1/olk", "epoch": 16909060, "key": "bddbb3e45e9a6f57ddcec72317c52e299f4513cac650e9128d55313632f1905b"},
+    {"label": "tuck/v1/mailbox-token", "epoch": 16909060, "key": "ffabf433f274f1aa7a58bfa29214fbd0ee7d882393d8c877375ff544463aca42"},
+    {"label": "tuck/v1/backup-write", "epoch": 16909060, "key": "8bc04c8955eea1b2659f4decc26b3611262be63ddd118d091dcd7e02ece6bc71"},
+    {"label": "tuck/v1/discovery", "epoch": 16909060, "key": "0bcb35de3227c5206774384bb78004987c3828ad4dcd64462d9463a9b6ae56d2"},
+    {"label": "tuck/v1/meta", "epoch": 16909060, "key": "740282fc0dfc478d5cfe174f6f9d0682c08bfd584319ccc5f655781327a4b6b0"},
+    {"label": "tuck/v1/mailbox-id", "epoch": 16909060, "key": "6d2da470332cd9a78e886f5838f8f0df7f2cacdc943fbb291dd131940ae404d9", "mbid": "6d2da470332cd9a78e886f5838f8f0df"}
+  ]
+}

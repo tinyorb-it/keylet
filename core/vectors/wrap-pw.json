@@ -1,0 +1,14 @@
+{
+  "description": "wrap_pw = Envelope(0x05, LUK, VK || u32_be(epoch)); LUK = HKDF(MKey, salt=vault_id, info=\"tuck/v1/luk\" || device_id); Constrained class",
+  "password": "correct horse battery staple",
+  "salt_pw": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf",
+  "m_kib": 32768, "t": 6, "p": 1,
+  "vault_id": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+  "device_id": "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+  "vk": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "epoch": 7,
+  "mkey": "539d1cbe55dd9b064d7198829a64df07991977154791d3c676a84ba7a7690e9b",
+  "luk": "dff3d743e033f6508661781997405bb446da418f433b8737bb8f49b3021f8cfc",
+  "nonce": "909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a7",
+  "wrap_pw": "544b01050100000007909192939495969798999a9b9c9d9e9fa0a1a2a3a4a5a6a71f89ee8de756574173af897ae181381084e30bf0c9c6a667347d1bbd585a8b07570e65e64e97a0eae48c2363a734f8d91e7ef511"
+}

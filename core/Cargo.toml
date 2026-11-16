@@ -11,6 +11,7 @@ members = [
     "tuck-import",
     "tuck-passkey",
     "tuck-ffi",
+    "uniffi-bindgen",
     "tuck-ble-desktop",
 ]
 
@@ -20,3 +21,20 @@ edition = "2024"
 rust-version = "1.99"
 license = "GPL-3.0-only"
 publish = false
+
+# Argon2 is unusably slow at opt-level 0, so optimise it (and its hash dependency) in dev/test.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+[profile.test.package.argon2]
+opt-level = 3
+[profile.test.package.blake2]
+opt-level = 3
+
+# Mobile static lib: small and fast. Unwinding stays on (no `panic = "abort"`) so UniFFI can
+# turn a Rust panic into a thrown error instead of killing the host app.
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

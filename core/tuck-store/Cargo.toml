@@ -6,3 +6,10 @@ rust-version.workspace = true
 publish.workspace = true
 license.workspace = true
 description = "Encrypted persistence on SQLite (WAL) through rusqlite, plus the search index"
+
+[dependencies]
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+thiserror = "=2.0.21"
+
+[dev-dependencies]
+tempfile = "=3.27.0"

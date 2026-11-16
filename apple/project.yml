@@ -1,0 +1,127 @@
+name: Tuck
+options:
+  bundleIdPrefix: app.tuck
+  deploymentTarget:
+    macOS: "26.0"
+    iOS: "26.0"
+  createIntermediateGroups: true
+  generateEmptyDirectories: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+packages:
+  TuckKit:
+    path: TuckKit
+targets:
+  Tuck:
+    type: application
+    platform: macOS
+    sources:
+      - path: Shared
+      - path: Tuck
+        excludes:
+          - "*.entitlements"
+    dependencies:
+      - package: TuckKit
+        product: TuckUI
+    preBuildScripts:
+      - name: Build Rust core if missing
+        basedOnDependencyAnalysis: false
+        script: |
+          # Fast no-op once the XCFramework exists. Rebuild manually with apple/scripts/build-core.sh.
+          if [ ! -d "${SRCROOT}/TuckKit/Frameworks/TuckCoreFFI.xcframework" ]; then
+            export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+            "${SRCROOT}/scripts/build-core.sh"
+          fi
+    info:
+      path: Tuck/Info.plist
+      properties:
+        CFBundleDisplayName: Tuck
+        LSApplicationCategoryType: public.app-category.utilities
+        NSHumanReadableCopyright: ""
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.tuck.Tuck
+        PRODUCT_NAME: Tuck
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
+        CODE_SIGN_ENTITLEMENTS: Tuck/Tuck.entitlements
+        SWIFT_STRICT_CONCURRENCY: complete
+      configs:
+        Debug:
+          CODE_SIGN_ENTITLEMENTS: Tuck/Tuck-Debug.entitlements
+  TuckiOS:
+    type: application
+    platform: iOS
+    sources:
+      - path: Shared
+      - path: TuckiOS
+    dependencies:
+      - package: TuckKit
+        product: TuckUI
+    preBuildScripts:
+      - name: Build Rust core if missing
+        basedOnDependencyAnalysis: false
+        script: |
+          # Fast no-op once the XCFramework exists. Rebuild manually with apple/scripts/build-core.sh.
+          if [ ! -d "${SRCROOT}/TuckKit/Frameworks/TuckCoreFFI.xcframework" ]; then
+            export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
+            "${SRCROOT}/scripts/build-core.sh"
+          fi
+    info:
+      path: TuckiOS/Info.plist
+      properties:
+        CFBundleDisplayName: Tuck
+        LSApplicationCategoryType: public.app-category.utilities
+        UILaunchScreen:
+          UIColorName: LaunchBackground
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
+        ITSAppUsesNonExemptEncryption: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.tuck.Tuck
+        PRODUCT_NAME: Tuck
+        GENERATE_INFOPLIST_FILE: NO
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ENABLE_USER_SCRIPT_SANDBOXING: NO
+        CODE_SIGN_STYLE: Automatic
+        SWIFT_STRICT_CONCURRENCY: complete
+        SDKROOT: iphoneos
+        # The Rust core ships arm64 slices only (no Intel simulator); see scripts/build-core.sh.
+        ARCHS: arm64
+        EXCLUDED_ARCHS: x86_64
+schemes:
+  TuckiOS:
+    build:
+      targets:
+        TuckiOS: all
+    run:
+      config: Debug
+    archive:
+      config: Release
+  Tuck:
+    build:
+      targets:
+        Tuck: all
+    run:
+      config: Debug
+    archive:
+      config: Release

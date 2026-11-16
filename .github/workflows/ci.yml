@@ -36,6 +36,13 @@ jobs:
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
+      - name: Install the Rust toolchain and Apple targets
+        run: |
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim
+        working-directory: core
+      - name: Build the core XCFramework and Swift bindings
+        run: apple/scripts/build-core.sh
       - run: swift test
         working-directory: apple/TuckKit
 

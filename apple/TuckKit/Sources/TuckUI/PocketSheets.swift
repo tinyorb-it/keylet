@@ -1,0 +1,331 @@
+import SwiftUI
+import TuckKit
+
+/// Header (back + title) and body of a Pocket sheet. The sheet replaces the panel body in place.
+struct PocketSheetHost: View {
+    let model: AppModel
+    let sheet: PocketSheet
+    let close: () -> Void
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button(action: close) { Image(systemName: "chevron.left") }
+                    .buttonStyle(TuckIconButtonStyle())
+                    .accessibilityLabel("Back")
+                    .help("Back (Esc)")
+                Text(sheet.title).tuckType(TuckTokens.Typography.headline)
+                Spacer()
+            }
+            .padding(.horizontal, TuckTokens.Spacing.md)
+            .padding(.vertical, TuckTokens.Spacing.sm)
+
+            switch sheet {
+            case .codes: CodesSheet(model: model)
+            case .generate: GenerateSheet(model: model)
+            case .devices: DevicesSheet()
+            case .settings: SettingsSheet(model: model)
+            case .editor(let request):
+                ItemEditorView(model: model, request: request, onDone: close)
+            }
+        }
+    }
+}
+
+// MARK: - Codes
+
+struct CodesSheet: View {
+    let model: AppModel
+    @State private var ticker = CodeTicker()
+
+    private var withCodes: [ItemSummary] { model.items.filter(\.hasTotp) }
+
+    var body: some View {
+        Group {
+            if withCodes.isEmpty {
+                VStack(spacing: TuckTokens.Spacing.sm) {
+                    Text("No codes yet").tuckType(TuckTokens.Typography.title)
+                    Text("Add a one-time code to a login and it will show up here.")
+                        .tuckType(TuckTokens.Typography.body)
+                        .foregroundStyle(TuckInk2())
+                        .multilineTextAlignment(.center)
+                }
+                .padding(TuckTokens.Spacing.xl)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(withCodes, id: \.id) { item in codeRow(item) }
+                    }
+                    .padding(.horizontal, TuckTokens.Spacing.sm)
+                }
+            }
+        }
+        .task(id: withCodes.map(\.id)) { await ticker.run(ids: withCodes.map(\.id), model: model) }
+    }
+
+    private func codeRow(_ item: ItemSummary) -> some View {
+        Button {
+            Task { await model.copy(.code, itemID: item.id) }
+        } label: {
+            HStack(spacing: TuckTokens.Spacing.md) {
+                Monogram(item: item, size: 30)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(item.title).tuckType(TuckTokens.Typography.title).lineLimit(1)
+                    if !item.username.isEmpty {
+                        Text(item.username).tuckType(TuckTokens.Typography.body)
+                            .foregroundStyle(TuckInk2()).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                Text(ticker.codes[item.id].map { groupedCode($0.code) } ?? "--- ---")
+                    .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
+                    .contentTransition(.identity)
+                if let code = ticker.codes[item.id] {
+                    CodeRing(remaining: Int(code.secondsRemaining), period: Int(code.period), size: 18)
+                }
+            }
+            .padding(.horizontal, TuckTokens.Spacing.md)
+            .frame(height: TuckTokens.Layout.rowHeight + 4)
+            .background(model.lastCopy?.itemID == item.id && model.lastCopy?.kind == .code
+                        ? AnyShapeStyle(TuckFill(strong: true)) : AnyShapeStyle(TuckFill()),
+                        in: RoundedRectangle(cornerRadius: TuckTokens.Radii.row))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(item.title) code")
+        .accessibilityHint("Copies the code")
+        .padding(.vertical, 1)
+    }
+}
+
+// MARK: - Generate
+
+@Observable
+final class GeneratorModel {
+    enum Mode: String, CaseIterable { case password = "Password", passphrase = "Passphrase" }
+
+    var mode = Mode.password { didSet { regenerate() } }
+    var length = 20.0 { didSet { regenerate() } }
+    var lowercase = true { didSet { regenerate() } }
+    var uppercase = true { didSet { regenerate() } }
+    var digits = true { didSet { regenerate() } }
+    var symbols = true { didSet { regenerate() } }
+    var avoidAmbiguous = false { didSet { regenerate() } }
+    var words = 5.0 { didSet { regenerate() } }
+    var capitalize = false { didSet { regenerate() } }
+    var includeNumber = false { didSet { regenerate() } }
+
+    private(set) var output: Generated?
+    private(set) var error: String?
+
+    init() { regenerate() }
+
+    var rating: EntropyRating? { output.map { Generator.rating(forEntropyBits: $0.entropyBits) } }
+
+    func regenerate() {
+        do {
+            switch mode {
+            case .password:
+                // At least one class must stay on; fall back to lowercase.
+                if !(lowercase || uppercase || digits || symbols) { lowercase = true; return }
+                output = try Generator.password(PasswordOptions(
+                    length: UInt32(length), lowercase: lowercase, uppercase: uppercase,
+                    digits: digits, symbols: symbols, avoidAmbiguous: avoidAmbiguous))
+            case .passphrase:
+                output = try Generator.passphrase(PassphraseOptions(
+                    words: UInt32(words), separator: "-", capitalize: capitalize, includeNumber: includeNumber))
+            }
+            error = nil
+        } catch {
+            output = nil
+            self.error = (error as? LocalizedError)?.errorDescription ?? "Couldn't generate that."
+        }
+    }
+}
+
+struct GenerateSheet: View {
+    let model: AppModel
+    @State private var gen = GeneratorModel()
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
+                Picker("Type", selection: $gen.mode) {
+                    ForEach(GeneratorModel.Mode.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .accessibilityLabel("Type")
+
+                HStack {
+                    Text(gen.output?.text ?? " ")
+                        .tuckType(TuckTokens.Typography.secret)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
+                    Button { gen.regenerate() } label: { Image(systemName: "arrow.clockwise") }
+                        .buttonStyle(TuckIconButtonStyle())
+                        .accessibilityLabel("Generate another")
+                        .help("Generate another")
+                }
+                .padding(TuckTokens.Spacing.md)
+                .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.card))
+
+                if let rating = gen.rating {
+                    StrengthMeter(level: Int(rating.level), label: rating.label)
+                }
+                if let error = gen.error {
+                    Text(error).foregroundStyle(TuckTokens.Colors.danger).tuckType(TuckTokens.Typography.body)
+                }
+
+                if gen.mode == .password {
+                    sliderRow("Length", value: $gen.length, range: 8...64, shown: Int(gen.length))
+                    toggleGrid
+                } else {
+                    sliderRow("Words", value: $gen.words, range: 3...10, shown: Int(gen.words))
+                    Toggle("Capitalise words", isOn: $gen.capitalize)
+                    Toggle("Add a number", isOn: $gen.includeNumber)
+                }
+
+                Button {
+                    if let text = gen.output?.text { model.copyText(text) }
+                } label: {
+                    Label("Copy", systemImage: "doc.on.doc")
+                        .frame(maxWidth: .infinity, minHeight: TuckTokens.Layout.buttonXlHeight - 16)
+                }
+                .tuckPrimaryButton()
+                .disabled(gen.output == nil)
+            }
+            #if os(macOS)
+            .toggleStyle(.checkbox)
+            #endif
+            .tuckType(TuckTokens.Typography.body)
+            .padding(.horizontal, TuckTokens.Spacing.lg)
+            .padding(.bottom, TuckTokens.Spacing.md)
+        }
+    }
+
+    private func sliderRow(_ title: String, value: Binding<Double>, range: ClosedRange<Double>, shown: Int) -> some View {
+        HStack {
+            Text(title).frame(minWidth: 52, alignment: .leading)
+            Slider(value: value, in: range, step: 1)
+                .accessibilityLabel(title)
+            Text("\(shown)").monospacedDigit().frame(minWidth: 26, alignment: .trailing)
+        }
+    }
+
+    private var toggleGrid: some View {
+        Grid(alignment: .leading, horizontalSpacing: TuckTokens.Spacing.lg, verticalSpacing: TuckTokens.Spacing.sm) {
+            GridRow {
+                Toggle("A–Z", isOn: $gen.uppercase)
+                Toggle("a–z", isOn: $gen.lowercase)
+            }
+            GridRow {
+                Toggle("0–9", isOn: $gen.digits)
+                Toggle("Symbols", isOn: $gen.symbols)
+            }
+            GridRow {
+                Toggle("Skip look-alikes", isOn: $gen.avoidAmbiguous).gridCellColumns(2)
+            }
+        }
+    }
+}
+
+// MARK: - Devices
+
+struct DevicesSheet: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
+            HStack(spacing: TuckTokens.Spacing.md) {
+                Image(systemName: DeviceInfo.symbol)
+                    .font(.system(size: 18))
+                    .frame(width: 40, height: 40)
+                    .background(Circle().fill(TuckTokens.Fills.avatarRing))
+                    .overlay(Circle().stroke(TuckTokens.Fills.hairline, lineWidth: 1))
+                    .accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(DeviceInfo.name).tuckType(TuckTokens.Typography.title)
+                    Text(DeviceInfo.kind).tuckType(TuckTokens.Typography.body).foregroundStyle(TuckInk2())
+                }
+                Spacer()
+            }
+            .padding(TuckTokens.Spacing.md)
+            .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.card))
+            .accessibilityElement(children: .combine)
+
+            Text("Your vault lives only on this device. Syncing with your other devices comes later.")
+                .tuckType(TuckTokens.Typography.body)
+                .foregroundStyle(TuckInk2())
+            Spacer()
+        }
+        .padding(.horizontal, TuckTokens.Spacing.lg)
+    }
+}
+
+// MARK: - Settings
+
+struct SettingsSheet: View {
+    let model: AppModel
+    @Environment(\.openVaultWindow) private var openVaultWindow
+
+    var body: some View {
+        @Bindable var settings = model.settings
+        ScrollView {
+            VStack(alignment: .leading, spacing: TuckTokens.Spacing.lg) {
+                Button { model.lock() } label: {
+                    Label("Lock now", systemImage: "lock")
+                }
+                .buttonStyle(TuckButtonStyle())
+
+                VStack(alignment: .leading, spacing: TuckTokens.Spacing.sm) {
+                    Text("Auto-lock after").tuckType(TuckTokens.Typography.label).foregroundStyle(TuckInk2())
+                    Picker("Auto-lock after", selection: $settings.autoLockMinutes) {
+                        ForEach(TuckSettings.autoLockChoices, id: \.self) {
+                            Text($0 == 60 ? "1 hr" : "\($0) min").tag($0)
+                        }
+                    }
+                    .tuckSettingPicker()
+                    .accessibilityLabel("Auto-lock after")
+                }
+
+                VStack(alignment: .leading, spacing: TuckTokens.Spacing.sm) {
+                    Text("Clear clipboard after").tuckType(TuckTokens.Typography.label).foregroundStyle(TuckInk2())
+                    Picker("Clear clipboard after", selection: $settings.clipboardClearSeconds) {
+                        ForEach(TuckSettings.clipboardClearChoices, id: \.self) {
+                            Text($0 == 0 ? "Never" : "\($0) s").tag($0)
+                        }
+                    }
+                    .tuckSettingPicker()
+                    .accessibilityLabel("Clear clipboard after")
+                }
+
+                #if os(iOS)
+                Text("Tuck also locks as soon as you leave the app when auto-lock is 1 min, and whenever the device locks. Copied items stay on this device and clear on their own.")
+                    .tuckType(TuckTokens.Typography.body)
+                    .foregroundStyle(TuckInk2())
+                #endif
+
+                #if os(macOS)
+                Button { openVaultWindow() } label: {
+                    Label("Open the vault window", systemImage: "macwindow")
+                }
+                .buttonStyle(TuckButtonStyle())
+                #endif
+            }
+            .padding(.horizontal, TuckTokens.Spacing.lg)
+        }
+    }
+}
+
+private extension View {
+    /// Segmented on the Mac; a menu on iPhone where four segments don't fit large text.
+    func tuckSettingPicker() -> some View {
+        #if os(iOS)
+        pickerStyle(.menu).labelsHidden()
+        #else
+        pickerStyle(.segmented).labelsHidden()
+        #endif
+    }
+}

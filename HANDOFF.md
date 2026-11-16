@@ -1,16 +1,23 @@
 # HANDOFF — Tuck (password manager)
 
-**Phase 0 status (2026-11-16):** 0.1 ✅ name (ADR 0001, Tuck provisional) · 0.2 ✅ PRODUCT.md + DESIGN.md + `.impeccable/design.json` · 0.3 ✅ `docs/CRYPTO.md` + `docs/THREAT_MODEL.md` (draft 1) · 0.4 ✅ Pocket = Focus + Liquid glass (reference: `design/prototypes/pocket/index.html`; finish review → ship) · 0.5 spikes not started · 0.6 ✅ monorepo + CI (local checks pass; first commit on main; no remote).
+**Status (2026-11-17):** Phase 0 done except the 0.5 spikes. CRYPTO.md draft 2 closed §14 (X-Wing in 0x01, CPace, iroh `Builder::empty()`, iPhone Argon2 32 MiB, Windows Hello hardened, Padmé). Tokens are synced. **Milestone A (the walking skeleton, see the PLAN Phase 1 note) is built:** Rust core slice → UniFFI XCFramework → TuckKit `VaultService` → shared `TuckUI` → macOS app (menu-bar Pocket + vault window) and iOS app (Vault/Codes/Generate tabs). Platform order: Mac and iPhone first. **Uncommitted since the first commit:** tokens, §14, Milestone A.
 
-**Decided:** everyday switchers · English only at v0.1 · optional encrypted backup sealed to the Recovery Key · GPL-3.0 apps + AGPL-3.0 server + MIT tokens (ADR 0002) · sync = home network → iroh direct → Tuck Sync drop box · QR + Bluetooth pairing · extension holds no vault · Pocket = one Liquid Glass panel, one violet primary action, colour only from site monograms.
+**Next:**
+1. Commit, when the owner says so.
+2. Run iOS: install a simulator runtime (~8 GB; ~16 GB free on disk) or use an iPhone + team.
+3. The owner's Apple Developer team ID unlocks Touch ID/Face ID (CRYPTO §5.2), AutoFill (2.4/4.2), the App Group path and spikes 0.5a–d.
+4. Phase 2 polish: fit the Pocket height to content (fixed 560 now); drop the hero eyebrow label; ⌥⇧Space via NSStatusItem + panel (0.5b); then the `apple-design` review (2.5).
+5. Recovery Kit needs X-Wing/HPKE in `tuck-crypto`; then sync/pairing (Phase 3).
 
-**Next (in order):**
-1. **Token sync:** bring `design/tokens.json` up to DESIGN.md (its "Token sync needed" list: glass recipe, vibrant fills, in-glass ink-2/ok/warn/danger, the 8 monogram hues the build uses, radii, motion springs, type ramp). Re-run `node tools/gen-tokens.mjs && node tools/check-contrast.mjs` (add glass-backdrop pairs). Sonnet builder.
-2. Contract nit: the hero monogram is 84px in the build vs 72pt in the contract. Pick one and update the brief or the build.
-3. Close the CRYPTO §14 open questions (X-Wing crate, SPAKE2 vs CPace, iroh discovery, AutoFill memory, Windows Hello, padding). Opus.
-4. Spikes 0.5a–d need the owner: Apple Developer team ID, an iPhone with a cable, Bluetooth on the Mac.
-5. Add a remote (GitHub) when the owner wants CI to run.
+**Verify:** `cd core && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` · `apple/scripts/build-core.sh` (run first on a fresh clone) → `cd apple/TuckKit && swift test` · `cd apple && xcodegen generate && xcodebuild -project Tuck.xcodeproj -scheme Tuck -destination 'platform=macOS' build` (iOS: `-scheme TuckiOS -destination 'generic/platform=iOS Simulator' CODE_SIGNING_ALLOWED=NO`) · `node tools/gen-tokens.mjs && node tools/check-contrast.mjs`.
 
-**Verify:** `cd core && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace` · `cd apple/TuckKit && swift test` · `node tools/gen-tokens.mjs && node tools/check-contrast.mjs` · `cd web && pnpm -r run build` · prototype: open `design/prototypes/pocket/index.html` (keys T/W/G/C/R, ⌥⇧Space).
+**Mac demo (DEBUG):** `open -n <DerivedData>/Tuck.app --args --vault-path /private/tmp/x/v.tuckdb --seed-demo --pocket-window -ApplePersistenceIgnoreState YES` (demo password `correct horse battery staple`).
 
-**Gotchas:** design skills live in `~/.claude/skills` (read by path; impeccable's agents are `.toml` files there, so spawn a fresh child that reads them). Playwright: `/Users/glory/Developer/claude-motion/node_modules/playwright`. html_preview rejects `100vh`, so preview a scratch copy with a fixed height. `btleplug` only supports the BLE central role (the phone advertises). Swift CI runs on `macos-26`.
+**Gotchas:**
+- Design skills live in `~/.claude/skills` (read by path).
+- Playwright: `/Users/glory/Developer/claude-motion/node_modules/playwright`.
+- html_preview rejects `100vh`.
+- `btleplug` supports only the BLE central role.
+- The xcframework is arm64 only.
+- `insecure-test-kdf` is dev-only and inert in release builds.
+- Swift CI runs on `macos-26`.

@@ -1,0 +1,329 @@
+use std::path::{Path, PathBuf};
+use tuck_crypto::KdfParams;
+use tuck_store::Store;
+use tuck_vault::{Error, ItemData, LockedVault, Login, UnlockedVault, Vault};
+
+const PW: &str = "correct horse battery staple";
+
+fn params() -> KdfParams {
+    KdfParams::INSECURE_TEST
+}
+
+fn new_vault() -> (tempfile::TempDir, PathBuf, UnlockedVault) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let v = Vault::create_with_params(&path, PW, params()).unwrap();
+    (dir, path, v)
+}
+
+fn login(title: &str, user: &str, urls: &[&str]) -> Login {
+    let mut l = Login::new(title, user, "pw-secret");
+    l.urls = urls.iter().map(|s| s.to_string()).collect();
+    l
+}
+
+fn titles(v: &[tuck_vault::ItemSummary]) -> Vec<String> {
+    v.iter().map(|s| s.title.clone()).collect()
+}
+
+#[test]
+fn create_lock_unlock_roundtrip() {
+    let (_d, path, mut v) = new_vault();
+    let mut l = login("GitHub", "octocat", &["https://github.com/login"]);
+    l.notes = "some notes".into();
+    l.totp = Some("JBSWY3DPEHPK3PXP".into());
+    l.favorite = true;
+    let id = v.add(l).unwrap();
+    let locked = v.lock();
+    let v = LockedVault::open(&path).unwrap().unlock(PW).unwrap();
+    let item = v.get(&id).unwrap();
+    let ItemData::Login(l) = &item.data;
+    assert_eq!(
+        (
+            l.title.as_str(),
+            l.username.as_str(),
+            l.password.as_str(),
+            l.notes.as_str()
+        ),
+        ("GitHub", "octocat", "pw-secret", "some notes")
+    );
+    assert_eq!(l.totp.as_deref(), Some("JBSWY3DPEHPK3PXP"));
+    assert!(l.favorite && l.created_ms > 0 && l.created_ms == l.modified_ms);
+    let s = &v.list()[0];
+    assert_eq!(
+        (s.primary_host.as_deref(), s.has_totp, s.trashed),
+        (Some("github.com"), true, false)
+    );
+    drop((locked, v));
+}
+
+#[test]
+fn wrong_password() {
+    let (_d, path, v) = new_vault();
+    let locked = v.lock();
+    assert!(matches!(locked.unlock("nope"), Err(Error::WrongPassword)));
+    assert!(matches!(locked.unlock(""), Err(Error::WrongPassword)));
+    assert!(locked.unlock(PW).is_ok());
+    assert!(LockedVault::open(&path.with_extension("missing")).is_err());
+}
+
+#[test]
+fn create_refuses_to_overwrite() {
+    let (_d, path, _v) = new_vault();
+    assert!(Vault::create_with_params(&path, PW, params()).is_err());
+}
+
+#[test]
+fn change_password() {
+    let (_d, _p, mut v) = new_vault();
+    let id = v.add(login("A", "u", &[])).unwrap();
+    assert!(matches!(
+        v.change_password("bad", "new pw"),
+        Err(Error::WrongPassword)
+    ));
+    v.change_password(PW, "new pw").unwrap();
+    let locked = v.lock();
+    assert!(matches!(locked.unlock(PW), Err(Error::WrongPassword)));
+    assert!(locked.unlock("new pw").unwrap().get(&id).is_ok());
+}
+
+#[test]
+fn update_trash_restore_delete() {
+    let (_d, path, mut v) = new_vault();
+    let id = v.add(login("Old", "u", &["example.com"])).unwrap();
+    let created = v.get(&id).unwrap().as_login().unwrap().created_ms;
+    v.update(&id, login("New", "u2", &["example.com"])).unwrap();
+    assert_eq!(v.get(&id).unwrap().as_login().unwrap().title, "New");
+    assert_eq!(v.get(&id).unwrap().as_login().unwrap().created_ms, created);
+
+    v.trash(&id).unwrap();
+    assert!(v.list()[0].trashed);
+    assert!(v.search("new").is_empty() && v.matches_for_host("example.com").is_empty());
+    let v = v.lock().unlock(PW).unwrap();
+    assert!(v.list()[0].trashed);
+    let mut v = v;
+    v.restore(&id).unwrap();
+    assert_eq!(v.search("new").len(), 1);
+    v.trash(&id).unwrap();
+    v.delete_forever(&id).unwrap();
+    assert!(matches!(v.get(&id), Err(Error::NotFound)));
+    assert!(matches!(v.delete_forever(&id), Err(Error::NotFound)));
+    assert!(matches!(v.trash(&id), Err(Error::NotFound)));
+    let v = v.lock().unlock(PW).unwrap();
+    assert!(v.list().is_empty());
+    drop(path);
+}
+
+#[test]
+fn search_ranking() {
+    let (_d, _p, mut v) = new_vault();
+    v.add(login("Notes about github", "x", &[])).unwrap(); // substring? word prefix
+    v.add(login("My Github", "x", &["https://example.org"]))
+        .unwrap(); // word prefix
+    v.add(login("GitHub Enterprise", "x", &["https://ghe.corp"]))
+        .unwrap(); // title prefix
+    v.add(login("Code", "x", &["https://www.github.com/login"]))
+        .unwrap(); // host match
+    v.add(login("Other", "x", &["https://mygithub.dev"]))
+        .unwrap(); // substring of host
+    let mut fav = login("GitHub Favourite", "x", &[]);
+    fav.favorite = true;
+    v.add(fav).unwrap();
+    let hit = v.search("github.com");
+    assert_eq!(titles(&hit), ["Code"]);
+    let t = titles(&v.search("github"));
+    assert_eq!(
+        t,
+        [
+            "GitHub Favourite",
+            "GitHub Enterprise",
+            "Code",
+            "My Github",
+            "Notes about github",
+            "Other"
+        ]
+    );
+    assert_eq!(titles(&v.search("GITHUB ent")), ["GitHub Enterprise"]); // whole-string, case-insensitive
+    assert_eq!(titles(&v.search("  ghe ")), ["GitHub Enterprise"]); // host word prefix
+    assert_eq!(v.search("").len(), 6);
+    assert!(v.search("zzz").is_empty());
+}
+
+#[test]
+fn host_matching() {
+    let (_d, _p, mut v) = new_vault();
+    v.add(login("exact", "u", &["https://example.com/a"]))
+        .unwrap();
+    v.add(login("www", "u", &["https://www.example.com"]))
+        .unwrap();
+    v.add(login("sub", "u", &["https://login.example.com"]))
+        .unwrap();
+    v.add(login("evil", "u", &["https://example.com.evil.net"]))
+        .unwrap();
+    assert_eq!(titles(&v.matches_for_host("example.com")), ["exact", "www"]);
+    assert_eq!(
+        titles(&v.matches_for_host("www.example.com")),
+        ["www", "exact"]
+    );
+    assert_eq!(
+        titles(&v.matches_for_host("https://EXAMPLE.com:8080/x")),
+        ["exact", "www"]
+    );
+    assert!(v.matches_for_host("").is_empty());
+}
+
+#[test]
+fn unknown_cbor_keys_survive_edits() {
+    let (_d, path, mut v) = new_vault();
+    let id = v.add(login("A", "u", &[])).unwrap();
+    // Inject a payload carrying future keys by re-sealing through the public lifecycle:
+    // add via a Login whose `extra` holds them.
+    let mut l = login("B", "u", &[]);
+    l.extra = vec![
+        (30, tuck_vault::cbor::Value::Text("from the future".into())),
+        (
+            77,
+            tuck_vault::cbor::Value::Array(vec![tuck_vault::cbor::Value::Int(-3)]),
+        ),
+    ];
+    let id2 = v.add(l.clone()).unwrap();
+    v.update(&id, login("A2", "u", &[])).unwrap();
+    v.trash(&id2).unwrap();
+    v.restore(&id2).unwrap();
+    let v = v.lock().unlock(PW).unwrap();
+    assert_eq!(v.get(&id2).unwrap().as_login().unwrap().extra, l.extra);
+    drop(path);
+}
+
+fn read_all(path: &Path) -> Vec<u8> {
+    let mut all = std::fs::read(path).unwrap();
+    for ext in ["db-wal", "db-shm"] {
+        if let Ok(b) = std::fs::read(path.with_extension(ext)) {
+            all.extend(b);
+        }
+    }
+    all
+}
+
+fn contains(hay: &[u8], needle: &str) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle.as_bytes())
+}
+
+#[test]
+fn raw_files_contain_no_plaintext() {
+    let (_d, path, mut v) = new_vault();
+    let needles = [
+        "Zanzibar-Title",
+        "zanzibar-user@x.test",
+        "zanzibar-P@ssw0rd!",
+        "zanzibar-host.example",
+        "zanzibar-notes-body",
+    ];
+    let mut l = Login::new(needles[0], needles[1], needles[2]);
+    l.urls = vec![format!("https://{}/login", needles[3])];
+    l.notes = needles[4].into();
+    let id = v.add(l.clone()).unwrap();
+    v.update(&id, l.clone()).unwrap();
+    v.trash(&id).unwrap();
+    let wal_present = path.with_extension("db-wal").exists();
+    let raw = read_all(&path);
+    assert!(wal_present, "expected a -wal file while the vault is open");
+    for n in needles {
+        assert!(!contains(&raw, n), "{n} leaked while unlocked");
+    }
+    assert!(contains(&raw, "TK"), "sanity: envelopes are present");
+    let locked = v.lock();
+    let v = locked.unlock(PW).unwrap();
+    v.get(&id).unwrap();
+    let raw = read_all(&path);
+    for n in needles {
+        assert!(!contains(&raw, n), "{n} leaked after lock");
+    }
+    // Deleted items are not recoverable from free pages either.
+    let mut v = v;
+    v.delete_forever(&id).unwrap();
+    drop(v);
+    let raw = read_all(&path);
+    assert!(!contains(&raw, "Zanzibar"));
+}
+
+#[test]
+fn flipped_bytes_error_never_panic() {
+    let (_d, path, mut v) = new_vault();
+    let id = v.add(login("Tamper", "u", &["example.com"])).unwrap();
+    let locked = v.lock();
+    let store = Store::open(&path).unwrap();
+    let meta = store.meta().unwrap();
+    let row = store.get_item(&id).unwrap().unwrap();
+
+    // Every byte of wrap_pw and ik, plus a spread over payload, plus the plaintext columns.
+    for i in 0..meta.wrap_pw.len() {
+        let mut m = meta.clone();
+        m.wrap_pw[i] ^= 0x01;
+        store.update_meta(&m).unwrap();
+        assert!(locked.unlock(PW).is_err(), "wrap_pw byte {i}");
+    }
+    store.update_meta(&meta).unwrap();
+    for i in 0..row.ik.len() {
+        let mut r = row.clone();
+        r.ik[i] ^= 0x80;
+        store.put_item(&r).unwrap();
+        assert!(locked.unlock(PW).is_err(), "ik byte {i}");
+    }
+    let step = (row.payload.len() / 64).max(1);
+    for i in (0..row.payload.len())
+        .step_by(step)
+        .chain([row.payload.len() - 1])
+    {
+        let mut r = row.clone();
+        r.payload[i] ^= 0x10;
+        store.put_item(&r).unwrap();
+        assert!(locked.unlock(PW).is_err(), "payload byte {i}");
+    }
+    // Truncations and a swap of ik/payload.
+    for n in [0, 1, 9, 33, 48] {
+        let mut r = row.clone();
+        r.payload.truncate(n);
+        store.put_item(&r).unwrap();
+        assert!(locked.unlock(PW).is_err());
+    }
+    let r = tuck_store::ItemRow {
+        ik: row.payload.clone(),
+        payload: row.ik.clone(),
+        ..row.clone()
+    };
+    store.put_item(&r).unwrap();
+    assert!(locked.unlock(PW).is_err());
+    // Moving a valid row to another item id must fail (AAD binds the id).
+    store.put_item(&row).unwrap();
+    store
+        .put_item(&tuck_store::ItemRow {
+            item_id: [9; 16],
+            ..row.clone()
+        })
+        .unwrap();
+    assert!(locked.unlock(PW).is_err());
+    store.delete_item(&[9; 16]).unwrap();
+    let r = tuck_store::ItemRow {
+        epoch: row.epoch + 1,
+        ..row.clone()
+    };
+    store.put_item(&r).unwrap();
+    assert!(locked.unlock(PW).is_err());
+    // Restore: unlock works again.
+    store.put_item(&row).unwrap();
+    assert!(locked.unlock(PW).unwrap().get(&id).is_ok());
+}
+
+#[test]
+fn rejects_weak_stored_kdf_params_in_release_semantics() {
+    // Params below every class floor are rejected unless the (debug-only) test feature is on;
+    // Argon2's own minimums always apply.
+    let dir = tempfile::tempdir().unwrap();
+    let p = KdfParams {
+        m_kib: 1,
+        t: 1,
+        p: 1,
+    };
+    assert!(Vault::create_with_params(&dir.path().join("a.db"), PW, p).is_err());
+}

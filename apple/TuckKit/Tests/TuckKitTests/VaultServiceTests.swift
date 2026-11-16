@@ -1,0 +1,119 @@
+import Foundation
+import Testing
+@testable import TuckKit
+
+@Suite struct VaultServiceTests {
+    /// A service backed by a fresh temp directory. Uses the constrained class (cheapest real params).
+    private func makeService() throws -> (VaultService, URL) {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "tuck-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        let service = try VaultService(
+            url: dir.appending(path: "vault.tuckdb"), kdfClass: .constrained)
+        return (service, dir)
+    }
+
+    private func input(title: String = "Example", totp: String? = nil) -> LoginInput {
+        LoginInput(
+            title: title, username: "me@example.com", password: "s3cret-s3cret",
+            urls: ["https://example.com/login"], notes: "", totp: totp, favorite: false)
+    }
+
+    @Test func createLockUnlockReadBack() async throws {
+        let (service, dir) = try makeService()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        #expect(await !service.vaultExists)
+        try await service.create(password: "correct horse")
+        #expect(await service.vaultExists)
+        #expect(await service.isUnlocked)
+
+        let id = try await service.add(input())
+        await service.lock()
+        #expect(await !service.isUnlocked)
+
+        try await service.unlock(password: "correct horse")
+        let record = try await service.login(id: id)
+        #expect(record.title == "Example")
+        #expect(record.password == "s3cret-s3cret")
+        #expect(try await service.items().count == 1)
+        #expect(try await service.search("exam").count == 1)
+        #expect(try await service.matches(forHost: "example.com").count == 1)
+
+        try await service.trash(id: id)
+        #expect(try await service.items().first?.trashed == true)
+        try await service.restore(id: id)
+        try await service.deleteForever(id: id)
+        #expect(try await service.items().isEmpty)
+    }
+
+    @Test func wrongPasswordIsReported() async throws {
+        let (service, dir) = try makeService()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try await service.create(password: "right")
+        await service.lock()
+
+        await #expect(throws: VaultError.wrongPassword) {
+            try await service.unlock(password: "wrong")
+        }
+        #expect(await !service.isUnlocked)
+        #expect(VaultError.wrongPassword.errorDescription == "That password didn't unlock this vault.")
+    }
+
+    @Test func callsWhileLockedThrow() async throws {
+        let (service, dir) = try makeService()
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Never opened.
+        await #expect(throws: VaultError.locked) { try await service.items() }
+
+        try await service.create(password: "pw")
+        let id = try await service.add(input())
+        await service.lock()
+        await #expect(throws: VaultError.locked) { try await service.items() }
+        await #expect(throws: VaultError.locked) { try await service.login(id: id) }
+        await #expect(throws: VaultError.locked) { try await service.add(input()) }
+        await #expect(throws: VaultError.locked) { try await service.totp(id: id) }
+    }
+
+    @Test func totpMatchesRFC6238() async throws {
+        let (service, dir) = try makeService()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try await service.create(password: "pw")
+        let id = try await service.add(input(totp: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"))
+        let code = try await service.totp(id: id, at: Date(timeIntervalSince1970: 59))
+        #expect(code?.code == "287082")
+        #expect(code?.period == 30)
+
+        let plain = try await service.add(input(title: "No OTP"))
+        #expect(try await service.totp(id: plain) == nil)
+    }
+
+    @Test func createTwiceFails() async throws {
+        let (service, dir) = try makeService()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try await service.create(password: "pw")
+        await #expect(throws: VaultError.vaultAlreadyExists) {
+            try await service.create(password: "pw")
+        }
+    }
+
+    @Test func generatorHonoursLength() throws {
+        var options = PasswordOptions.standard
+        options.length = 32
+        let generated = try Generator.password(options)
+        #expect(generated.text.count == 32)
+        #expect(generated.entropyBits > 100)
+        #expect(try Generator.passphrase().text.split(separator: "-").count == 5)
+        #expect(Generator.strength(of: "password").score <= 1)
+        #expect(Generator.rating(forEntropyBits: 10).level == 1)
+        #expect(try Generator.otpInfo(for: "GEZDGNBVGY3TQOJQ").digits == 6)
+    }
+
+    @Test func defaultKdfClassPerPlatform() {
+        #if os(macOS)
+        #expect(VaultLocation.defaultKdfClass == .desktop)
+        #else
+        #expect(VaultLocation.defaultKdfClass == .constrained)
+        #endif
+    }
+}

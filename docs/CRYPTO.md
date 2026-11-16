@@ -1,6 +1,6 @@
 # Tuck — Cryptography Specification
 
-- **Version:** draft 2 (Phase 0.3; the §14 questions are closed), 2026-11-16
+- **Version:** draft 2 (Phase 0.3; the §14 questions are closed), 2026-11-16, with the Sealed box and Recovery Key details added on 2026-11-17
 - **Status:** Design spec. Not implemented, not reviewed. External review is required before v1.0 (PLAN.md Phase 9).
 - **Companion:** `docs/THREAT_MODEL.md` (what this protects against and why)
 
@@ -89,6 +89,19 @@ where header = magic ‖ version ‖ kind ‖ suite ‖ epoch   (9 bytes)
 Decryption rejects unknown `version`/`suite`/`kind`, and any `epoch` this device doesn't hold a key for.
 
 **Sealed box (public-key):** `Sealed := magic "TS" ‖ version 0x01 ‖ kind u8 ‖ suite 0x01 ‖ enc[1120] ‖ ct`. Here `enc` is the HPKE encapsulated key (X-Wing ciphertext, 1120 bytes) and `ct` is the HPKE `Seal(info = "tuck/v1/sealed/" ‖ kind, aad = header ‖ ctx_aad)`. Sealed kinds: 0x10 VK delivery to a device, 0x11 password-wrap delivery (§5.3), 0x12 backup (§7.3), 0x13 VK to the recovery key, 0x14 share to a person (v1).
+
+Sealed details (implemented in `tuck-crypto::sealed`):
+- HPKE base mode (RFC 9180 §5.1.1, `mode = 0x00`) with KEM 0x647A (X-Wing), KDF 0x0001 (HKDF-SHA256), AEAD 0x0003 (ChaCha20Poly1305). `header` for the AAD is the 5 bytes `magic ‖ version ‖ kind ‖ suite`.
+- An X-Wing private key is the 32-byte seed of draft-connolly-cfrg-xwing-kem-11 (derandomized key generation; the draft's `sk`). The public key is 1216 bytes and `enc` is 1120 bytes. A key pair is made from a seed directly (`XWingKeyPair::from_seed`), not through HPKE `DeriveKeyPair`.
+- Opening rejects, in this order and without panicking: input shorter than 5 + 1120 + 16 bytes, wrong magic, unknown version, unknown kind, unknown suite, a kind other than the one the caller expects, then AEAD failure (wrong key, wrong `ctx_aad`, tampering).
+- `ctx_aad` of the sealed kinds in use:
+
+| kind | Object | `ctx_aad` |
+|---|---|---|
+| 0x13 | VK to the recovery key, stored in a device's local header (§5.2, §7.1) | `"tuck/v1/rk-wrap" ‖ vault_id ‖ device_id` |
+| 0x12 | backup (§7.3) | `backup_id ‖ u64(seq)` |
+
+The plaintext of 0x13 is `VK ‖ u32(epoch)` (36 bytes). The wrap is stored per device, so its `ctx_aad` includes `device_id` (a wrap copied from another device or vault will not open). `ctx_aad` for 0x10, 0x11 and 0x14 are fixed with their protocols (§5.3, §8, v1).
 
 ## 5. Local storage and unlock (per device)
 
@@ -212,6 +225,15 @@ backup_id = H("tuck/v1/backup-id" ‖ RPK)[0..16]
 BRT       = HKDF(RK, salt = "tuck/v1/rk", info = "tuck/v1/backup-read", 32)   (backup read token)
 ```
 `RPK` lives in synced vault state, so every device can seal to it. `RSK` and `BRT` exist only in memory while someone types or scans the Kit.
+
+Encoding details (implemented in `tuck-crypto::recovery`; vectors in `core/vectors/recovery.json`):
+- **Alphabet** (Crockford): `0123456789ABCDEFGHJKMNPQRSTVWXYZ`. The 18 bytes `RK ‖ crc16` are 144 bits, read most significant bit first in 5-bit groups: 28 full symbols, and a 29th symbol holding the last 4 bits plus one zero padding bit. A non-zero padding bit is rejected.
+- **crc16** is CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflection, no xorout; check value `"123456789"` → 0x29B1) over the 16 bytes of RK, appended big-endian. It catches typos only; it is not a MAC.
+- **Display:** groups of 4 separated by `-`; the 29 symbols make 7 groups of 4 and a last group of 1, e.g. `000G-40R4-0M30-E209-185G-R38E-1WXK-E`.
+- **Parsing** ignores case, spaces, other whitespace and `-`. `I` and `L` read as `1`, `O` as `0`; `U` and everything else outside the alphabet is invalid. Results, in this order: `BadCharacter { position }` (first invalid symbol within the first 29; `position` counts symbols only, from 0), `TooLong` (more than 29 symbols), `Incomplete` (fewer than 29), `BadChecksum`.
+- **Local header (schema v2):** a device stores `rpk` (the 1216-byte `RPK`) and `recovery_wrap = Sealed(kind 0x13, to RPK, plaintext = VK ‖ u32(epoch), ctx_aad = "tuck/v1/rk-wrap" ‖ vault_id ‖ device_id)` next to `wrap_pw`. Both are NULL on vaults created before v2. RK itself is never stored.
+- **Recovery (forgot the master password):** parse the Kit → derive `RSK` → open `recovery_wrap` → `VK` and `epoch` (the epoch must equal the header's) → pick a new master password: new `salt_pw`, same KDF parameters, new `wrap_pw` (kind 0x05). VK and every item key are unchanged, and the Kit keeps working. A Kit that parses but does not open the wrap is `WrongRecoveryKey`, distinct from a wrong password.
+- **Rotation / first-time creation** on an unlocked device: new `RK2`, new `RPK2`, new `recovery_wrap`; the old Kit stops opening it. The same call adds a Recovery Key to a vault that has none.
 
 Uses:
 - **Forgot the master password but still have a device:** enter RK → derive RSK → open `Sealed(0x13)` (stored in the local header) → VK → choose a new master password (§5.3 propagates it).
@@ -342,6 +364,7 @@ Facts as researched on 2026-11-16 (sources below). Each decision still has one c
      - Pin exact crate versions.
      - Phase 1.1 must pass the draft-11 X-Wing vectors and the HPKE vectors for 0x647A. If it doesn't, `tuck-crypto` implements the X-Wing combiner itself over `ml-kem` + `x25519-dalek` (one SHA3-256 call) and keeps `hpke` for the rest.
      - The external review (PLAN Phase 9) covers it.
+   - **Phase 1.1 result (2026-11-17):** `hpke` 0.15.1 over `x-wing` 0.1.1 and `ml-kem` 0.3.4 (despite its "draft 06" label, `x-wing` reproduces the draft-11 vectors) pass both gates, so the fallback combiner is not needed. Pinned: `hpke =0.15.1` with features `alloc, getrandom, mlkem, x25519, chacha, hkdfsha2` (no AES, no NIST curves); the rest are pinned through `Cargo.lock`. Encapsulation is checked only through the HPKE vector, because `hpke` does not expose deterministic X-Wing encapsulation.
    - **If the RFC changes the wire format,** that becomes a new suite byte. Old suites stay readable forever, because backups are long-lived.
 2. **CPace, not SPAKE2.**
    - **Why the PAKE carries real weight.** The 6-word fallback is only about 62 bits. A transcript that allowed offline guessing could be brute-forced, so resistance to offline guessing matters here. CPace allows one online guess per session.
@@ -396,4 +419,4 @@ Sources:
 - KeePassXC Windows Hello pull request: https://github.com/keepassxreboot/keepassxc/pull/7384
 
 ## 15. Test vectors (to be produced in Phase 1.1, `core/vectors/`)
-Argon2id per class · every HKDF label · Envelope encode/decode for every `kind` · Sealed box for every `kind` · SignedOp sign/verify · op merge cases (concurrent field edits, delete vs edit, device remove vs add) · QR and Recovery Kit encodings with CRC · CPace (the draft's ristretto255 vectors plus our transcript) + SAS emoji · X-Wing draft-11 vectors and HPKE with KEM 0x647A · Padmé lengths · TOTP RFC 6238 appendix B · passkey authenticatorData encodings. Every FFI target (Rust, Swift, Kotlin) must pass the same vectors.
+Argon2id per class · every HKDF label · Envelope encode/decode for every `kind` · Sealed box for every `kind` · SignedOp sign/verify · op merge cases (concurrent field edits, delete vs edit, device remove vs add) · QR and Recovery Kit encodings with CRC · CPace (the draft's ristretto255 vectors plus our transcript) + SAS emoji · X-Wing draft-11 vectors (`xwing-draft11.json`, from draft-11 Appendix C: seed → public key, ciphertext → shared secret; passing) and HPKE with KEM 0x647A (`hpke-xwing-0x647a.json`, the base-mode HKDF-SHA256/ChaCha20Poly1305 entry from rust-hpke's copy of the draft-ietf-hpke-pq vectors; passing) · Recovery Key (`recovery.json`) · Padmé lengths · TOTP RFC 6238 appendix B · passkey authenticatorData encodings. Every FFI target (Rust, Swift, Kotlin) must pass the same vectors.

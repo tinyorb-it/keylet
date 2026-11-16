@@ -12,7 +12,9 @@ fn params() -> KdfParams {
 fn new_vault() -> (tempfile::TempDir, PathBuf, UnlockedVault) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault.db");
-    let v = Vault::create_with_params(&path, PW, params()).unwrap();
+    let v = Vault::create_with_params(&path, PW, params())
+        .unwrap()
+        .vault;
     (dir, path, v)
 }
 
@@ -326,4 +328,185 @@ fn rejects_weak_stored_kdf_params_in_release_semantics() {
         p: 1,
     };
     assert!(Vault::create_with_params(&dir.path().join("a.db"), PW, p).is_err());
+}
+
+// ---- Recovery Key (CRYPTO §7.1) ----
+
+fn created() -> (tempfile::TempDir, PathBuf, UnlockedVault, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let c = Vault::create_with_params(&path, PW, params()).unwrap();
+    (dir, path, c.vault, c.recovery_kit.to_string())
+}
+
+fn all_db_bytes(dir: &Path) -> Vec<u8> {
+    // The main file plus the WAL/SHM side files: data may still sit in the WAL.
+    let mut out = Vec::new();
+    for e in std::fs::read_dir(dir).unwrap() {
+        out.extend(std::fs::read(e.unwrap().path()).unwrap());
+    }
+    out
+}
+
+fn has_bytes(hay: &[u8], needle: &[u8]) -> bool {
+    hay.windows(needle.len()).any(|w| w == needle)
+}
+
+#[test]
+fn recover_with_kit_sets_new_password_and_keeps_items() {
+    let (_d, path, mut v, kit) = created();
+    assert!(v.has_recovery());
+    assert_eq!(kit.len(), 36);
+    let id = v
+        .add(login("Bank", "me", &["https://bank.example"]))
+        .unwrap();
+    let locked = v.lock();
+    // Typed sloppily: lowercase, no hyphens.
+    let typed = kit.replace('-', "").to_lowercase();
+    let v = locked.recover(&typed, "brand new password").unwrap();
+    assert_eq!(v.get(&id).unwrap().as_login().unwrap().title, "Bank");
+    drop(v);
+    let locked = LockedVault::open(&path).unwrap();
+    assert!(matches!(locked.unlock(PW), Err(Error::WrongPassword)));
+    let v = locked.unlock("brand new password").unwrap();
+    assert!(v.get(&id).is_ok());
+    // The kit still works afterwards (recovery does not consume it).
+    assert!(v.has_recovery());
+    v.lock().recover(&kit, "another one").unwrap();
+}
+
+#[test]
+fn recover_rejects_wrong_or_malformed_kits() {
+    let (_d, _p, v, kit) = created();
+    let locked = v.lock();
+    let other = tuck_crypto::RecoveryKey::generate().unwrap().kit_text();
+    assert!(matches!(
+        locked.recover(&other, "x").err(),
+        Some(Error::WrongRecoveryKey)
+    ));
+    assert!(matches!(
+        locked.recover(&kit[..10], "x").err(),
+        Some(Error::RecoveryKey(
+            tuck_crypto::RecoveryKeyError::Incomplete
+        ))
+    ));
+    let mut typo = kit.clone().into_bytes();
+    typo[1] = if typo[1] == b'2' { b'3' } else { b'2' };
+    assert!(matches!(
+        locked.recover(&String::from_utf8(typo).unwrap(), "x").err(),
+        Some(Error::RecoveryKey(
+            tuck_crypto::RecoveryKeyError::BadChecksum
+        ))
+    ));
+    // Nothing changed: the old password still opens the vault.
+    assert!(locked.unlock(PW).is_ok());
+}
+
+#[test]
+fn rotate_recovery_replaces_the_kit() {
+    let (_d, path, mut v, old_kit) = created();
+    let id = v.add(login("A", "u", &[])).unwrap();
+    let new_kit = v.rotate_recovery().unwrap().to_string();
+    assert_ne!(old_kit, new_kit);
+    assert!(v.has_recovery());
+    let locked = v.lock();
+    assert!(matches!(
+        locked.recover(&old_kit, "x").err(),
+        Some(Error::WrongRecoveryKey)
+    ));
+    let v = locked.recover(&new_kit, "pw after rotate").unwrap();
+    assert!(v.get(&id).is_ok());
+    drop(path);
+}
+
+#[test]
+fn vault_without_recovery_can_gain_one() {
+    let (_d, path, v, _kit) = created();
+    drop(v);
+    // Simulate a vault made before the recovery wrap existed.
+    let s = Store::open(&path).unwrap();
+    let m = s.meta().unwrap();
+    s.update_meta(&tuck_store::Meta {
+        rpk: None,
+        recovery_wrap: None,
+        ..m
+    })
+    .unwrap();
+    drop(s);
+    let locked = LockedVault::open(&path).unwrap();
+    assert!(matches!(
+        locked
+            .recover("0000-0000-0000-0000-0000-0000-01N0-M", "x")
+            .err(),
+        Some(Error::NoRecovery)
+    ));
+    let mut v = locked.unlock(PW).unwrap();
+    assert!(!v.has_recovery());
+    let kit = v.rotate_recovery().unwrap().to_string();
+    assert!(v.has_recovery());
+    let v = v.lock().recover(&kit, "fresh").unwrap();
+    assert!(v.has_recovery());
+}
+
+#[test]
+fn recovery_wrap_is_bound_to_vault_and_device() {
+    use tuck_crypto::{RecoveryKey, SealedKind, aad_rk_wrap, open_sealed};
+    let (_d, path, v, kit) = created();
+    drop(v);
+    let m = Store::open(&path).unwrap().meta().unwrap();
+    let kp = RecoveryKey::parse(&kit).unwrap().keypair();
+    let wrap = m.recovery_wrap.as_deref().unwrap();
+    let pt = open_sealed(
+        SealedKind::RecoveryVk,
+        &kp,
+        wrap,
+        &aad_rk_wrap(&m.vault_id, &m.device_id),
+    )
+    .unwrap();
+    assert_eq!(pt.len(), 36);
+    assert_eq!(&pt[32..], &m.epoch.to_be_bytes());
+    // The same box does not open for another device or another vault.
+    assert!(
+        open_sealed(
+            SealedKind::RecoveryVk,
+            &kp,
+            wrap,
+            &aad_rk_wrap(&m.vault_id, &[0; 16])
+        )
+        .is_err()
+    );
+    assert!(
+        open_sealed(
+            SealedKind::RecoveryVk,
+            &kp,
+            wrap,
+            &aad_rk_wrap(&[0; 16], &m.device_id)
+        )
+        .is_err()
+    );
+    assert_eq!(m.rpk.as_deref().map(<[u8]>::len), Some(1216));
+}
+
+#[test]
+fn database_bytes_never_contain_the_kit_or_rk() {
+    let (d, _path, mut v, kit) = created();
+    v.add(login("A", "u", &[])).unwrap();
+    let kit2 = v.rotate_recovery().unwrap().to_string();
+    let rk = tuck_crypto::RecoveryKey::parse(&kit).unwrap();
+    let rk2 = tuck_crypto::RecoveryKey::parse(&kit2).unwrap();
+    // Checked while the database is open (WAL present) and again after a lock/close.
+    let check = |bytes: Vec<u8>| {
+        for k in [&kit, &kit2] {
+            let compact = k.replace('-', "");
+            assert!(!has_bytes(&bytes, k.as_bytes()));
+            assert!(!has_bytes(&bytes, compact.as_bytes()));
+            assert!(!has_bytes(&bytes, compact.to_lowercase().as_bytes()));
+        }
+        assert!(!has_bytes(&bytes, rk.expose()));
+        assert!(!has_bytes(&bytes, rk2.expose()));
+        assert!(!has_bytes(&bytes, PW.as_bytes()));
+    };
+    check(all_db_bytes(d.path()));
+    drop(v.lock());
+    check(all_db_bytes(d.path()));
 }

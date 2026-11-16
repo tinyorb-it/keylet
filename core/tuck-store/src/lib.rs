@@ -10,7 +10,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 1;
+pub const SCHEMA_VERSION: u32 = 2;
 
 /// Store errors. Messages never include blob contents.
 #[derive(Debug, thiserror::Error)]
@@ -51,6 +51,11 @@ pub struct Meta {
     pub kdf_p: u32,
     /// Envelope (kind 0x05) wrapping the vault key under the password-derived key.
     pub wrap_pw: Vec<u8>,
+    /// The Recovery public key `RPK` (X-Wing, 1216 bytes). `None` until a Recovery Key exists
+    /// (vaults created before schema v2 have none).
+    pub rpk: Option<Vec<u8>>,
+    /// Sealed box (kind 0x13) of `VK ‖ epoch` to `rpk`, bound to this device (CRYPTO §7.1).
+    pub recovery_wrap: Option<Vec<u8>>,
 }
 
 /// One stored item: plaintext routing columns plus two envelopes.
@@ -124,7 +129,9 @@ impl Store {
                 kdf_m INTEGER NOT NULL,
                 kdf_t INTEGER NOT NULL,
                 kdf_p INTEGER NOT NULL,
-                wrap_pw BLOB NOT NULL
+                wrap_pw BLOB NOT NULL,
+                rpk BLOB,
+                recovery_wrap BLOB
             );
             CREATE TABLE items (
                 item_id BLOB PRIMARY KEY,
@@ -136,8 +143,8 @@ impl Store {
         )?;
         tx.execute(
             "INSERT INTO meta (id, schema_version, vault_id, device_id, epoch, salt_pw,
-                               kdf_m, kdf_t, kdf_p, wrap_pw)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                               kdf_m, kdf_t, kdf_p, wrap_pw, rpk, recovery_wrap)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 SCHEMA_VERSION,
                 meta.vault_id,
@@ -147,7 +154,9 @@ impl Store {
                 meta.kdf_m,
                 meta.kdf_t,
                 meta.kdf_p,
-                meta.wrap_pw
+                meta.wrap_pw,
+                meta.rpk,
+                meta.recovery_wrap
             ],
         )?;
         tx.commit()?;
@@ -177,13 +186,25 @@ impl Store {
         Ok(store)
     }
 
-    /// Migration hook: upgrade step by step from `from` to [`SCHEMA_VERSION`]. Only version 1
-    /// exists today, so there is nothing to run.
+    /// Upgrades step by step from `from` to [`SCHEMA_VERSION`], each step in one transaction.
     fn migrate(&self, from: u32) -> Result<(), Error> {
         if from > SCHEMA_VERSION {
             return Err(Error::UnsupportedSchema(from));
         }
-        // Future: `if from < 2 { ... UPDATE meta SET schema_version = 2 }` inside a transaction.
+        if from < 2 {
+            // v1 -> v2: the Recovery Key's public half and the VK wrap sealed to it (§7.1).
+            let r = self.conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE meta ADD COLUMN rpk BLOB;
+                 ALTER TABLE meta ADD COLUMN recovery_wrap BLOB;
+                 UPDATE meta SET schema_version = 2;
+                 COMMIT;",
+            );
+            if let Err(e) = r {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(e.into());
+            }
+        }
         Ok(())
     }
 
@@ -192,7 +213,8 @@ impl Store {
         let row = self
             .conn
             .query_row(
-                "SELECT vault_id, device_id, epoch, salt_pw, kdf_m, kdf_t, kdf_p, wrap_pw
+                "SELECT vault_id, device_id, epoch, salt_pw, kdf_m, kdf_t, kdf_p, wrap_pw,
+                        rpk, recovery_wrap
                  FROM meta WHERE id = 1",
                 [],
                 |r| {
@@ -205,6 +227,8 @@ impl Store {
                         r.get::<_, i64>(5)?,
                         r.get::<_, i64>(6)?,
                         r.get::<_, Vec<u8>>(7)?,
+                        r.get::<_, Option<Vec<u8>>>(8)?,
+                        r.get::<_, Option<Vec<u8>>>(9)?,
                     ))
                 },
             )
@@ -219,21 +243,26 @@ impl Store {
             kdf_t: u32_of(row.5)?,
             kdf_p: u32_of(row.6)?,
             wrap_pw: row.7,
+            rpk: row.8,
+            recovery_wrap: row.9,
         })
     }
 
-    /// Replaces the mutable header fields (salt, KDF parameters, epoch, `wrap_pw`).
+    /// Replaces the mutable header fields (salt, KDF parameters, epoch, `wrap_pw`, `rpk`,
+    /// `recovery_wrap`).
     pub fn update_meta(&self, meta: &Meta) -> Result<(), Error> {
         self.conn.execute(
             "UPDATE meta SET epoch = ?1, salt_pw = ?2, kdf_m = ?3, kdf_t = ?4, kdf_p = ?5,
-                             wrap_pw = ?6 WHERE id = 1",
+                             wrap_pw = ?6, rpk = ?7, recovery_wrap = ?8 WHERE id = 1",
             params![
                 meta.epoch,
                 meta.salt_pw,
                 meta.kdf_m,
                 meta.kdf_t,
                 meta.kdf_p,
-                meta.wrap_pw
+                meta.wrap_pw,
+                meta.rpk,
+                meta.recovery_wrap
             ],
         )?;
         Ok(())
@@ -335,6 +364,8 @@ mod tests {
             kdf_t: 1,
             kdf_p: 1,
             wrap_pw: vec![9; 85],
+            rpk: None,
+            recovery_wrap: None,
         }
     }
 
@@ -394,6 +425,51 @@ mod tests {
             .unwrap();
         drop(s);
         assert!(matches!(Store::open(&p), Err(Error::UnsupportedSchema(99))));
+    }
+
+    #[test]
+    fn v1_database_migrates_in_place() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v1.db");
+        {
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch(
+                "CREATE TABLE meta (
+                    id INTEGER PRIMARY KEY CHECK (id = 1), schema_version INTEGER NOT NULL,
+                    vault_id BLOB NOT NULL, device_id BLOB NOT NULL, epoch INTEGER NOT NULL,
+                    salt_pw BLOB NOT NULL, kdf_m INTEGER NOT NULL, kdf_t INTEGER NOT NULL,
+                    kdf_p INTEGER NOT NULL, wrap_pw BLOB NOT NULL);
+                 CREATE TABLE items (
+                    item_id BLOB PRIMARY KEY, epoch INTEGER NOT NULL,
+                    hlc INTEGER NOT NULL DEFAULT 0, ik BLOB NOT NULL, payload BLOB NOT NULL);
+                 INSERT INTO meta VALUES (1, 1, x'01010101010101010101010101010101',
+                    x'02020202020202020202020202020202', 0, x'03030303030303030303030303030303',
+                    8, 1, 1, x'0909');
+                 INSERT INTO items VALUES (x'07070707070707070707070707070707', 0, 0, x'01', x'02');",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&p).unwrap();
+        let m = s.meta().unwrap();
+        assert_eq!((m.vault_id, m.wrap_pw.clone()), ([1; 16], vec![9, 9]));
+        assert_eq!((m.rpk.clone(), m.recovery_wrap.clone()), (None, None));
+        assert_eq!(s.all_items().unwrap().len(), 1);
+        s.update_meta(&Meta {
+            rpk: Some(vec![1, 2]),
+            recovery_wrap: Some(vec![3]),
+            ..m
+        })
+        .unwrap();
+        drop(s);
+        // Reopening a migrated database is a no-op and keeps the new columns.
+        let s = Store::open(&p).unwrap();
+        let m = s.meta().unwrap();
+        assert_eq!((m.rpk, m.recovery_wrap), (Some(vec![1, 2]), Some(vec![3])));
+        let v: u32 = s
+            .conn
+            .query_row("SELECT schema_version FROM meta", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(v, 2);
     }
 
     #[test]

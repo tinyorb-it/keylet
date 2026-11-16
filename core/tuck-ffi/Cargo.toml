@@ -16,9 +16,11 @@ tuck-vault = { path = "../tuck-vault" }
 tuck-otp = { path = "../tuck-otp" }
 tuck-gen = { path = "../tuck-gen" }
 thiserror = "=2.0.21"
+zeroize = "=1.9.1"
 uniffi = "=0.32.2"
 
 [dev-dependencies]
 # Fast KDF for tests only; ignored in release builds (CRYPTO §5.1).
 tuck-crypto = { path = "../tuck-crypto", features = ["insecure-test-kdf"] }
 tempfile = "=3.27.0"
+tuck-store = { path = "../tuck-store" }

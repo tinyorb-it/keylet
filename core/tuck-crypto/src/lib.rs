@@ -3,7 +3,8 @@
 //! password derivation, and Padmé padding. All secrets are zeroized on drop. No other crate
 //! touches raw cryptographic libraries.
 //!
-//! Public-key parts (HPKE/X-Wing, Ed25519, CPace) are not in this crate yet.
+//! Public-key parts: sealed boxes over HPKE/X-Wing and the Recovery Key (§4, §7.1). Ed25519 and
+//! CPace are not in this crate yet.
 
 #![forbid(unsafe_code)]
 
@@ -12,6 +13,8 @@ mod error;
 mod kdf;
 mod keys;
 pub mod padding;
+mod recovery;
+mod sealed;
 #[cfg(any(test, feature = "test-vectors"))]
 pub mod vectors;
 
@@ -23,4 +26,9 @@ pub use kdf::{KdfClass, KdfParams, derive_luk, derive_mkey, unwrap_vk, wrap_vk};
 pub use keys::{
     AeadKey, Bwt, DeviceId, DiscoveryKey, ItemId, ItemKey, Kwk, Luk, MKey, Mbid, Mbt, MetaKey, Olk,
     VaultId, VaultKey, derive, labels, random_bytes,
+};
+pub use recovery::{KIT_SYMBOLS, RecoveryKey, RecoveryKeyError, aad_rk_wrap, backup_id};
+pub use sealed::{
+    SealedKind, XWING_ENC_LEN, XWING_PK_LEN, XWING_SEED_LEN, XWingKeyPair, XWingPublicKey,
+    open_sealed, seal_to,
 };

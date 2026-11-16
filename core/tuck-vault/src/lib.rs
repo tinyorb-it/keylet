@@ -13,7 +13,7 @@ mod vault;
 
 pub use index::host_of;
 pub use model::{Item, ItemData, ItemKind, Login};
-pub use vault::{ItemSummary, LockedVault, UnlockedVault, Vault};
+pub use vault::{CreatedVault, ItemSummary, LockedVault, UnlockedVault, Vault};
 
 pub use tuck_crypto::{KdfClass, KdfParams};
 
@@ -23,6 +23,15 @@ pub enum Error {
     /// The master password is wrong (or the password wrap was altered).
     #[error("wrong password")]
     WrongPassword,
+    /// The Recovery Kit text is malformed (incomplete, bad character, bad checksum, too long).
+    #[error("invalid recovery key: {0}")]
+    RecoveryKey(tuck_crypto::RecoveryKeyError),
+    /// The Recovery Kit is well-formed but is not the one for this vault.
+    #[error("wrong recovery key")]
+    WrongRecoveryKey,
+    /// This vault has no Recovery Key yet.
+    #[error("this vault has no recovery key")]
+    NoRecovery,
     /// Stored data failed authentication or could not be parsed.
     #[error("vault data is corrupt")]
     Corrupt,
@@ -43,5 +52,11 @@ impl From<tuck_crypto::Error> for Error {
             tuck_crypto::Error::WrongPassword => Self::WrongPassword,
             other => Self::Crypto(other),
         }
+    }
+}
+
+impl From<tuck_crypto::RecoveryKeyError> for Error {
+    fn from(e: tuck_crypto::RecoveryKeyError) -> Self {
+        Self::RecoveryKey(e)
     }
 }

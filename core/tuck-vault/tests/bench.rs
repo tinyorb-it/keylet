@@ -10,7 +10,9 @@ fn ten_thousand_items() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bench.db");
     let t = Instant::now();
-    let mut v = Vault::create(&path, "benchmark password", KdfClass::Constrained).unwrap();
+    let mut v = Vault::create(&path, "benchmark password", KdfClass::Constrained)
+        .unwrap()
+        .vault;
     println!("create vault (1 Argon2id):  {:?}", t.elapsed());
 
     let t = Instant::now();

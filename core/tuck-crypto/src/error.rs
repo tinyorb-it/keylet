@@ -51,4 +51,7 @@ pub enum Error {
     /// Unwrapped data had an unexpected shape.
     #[error("malformed plaintext")]
     Malformed,
+    /// A public key or key seed is malformed.
+    #[error("invalid public key")]
+    InvalidKey,
 }

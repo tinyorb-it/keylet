@@ -12,6 +12,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use tuck_vault::{ItemData, LockedVault, Login, UnlockedVault, Vault};
+use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!();
 
@@ -34,6 +35,15 @@ pub enum TuckError {
     /// Stored data failed authentication or could not be parsed.
     #[error("vault data is corrupt")]
     Corrupt,
+    /// The Recovery Kit is well-formed but is not this vault's. Distinct from `WrongPassword`.
+    #[error("wrong recovery key")]
+    WrongRecoveryKey,
+    /// The Recovery Kit text is malformed; `check_recovery_kit` says how.
+    #[error("invalid recovery key")]
+    InvalidRecoveryKey,
+    /// This vault has no Recovery Key yet; `rotate_recovery` (while unlocked) makes one.
+    #[error("no recovery key")]
+    NoRecovery,
     /// The caller passed something invalid.
     #[error("invalid input: {message}")]
     InvalidInput { message: String },
@@ -57,6 +67,9 @@ impl From<tuck_vault::Error> for TuckError {
         match e {
             E::WrongPassword => Self::WrongPassword,
             E::Corrupt => Self::Corrupt,
+            E::WrongRecoveryKey => Self::WrongRecoveryKey,
+            E::RecoveryKey(_) => Self::InvalidRecoveryKey,
+            E::NoRecovery => Self::NoRecovery,
             E::NotFound => Self::NotFound,
             // These Display impls are secret-free by contract (see tuck-vault::Error).
             E::Store(e) => Self::Io {
@@ -106,6 +119,38 @@ impl From<KdfClass> for tuck_crypto::KdfClass {
             KdfClass::Phone => Self::Phone,
             KdfClass::Constrained => Self::Constrained,
         }
+    }
+}
+
+/// Live feedback on Recovery Kit text while the user types or pastes it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum RecoveryKitCheck {
+    /// 29 valid symbols with a matching checksum.
+    Valid,
+    /// Fewer than 29 symbols so far.
+    Incomplete,
+    /// This symbol is not allowed (`position` counts symbols only, from 0; `-` and spaces are
+    /// not counted).
+    BadCharacter { position: u32 },
+    /// Everything is valid but the checksum differs: there is a typo somewhere.
+    BadChecksum,
+    /// More than 29 symbols.
+    TooLong,
+}
+
+/// Check Recovery Kit text without touching any vault. Case, spaces and hyphens do not matter;
+/// `I`/`L` read as `1` and `O` as `0`.
+#[uniffi::export]
+pub fn check_recovery_kit(text: String) -> RecoveryKitCheck {
+    use tuck_crypto::RecoveryKeyError as E;
+    match tuck_crypto::RecoveryKey::parse(&text) {
+        Ok(_) => RecoveryKitCheck::Valid,
+        Err(E::Incomplete) => RecoveryKitCheck::Incomplete,
+        Err(E::BadCharacter { position }) => RecoveryKitCheck::BadCharacter {
+            position: u32::try_from(position).unwrap_or(u32::MAX),
+        },
+        Err(E::BadChecksum) => RecoveryKitCheck::BadChecksum,
+        Err(E::TooLong) => RecoveryKitCheck::TooLong,
     }
 }
 
@@ -352,6 +397,9 @@ enum State {
 #[derive(uniffi::Object)]
 pub struct TuckVault {
     state: Mutex<State>,
+    /// The kit text from `create`/`rotate_recovery`, held until `take_recovery_kit` hands it out
+    /// once. Zeroized on drop.
+    pending_kit: Mutex<Option<Zeroizing<String>>>,
 }
 
 impl TuckVault {
@@ -397,17 +445,26 @@ fn validate_totp(totp: &Option<String>) -> Result<(), TuckError> {
 
 #[uniffi::export]
 impl TuckVault {
-    /// Create a new vault at `path`. The returned vault is unlocked.
+    /// Create a new vault at `path`. The returned vault is unlocked and has a Recovery Key; call
+    /// `take_recovery_kit` right away to get its text, which is shown once and never stored.
     #[uniffi::constructor]
     pub fn create(
         path: String,
         password: String,
         kdf_class: KdfClass,
     ) -> Result<Arc<Self>, TuckError> {
-        let v = Vault::create(Path::new(&path), &password, kdf_class.into())?;
+        let c = Vault::create(Path::new(&path), &password, kdf_class.into())?;
         Ok(Arc::new(Self {
-            state: Mutex::new(State::Unlocked(Box::new(v))),
+            state: Mutex::new(State::Unlocked(Box::new(c.vault))),
+            pending_kit: Mutex::new(Some(c.recovery_kit)),
         }))
+    }
+
+    /// The Recovery Kit text (`XXXX-XXXX-…`) made by `create` or `rotate_recovery`, returned
+    /// exactly once; later calls return `None`. Tuck never stores the kit.
+    pub fn take_recovery_kit(&self) -> Option<String> {
+        let mut g = self.pending_kit.lock().ok()?;
+        g.take().map(|k| (*k).clone())
     }
 
     /// Open an existing vault. The returned vault is locked.
@@ -416,6 +473,7 @@ impl TuckVault {
         let v = LockedVault::open(Path::new(&path))?;
         Ok(Arc::new(Self {
             state: Mutex::new(State::Locked(v)),
+            pending_kit: Mutex::new(None),
         }))
     }
 
@@ -427,6 +485,40 @@ impl TuckVault {
             *g = State::Unlocked(Box::new(u));
         }
         Ok(())
+    }
+
+    /// Forgot the master password: unlock with the Recovery Kit text and set `new_password` for
+    /// this device. Only valid while locked (`InvalidInput` otherwise). Errors:
+    /// `InvalidRecoveryKey` (malformed, see `check_recovery_kit`), `WrongRecoveryKey`,
+    /// `NoRecovery`.
+    pub fn recover(&self, kit_text: String, new_password: String) -> Result<(), TuckError> {
+        let mut g = self.guard()?;
+        match &*g {
+            State::Locked(l) => {
+                let u = l.recover(&kit_text, &new_password)?;
+                *g = State::Unlocked(Box::new(u));
+                Ok(())
+            }
+            _ => Err(TuckError::InvalidInput {
+                message: "vault is not locked".into(),
+            }),
+        }
+    }
+
+    /// Whether this vault has a Recovery Key (works locked or unlocked). Vaults made before
+    /// recovery existed return `false`; offer `rotate_recovery` to make one.
+    pub fn has_recovery(&self) -> bool {
+        match self.state.lock().as_deref() {
+            Ok(State::Locked(l)) => l.has_recovery(),
+            Ok(State::Unlocked(u)) => u.has_recovery(),
+            _ => false,
+        }
+    }
+
+    /// Make a new Recovery Key and return its kit text, to be shown once. The old kit stops
+    /// working. Also how a vault without recovery gets one.
+    pub fn rotate_recovery(&self) -> Result<String, TuckError> {
+        self.with_unlocked(|v| v.rotate_recovery().map(|k| (*k).clone()))
     }
 
     /// Lock the vault, zeroizing every key and decrypted item. Locking twice is fine.
@@ -596,6 +688,116 @@ mod tests {
         assert!(!again.is_unlocked());
         again.unlock("correct horse".into()).unwrap();
         assert_eq!(again.list().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn recovery_flow() {
+        let (_d, path, v) = new_vault();
+        assert!(v.has_recovery());
+        let kit = v.take_recovery_kit().unwrap();
+        assert!(
+            v.take_recovery_kit().is_none(),
+            "the kit is handed out once"
+        );
+        assert_eq!(check_recovery_kit(kit.clone()), RecoveryKitCheck::Valid);
+        let id = v.add(input("Example")).unwrap();
+
+        // recover() is only for a locked vault.
+        assert!(matches!(
+            v.recover(kit.clone(), "x".into()),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        v.lock().unwrap();
+        assert!(v.has_recovery());
+        let other = {
+            let (_d2, _p2, v2) = new_vault();
+            v2.take_recovery_kit().unwrap()
+        };
+        assert!(matches!(
+            v.recover(other, "x".into()),
+            Err(TuckError::WrongRecoveryKey)
+        ));
+        assert!(matches!(
+            v.recover(kit[..12].into(), "x".into()),
+            Err(TuckError::InvalidRecoveryKey)
+        ));
+        assert!(!v.is_unlocked());
+        v.recover(kit.to_lowercase(), "new password".into())
+            .unwrap();
+        assert!(v.is_unlocked());
+        assert_eq!(v.get(id.clone()).unwrap().title, "Example");
+        v.lock().unwrap();
+        assert!(matches!(
+            v.unlock("correct horse".into()),
+            Err(TuckError::WrongPassword)
+        ));
+        v.unlock("new password".into()).unwrap();
+
+        // Rotation: new kit works, old kit does not; locked handles refuse.
+        let kit2 = v.rotate_recovery().unwrap();
+        assert_ne!(kit, kit2);
+        assert!(v.take_recovery_kit().is_none());
+        v.lock().unwrap();
+        assert!(matches!(v.rotate_recovery(), Err(TuckError::Locked)));
+        assert!(matches!(
+            v.recover(kit, "x".into()),
+            Err(TuckError::WrongRecoveryKey)
+        ));
+        v.recover(kit2, "third password".into()).unwrap();
+        // A fresh handle sees the recovery state too.
+        let again = TuckVault::open(path).unwrap();
+        assert!(again.has_recovery());
+        again.unlock("third password".into()).unwrap();
+    }
+
+    #[test]
+    fn check_recovery_kit_gives_live_feedback() {
+        use RecoveryKitCheck as C;
+        let (_d, _p, v) = new_vault();
+        let kit = v.take_recovery_kit().unwrap();
+        assert_eq!(check_recovery_kit(String::new()), C::Incomplete);
+        assert_eq!(check_recovery_kit(kit[..9].into()), C::Incomplete);
+        assert_eq!(check_recovery_kit(format!("{kit}0")), C::TooLong);
+        let mut bad = kit.clone();
+        bad.replace_range(2..3, "U");
+        assert_eq!(check_recovery_kit(bad), C::BadCharacter { position: 2 });
+        // A hyphen before the bad symbol is not counted in `position`.
+        let mut bad = kit.clone();
+        bad.replace_range(5..6, "U");
+        assert_eq!(check_recovery_kit(bad), C::BadCharacter { position: 4 });
+        let mut typo = kit.clone().into_bytes();
+        typo[0] = if typo[0] == b'2' { b'3' } else { b'2' };
+        assert_eq!(
+            check_recovery_kit(String::from_utf8(typo).unwrap()),
+            C::BadChecksum
+        );
+    }
+
+    #[test]
+    fn vault_without_recovery_reports_and_gains_one() {
+        let (_d, path, v) = new_vault();
+        drop(v);
+        let s = tuck_store::Store::open(Path::new(&path)).unwrap();
+        let m = s.meta().unwrap();
+        s.update_meta(&tuck_store::Meta {
+            rpk: None,
+            recovery_wrap: None,
+            ..m
+        })
+        .unwrap();
+        drop(s);
+        let v = TuckVault::open(path).unwrap();
+        assert!(!v.has_recovery());
+        assert!(matches!(
+            v.recover("0000-0000-0000-0000-0000-0000-01N0-M".into(), "x".into()),
+            Err(TuckError::NoRecovery)
+        ));
+        v.unlock("correct horse".into()).unwrap();
+        assert!(!v.has_recovery());
+        let kit = v.rotate_recovery().unwrap();
+        assert!(v.has_recovery());
+        v.lock().unwrap();
+        v.recover(kit, "again".into()).unwrap();
     }
 
     #[test]

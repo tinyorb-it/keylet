@@ -4,10 +4,12 @@
 //! Regenerate with
 //! `cargo test -p tuck-crypto --features test-vectors -- --ignored generate_vectors`.
 
+use crate::RecoveryKey;
 use crate::{
     DeviceId, KdfClass, Kind, Luk, Mbid, VaultId, VaultKey, aad, derive, derive_luk, derive_mkey,
     labels, padding, seal_with_nonce,
 };
+use sha2::{Digest, Sha256};
 use std::fmt::Write;
 
 fn hex(b: &[u8]) -> String {
@@ -284,6 +286,72 @@ fn argon2id_json() -> String {
     )
 }
 
+fn parse_result(text: &str) -> String {
+    use crate::RecoveryKeyError as E;
+    match RecoveryKey::parse(text) {
+        Ok(rk) => format!("\"ok\", \"rk\": \"{}\"", hex(rk.expose())),
+        Err(E::Incomplete) => "\"incomplete\"".into(),
+        Err(E::TooLong) => "\"too_long\"".into(),
+        Err(E::BadChecksum) => "\"bad_checksum\"".into(),
+        Err(E::BadCharacter { position }) => {
+            format!("\"bad_character\", \"position\": {position}")
+        }
+    }
+}
+
+fn recovery_json() -> String {
+    let rks: [[u8; 16]; 3] = [arr(0x00), [0u8; 16], [0xff; 16]];
+    let mut keys = Vec::new();
+    for b in rks {
+        let rk = RecoveryKey::from_bytes(b);
+        let rpk = rk.public_key();
+        keys.push(format!(
+            "    {{\"rk\": \"{}\", \"crc16\": \"{:04x}\", \"kit_text\": \"{}\", \"kit_compact\": \"{}\", \"rpk_sha256\": \"{}\", \"backup_id\": \"{}\", \"brt\": \"{}\"}}",
+            hex(&b),
+            crate::recovery::crc16(&b),
+            *rk.kit_text(),
+            *rk.kit_compact(),
+            hex(&Sha256::digest(rpk.as_bytes())),
+            hex(&crate::backup_id(&rpk)),
+            hex(&*rk.backup_read_token()),
+        ));
+    }
+    let base = RecoveryKey::from_bytes(arr(0x00));
+    let compact = base.kit_compact().to_string();
+    let mut wrong = compact.clone().into_bytes();
+    wrong[5] = if wrong[5] == b'2' { b'3' } else { b'2' };
+    let wrong = String::from_utf8(wrong).unwrap();
+    let mut with_u = compact.clone();
+    with_u.replace_range(3..4, "U");
+    let spaced: String = compact.chars().flat_map(|c| [c, ' ']).collect();
+    let inputs: Vec<String> = vec![
+        base.kit_text().to_string(),
+        base.kit_text().to_lowercase(),
+        compact.clone(),
+        spaced,
+        compact.replace('1', "l").replace('0', "O"),
+        wrong,
+        with_u,
+        compact[..28].to_string(),
+        String::new(),
+        format!("{compact}0"),
+    ];
+    let cases: Vec<String> = inputs
+        .iter()
+        .map(|t| {
+            format!(
+                "    {{\"input\": \"{t}\", \"result\": {}}}",
+                parse_result(t)
+            )
+        })
+        .collect();
+    format!(
+        "{{\n  \"description\": \"CRYPTO 7.1 Recovery Key. kit_compact = Crockford-Base32(rk || crc16(rk)), crc16 = CRC-16/CCITT-FALSE big-endian, 29 symbols; kit_text = groups of 4 joined by '-'. RSK/RPK = X-Wing keypair from seed HKDF(rk, salt='tuck/v1/rk', info='tuck/v1/recovery-kem', 32); rpk_sha256 = SHA-256 of the 1216-byte RPK; backup_id = SHA-256('tuck/v1/backup-id' || RPK)[0..16]; brt = HKDF(rk, salt='tuck/v1/rk', info='tuck/v1/backup-read', 32). parse: position counts symbols only (separators ignored).\",\n  \"keys\": [\n{}\n  ],\n  \"parse\": [\n{}\n  ]\n}}\n",
+        keys.join(",\n"),
+        cases.join(",\n")
+    )
+}
+
 /// All vector files as `(file name, contents)`.
 pub fn generate() -> Vec<(&'static str, String)> {
     vec![
@@ -292,6 +360,7 @@ pub fn generate() -> Vec<(&'static str, String)> {
         ("wrap-pw.json", wrap_pw_json()),
         ("padme.json", padme_json()),
         ("argon2id.json", argon2id_json()),
+        ("recovery.json", recovery_json()),
     ]
 }
 
@@ -327,6 +396,38 @@ mod tests {
         let c = wrap_case();
         let (vk, ep) = unwrap_vk(&c.luk, &c.wrap_pw, &vid, &did).unwrap();
         assert_eq!((vk.expose(), ep), (c.vk.expose(), c.epoch));
+    }
+
+    #[test]
+    fn recovery_vectors_check_out() {
+        let text = std::fs::read_to_string(format!("{DIR}/recovery.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        for k in v["keys"].as_array().unwrap() {
+            let rk = RecoveryKey::parse(k["kit_text"].as_str().unwrap()).unwrap();
+            assert_eq!(hex(rk.expose()), k["rk"].as_str().unwrap());
+            assert_eq!(&*rk.kit_compact(), k["kit_compact"].as_str().unwrap());
+        }
+        let results: Vec<&str> = v["parse"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| c["result"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            results,
+            [
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "ok",
+                "bad_checksum",
+                "bad_character",
+                "incomplete",
+                "incomplete",
+                "too_long"
+            ]
+        );
     }
 
     #[cfg(feature = "test-vectors")]

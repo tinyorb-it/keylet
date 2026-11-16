@@ -5,10 +5,12 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tuck_crypto::{
-    ItemKey, KdfClass, KdfParams, Kind, Kwk, VaultKey, aad, derive_luk, derive_mkey, open, padding,
-    random_bytes, seal, unwrap_vk, wrap_vk,
+    DeviceId, ItemKey, KdfClass, KdfParams, Kind, Kwk, RecoveryKey, SealedKind, VaultId, VaultKey,
+    XWingPublicKey, aad, aad_rk_wrap, derive_luk, derive_mkey, open, open_sealed, padding,
+    random_bytes, seal, seal_to, unwrap_vk, wrap_vk,
 };
 use tuck_store::{ItemRow, Meta, Store};
+use zeroize::Zeroizing;
 
 /// Payload padding floor (CRYPTO §5.5).
 const PAYLOAD_FLOOR: usize = 256;
@@ -21,13 +23,53 @@ fn now_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// A freshly created vault plus its Recovery Kit text. The kit is shown to the user once; Tuck
+/// never stores it (CRYPTO §7.1).
+pub struct CreatedVault {
+    /// The new vault, unlocked.
+    pub vault: UnlockedVault,
+    /// The Recovery Kit text, `XXXX-XXXX-…` (29 characters in groups of 4).
+    pub recovery_kit: Zeroizing<String>,
+}
+
+impl core::fmt::Debug for CreatedVault {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("CreatedVault { [redacted] }")
+    }
+}
+
+/// Plaintext of the recovery wrap: `VK ‖ u32_be(epoch)`.
+fn recovery_plaintext(vk: &VaultKey, epoch: u32) -> Zeroizing<Vec<u8>> {
+    let mut pt = Zeroizing::new(Vec::with_capacity(36));
+    pt.extend_from_slice(vk.expose());
+    pt.extend_from_slice(&epoch.to_be_bytes());
+    pt
+}
+
+/// Seals VK to the Recovery public key, bound to this vault and device (CRYPTO §7.1).
+fn make_recovery_wrap(
+    rpk: &XWingPublicKey,
+    vk: &VaultKey,
+    epoch: u32,
+    vault_id: &VaultId,
+    device_id: &DeviceId,
+) -> Result<Vec<u8>, Error> {
+    Ok(seal_to(
+        SealedKind::RecoveryVk,
+        rpk,
+        &recovery_plaintext(vk, epoch),
+        &aad_rk_wrap(vault_id, device_id),
+    )?)
+}
+
 /// Creates vaults.
 pub struct Vault;
 
 impl Vault {
     /// Creates a new vault database at `path` protected by `password`, using the default
-    /// Argon2id parameters for `class`. Fails if a vault already exists there.
-    pub fn create(path: &Path, password: &str, class: KdfClass) -> Result<UnlockedVault, Error> {
+    /// Argon2id parameters for `class`, and a Recovery Key whose kit text is returned once.
+    /// Fails if a vault already exists there.
+    pub fn create(path: &Path, password: &str, class: KdfClass) -> Result<CreatedVault, Error> {
         Self::create_with_params(path, password, class.params())
     }
 
@@ -36,7 +78,7 @@ impl Vault {
         path: &Path,
         password: &str,
         params: KdfParams,
-    ) -> Result<UnlockedVault, Error> {
+    ) -> Result<CreatedVault, Error> {
         let vault_id: [u8; 16] = random_bytes()?;
         let device_id: [u8; 16] = random_bytes()?;
         let salt_pw: [u8; 16] = random_bytes()?;
@@ -47,6 +89,8 @@ impl Vault {
             &vault_id,
             &device_id,
         );
+        let rk = RecoveryKey::generate()?;
+        let rpk = rk.public_key();
         let meta = Meta {
             vault_id,
             device_id,
@@ -56,9 +100,14 @@ impl Vault {
             kdf_t: params.t,
             kdf_p: params.p,
             wrap_pw: wrap_vk(&luk, &vk, epoch, &vault_id, &device_id)?,
+            rpk: Some(rpk.as_bytes().to_vec()),
+            recovery_wrap: Some(make_recovery_wrap(&rpk, &vk, epoch, &vault_id, &device_id)?),
         };
         let store = Store::create(path, &meta)?;
-        Ok(UnlockedVault::new(store, meta, vk, path.to_owned()))
+        Ok(CreatedVault {
+            vault: UnlockedVault::new(store, meta, vk, path.to_owned()),
+            recovery_kit: rk.kit_text(),
+        })
     }
 }
 
@@ -75,6 +124,14 @@ impl LockedVault {
         Ok(Self {
             path: path.to_owned(),
         })
+    }
+
+    /// Whether this vault has a Recovery Key (readable while locked: the header is not secret).
+    /// `false` if the header cannot be read.
+    pub fn has_recovery(&self) -> bool {
+        Store::open(&self.path)
+            .and_then(|s| s.meta())
+            .is_ok_and(|m| m.rpk.is_some() && m.recovery_wrap.is_some())
     }
 
     /// Derives the keys from `password` and decrypts every item. A wrong password gives
@@ -96,11 +153,53 @@ impl LockedVault {
         if epoch != meta.epoch {
             return Err(Error::Corrupt);
         }
-        let mut v = UnlockedVault::new(store, meta, vk, self.path.clone());
-        for row in v.store.all_items()? {
-            let (item, _) = v.decrypt_row(&row)?;
-            v.insert_mem(item);
+        UnlockedVault::load(store, meta, vk, self.path.clone())
+    }
+
+    /// Forgot-password path (CRYPTO §7.1): parses the Recovery Kit, opens the recovery wrap with
+    /// it, and sets `new_password` for this device (fresh `salt_pw`, the stored KDF parameters).
+    /// Items and VK are unchanged. A kit that parses but does not open the wrap gives
+    /// [`Error::WrongRecoveryKey`]; a malformed one gives [`Error::RecoveryKey`].
+    pub fn recover(&self, kit_text: &str, new_password: &str) -> Result<UnlockedVault, Error> {
+        let rk = RecoveryKey::parse(kit_text)?;
+        let store = Store::open(&self.path)?;
+        let meta = store.meta()?;
+        let wrap = meta.recovery_wrap.as_deref().ok_or(Error::NoRecovery)?;
+        let pt = open_sealed(
+            SealedKind::RecoveryVk,
+            &rk.keypair(),
+            wrap,
+            &aad_rk_wrap(&meta.vault_id, &meta.device_id),
+        )
+        .map_err(|e| match e {
+            tuck_crypto::Error::Decrypt => Error::WrongRecoveryKey,
+            other => Error::Crypto(other),
+        })?;
+        let (vk_bytes, epoch_bytes) = pt.split_at_checked(32).ok_or(Error::Corrupt)?;
+        let epoch = u32::from_be_bytes(epoch_bytes.try_into().map_err(|_| Error::Corrupt)?);
+        if epoch != meta.epoch {
+            return Err(Error::Corrupt);
         }
+        let vk = VaultKey::from_bytes(vk_bytes.try_into().map_err(|_| Error::Corrupt)?);
+        let params = KdfParams {
+            m_kib: meta.kdf_m,
+            t: meta.kdf_t,
+            p: meta.kdf_p,
+        };
+        let salt_pw: [u8; 16] = random_bytes()?;
+        let luk = derive_luk(
+            &derive_mkey(new_password, &salt_pw, params)?,
+            &meta.vault_id,
+            &meta.device_id,
+        );
+        let new_meta = Meta {
+            salt_pw,
+            wrap_pw: wrap_vk(&luk, &vk, epoch, &meta.vault_id, &meta.device_id)?,
+            ..meta
+        };
+        // Decrypt every item first: the header is only rewritten once VK is proven good.
+        let v = UnlockedVault::load(store, new_meta.clone(), vk, self.path.clone())?;
+        v.store.update_meta(&new_meta)?;
         Ok(v)
     }
 }
@@ -181,6 +280,15 @@ impl UnlockedVault {
             kwk,
             items: HashMap::new(),
         }
+    }
+
+    fn load(store: Store, meta: Meta, vk: VaultKey, path: PathBuf) -> Result<Self, Error> {
+        let mut v = Self::new(store, meta, vk, path);
+        for row in v.store.all_items()? {
+            let (item, _) = v.decrypt_row(&row)?;
+            v.insert_mem(item);
+        }
+        Ok(v)
     }
 
     fn insert_mem(&mut self, item: Item) {
@@ -409,6 +517,32 @@ impl UnlockedVault {
         self.store.update_meta(&meta)?;
         self.meta = meta;
         Ok(())
+    }
+
+    /// Whether a Recovery Key exists. Vaults created before schema v2 have none; the app should
+    /// offer [`UnlockedVault::rotate_recovery`] to make one.
+    pub fn has_recovery(&self) -> bool {
+        self.meta.rpk.is_some() && self.meta.recovery_wrap.is_some()
+    }
+
+    /// Makes a new Recovery Key, replacing `RPK` and the recovery wrap, and returns its kit text
+    /// (shown once). The old kit stops working. Also how a vault without recovery gets one.
+    pub fn rotate_recovery(&mut self) -> Result<Zeroizing<String>, Error> {
+        let rk = RecoveryKey::generate()?;
+        let rpk = rk.public_key();
+        let m = &self.meta;
+        let mut meta = m.clone();
+        meta.recovery_wrap = Some(make_recovery_wrap(
+            &rpk,
+            &self.vk,
+            m.epoch,
+            &m.vault_id,
+            &m.device_id,
+        )?);
+        meta.rpk = Some(rpk.as_bytes().to_vec());
+        self.store.update_meta(&meta)?;
+        self.meta = meta;
+        Ok(rk.kit_text())
     }
 
     /// Locks the vault: closes the database and zeroizes VK, derived keys, every decrypted item

@@ -1,0 +1,20 @@
+{
+  "description": "CRYPTO 7.1 Recovery Key. kit_compact = Crockford-Base32(rk || crc16(rk)), crc16 = CRC-16/CCITT-FALSE big-endian, 29 symbols; kit_text = groups of 4 joined by '-'. RSK/RPK = X-Wing keypair from seed HKDF(rk, salt='tuck/v1/rk', info='tuck/v1/recovery-kem', 32); rpk_sha256 = SHA-256 of the 1216-byte RPK; backup_id = SHA-256('tuck/v1/backup-id' || RPK)[0..16]; brt = HKDF(rk, salt='tuck/v1/rk', info='tuck/v1/backup-read', 32). parse: position counts symbols only (separators ignored).",
+  "keys": [
+    {"rk": "000102030405060708090a0b0c0d0e0f", "crc16": "3b37", "kit_text": "000G-40R4-0M30-E209-185G-R38E-1WXK-E", "kit_compact": "000G40R40M30E209185GR38E1WXKE", "rpk_sha256": "4dec118e7ee2fe4f5cda8dbe624ae6fa19c247d47a4dd391a35f429f07049a62", "backup_id": "854ecfa7a67ab189bd5bc69dd156d19c", "brt": "6efd15f0a28d1d5d341bb962048ba26cc58e5406da8c997bd65bad13b3f8282c"},
+    {"rk": "00000000000000000000000000000000", "crc16": "6a0a", "kit_text": "0000-0000-0000-0000-0000-0000-01N0-M", "kit_compact": "00000000000000000000000001N0M", "rpk_sha256": "d85f0d45bf59e8e26a5b990ad088c70f5924751b8494f35a0311ba8beda41bec", "backup_id": "ffb047e4cc8dacd0d7c48346faa6ee24", "brt": "87b2ced4420801ba0fc1e5f9140b0cd46f5ddd61dd74e9e8c73e7d94adb1506b"},
+    {"rk": "ffffffffffffffffffffffffffffffff", "crc16": "6a4b", "kit_text": "ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZZZZ-ZXN4-P", "kit_compact": "ZZZZZZZZZZZZZZZZZZZZZZZZZXN4P", "rpk_sha256": "9170880fb9be71d892fc1c2d7005eb03c1eb7c75ee042f9b920e6d70990ff7db", "backup_id": "88d892a1029ad20aa34431af5b73bbff", "brt": "454498833afb98067d4c08da33b9a94fcec1655c63177ce7630791af981e53ff"}
+  ],
+  "parse": [
+    {"input": "000G-40R4-0M30-E209-185G-R38E-1WXK-E", "result": "ok", "rk": "000102030405060708090a0b0c0d0e0f"},
+    {"input": "000g-40r4-0m30-e209-185g-r38e-1wxk-e", "result": "ok", "rk": "000102030405060708090a0b0c0d0e0f"},
+    {"input": "000G40R40M30E209185GR38E1WXKE", "result": "ok", "rk": "000102030405060708090a0b0c0d0e0f"},
+    {"input": "0 0 0 G 4 0 R 4 0 M 3 0 E 2 0 9 1 8 5 G R 3 8 E 1 W X K E ", "result": "ok", "rk": "000102030405060708090a0b0c0d0e0f"},
+    {"input": "OOOG4OR4OM3OE2O9l85GR38ElWXKE", "result": "ok", "rk": "000102030405060708090a0b0c0d0e0f"},
+    {"input": "000G42R40M30E209185GR38E1WXKE", "result": "bad_checksum"},
+    {"input": "000U40R40M30E209185GR38E1WXKE", "result": "bad_character", "position": 3},
+    {"input": "000G40R40M30E209185GR38E1WXK", "result": "incomplete"},
+    {"input": "", "result": "incomplete"},
+    {"input": "000G40R40M30E209185GR38E1WXKE0", "result": "too_long"}
+  ]
+}

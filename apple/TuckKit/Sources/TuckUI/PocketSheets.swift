@@ -313,6 +313,8 @@ struct SettingsSheet: View {
 
                 recoveryKitRow
 
+                SyncSection(model: model)
+
                 #if os(iOS)
                 Text("Tuck also locks as soon as you leave the app when auto-lock is 1 min, and whenever the device locks. Copied items stay on this device and clear on their own.")
                     .tuckType(TuckTokens.Typography.body)
@@ -380,6 +382,78 @@ struct SettingsSheet: View {
     }
 }
 
+/// Server field, status line and "Sync Now".
+private struct SyncSection: View {
+    let model: AppModel
+    @State private var draft = ""
+    @State private var problem: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: TuckTokens.Spacing.sm) {
+            Text("Sync").tuckType(TuckTokens.Typography.label).foregroundStyle(TuckInk2())
+            TextField("https://sync.example.com", text: $draft)
+                .textFieldStyle(.plain)
+                .tuckType(TuckTokens.Typography.input)
+                .focused($focused)
+                .autocorrectionDisabled().tuckNoAutocapitalization()
+                .onSubmit(commit)
+                .tuckField(focused: focused)
+                .accessibilityLabel("Tuck Sync server")
+                .accessibilityIdentifier("sync.server")
+            if let problem {
+                Text(problem).tuckType(TuckTokens.Typography.body).foregroundStyle(TuckTokens.Colors.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            Text(statusText)
+                .tuckType(TuckTokens.Typography.body).foregroundStyle(TuckInk2())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("sync.status")
+            Button { Task { await model.syncNow() } } label: {
+                Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .buttonStyle(TuckButtonStyle())
+            .disabled(model.syncServer == nil || model.phase != .unlocked || model.syncStatus == .syncing)
+            .accessibilityIdentifier("sync.now")
+        }
+        .padding(TuckTokens.Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.card))
+        .accessibilityElement(children: .contain)
+        .onAppear { draft = model.syncServer?.absoluteString ?? "" }
+        .onChange(of: focused) { _, now in if !now { commit() } }
+    }
+
+    private func commit() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            problem = nil
+            model.syncServer = nil
+            return
+        }
+        guard let url = URL(string: text), SyncSettings.isAllowed(url) else {
+            problem = SyncSettings.rejectionMessage
+            return
+        }
+        problem = nil
+        if model.syncServer != url { model.syncServer = url }
+    }
+
+    private var statusText: String {
+        switch model.syncStatus {
+        case .off: return "Not set up"
+        case .idle: return "Ready to sync"
+        case .syncing: return "Syncing…"
+        case .synced(let date):
+            if Date().timeIntervalSince(date) < 10 { return "Synced just now" }
+            let f = RelativeDateTimeFormatter()
+            f.unitsStyle = .full
+            return "Synced \(f.localizedString(for: date, relativeTo: Date()))"
+        case .failed(let reason): return "Sync failed: \(reason)"
+        }
+    }
+}
+
 private extension View {
     /// Segmented on the Mac; a menu on iPhone where four segments don't fit large text.
     func tuckSettingPicker() -> some View {
@@ -402,7 +476,7 @@ public struct SettingsView: View {
             .padding(.vertical, TuckTokens.Spacing.lg)
             .tuckType(TuckTokens.Typography.body)
             .tuckNeutralControls()
-            .frame(width: 460, height: 460)
+            .frame(width: 460, height: 560)
             .background(TuckTokens.Colors.paper)
     }
 }

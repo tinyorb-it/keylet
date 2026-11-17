@@ -386,8 +386,12 @@ pub struct MailboxState {
 }
 
 /// Encodes the per-mailbox state: an array of
-/// `[epoch, commit, after, [announced]?, [[id, [readers], [[device, lo, hi]…]]…]]`, ascending.
-pub(crate) fn state_to_value(m: &BTreeMap<KeyId, MailboxState>) -> Value {
+/// `[epoch, commit, after, [announced]?, [[id, [readers], [[device, lo, hi]…]]…]]`, ascending,
+/// then, when known, a final 32-byte string: the hash of the server URL the cursors belong to.
+pub(crate) fn state_to_value(
+    m: &BTreeMap<KeyId, MailboxState>,
+    server: Option<&[u8; 32]>,
+) -> Value {
     Value::Array(
         m.iter()
             .map(|(k, s)| {
@@ -423,15 +427,28 @@ pub(crate) fn state_to_value(m: &BTreeMap<KeyId, MailboxState>) -> Value {
                     Value::Array(held),
                 ])
             })
+            .chain(server.map(|h| Value::Bytes(h.to_vec())))
             .collect(),
     )
 }
 
+/// The decoded mailbox state: per-mailbox entries and the server hash, if recorded.
+pub(crate) type StateParts = (BTreeMap<KeyId, MailboxState>, Option<[u8; 32]>);
+
 /// Strict decode of [`state_to_value`]; the caller checks canonical re-encoding.
-pub(crate) fn state_from_value(v: &Value) -> Result<BTreeMap<KeyId, MailboxState>, Error> {
+pub(crate) fn state_from_value(v: &Value) -> Result<StateParts, Error> {
     let bad = Error::Malformed("mailbox state");
     let mut out = BTreeMap::new();
-    for e in codec::items(v)? {
+    let mut server = None;
+    let all = codec::items(v)?;
+    let entries = match all.split_last() {
+        Some((Value::Bytes(h), rest)) => {
+            server = Some(codec::array::<32>(&Value::Bytes(h.clone()))?);
+            rest
+        }
+        _ => all,
+    };
+    for e in entries {
         let [epoch, commit, after, announced, held] = codec::items(e)? else {
             return Err(bad);
         };
@@ -474,5 +491,5 @@ pub(crate) fn state_from_value(v: &Value) -> Result<BTreeMap<KeyId, MailboxState
         };
         out.insert((epoch, codec::array::<32>(commit)?), state);
     }
-    Ok(out)
+    Ok((out, server))
 }

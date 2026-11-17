@@ -11,6 +11,87 @@ enum DebugBootstrap {
 
     @MainActor
     static func run(model: AppModel, launch: LaunchOptions) async {
+        if let server = launch.syncServer { model.syncServerOverride = server }
+        await seed(model: model, launch: launch)
+        if let title = launch.addLogin, model.phase == .unlocked {
+            // The same save path as the editor, so the auto-sync after an edit runs too.
+            await model.save(login(title, "\(title.lowercased().filter(\.isLetter)).example.com", user: "sam@example.com"), id: nil)
+            print("DEBUG added login")
+        }
+        await pair(model: model, launch: launch)
+    }
+
+    // MARK: Pairing (file-based, for a Mac app and a Simulator app on the same machine)
+
+    @MainActor
+    private static func pair(model: AppModel, launch: LaunchOptions) async {
+        guard let dir = launch.pairDir, let role = launch.pairRole else { return }
+        let fm = FileManager.default
+        do { try fm.createDirectory(at: dir, withIntermediateDirectories: true) } catch {
+            print("DEBUG pairing: can't use \(dir.path): \(error.localizedDescription)")
+            return
+        }
+        switch role {
+        case .joiner: await joinerPairing(model: model, dir: dir)
+        case .sponsor: await sponsorPairing(model: model, dir: dir)
+        }
+    }
+
+    /// Polls (every 0.5 s, up to 10 minutes) until `ready` returns a value.
+    @MainActor private static func poll<T>(_ ready: () -> T?) async -> T? {
+        for _ in 0..<1200 {
+            if let v = ready() { return v }
+            try? await Task.sleep(for: .milliseconds(500))
+        }
+        return nil
+    }
+
+    @MainActor
+    private static func joinerPairing(model: AppModel, dir: URL) async {
+        guard model.phase == .noVault else { print("DEBUG pairing (joiner): a vault already exists here."); return }
+        do {
+            let request = try VaultService.makeJoinRequest()
+            try request.record.write(to: dir.appending(path: "joiner-record.bin"), options: .atomic)
+            let welcomeURL = dir.appending(path: "welcome.bin"), exportURL = dir.appending(path: "export.bin")
+            let files: (Data, Data)? = await poll {
+                guard let w = try? Data(contentsOf: welcomeURL), let e = try? Data(contentsOf: exportURL) else { return nil }
+                return (w, e)
+            }
+            guard let (welcome, export) = files else { print("DEBUG pairing (joiner): timed out waiting for the sponsor."); return }
+            try await model.service.join(request, welcome: welcome, password: password, export: export)
+            await model.vaultJoined()
+            try Data().write(to: dir.appending(path: "joined.ok"))
+            print("DEBUG paired (joiner)")
+        } catch {
+            print("DEBUG pairing (joiner) failed: \(error.localizedDescription)")
+        }
+    }
+
+    @MainActor
+    private static func sponsorPairing(model: AppModel, dir: URL) async {
+        if model.phase == .locked { await model.unlock(password: password) }
+        guard model.phase == .unlocked else { print("DEBUG pairing (sponsor): the vault isn't unlocked."); return }
+        let recordURL = dir.appending(path: "joiner-record.bin")
+        let record: Data? = await poll { try? Data(contentsOf: recordURL) }
+        guard let record, !record.isEmpty else { print("DEBUG pairing (sponsor): timed out waiting for a joiner."); return }
+        do {
+            let bundle = try await model.service.sponsor(password: password, joinerRecord: record)
+            try writeAtomically(bundle.export, to: dir.appending(path: "export.bin"))
+            try writeAtomically(bundle.welcome, to: dir.appending(path: "welcome.bin"))
+            print("DEBUG paired (sponsor)")
+        } catch {
+            print("DEBUG pairing (sponsor) failed: \(error.localizedDescription)")
+        }
+    }
+
+    private static func writeAtomically(_ data: Data, to url: URL) throws {
+        let tmp = url.appendingPathExtension("tmp")
+        try data.write(to: tmp)
+        _ = try FileManager.default.replaceItemAt(url, withItemAt: tmp)
+    }
+
+    @MainActor
+    private static func seed(model: AppModel, launch: LaunchOptions) async {
         if launch.showRecoveryKit {
             if model.phase == .noVault {
                 model.debugOnboardingKit = await model.beginVault(password: password)

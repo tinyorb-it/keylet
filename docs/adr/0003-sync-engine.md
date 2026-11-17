@@ -1,7 +1,7 @@
 # ADR 0003 — Sync engine, device keys and pairing core (Phase 3 design pass)
 
 - **Status:** Accepted (design pass, 2026-11-17). Refines CRYPTO.md §3, §6 and §8; CRYPTO.md points here.
-- **Scope now:** `tuck-crypto` device keys, `tuck-cbor`, `tuck-sync` (PLAN 3.1) and the `tuck-pair` core (CPace + the §8.4 state machine). **Waits for the owner's iPhone / team ID:** BLE, iroh, on-device pairing, keychain storage of device keys (spikes 0.5a–d). **Built since:** the vault wiring and persistence (§8, §10). **Built since:** the export/Welcome wire form (§11). **Built since:** VK rotation (§12). **Built since:** the password-change op (§13). **Revised 2026-11-17:** device removal and causal stability (§5, §6: the admin key and order-free removal). **Next:** the mailbox (§9.3).
+- **Scope now:** `tuck-crypto` device keys, `tuck-cbor`, `tuck-sync` (PLAN 3.1) and the `tuck-pair` core (CPace + the §8.4 state machine). **Waits for the owner's iPhone / team ID:** BLE, iroh, on-device pairing, keychain storage of device keys (spikes 0.5a–d). **Built since:** the vault wiring and persistence (§8, §10). **Built since:** the export/Welcome wire form (§11). **Built since:** VK rotation (§12). **Built since:** the password-change op (§13). **Built since:** the mailbox (§14): core, server, `SyncRound`, FFI and app wiring. **Revised 2026-11-17:** device removal and causal stability (§5, §6: the admin key and order-free removal). **Next:** transports (3.3), on-device pairing.
 
 ## 1. Device keys
 
@@ -438,7 +438,11 @@ Tuck Sync is a drop box for devices that can't reach each other directly. It sto
 - the VV last announced there;
 - the segments it wrote that are still held: id, readers, and per-device seq ranges covered.
 
+- the SHA-256 of the normalized server URL (scheme and host lowercased, no trailing `/`), one value for the whole state, absent in states written before this rule.
+
 Uploads in flight live only in memory. A failed upload is simply planned again.
+
+Cursors and held segments belong to one server: a round that starts against a different (or unrecorded) server first resets every `after` to 0 and clears held segments, announced VVs and uploads in flight. The ack and `after` of a mailbox are the highest id among the segments that opened (AEAD and decode passed): a junk segment is skipped and never moves the cursor. A mailbox is read in at most 64 pages and 64 MiB per round (the next round resumes), and a page with `Tuck-More: 1` that doesn't advance past the cursor aborts the round.
 
 **Which mailboxes to read and write.**
 - A device reads the mailbox of every key in its ring.

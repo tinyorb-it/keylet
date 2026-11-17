@@ -35,6 +35,9 @@ pub struct SyncState {
     pub pw_marker: Option<(Hlc, DeviceId, u64)>,
     /// Per-mailbox Tuck Sync state (key 6); empty when absent (ADR 0003 §14).
     pub mailboxes: BTreeMap<KeyId, MailboxState>,
+    /// SHA-256 of the normalized URL of the server the mailbox cursors belong to (inside key 6);
+    /// `None` when unknown.
+    pub mailbox_server: Option<[u8; 32]>,
 }
 
 impl SyncState {
@@ -74,8 +77,11 @@ impl SyncState {
                 ]),
             ));
         }
-        if !self.mailboxes.is_empty() {
-            map.push((Value::Int(6), mailbox::state_to_value(&self.mailboxes)));
+        if !self.mailboxes.is_empty() || self.mailbox_server.is_some() {
+            map.push((
+                Value::Int(6),
+                mailbox::state_to_value(&self.mailboxes, self.mailbox_server.as_ref()),
+            ));
         }
         let mut v = Value::Map(map);
         let out = tuck_cbor::encode(&v);
@@ -123,11 +129,11 @@ impl SyncState {
                 Ok((Hlc(codec::int(h)?), codec::array::<16>(d)?, codec::int(q)?))
             })
             .transpose()?;
-        let mailboxes = f[6]
+        let (mailboxes, mailbox_server) = f[6]
             .map(mailbox::state_from_value)
             .transpose()?
             .unwrap_or_default();
-        if f[6].is_some() && mailboxes.is_empty() {
+        if f[6].is_some() && mailboxes.is_empty() && mailbox_server.is_none() {
             return Err(Error::Malformed("mailbox state"));
         }
         let out = Self {
@@ -138,6 +144,7 @@ impl SyncState {
             ring,
             pw_marker,
             mailboxes,
+            mailbox_server,
         };
         if out.encode() != bytes {
             return Err(Error::Malformed("sync state"));

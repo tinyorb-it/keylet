@@ -33,6 +33,17 @@ public enum RecoveryKitRequest: Identifiable, Hashable, Sendable {
     public var id: String { self == .setUp ? "set-up" : "replace" }
 }
 
+/// Where Tuck Sync stands, for Settings and the menu.
+public enum SyncStatus: Equatable, Sendable {
+    /// No sync server is set.
+    case off
+    case idle
+    case syncing
+    case synced(Date)
+    /// A plain-words reason.
+    case failed(String)
+}
+
 /// UI state on top of `VaultService`: vault phase, the item list, copy, back-off and auto-lock.
 /// Holds no passwords. Anything decrypted is cleared on `lock()`.
 @MainActor @Observable
@@ -85,14 +96,61 @@ public final class AppModel {
     @ObservationIgnored private var idleTask: Task<Void, Never>?
     /// The in-flight `service.lock()`; unlock waits for it so a quick re-unlock can't race it.
     @ObservationIgnored private var pendingLock: Task<Void, Never>?
+    @ObservationIgnored private let syncTransport: any HTTPTransport
+    @ObservationIgnored private let syncSettings: SyncSettings
+    @ObservationIgnored private var isSyncing = false
+    /// The one in-flight sync round, however it was started; `lock()` cancels it.
+    @ObservationIgnored private var activeSync: Task<SyncReport, any Error>?
+    @ObservationIgnored private var syncRun: UUID?
+    @ObservationIgnored private var syncLoopTask: Task<Void, Never>?
+    @ObservationIgnored private var syncDebounceTask: Task<Void, Never>?
+
+    public private(set) var syncStatus: SyncStatus = .off
+
+    /// A server for this session only (DEBUG `--sync-server`); it wins over the saved setting and is
+    /// never written to `UserDefaults`, which a Release build of the same app shares.
+    public var syncServerOverride: URL? {
+        didSet {
+            if let url = syncServerOverride, !SyncSettings.isAllowed(url) { syncServerOverride = nil; return }
+            serverChanged()
+        }
+    }
+
+    /// The Tuck Sync server (https, or http on the user's own network); nil turns sync off. Setting
+    /// one saves it, drops any session override and syncs right away if unlocked.
+    public var syncServer: URL? {
+        get {
+            access(keyPath: \.syncServer)
+            return syncServerOverride ?? syncSettings.serverURL
+        }
+        set {
+            syncServerOverride = nil
+            withMutation(keyPath: \.syncServer) { try? syncSettings.setServerURL(newValue) }
+            serverChanged()
+        }
+    }
+
+    private func serverChanged() {
+        if syncServer == nil {
+            syncStatus = .off
+        } else {
+            if syncStatus == .off { syncStatus = .idle }
+            if phase == .unlocked { Task { [weak self] in await self?.syncNow() } }
+        }
+    }
 
     public init(
         service: VaultService,
         settings: TuckSettings = TuckSettings(),
         clipboard: any Clipboard,
         now: @escaping @MainActor () -> Date = { Date() },
-        monotonic: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
+        monotonic: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+        syncTransport: any HTTPTransport = URLSessionTransport(),
+        syncSettings: SyncSettings = SyncSettings()
     ) {
+        self.syncTransport = syncTransport
+        self.syncSettings = syncSettings
+        self.syncStatus = syncSettings.serverURL == nil ? .off : .idle
         self.service = service
         self.settings = settings
         self.clipboard = clipboard
@@ -275,6 +333,15 @@ public final class AppModel {
     public func lock() {
         idleTask?.cancel()
         idleTask = nil
+        syncLoopTask?.cancel()
+        syncLoopTask = nil
+        syncDebounceTask?.cancel()
+        syncDebounceTask = nil
+        activeSync?.cancel()
+        activeSync = nil
+        syncRun = nil
+        isSyncing = false
+        if syncStatus == .syncing { syncStatus = .idle }
         items = []
         trashedItems = []
         lastCopy = nil
@@ -297,6 +364,70 @@ public final class AppModel {
         await refreshRecovery()
         await refresh()
         startIdleWatch()
+        startSyncLoop()
+    }
+
+    /// For a vault just made by joining another device's vault: the service is already unlocked.
+    public func vaultJoined() async {
+        guard phase == .noVault else { return }
+        // A joiner seals its own recovery wrap to the vault's Recovery Kit (ADR 0003 §11), so the
+        // kit the sponsor's owner saved opens this device too; ask the vault rather than assume.
+        hasRecovery = await service.hasRecovery
+        authenticatedAt = monotonic()
+        await enterUnlocked()
+    }
+
+    // MARK: Sync
+
+    /// One sync round. Does nothing when locked, when no server is set, or while another round runs.
+    /// Failures only set `syncStatus`; they never raise an alert.
+    public func syncNow() async {
+        guard phase == .unlocked, !isSyncing, let server = syncServer else { return }
+        isSyncing = true
+        syncStatus = .syncing
+        let run = UUID()
+        syncRun = run
+        let service = service, transport = syncTransport
+        let task = Task { try await service.sync(server: server, transport: transport) }
+        activeSync = task
+        let result = await task.result
+        // Locked (or locked and unlocked again) meanwhile: `lock()` already settled the status.
+        guard syncRun == run else { return }
+        isSyncing = false
+        activeSync = nil
+        guard phase == .unlocked else { syncStatus = .idle; return }
+        switch result {
+        case .success(let report):
+            if report.recordsReceived > 0 || report.segmentsDownloaded > 0 { await refresh() }
+            syncStatus = .synced(now())
+        case .failure(let error):
+            if error is CancellationError || task.isCancelled { syncStatus = .idle; return }
+            if let e = error as? VaultError, e == .locked { syncStatus = .idle; return }
+            syncStatus = .failed(message(for: error))
+        }
+    }
+
+    private func startSyncLoop() {
+        syncLoopTask?.cancel()
+        syncLoopTask = Task { [weak self] in
+            await self?.syncNow()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard let self, !Task.isCancelled else { return }
+                await self.syncNow()
+            }
+        }
+    }
+
+    /// Syncs shortly after an edit; quick successive edits share one round.
+    private func scheduleSync() {
+        guard syncServer != nil, phase == .unlocked else { return }
+        syncDebounceTask?.cancel()
+        syncDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let self, !Task.isCancelled else { return }
+            await self.syncNow()
+        }
     }
 
     // MARK: Auto-lock
@@ -374,6 +505,7 @@ public final class AppModel {
                 saved = try await service.add(input)
             }
             await refresh()
+            scheduleSync()
             return saved
         } catch {
             handle(error)
@@ -389,6 +521,7 @@ public final class AppModel {
         do {
             try await body(service)
             await refresh()
+            scheduleSync()
         } catch {
             handle(error)
         }

@@ -99,6 +99,9 @@ struct TuckCommands: Commands {
             Button("Lock Tuck") { model.lock() }
                 .keyboardShortcut("l")
                 .disabled(model.phase != .unlocked)
+            Button("Sync Now") { Task { await model.syncNow() } }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(model.phase != .unlocked || model.syncServer == nil || model.syncStatus == .syncing)
             Button("Show Pocket") { TuckAppContext.shared.pocket?.toggle(trigger: .keyboard) }
             Button("Find") { model.requestFind() }
                 .keyboardShortcut("f")

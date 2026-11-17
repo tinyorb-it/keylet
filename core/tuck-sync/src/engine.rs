@@ -203,6 +203,8 @@ pub struct Engine {
     pw_marker: Option<ChangeKey>,
     /// Tuck Sync state per mailbox (ADR 0003 §14), persisted as sync state key 6.
     mailboxes: BTreeMap<KeyId, MailboxState>,
+    /// SHA-256 of the normalized URL of the server the mailbox state belongs to; unknown if `None`.
+    mailbox_server: Option<[u8; 32]>,
     /// Uploads planned and not yet confirmed, by ticket. In memory only.
     uploads: BTreeMap<u64, InFlight>,
     next_ticket: u64,
@@ -283,6 +285,18 @@ pub struct PlannedUpload {
     pub readers: Vec<[u8; 16]>,
     /// The sealed segment.
     pub segment: Vec<u8>,
+}
+
+impl PlannedUpload {
+    /// The `Authorization` header value for the upload.
+    pub fn authorization(&self) -> String {
+        format!("Bearer {}", crate::mailbox::base64url_nopad(&*self.token))
+    }
+
+    /// The mailbox address as 32 lowercase hex characters (the URL path segment).
+    pub fn mbid_hex(&self) -> String {
+        crate::mailbox::hex_lower(&self.mbid)
+    }
 }
 
 impl core::fmt::Debug for PlannedUpload {
@@ -396,6 +410,7 @@ impl Engine {
             opened: BTreeSet::new(),
             pw_marker: None,
             mailboxes: BTreeMap::new(),
+            mailbox_server: None,
             uploads: BTreeMap::new(),
             next_ticket: 0,
         }
@@ -523,6 +538,7 @@ impl Engine {
         e.flags = r.state.flags;
         e.pw_marker = r.state.pw_marker;
         e.mailboxes = r.state.mailboxes;
+        e.mailbox_server = r.state.mailbox_server;
         for it in r.base {
             if e.base.insert(*it.item_id(), it).is_some() {
                 return Err(Error::Malformed("base"));
@@ -1765,6 +1781,7 @@ impl Engine {
             ring: Some(self.ring.clone()),
             pw_marker: self.pw_marker,
             mailboxes: self.mailboxes.clone(),
+            mailbox_server: self.mailbox_server,
         }
     }
 
@@ -1886,9 +1903,9 @@ impl Engine {
 
     /// Consumes mailbox downloads: refreshes the held lists, opens every segment, feeds all
     /// their records to one [`Engine::receive`] and records the acks of writers that are active
-    /// and signed their segment. Returns the report and, per mailbox, the highest segment id
-    /// seen, which the platform acks (then calls [`Engine::mailbox_acked`]). A segment that
-    /// fails to open is skipped, but its id still counts as seen.
+    /// and signed their segment. Returns the report and, per mailbox, the highest id among
+    /// the segments that opened, which the platform acks (then calls [`Engine::mailbox_acked`]).
+    /// A segment that fails to open is skipped and never moves the cursor.
     pub fn mailbox_receive(
         &mut self,
         downloads: Vec<Download>,
@@ -1907,8 +1924,8 @@ impl Engine {
             }
             let mut top = 0;
             for (id, bytes) in &d.segments {
-                top = top.max(*id);
                 if let Ok(seg) = open_segment(&olk, &self.vault_id, d.key, bytes) {
+                    top = top.max(*id);
                     records.extend(seg.records.iter().cloned());
                     opened.push(seg);
                 }
@@ -1927,6 +1944,22 @@ impl Engine {
             }
         }
         (rep, seen)
+    }
+
+    /// Binds the mailbox state to the server whose normalized URL hashes to `server`. Cursors
+    /// and held segments belong to one server: if it differs from the recorded one (or none was
+    /// recorded), every mailbox's `after`, held segments and announced VV are dropped, as are
+    /// uploads in flight. Persisted by the next save.
+    pub fn mailbox_bind_server(&mut self, server: [u8; 32]) {
+        if self.mailbox_server == Some(server) {
+            return;
+        }
+        for m in self.mailboxes.values_mut() {
+            *m = MailboxState::default();
+        }
+        self.mailboxes.retain(|_, m| *m != MailboxState::default());
+        self.uploads.clear();
+        self.mailbox_server = Some(server);
     }
 
     /// The server accepted our ack up to `upto`: advance the mailbox's `after`.

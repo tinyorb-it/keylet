@@ -8,6 +8,8 @@ dist/
 # macOS / Xcode / SwiftPM
 .DS_Store
 DerivedData/
+apple/build/
+apple/TuckKit/build/
 .build/
 .swiftpm/
 xcuserdata/

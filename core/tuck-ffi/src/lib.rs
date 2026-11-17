@@ -11,7 +11,11 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use tuck_vault::{DeviceKeys, ItemData, LockedVault, Login, UnlockedVault, Vault};
+use tuck_vault::tuck_sync::DeviceRecord;
+use tuck_vault::{
+    DeviceKeys, HttpMethod, HttpRequest, HttpResponse, ItemData, LockedVault, Login, SyncRound,
+    UnlockedVault, Vault, Welcome,
+};
 use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!();
@@ -101,6 +105,12 @@ impl From<tuck_vault::Error> for TuckError {
             },
             // The sync error's text never carries secrets, but nothing here needs it either.
             E::Sync(_) => internal("sync engine failure"),
+            E::InvalidServerUrl => Self::InvalidInput {
+                message: "invalid sync server url".into(),
+            },
+            E::SyncServer { status } => Self::Io {
+                message: format!("sync server answered {status}"),
+            },
             // These Display impls are secret-free by contract (see tuck-vault::Error).
             E::Store(e) => Self::Io {
                 message: e.to_string(),
@@ -342,6 +352,91 @@ pub struct EntropyRating {
     pub label: String,
 }
 
+/// One HTTP header. `Debug` hides the value of `authorization` (a mailbox token).
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HttpHeader {
+    pub name: String,
+    pub value: String,
+}
+
+impl core::fmt::Debug for HttpHeader {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let value = if self.name.eq_ignore_ascii_case("authorization") {
+            "[redacted]"
+        } else {
+            self.value.as_str()
+        };
+        f.debug_struct("HttpHeader")
+            .field("name", &self.name)
+            .field("value", &value)
+            .finish()
+    }
+}
+
+/// A request the platform performs for a sync round.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HttpRequestRecord {
+    /// `"GET"` or `"POST"`.
+    pub method: String,
+    pub url: String,
+    pub headers: Vec<HttpHeader>,
+    pub body: Vec<u8>,
+}
+
+impl core::fmt::Debug for HttpRequestRecord {
+    /// Never prints the body or an `authorization` value.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HttpRequestRecord")
+            .field("method", &self.method)
+            .field("url", &self.url)
+            .field("headers", &self.headers)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
+/// The server's answer to an [`HttpRequestRecord`].
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HttpResponseRecord {
+    pub status: u16,
+    pub headers: Vec<HttpHeader>,
+    pub body: Vec<u8>,
+}
+
+impl core::fmt::Debug for HttpResponseRecord {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("HttpResponseRecord")
+            .field("status", &self.status)
+            .field("headers", &self.headers)
+            .field("body_len", &self.body.len())
+            .finish()
+    }
+}
+
+/// What a sync round has done so far.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SyncReportRecord {
+    pub segments_downloaded: u32,
+    pub records_received: u32,
+    pub segments_uploaded: u32,
+    pub finished: bool,
+}
+
+/// What a sponsor hands the joiner over the pairing channel.
+#[derive(Clone, uniffi::Record)]
+pub struct SponsorBundle {
+    /// The encoded Welcome (carries the vault key).
+    pub welcome: Vec<u8>,
+    /// The sealed export the Welcome pins.
+    pub export: Vec<u8>,
+}
+
+impl core::fmt::Debug for SponsorBundle {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("SponsorBundle { [redacted] }")
+    }
+}
+
 // ---------------------------------------------------------------------------------------------
 // Free functions
 // ---------------------------------------------------------------------------------------------
@@ -358,6 +453,36 @@ pub fn vault_exists(path: String) -> bool {
 pub fn generate_device_keys() -> Result<Vec<u8>, TuckError> {
     let keys = DeviceKeys::generate().map_err(|_| internal("random source unavailable"))?;
     Ok(keys.secret_bytes().to_vec())
+}
+
+fn decode_welcome(welcome: &[u8]) -> Result<Welcome, TuckError> {
+    Ok(Welcome::decode(welcome)?)
+}
+
+/// The joiner's public device record, to hand to the sponsor: a fresh random device id plus
+/// the keys' public halves and the Argon2 class this device will join with.
+#[uniffi::export]
+pub fn joiner_record(device_keys: Vec<u8>, class: KdfClass) -> Result<Vec<u8>, TuckError> {
+    let keys = self::device_keys(device_keys)?;
+    let id: [u8; 16] =
+        tuck_crypto::random_bytes().map_err(|_| internal("random source unavailable"))?;
+    let class: tuck_crypto::KdfClass = class.into();
+    Ok(tuck_vault::device_record(&keys, id, class.params()).encode())
+}
+
+/// The 16-byte vault id inside a Welcome, so the joiner can store its device keys under that
+/// id before calling `TuckVault::join`.
+#[uniffi::export]
+pub fn welcome_vault_id(welcome: Vec<u8>) -> Result<Vec<u8>, TuckError> {
+    let welcome = Zeroizing::new(welcome);
+    Ok(decode_welcome(&welcome)?.vault_id.to_vec())
+}
+
+/// Whether `password` is the sponsor's master password (one Argon2 run).
+#[uniffi::export]
+pub fn welcome_check_password(welcome: Vec<u8>, password: String) -> Result<bool, TuckError> {
+    let welcome = Zeroizing::new(welcome);
+    Ok(decode_welcome(&welcome)?.check_password(&password))
 }
 
 /// Validate a TOTP secret or `otpauth://` URI for the editor, without returning the secret.
@@ -755,6 +880,139 @@ impl TuckVault {
     }
 }
 
+#[uniffi::export]
+impl TuckVault {
+    /// Join an existing vault from a sponsor's `welcome` and `export`. `device_keys` are the
+    /// keys whose public record `joiner_record` made, and `class` the same class. Writes the
+    /// vault at `path` and returns it unlocked. A wrong password gives `WrongPassword`.
+    #[uniffi::constructor]
+    pub fn join(
+        path: String,
+        welcome: Vec<u8>,
+        password: String,
+        class: KdfClass,
+        device_keys: Vec<u8>,
+        export: Vec<u8>,
+    ) -> Result<Arc<Self>, TuckError> {
+        let keys = self::device_keys(device_keys)?;
+        let welcome = Zeroizing::new(welcome);
+        let welcome = decode_welcome(&welcome)?;
+        let v = Vault::join(
+            Path::new(&path),
+            &welcome,
+            &password,
+            class.into(),
+            keys,
+            &export,
+        )?;
+        Ok(Arc::new(Self {
+            state: Mutex::new(State::Unlocked(Box::new(v))),
+            pending_kit: Mutex::new(None),
+        }))
+    }
+
+    /// Add the device behind `joiner_record` (from its `joiner_record` call) and build the
+    /// Welcome and export for it. Needs the unlocked vault and the master password
+    /// (`WrongPassword` otherwise).
+    pub fn sponsor(
+        &self,
+        password: String,
+        joiner_record: Vec<u8>,
+    ) -> Result<SponsorBundle, TuckError> {
+        let record = DeviceRecord::decode(&joiner_record).map_err(|_| TuckError::InvalidInput {
+            message: "invalid joiner record".into(),
+        })?;
+        self.with_unlocked(|v| {
+            let s = v.sponsor(&password, record)?;
+            Ok(SponsorBundle {
+                welcome: s.welcome.to_vec(),
+                export: s.export.wire,
+            })
+        })
+    }
+
+    /// Start a mailbox sync round against `server_url` (`http://` or `https://`). The vault
+    /// must be unlocked now and at every step.
+    pub fn begin_sync(self: Arc<Self>, server_url: String) -> Result<Arc<SyncSession>, TuckError> {
+        let round = SyncRound::new(&server_url)?;
+        if !self.is_unlocked() {
+            return Err(TuckError::Locked);
+        }
+        Ok(Arc::new(SyncSession {
+            vault: self,
+            round: Mutex::new(round),
+        }))
+    }
+}
+
+/// One sync round. The platform performs each request `next_request` returns and feeds the
+/// answer to `handle_response`, until `next_request` returns `None`.
+#[derive(uniffi::Object)]
+pub struct SyncSession {
+    vault: Arc<TuckVault>,
+    round: Mutex<SyncRound>,
+}
+
+impl SyncSession {
+    fn round(&self) -> Result<MutexGuard<'_, SyncRound>, TuckError> {
+        self.round
+            .lock()
+            .map_err(|_| internal("sync state unavailable"))
+    }
+}
+
+fn to_headers(h: Vec<(String, String)>) -> Vec<HttpHeader> {
+    h.into_iter()
+        .map(|(name, value)| HttpHeader { name, value })
+        .collect()
+}
+
+#[uniffi::export]
+impl SyncSession {
+    /// The next request to perform, or `None` when the round is over.
+    pub fn next_request(&self) -> Result<Option<HttpRequestRecord>, TuckError> {
+        let mut round = self.round()?;
+        let q: Option<HttpRequest> = self.vault.with_unlocked(|v| round.next_request(v))?;
+        Ok(q.map(|q| HttpRequestRecord {
+            method: match q.method {
+                HttpMethod::Get => "GET",
+                HttpMethod::Post => "POST",
+            }
+            .into(),
+            url: q.url,
+            headers: to_headers(q.headers),
+            body: q.body,
+        }))
+    }
+
+    /// Feed the server's answer to the request last returned. A server answer the round
+    /// can't use ends it with an error (`Io` for an unexpected status).
+    pub fn handle_response(&self, response: HttpResponseRecord) -> Result<(), TuckError> {
+        let mut round = self.round()?;
+        let r = HttpResponse {
+            status: response.status,
+            headers: response
+                .headers
+                .into_iter()
+                .map(|h| (h.name, h.value))
+                .collect(),
+            body: response.body,
+        };
+        self.vault.with_unlocked(|v| round.handle_response(v, r))
+    }
+
+    /// What the round has done so far.
+    pub fn report(&self) -> SyncReportRecord {
+        let r = self.round().map(|r| r.report()).unwrap_or_default();
+        SyncReportRecord {
+            segments_downloaded: r.segments_downloaded,
+            records_received: r.records_received,
+            segments_uploaded: r.segments_uploaded,
+            finished: r.finished,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1143,5 +1401,139 @@ mod tests {
         assert!(!v.can_edit());
         assert_eq!(v.list().unwrap().len(), 1);
         assert!(matches!(v.add(input("x")), Err(TuckError::ReadOnly)));
+    }
+
+    #[test]
+    fn pairing_adds_a_second_device_that_sees_the_items() {
+        let (_d, _p, a) = new_vault();
+        a.add(input("Shared")).unwrap();
+        let b_keys = generate_device_keys().unwrap();
+        let record = joiner_record(b_keys.clone(), KdfClass::Constrained).unwrap();
+        assert!(joiner_record(vec![0; 5], KdfClass::Constrained).is_err());
+        assert!(matches!(
+            a.sponsor("wrong password".into(), record.clone()),
+            Err(TuckError::WrongPassword)
+        ));
+        assert!(matches!(
+            a.sponsor("correct horse".into(), vec![1, 2, 3]),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        let bundle = a.sponsor("correct horse".into(), record).unwrap();
+
+        let id = welcome_vault_id(bundle.welcome.clone()).unwrap();
+        assert_eq!(id, parse_id(&a.vault_id().unwrap()).unwrap().to_vec());
+        assert!(welcome_check_password(bundle.welcome.clone(), "correct horse".into()).unwrap());
+        assert!(!welcome_check_password(bundle.welcome.clone(), "nope".into()).unwrap());
+        assert!(welcome_vault_id(vec![0; 4]).is_err());
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("b.tuckdb").to_string_lossy().into_owned();
+        let b = TuckVault::join(
+            path,
+            bundle.welcome,
+            "correct horse".into(),
+            KdfClass::Constrained,
+            b_keys,
+            bundle.export,
+        )
+        .unwrap();
+        assert!(b.is_unlocked());
+        assert_eq!(b.vault_id().unwrap(), a.vault_id().unwrap());
+        let list = b.list().unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].title, "Shared");
+    }
+
+    /// A scripted server: 404 for GETs, 403 then pow then 200 for uploads, 204 acks.
+    fn fake_server(q: &HttpRequestRecord) -> HttpResponseRecord {
+        let h = |name: &str| q.headers.iter().any(|h| h.name.eq_ignore_ascii_case(name));
+        let (status, body) = if q.url.ends_with("/v1/pow") {
+            (200, vec![9u8; 16])
+        } else if q.method == "GET" {
+            (404, Vec::new())
+        } else if q.url.ends_with("/ack") {
+            (204, Vec::new())
+        } else if h("tuck-pow") {
+            (200, 1u64.to_be_bytes().to_vec())
+        } else {
+            (403, Vec::new())
+        };
+        HttpResponseRecord {
+            status,
+            headers: Vec::new(),
+            body,
+        }
+    }
+
+    #[test]
+    fn a_sync_session_runs_to_the_end() {
+        let (_d, _p, v) = new_vault();
+        // A paired peer gives the vault a mailbox to upload to.
+        let record = joiner_record(generate_device_keys().unwrap(), KdfClass::Constrained).unwrap();
+        v.sponsor("correct horse".into(), record).unwrap();
+        v.add(input("To upload")).unwrap();
+        let s = v.clone().begin_sync("http://sync.test/".into()).unwrap();
+        let mut n = 0;
+        while let Some(q) = s.next_request().unwrap() {
+            assert!(q.url.starts_with("http://sync.test/v1/"));
+            s.handle_response(fake_server(&q)).unwrap();
+            n += 1;
+            assert!(n < 50);
+        }
+        let r = s.report();
+        assert!(r.finished);
+        assert!(r.segments_uploaded >= 1);
+        assert!(s.next_request().unwrap().is_none());
+    }
+
+    #[test]
+    fn a_server_error_surfaces_and_a_bad_url_is_rejected() {
+        let (_d, _p, v) = new_vault();
+        assert!(matches!(
+            v.clone().begin_sync("ftp://x".into()),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        let s = v.clone().begin_sync("http://sync.test".into()).unwrap();
+        assert!(s.next_request().unwrap().is_some());
+        let err = s
+            .handle_response(HttpResponseRecord {
+                status: 500,
+                headers: Vec::new(),
+                body: Vec::new(),
+            })
+            .unwrap_err();
+        assert!(matches!(err, TuckError::Io { .. }));
+        assert!(!s.report().finished);
+        // A locked vault refuses to sync.
+        let s = v.clone().begin_sync("http://sync.test".into()).unwrap();
+        v.lock().unwrap();
+        assert!(matches!(s.next_request(), Err(TuckError::Locked)));
+        assert!(matches!(
+            v.begin_sync("http://sync.test".into()),
+            Err(TuckError::Locked)
+        ));
+    }
+
+    #[test]
+    fn request_debug_hides_the_authorization_value() {
+        let q = HttpRequestRecord {
+            method: "GET".into(),
+            url: "http://x/v1".into(),
+            headers: vec![
+                HttpHeader {
+                    name: "Authorization".into(),
+                    value: "Bearer s3cr3t-token".into(),
+                },
+                HttpHeader {
+                    name: "accept".into(),
+                    value: "*/*".into(),
+                },
+            ],
+            body: vec![1, 2, 3],
+        };
+        let shown = format!("{q:?}");
+        assert!(!shown.contains("s3cr3t-token"));
+        assert!(shown.contains("[redacted]"));
+        assert!(shown.contains("*/*"));
     }
 }

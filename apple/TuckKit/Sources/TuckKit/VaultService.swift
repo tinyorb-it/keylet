@@ -12,6 +12,9 @@ public actor VaultService {
     private let kdfClass: KdfClass
     private let deviceKeys: any DeviceKeyStore
     private var vault: TuckVault?
+    /// Bumped whenever the vault is locked, unlocked, joined or created, so a sync round that
+    /// awaited the network can tell the vault it started with is gone.
+    private var generation = 0
 
     /// - Parameters:
     ///   - url: Vault file. Defaults to the platform's standard location.
@@ -70,10 +73,85 @@ public actor VaultService {
                 throw error
             }
             vault = created
+            generation += 1
             guard let kit = created.takeRecoveryKit() else {
                 throw VaultError.internalFailure("missing recovery kit")
             }
             return kit
+        } catch { throw VaultError(error) }
+    }
+
+    // MARK: Sync
+
+    /// One sync round against the mailbox server. Each core step is atomic; the actor may be
+    /// re-entered during a network await, so a lock in between ends the round with `.locked`.
+    public func sync(server: URL, transport: any HTTPTransport = URLSessionTransport()) async throws -> SyncReport {
+        guard let vault, vault.isUnlocked() else { throw VaultError.locked }
+        let started = generation
+        let session: SyncSession
+        do { session = try vault.beginSync(serverUrl: server.absoluteString) } catch { throw VaultError(error) }
+        do {
+            while let request = try session.nextRequest() {
+                let response: HttpResponseRecord
+                do {
+                    response = try await transport.send(request)
+                } catch {
+                    if Task.isCancelled { throw CancellationError() }
+                    throw VaultError.network
+                }
+                // Locked, unlocked again or replaced meanwhile: this round is over, quietly.
+                guard generation == started else { throw CancellationError() }
+                guard vault.isUnlocked() else { throw VaultError.locked }
+                try session.handleResponse(response: response)
+            }
+            return SyncReport(try session.report())
+        } catch {
+            if error is CancellationError { throw error }
+            if case .internalFailure(let m) = VaultError(error) { throw VaultError.syncFailed(m) }
+            throw VaultError(error)
+        }
+    }
+
+    // MARK: Pairing
+
+    /// Sponsor side: admits the joiner and returns the Welcome and vault export to hand over.
+    public func sponsor(password: String, joinerRecord: Data) throws -> (welcome: Data, export: Data) {
+        let bundle = try call { try $0.sponsor(password: password, joinerRecord: joinerRecord) }
+        return (bundle.welcome, bundle.export)
+    }
+
+    /// Joiner side, step one: fresh device keys and the record to give the sponsor.
+    public static func makeJoinRequest(kdfClass: KdfClass = VaultLocation.defaultKdfClass) throws -> JoinRequest {
+        do {
+            let keys = try generateDeviceKeys()
+            return JoinRequest(deviceKeys: keys, record: try joinerRecord(deviceKeys: keys, class: kdfClass))
+        } catch { throw VaultError(error) }
+    }
+
+    /// Joiner side, step two: creates this device's vault from the sponsor's Welcome and leaves it unlocked.
+    public func join(_ request: JoinRequest, welcome: Data, password: String, export: Data) throws {
+        guard !vaultExists else { throw VaultError.vaultAlreadyExists }
+        do {
+            guard try welcomeCheckPassword(welcome: welcome, password: password) else {
+                throw VaultError.wrongPassword
+            }
+            try VaultLocation.prepareDirectory(url.deletingLastPathComponent())
+            let id = try welcomeVaultId(welcome: welcome).map { String(format: "%02x", $0) }.joined()
+            // Keys first, as in `create`: a crash never leaves a vault whose keys were not saved.
+            do {
+                try deviceKeys.save(request.deviceKeys, vaultID: id)
+            } catch {
+                throw VaultError.storage("device keys could not be saved")
+            }
+            do {
+                generation += 1
+                vault = try TuckVault.join(
+                    path: url.path, welcome: welcome, password: password, class: kdfClass,
+                    deviceKeys: request.deviceKeys, export: export)
+            } catch {
+                try? deviceKeys.delete(vaultID: id)
+                throw error
+            }
         } catch { throw VaultError(error) }
     }
 
@@ -149,11 +227,13 @@ public actor VaultService {
             let v = try vault ?? TuckVault.open(path: url.path)
             try v.unlock(password: password, deviceKeys: try keys(for: v))
             vault = v
+            generation += 1
         } catch { throw VaultError(error) }
     }
 
     /// Locks the vault and zeroizes its keys and decrypted items. Always safe to call.
     public func lock() {
+        generation += 1
         try? vault?.lock()
     }
 
@@ -226,4 +306,27 @@ extension PasswordOptions {
 extension PassphraseOptions {
     public static let standard = PassphraseOptions(
         words: 5, separator: "-", capitalize: false, includeNumber: false)
+}
+
+/// Outcome of a sync round.
+public struct SyncReport: Equatable, Sendable {
+    public let segmentsDownloaded: UInt32
+    public let recordsReceived: UInt32
+    public let segmentsUploaded: UInt32
+    public let finished: Bool
+
+    init(_ r: SyncReportRecord) {
+        segmentsDownloaded = UInt32(truncatingIfNeeded: r.segmentsDownloaded)
+        recordsReceived = UInt32(truncatingIfNeeded: r.recordsReceived)
+        segmentsUploaded = UInt32(truncatingIfNeeded: r.segmentsUploaded)
+        finished = r.finished
+    }
+}
+
+/// A joiner's device keys and the record to give the sponsor. Keys are secret and never printed.
+public struct JoinRequest: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    public let deviceKeys: Data
+    public let record: Data
+    public var description: String { "JoinRequest(deviceKeys: <redacted>, record: \(record.count) bytes)" }
+    public var debugDescription: String { description }
 }

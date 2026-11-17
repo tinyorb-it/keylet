@@ -12,11 +12,13 @@ pub use tuck_sync;
 mod fields;
 mod index;
 mod model;
+mod sync_round;
 mod vault;
 mod welcome;
 
 pub use index::host_of;
 pub use model::{Item, ItemData, ItemKind, Login};
+pub use sync_round::{HttpMethod, HttpRequest, HttpResponse, SyncReport, SyncRound};
 pub use vault::{
     CreatedVault, ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault,
     device_record,
@@ -75,6 +77,12 @@ pub enum Error {
     /// The sync engine failed (never carries secrets).
     #[error("sync error: {0}")]
     Sync(tuck_sync::Error),
+    /// The sync server URL is not an `http://` or `https://` URL.
+    #[error("invalid sync server url")]
+    InvalidServerUrl,
+    /// The sync server answered with an unexpected status; the round was abandoned.
+    #[error("sync server answered {status}")]
+    SyncServer { status: u16 },
     /// A cryptographic operation failed.
     #[error("crypto error: {0}")]
     Crypto(tuck_crypto::Error),

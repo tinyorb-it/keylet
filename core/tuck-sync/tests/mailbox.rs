@@ -670,3 +670,93 @@ fn put_record(e: &mut Engine) -> Vec<u8> {
     e.put(item(9), vec![(16, Value::Text("hi".into()))], T0 + 40)
         .unwrap()
 }
+
+// ---- review fixes ------------------------------------------------------------------------
+
+#[test]
+fn a_junk_segment_does_not_move_the_cursor() {
+    let mut e = group(2);
+    let mut s = Server::default();
+    put(&mut e[0], 1, "x", T0 + 20);
+    round(&mut e[0], &mut s, T0 + 100);
+    let real = s
+        .boxes
+        .values()
+        .flat_map(|b| b.segs.iter())
+        .next()
+        .unwrap()
+        .bytes
+        .clone();
+    let (key, _) = genesis_olk(&e[1]);
+    let (_, acks) = e[1].mailbox_receive(
+        vec![Download {
+            key,
+            held: vec![],
+            segments: vec![(5, real), (u64::MAX, vec![7; 300])],
+        }],
+        T0 + 200,
+    );
+    assert_eq!(acks, vec![(key, 5)]);
+    // Only junk: nothing to ack at all.
+    let (_, acks) = e[1].mailbox_receive(
+        vec![Download {
+            key,
+            held: vec![],
+            segments: vec![(u64::MAX, vec![7; 300])],
+        }],
+        T0 + 210,
+    );
+    assert!(acks.is_empty());
+}
+
+#[test]
+fn binding_another_server_resets_cursors_and_held_segments() {
+    let mut e = group(2);
+    let mut s = Server::default();
+    put(&mut e[0], 1, "x", T0 + 20);
+    let mut now = T0 + 100;
+    for _ in 0..3 {
+        for d in e.iter_mut() {
+            round(d, &mut s, now);
+            now += 10;
+        }
+    }
+    let a = [1u8; 32];
+    e[0].mailbox_bind_server(a);
+    e[1].mailbox_bind_server(a);
+    // Rebuild some state under server A.
+    put(&mut e[0], 2, "y", now);
+    round(&mut e[0], &mut s, now + 1);
+    round(&mut e[1], &mut s, now + 2);
+    assert!(e[1].mailbox_reads().iter().any(|r| r.after > 0));
+    assert!(
+        e[0].sync_state()
+            .mailboxes
+            .values()
+            .any(|m| !m.held.is_empty())
+    );
+    // The same server changes nothing.
+    e[1].mailbox_bind_server(a);
+    assert!(e[1].mailbox_reads().iter().any(|r| r.after > 0));
+    // Another one resets everything, including held segments.
+    e[1].mailbox_bind_server([2; 32]);
+    e[0].mailbox_bind_server([2; 32]);
+    assert!(e[1].mailbox_reads().iter().all(|r| r.after == 0));
+    let st = e[0].sync_state();
+    assert!(
+        st.mailboxes
+            .values()
+            .all(|m| m.held.is_empty() && m.after == 0)
+    );
+    assert_eq!(st.mailbox_server, Some([2; 32]));
+    let back = SyncState::decode(&st.encode(), &V).unwrap();
+    assert_eq!(back, st);
+}
+
+#[test]
+fn a_server_binding_alone_round_trips() {
+    let e = group(2);
+    let mut st = e[0].sync_state();
+    st.mailbox_server = Some([9; 32]);
+    assert_eq!(SyncState::decode(&st.encode(), &V).unwrap(), st);
+}

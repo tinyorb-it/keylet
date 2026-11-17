@@ -17,8 +17,8 @@ use tuck_crypto::{
 };
 use tuck_store::{Genesis, ItemRow, Meta, Store};
 use tuck_sync::{
-    Anchor, Delta, DeviceRecord, Engine, ItemState, ReceiveReport, Restore, SealedExport,
-    SyncState, VersionVector,
+    Anchor, Delta, DeviceRecord, Download, Engine, ItemState, KeyId, MailboxRef, PlannedUpload,
+    ReceiveReport, Restore, SealedExport, SyncState, VersionVector,
 };
 use zeroize::Zeroizing;
 
@@ -495,6 +495,12 @@ impl Vault {
             admin_rk_wrap,
         };
         let kwk = Kwk::derive(&vk, &vault_id, epoch);
+        // The sponsor holds what the export holds, and so do we now (ADR 0003 §14 step 5).
+        let sponsor_id: DeviceId = export_wire[..16]
+            .try_into()
+            .map_err(|_| Error::InvalidWelcome)?;
+        let export_vv = engine.version_vector().clone();
+        engine.record_ack(sponsor_id, &export_vv);
         engine.compact();
         let d = engine.delta();
         let olk = Olk::derive(&vk, &vault_id, epoch);
@@ -1424,6 +1430,7 @@ impl UnlockedVault {
     /// returned.
     pub fn sponsor(&mut self, password: &str, joiner: DeviceRecord) -> Result<Sponsored, Error> {
         self.require_edit()?;
+        let joiner_id = joiner.device_id;
         let mkey = self.check_password(password)?;
         // ASK lives only in this call: it signs the add and travels in the Welcome.
         let admin = open_admin(&self.meta, &mkey)?;
@@ -1432,6 +1439,11 @@ impl UnlockedVault {
         // switch epoch, so the Welcome below reads the CURRENT key and epoch.
         self.commit()?;
         let export = self.engine.seal_export()?;
+        // The joiner starts from exactly this state, so it holds the export's version vector
+        // (ADR 0003 §14 step 5): the mailbox needn't wait for it to say so.
+        let export_vv = self.engine.version_vector().clone();
+        self.engine.record_ack(joiner_id, &export_vv);
+        self.commit()?;
         let m = &self.meta;
         let params = KdfParams {
             m_kib: m.kdf_m,
@@ -1520,6 +1532,52 @@ impl UnlockedVault {
         let r = self.commit();
         self.rebuild_view();
         r.map(|()| report)
+    }
+
+    /// One mailbox per key in the ring, with this device's read cursor (ADR 0003 §14).
+    pub fn mailbox_reads(&self) -> Vec<MailboxRef> {
+        self.engine.mailbox_reads()
+    }
+
+    /// Takes in mailbox downloads, saves the result and refreshes the item view. Returns the
+    /// report and, per mailbox, the highest segment id to ack. Works on a read-only vault too.
+    pub fn mailbox_receive(
+        &mut self,
+        downloads: Vec<Download>,
+    ) -> Result<(ReceiveReport, Vec<(KeyId, u64)>), Error> {
+        let (report, acks) = self.engine.mailbox_receive(downloads, engine_ms());
+        let r = self.commit();
+        self.rebuild_view();
+        r.map(|()| (report, acks))
+    }
+
+    /// The server accepted our ack up to `upto`. Persisted by the next commit.
+    pub fn mailbox_acked(&mut self, key: KeyId, upto: u64) {
+        self.engine.mailbox_acked(key, upto);
+    }
+
+    /// Binds the mailbox state to the server whose normalized URL hashes to `server`; a different
+    /// (or unknown) server resets every cursor, held segment and upload in flight.
+    pub fn mailbox_bind_server(&mut self, server: [u8; 32]) {
+        self.engine.mailbox_bind_server(server);
+    }
+
+    /// Plans this round's uploads. Empty when this device can't author.
+    pub fn mailbox_plan(&mut self) -> Result<Vec<PlannedUpload>, Error> {
+        match self.engine.mailbox_plan() {
+            Err(tuck_sync::Error::KeyMismatch | tuck_sync::Error::NotActive) => Ok(Vec::new()),
+            r => Ok(r?),
+        }
+    }
+
+    /// The server stored planned upload `ticket` as segment `id`. Persisted by the next commit.
+    pub fn mailbox_uploaded(&mut self, ticket: u64, id: u64) {
+        self.engine.mailbox_uploaded(ticket, id);
+    }
+
+    /// Saves the mailbox cursors and held segments (and anything else unsaved).
+    pub fn mailbox_commit(&mut self) -> Result<(), Error> {
+        self.commit()
     }
 
     /// Records that `device` holds `vv` and saves it (which may compact).

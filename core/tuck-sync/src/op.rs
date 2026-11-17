@@ -117,6 +117,40 @@ impl DeviceRecord {
         }
         Ok(())
     }
+
+    /// The record's map entries, as `device_add` carries them (keys 0 to 5).
+    fn entries(&self) -> Vec<(Value, Value)> {
+        vec![
+            (Value::Int(0), Value::Bytes(self.device_id.to_vec())),
+            (Value::Int(1), Value::Bytes(self.dpk.to_vec())),
+            (Value::Int(2), Value::Bytes(self.dkpk.clone())),
+            (Value::Int(3), Value::Bytes(self.npk.to_vec())),
+            (Value::Int(4), self.kdf.clone()),
+            (Value::Int(5), Value::Bytes(self.meta.clone())),
+        ]
+    }
+
+    /// Deterministic CBOR of a standalone record: the `device_add` body without a signature.
+    /// A joiner hands this to its sponsor.
+    pub fn encode(&self) -> Vec<u8> {
+        tuck_cbor::encode(&Value::Map(self.entries()))
+    }
+
+    /// Strict inverse of [`DeviceRecord::encode`].
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let v = tuck_cbor::decode(bytes)?;
+        let f = codec::exact_map(&v, 6)?;
+        let r = Self {
+            device_id: codec::array(f[0])?,
+            dpk: codec::array(f[1])?,
+            dkpk: codec::bytes(f[2])?.to_vec(),
+            npk: codec::array(f[3])?,
+            kdf: f[4].clone(),
+            meta: codec::bytes(f[5])?.to_vec(),
+        };
+        r.validate()?;
+        Ok(r)
+    }
 }
 
 /// The typed body of an op.
@@ -239,14 +273,7 @@ impl OpBody {
                 record: r,
                 admin_sig,
             } => {
-                let mut m = vec![
-                    (Value::Int(0), Value::Bytes(r.device_id.to_vec())),
-                    (Value::Int(1), Value::Bytes(r.dpk.to_vec())),
-                    (Value::Int(2), Value::Bytes(r.dkpk.clone())),
-                    (Value::Int(3), Value::Bytes(r.npk.to_vec())),
-                    (Value::Int(4), r.kdf.clone()),
-                    (Value::Int(5), Value::Bytes(r.meta.clone())),
-                ];
+                let mut m = r.entries();
                 if let Some(sig) = admin_sig {
                     m.push((Value::Int(6), Value::Bytes(sig.to_vec())));
                 }
@@ -816,6 +843,15 @@ mod tests {
                 ],
             },
         }
+    }
+
+    #[test]
+    fn device_record_round_trips_strictly() {
+        let r = record_for(&keys(1), D);
+        let bytes = r.encode();
+        assert_eq!(DeviceRecord::decode(&bytes).unwrap(), r);
+        assert!(DeviceRecord::decode(&bytes[..bytes.len() - 1]).is_err());
+        assert!(DeviceRecord::decode(&[0xa0]).is_err());
     }
 
     #[test]

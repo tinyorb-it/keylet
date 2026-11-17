@@ -28,6 +28,9 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
     case passwordRequired
     /// This device's keys are missing or don't match the vault: items can be read, edits fail.
     case readOnly
+    /// The sync server could not be reached or sent something unusable.
+    case network
+    case syncFailed(String)
 
     public var errorDescription: String? {
         switch self {
@@ -46,6 +49,8 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
         case .noRecovery: "This vault has no Recovery Kit yet."
         case .noPendingRecovery: "That new Recovery Kit was never saved. Your current kit still works. Please start again."
         case .passwordRequired: "Enter your master password to make a new Recovery Kit."
+        case .network: "Tuck couldn't reach the sync server."
+        case .syncFailed: "Syncing didn't complete. Please try again."
         case .readOnly: "This device can't make changes to this vault because its device keys are missing or don't match. You can still view and copy items."
         }
     }

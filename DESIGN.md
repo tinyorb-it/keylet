@@ -318,7 +318,7 @@ Rounded-16 vibrant fill, 28px rounded tabular digits at left, a draining 26px ri
 Vibrant-fill track, 34px segments, selected segment Segment On with a hairline and 1px shadow. Range inputs use Soft Ink accent.
 
 ### Sheets (signature)
-A sheet is not a new surface. It clips open inside the same glass from the control that triggered it (inset clip-path from the icon's rect, round to half its short side, to the full 24px panel: 300ms open, 240ms close, ease-out), the hero wash fades out over 200ms, and the panel resizes with a 260ms soft spring. Header: rounded 20px title and an X.
+A sheet is not a new surface. It clips open inside the same glass from the control that triggered it (inset clip-path from the icon's rect, round to half its short side, to the full 24px panel: 280ms open, 240ms close, ease-out), the hero wash fades out over 200ms, and the panel resizes with a 260ms soft spring. Header: rounded 20px title and an X.
 
 ### The tuck (signature)
 Saving a new login folds its form into one row at the top of the results: a ghost of the form flies to the row's slot with a 360ms spring (translate and scale), fading out after the first 45%, while the new row fades in from 35% and siblings slide aside with the same spring. It ends with "Saved and tucked away." and the row's wash. Under Reduce Motion it is a 180ms crossfade.

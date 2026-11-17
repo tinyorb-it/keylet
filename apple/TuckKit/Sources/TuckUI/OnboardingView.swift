@@ -34,9 +34,16 @@ public struct OnboardingView: View {
         }
         .frame(maxWidth: 400)
         .padding(TuckMetrics.pageMargin)
+        #if os(macOS)
+        // Welcome is centred; the form steps hang from a fixed top inset so their content never shifts as
+        // messages and the strength meter appear.
+        .padding(.top, step == .welcome ? 0 : TuckTokens.Spacing.xl * 2)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: step == .welcome ? .center : .top)
+        #else
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        #endif
         .tuckScrollableCentered()
-        .background(TuckTokens.Colors.paper)
+        .background(TuckTokens.Colors.paper.ignoresSafeArea())
         .onDisappear { kit = nil }
         #if DEBUG
         .task(id: model.debugOnboardingKit) {
@@ -114,7 +121,7 @@ public struct OnboardingView: View {
             }
             .padding(.top, TuckTokens.Spacing.sm)
         }
-        .onAppear { focused = .password }
+        .task { await Task.yield(); focused = .password }
     }
 
     private var confirm: some View {
@@ -125,7 +132,7 @@ public struct OnboardingView: View {
                 .tuckType(TuckTokens.Typography.body)
                 .foregroundStyle(TuckInk2())
             passwordField("Confirm master password", text: $confirmation, field: .confirm)
-            if !confirmation.isEmpty, !check.matchesConfirmation {
+            if check.showsMismatch {
                 Text("The two passwords don't match.")
                     .tuckType(TuckTokens.Typography.body)
                     .foregroundStyle(TuckTokens.Colors.warn)
@@ -149,7 +156,7 @@ public struct OnboardingView: View {
             }
             .padding(.top, TuckTokens.Spacing.sm)
         }
-        .onAppear { focused = .confirm }
+        .task { await Task.yield(); focused = .confirm }
     }
 
     // MARK: Parts
@@ -165,11 +172,14 @@ public struct OnboardingView: View {
         .textFieldStyle(.plain)
         .tuckType(TuckTokens.Typography.input)
         .focused($focused, equals: field)
-        .padding(.horizontal, TuckTokens.Spacing.md)
-        .frame(minHeight: TuckMetrics.field)
-        .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.button))
+        .tuckField(focused: focused == field)
         .accessibilityLabel(title)
-        .onSubmit { if field == .password, check.isLongEnough && check.isStrongEnough { step = .confirm } }
+        .onSubmit {
+            switch field {
+            case .password: if check.isLongEnough && check.isStrongEnough { step = .confirm }
+            case .confirm: if check.isAcceptable && !model.isWorking { create() }
+            }
+        }
     }
 
     private var strengthLabel: String {

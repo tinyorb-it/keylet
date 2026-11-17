@@ -17,8 +17,8 @@ nonisolated public enum PocketFitKind: Equatable, Sendable {
     /// The hero or the empty-vault prompt, hugging its measured body (`nil` until measured, and for the
     /// setup/unlock screens: the full height).
     case home(bodyHeight: CGFloat?)
-    /// Search results (items plus commands), `count` rows.
-    case results(count: Int)
+    /// Search results (items plus commands): `count` rows under `headings` group headings.
+    case results(count: Int, headings: Int = 0)
     /// A search with no match: the compact empty state.
     case empty
     /// Any sheet: the full home height, as in the prototype.
@@ -55,6 +55,8 @@ nonisolated public enum PocketLayout {
     static let searchBlockHeight = TuckTokens.Spacing.md + TuckTokens.Layout.searchHeight + TuckTokens.Spacing.sm
     static let listVerticalPadding: CGFloat = 6
     static let rowSpacing: CGFloat = 2
+    /// A result group heading ("Logins", "Actions").
+    static let headingHeight: CGFloat = 24
     public static let keysBarHeight: CGFloat = 32
     /// Body height of the compact "Nothing like that yet" state.
     public static let emptyBodyHeight: CGFloat = 170
@@ -75,8 +77,9 @@ nonisolated public enum PocketLayout {
         case .home(let body):
             guard let body else { return maxHeight }
             natural = searchBlockHeight + body + footer
-        case .results(let count):
+        case .results(let count, let headings):
             let rows = CGFloat(count) * TuckTokens.Layout.rowHeight + CGFloat(max(0, count - 1)) * rowSpacing
+                + CGFloat(headings) * headingHeight
             natural = searchBlockHeight + listVerticalPadding + rows + keysBarHeight + footer
         case .empty:
             natural = searchBlockHeight + emptyBodyHeight + footer

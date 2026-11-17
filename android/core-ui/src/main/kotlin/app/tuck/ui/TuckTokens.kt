@@ -124,7 +124,7 @@ object TuckTokens {
     const val DURATION_POP_MS: Int = 180
     const val DURATION_POP_FROSTED_MS: Int = 150
     const val DURATION_COPY_MS: Int = 150
-    const val DURATION_SHEET_OPEN_MS: Int = 300
+    const val DURATION_SHEET_OPEN_MS: Int = 280
     const val DURATION_SHEET_CLOSE_MS: Int = 240
     const val DURATION_HEIGHT_FIT_MS: Int = 260
     const val DURATION_TUCK_MS: Int = 360

@@ -59,6 +59,9 @@ struct TuckApp: App {
         .defaultSize(width: 860, height: 580)
         .defaultLaunchBehavior(.presented)
         .commands { TuckCommands(model: model) }
+
+        // App menu › Settings… (⌘,): the same content as the Pocket's Settings sheet.
+        Settings { SettingsView(model: model) }
     }
 }
 
@@ -93,9 +96,10 @@ struct TuckCommands: Commands {
             .disabled(model.phase != .unlocked)
         }
         CommandMenu("Vault") {
-            Button("Lock") { model.lock() }
+            Button("Lock Tuck") { model.lock() }
                 .keyboardShortcut("l")
                 .disabled(model.phase != .unlocked)
+            Button("Show Pocket") { TuckAppContext.shared.pocket?.toggle(trigger: .keyboard) }
             Button("Find") { model.requestFind() }
                 .keyboardShortcut("f")
                 .disabled(model.phase != .unlocked)

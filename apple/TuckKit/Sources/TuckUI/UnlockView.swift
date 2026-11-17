@@ -37,28 +37,18 @@ public struct UnlockView: View {
                 .textFieldStyle(.plain)
                 .tuckType(TuckTokens.Typography.input)
                 .focused($focused)
-                .padding(.horizontal, TuckTokens.Spacing.md)
-                .frame(minHeight: TuckMetrics.field)
-                .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.button))
+                .tuckField(focused: focused)
                 .disabled(model.isWorking)
                 .accessibilityLabel("Master password")
                 .onSubmit(submit)
 
-            status
-
-            // TODO(Face ID): offer biometric unlock here (needs the keychain-wrapped key, a team and entitlements).
-            Button(action: submit) {
-                if model.isWorking {
-                    HStack(spacing: TuckTokens.Spacing.sm) {
-                        ProgressView().controlSize(.small)
-                        Text("Unlocking…")
-                    }
-                } else {
-                    Text("Unlock")
+            LockoutAware(model: model) { state in
+                VStack(spacing: TuckTokens.Spacing.md) {
+                    LockoutNotice(state: state, error: model.errorMessage)
+                        .multilineTextAlignment(.center)
+                    unlockButton(state)
                 }
             }
-            .tuckPrimaryButton()
-            .disabled(password.isEmpty || model.isWorking)
 
             Button("Forgot your password?") { forgot() }
                 .buttonStyle(.plain)
@@ -93,22 +83,26 @@ public struct UnlockView: View {
         }
     }
 
-    @ViewBuilder private var status: some View {
-        TimelineView(.periodic(from: .now, by: 1)) { _ in
-            let wait = Int(model.remainingLockout().rounded(.up))
-            if wait > 0 {
-                Text("Too many tries. You can try again in \(wait) second\(wait == 1 ? "" : "s").")
-                    .foregroundStyle(TuckTokens.Colors.warn)
-            } else if let error = model.errorMessage {
-                Text(error).foregroundStyle(TuckTokens.Colors.danger)
-            } else {
-                Text(" ").accessibilityHidden(true)
+    /// Refused (disabled, with the countdown on it) while the back-off runs.
+    private func unlockButton(_ state: LockoutState) -> some View {
+        // TODO(Face ID): offer biometric unlock here (needs the keychain-wrapped key, a team and entitlements).
+        Button(action: submit) {
+            Group {
+                if case .waiting(let seconds) = state {
+                    Text("Try again in \(seconds) s")
+                } else if model.isWorking {
+                    HStack(spacing: TuckTokens.Spacing.sm) {
+                        ProgressView().controlSize(.small)
+                        Text("Unlocking…")
+                    }
+                } else {
+                    Text("Unlock")
+                }
             }
+            .frame(maxWidth: .infinity, minHeight: TuckTokens.Layout.buttonXlHeight - 16)
         }
-        .tuckType(TuckTokens.Typography.body)
-        .multilineTextAlignment(.center)
-        .fixedSize(horizontal: false, vertical: true)
-        .frame(minHeight: 18)
+        .tuckPrimaryButton()
+        .disabled(password.isEmpty || model.isWorking || state.isWaiting)
     }
 
     private func submit() {

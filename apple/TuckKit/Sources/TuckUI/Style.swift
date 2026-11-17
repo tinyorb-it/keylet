@@ -131,6 +131,90 @@ struct TuckInk2: ShapeStyle {
     }
 }
 
+/// 1 px hairline; solid Soft Ink under Increase Contrast (DESIGN.md Fallbacks).
+struct TuckHairline: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
+        environment.colorSchemeContrast == .increased
+            ? TuckTokens.Colors.ink2Contrast : TuckTokens.Fills.hairline
+    }
+}
+
+/// The shared text-field chrome: vibrant fill, a hairline at rest, and the 1.5 px ink focus ring (DESIGN.md Inputs).
+/// `focused` comes from the caller's `@FocusState`; the ring never animates.
+private struct TuckFieldChrome: ViewModifier {
+    let focused: Bool
+    let radius: CGFloat
+    let minHeight: CGFloat
+    var ringOpacity = 1.0
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        content
+            .padding(.horizontal, TuckTokens.Spacing.md)
+            .frame(minHeight: minHeight)
+            .background(TuckFill(), in: shape)
+            .overlay {
+                shape.strokeBorder(TuckHairline(), lineWidth: 1)
+            }
+            .overlay {
+                shape.strokeBorder(TuckTokens.Colors.ink, lineWidth: 1.5)
+                    .opacity(focused ? ringOpacity : 0)
+                    .allowsHitTesting(false)
+            }
+            .contentShape(shape)
+    }
+}
+
+extension View {
+    /// Fill, hairline and focus ring for a text field. Pass `focused` from the field's `@FocusState`.
+    func tuckField(
+        focused: Bool, minHeight: CGFloat = TuckMetrics.field,
+        radius: CGFloat = TuckTokens.Radii.button, ringOpacity: Double = 1
+    ) -> some View {
+        modifier(TuckFieldChrome(focused: focused, radius: radius, minHeight: minHeight, ringOpacity: ringOpacity))
+    }
+
+    /// Neutral accent for pickers, checkboxes, sliders and carets, so the lining violet stays on the one primary
+    /// action (The One Tint Rule).
+    func tuckNeutralControls() -> some View {
+        tint(TuckInk2())
+    }
+}
+
+// MARK: - Secret text
+
+/// The class of one character of a generated or revealed secret.
+enum SecretCharacterClass: Equatable {
+    case digit, symbol, other
+
+    init(_ c: Character) {
+        if c.isASCII, c.isNumber { self = .digit }
+        else if c.isLetter || c.isWhitespace || c.isNumber { self = .other }
+        else { self = .symbol }
+    }
+}
+
+/// A secret with digits bold in Lining Ink and symbols underlined in Warn, so classes differ by weight and
+/// underline as well as colour (DESIGN.md Secret type, The Not By Colour Rule).
+func secretAttributed(_ text: String) -> AttributedString {
+    var out = AttributedString()
+    for ch in text {
+        var piece = AttributedString(String(ch))
+        switch SecretCharacterClass(ch) {
+        case .digit:
+            piece.inlinePresentationIntent = .stronglyEmphasized
+            piece.foregroundColor = TuckTokens.Colors.liningInk
+        case .symbol:
+            piece.underlineStyle = Text.LineStyle(pattern: .solid, color: TuckTokens.Colors.warn)
+        case .other:
+            break
+        }
+        out.append(piece)
+    }
+    return out
+}
+
 // MARK: - Motion
 
 extension Animation {
@@ -168,6 +252,8 @@ struct TuckButtonStyle: ButtonStyle {
 /// Icon-only button with the desktop hit target.
 struct TuckIconButtonStyle: ButtonStyle {
     var selected = false
+    /// The 28 pt desktop minimum instead of the default 32 pt (rows).
+    var compact = false
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
@@ -177,8 +263,9 @@ struct TuckIconButtonStyle: ButtonStyle {
             #else
             .font(.system(size: 14, weight: .medium))
             #endif
-            .foregroundStyle(selected ? AnyShapeStyle(TuckTokens.Colors.liningInk) : AnyShapeStyle(TuckInk2()))
-            .frame(minWidth: TuckMetrics.icon, minHeight: TuckMetrics.icon)
+            .foregroundStyle(selected ? AnyShapeStyle(TuckTokens.Colors.ink) : AnyShapeStyle(TuckInk2()))
+            .frame(minWidth: compact ? TuckTokens.HitTargets.desktop : TuckMetrics.icon,
+                   minHeight: compact ? TuckTokens.HitTargets.desktop : TuckMetrics.icon)
             .background(
                 TuckFill(strong: configuration.isPressed || selected),
                 in: RoundedRectangle(cornerRadius: TuckTokens.Radii.button)
@@ -189,12 +276,39 @@ struct TuckIconButtonStyle: ButtonStyle {
     }
 }
 
+/// A primary button that can't be pressed: legible secondary ink on a vibrant fill (the system's dimmed glass nearly
+/// vanishes on Paper in light mode).
+private struct TuckDisabledPrimaryStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .tuckType(TuckTokens.Typography.title)
+            .foregroundStyle(TuckInk2())
+            .padding(.horizontal, TuckTokens.Spacing.md)
+            .frame(minHeight: TuckMetrics.control + 6)
+            .background(TuckFill(strong: true), in: Capsule())
+            .overlay(Capsule().strokeBorder(TuckHairline(), lineWidth: 1))
+    }
+}
+
+private struct TuckPrimaryButton: ViewModifier {
+    @Environment(\.isEnabled) private var isEnabled
+
+    func body(content: Content) -> some View {
+        if isEnabled {
+            content
+                .buttonStyle(.glassProminent)
+                .tint(TuckTokens.Colors.lining)
+                .controlSize(.large)
+        } else {
+            content.buttonStyle(TuckDisabledPrimaryStyle())
+        }
+    }
+}
+
 extension View {
-    /// The one prominent action: system glass, tinted with the lining violet.
+    /// The one prominent action: system glass, tinted with the lining violet. Legible when disabled.
     func tuckPrimaryButton() -> some View {
-        buttonStyle(.glassProminent)
-            .tint(TuckTokens.Colors.lining)
-            .controlSize(.large)
+        modifier(TuckPrimaryButton())
     }
 }
 
@@ -263,7 +377,7 @@ struct StrengthMeter: View {
             HStack(spacing: 3) {
                 ForEach(0..<4, id: \.self) { i in
                     Capsule()
-                        .fill(i < max(level, 0) ? AnyShapeStyle(color) : AnyShapeStyle(TuckFill(strong: true)))
+                        .fill(i < max(level, 1) ? AnyShapeStyle(color) : AnyShapeStyle(TuckFill(strong: true)))
                         .frame(height: 4)
                 }
             }

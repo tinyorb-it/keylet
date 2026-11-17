@@ -71,6 +71,9 @@ public final class AppModel {
     public let service: VaultService
     @ObservationIgnored private let clipboard: any Clipboard
     @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private let monotonic: @MainActor () -> ContinuousClock.Instant
+    /// When the master password was last typed correctly (unlock, recovery, or a check), by the monotonic clock.
+    @ObservationIgnored private var authenticatedAt: ContinuousClock.Instant?
     @ObservationIgnored private var backoff = UnlockBackoff()
     @ObservationIgnored private var lastActivity: Date
     @ObservationIgnored private var started = false
@@ -85,12 +88,14 @@ public final class AppModel {
         service: VaultService,
         settings: TuckSettings = TuckSettings(),
         clipboard: any Clipboard,
-        now: @escaping @MainActor () -> Date = { Date() }
+        now: @escaping @MainActor () -> Date = { Date() },
+        monotonic: @escaping @MainActor () -> ContinuousClock.Instant = { .now }
     ) {
         self.service = service
         self.settings = settings
         self.clipboard = clipboard
         self.now = now
+        self.monotonic = monotonic
         self.lastActivity = now()
     }
 
@@ -125,6 +130,7 @@ public final class AppModel {
             let kit = try await service.create(password: password)
             sessionHeld = true
             hasRecovery = true
+            authenticatedAt = monotonic()
             return kit
         } catch {
             errorMessage = message(for: error)
@@ -149,6 +155,7 @@ public final class AppModel {
             backoff.recordSuccess()
             lockedOutUntil = nil
             sessionHeld = true
+            authenticatedAt = monotonic()
             return nil
         } catch {
             errorMessage = message(for: error)
@@ -164,18 +171,70 @@ public final class AppModel {
         await enterUnlocked()
     }
 
-    /// Makes a new Recovery Kit (the old one stops working) and returns its text, for view state only.
-    public func rotateRecovery() async -> String? {
+    // MARK: Recovery Kit rotation
+
+    /// How long a typed master password counts as proof for showing a new Recovery Kit.
+    public static let recentAuthenticationWindow: Duration = .seconds(120)
+
+    /// True if the vault was unlocked or recovered (or the password re-checked) within the last two minutes.
+    public var isRecentlyAuthenticated: Bool {
+        guard let at = authenticatedAt else { return false }
+        return at.duration(to: monotonic()) < Self.recentAuthenticationWindow
+    }
+
+    /// Checks the master password for a sensitive action. Runs off the main actor; on success the
+    /// recent-authentication window restarts. Failures use the same message and back-off as unlock.
+    public func verifyPassword(_ password: String) async -> Bool {
+        guard !isWorking else { return false }
         errorMessage = nil
+        guard remainingLockout() == 0 else { return false }
+        isWorking = true
+        defer { isWorking = false }
         do {
-            let kit = try await service.rotateRecovery()
-            hasRecovery = true
-            return kit
+            if try await service.verifyPassword(password) {
+                backoff.recordSuccess()
+                lockedOutUntil = nil
+                authenticatedAt = monotonic()
+                return true
+            }
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        return false
+    }
+
+    /// Starts a new Recovery Kit and returns its text, for view state only. The current kit keeps
+    /// working until `commitRecoveryRotation()`.
+    public func beginRecoveryRotation() async -> String? {
+        errorMessage = nil
+        await pendingLock?.value
+        do {
+            return try await service.beginRecoveryRotation()
         } catch {
             handle(error)
             return nil
         }
     }
+
+    /// Makes the pending kit the real one; the old kit stops working. Returns false on failure.
+    public func commitRecoveryRotation() async -> Bool {
+        errorMessage = nil
+        await pendingLock?.value
+        do {
+            try await service.commitRecoveryRotation()
+            hasRecovery = true
+            return true
+        } catch {
+            handle(error)
+            return false
+        }
+    }
+
+    /// Drops a pending kit so the current one keeps working.
+    public func cancelRecoveryRotation() async { await service.cancelRecoveryRotation() }
 
     /// Re-reads whether the vault has a Recovery Kit.
     public func refreshRecovery() async { hasRecovery = await service.hasRecovery }
@@ -190,6 +249,7 @@ public final class AppModel {
             try await service.unlock(password: password)
             backoff.recordSuccess()
             lockedOutUntil = nil
+            authenticatedAt = monotonic()
             await enterUnlocked()
         } catch VaultError.wrongPassword {
             backoff.recordFailure(at: now())
@@ -203,6 +263,11 @@ public final class AppModel {
     /// Seconds left before another unlock attempt is allowed.
     public func remainingLockout() -> TimeInterval { backoff.remaining(at: now()) }
 
+    /// The words shown while attempts are refused.
+    public static func lockoutMessage(seconds: Int) -> String {
+        "Too many tries. Try again in \(seconds) second\(seconds == 1 ? "" : "s")."
+    }
+
     /// Locks the vault and drops every decrypted value this model holds.
     public func lock() {
         idleTask?.cancel()
@@ -213,6 +278,7 @@ public final class AppModel {
         editorRequest = nil
         recoveryKitRequest = nil
         errorMessage = nil
+        authenticatedAt = nil
         sessionID = UUID()
         if phase == .unlocked || phase == .starting || sessionHeld { phase = .locked }
         sessionHeld = false

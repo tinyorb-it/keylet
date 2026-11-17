@@ -15,6 +15,8 @@ struct RecoveryView: View {
     @State private var confirmation = ""
     @State private var revealed = false
     @State private var makingKit = false
+    @State private var rotation: RecoveryKitRotation?
+    @State private var kitError: String?
     @FocusState private var focused: Field?
     private enum Field { case kit, password, confirm }
 
@@ -31,7 +33,11 @@ struct RecoveryView: View {
             case .kit: kitStep
             case .password: passwordStep
             case .done: doneStep
-            case .newKit(let kit): KitFlowView(kit: kit) { finish() }
+            case .newKit(let kit):
+                if let kitError {
+                    Text(kitError).tuckType(TuckTokens.Typography.body).foregroundStyle(TuckTokens.Colors.danger)
+                }
+                KitFlowView(kit: kit, replacing: true, onSkip: { skipNewKit() }) { storeNewKit() }
             }
         }
         .frame(maxWidth: 400)
@@ -59,9 +65,7 @@ struct RecoveryView: View {
                 .tuckNoAutocapitalization()
                 .autocorrectionDisabled()
                 .focused($focused, equals: .kit)
-                .padding(.horizontal, TuckTokens.Spacing.md)
-                .frame(minHeight: TuckMetrics.field)
-                .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.button))
+                .tuckField(focused: focused == .kit)
                 .accessibilityLabel("Recovery Kit")
                 .onChange(of: kitText) {
                     let formatted = RecoveryKit.formatted(kitText)
@@ -197,9 +201,7 @@ struct RecoveryView: View {
         .textFieldStyle(.plain)
         .tuckType(TuckTokens.Typography.input)
         .focused($focused, equals: field)
-        .padding(.horizontal, TuckTokens.Spacing.md)
-        .frame(minHeight: TuckMetrics.field)
-        .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.button))
+        .tuckField(focused: focused == field)
         .accessibilityLabel(title)
     }
 
@@ -232,11 +234,31 @@ struct RecoveryView: View {
         }
     }
 
+    /// The new kit is made but not stored; the kit just used keeps working until the person confirms the new one.
     private func makeKit() {
         makingKit = true
+        kitError = nil
+        let flow = RecoveryKitRotation(model: model, replacing: true, requirePassword: false, warn: false)
+        rotation = flow
         Task {
             defer { makingKit = false }
-            if let kit = await model.rotateRecovery() { step = .newKit(kit) }
+            await flow.start()
+            if case .kit(let kit) = flow.stage { step = .newKit(kit) }
+        }
+    }
+
+    private func storeNewKit() {
+        guard let flow = rotation else { return }
+        Task {
+            await flow.confirmSaved()
+            if flow.stage == .done { finish() } else { kitError = flow.commitError }
+        }
+    }
+
+    private func skipNewKit() {
+        Task {
+            await rotation?.cancel()
+            finish()
         }
     }
 
@@ -248,6 +270,7 @@ struct RecoveryView: View {
     }
 
     private func clear() {
+        rotation?.cancelInBackground()
         kitText = ""
         password = ""
         confirmation = ""

@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import SwiftUI
 import TuckKit
 @testable import TuckUI
 
@@ -71,7 +72,14 @@ import TuckKit
 
 @MainActor
 @Suite struct AppModelTests {
-    private final class Clock { var now = Date(timeIntervalSince1970: 10_000) }
+    private final class Clock {
+        var now = Date(timeIntervalSince1970: 10_000)
+        var instant = ContinuousClock.now
+        func advance(_ seconds: Double) {
+            now = now.addingTimeInterval(seconds)
+            instant = instant.advanced(by: .seconds(seconds))
+        }
+    }
 
     private func makeModel(clock: Clock = Clock()) throws -> (AppModel, InMemoryClipboard, URL) {
         let dir = FileManager.default.temporaryDirectory
@@ -81,7 +89,7 @@ import TuckKit
         let clipboard = InMemoryClipboard()
         let model = AppModel(
             service: service, settings: TuckSettings(defaults: UserDefaults(suiteName: suite)!),
-            clipboard: clipboard, now: { clock.now })
+            clipboard: clipboard, now: { clock.now }, monotonic: { clock.instant })
         return (model, clipboard, dir)
     }
 
@@ -136,10 +144,119 @@ import TuckKit
         #expect(model.phase == .locked)
         #expect(await model.recover(kit: kit, newPassword: "a different long passphrase") == nil)
         #expect(model.phase == .locked)   // held on the recovery screen
-        let fresh = try #require(await model.rotateRecovery())
+        #expect(model.isRecentlyAuthenticated)
+        let fresh = try #require(await model.beginRecoveryRotation())
         #expect(fresh != kit)
+        #expect(await model.commitRecoveryRotation())
         await model.completeRecovery()
         #expect(model.phase == .unlocked)
+    }
+
+    @Test func recentAuthenticationLastsTwoMinutes() async throws {
+        let clock = Clock()
+        let (model, _, dir) = try makeModel(clock: clock)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        #expect(!model.isRecentlyAuthenticated)
+        await model.createVault(password: password)
+        model.lock()
+        #expect(!model.isRecentlyAuthenticated)
+
+        await model.unlock(password: password)
+        #expect(model.isRecentlyAuthenticated)
+        clock.advance(119)
+        #expect(model.isRecentlyAuthenticated)
+        clock.advance(2)
+        #expect(!model.isRecentlyAuthenticated)
+
+        // A wrong password does not extend it; a right one does.
+        #expect(await model.verifyPassword("nope") == false)
+        #expect(model.errorMessage == "That password didn't unlock this vault.")
+        #expect(!model.isRecentlyAuthenticated)
+        #expect(await model.verifyPassword(password))
+        #expect(model.isRecentlyAuthenticated)
+
+        model.lock()
+        #expect(!model.isRecentlyAuthenticated)
+    }
+
+    @Test func rotationFlowAsksForThePasswordThenCommitsOnConfirm() async throws {
+        let clock = Clock()
+        let (model, _, dir) = try makeModel(clock: clock)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        let old = try #require(await model.beginVault(password: password))
+        await model.completeOnboarding()
+        clock.advance(300)   // no longer recently authenticated
+
+        let flow = RecoveryKitRotation(model: model, replacing: true)
+        #expect(flow.stage == .password)
+        await flow.submitPassword("nope")
+        #expect(flow.stage == .password)
+        await flow.submitPassword(password)
+        #expect(flow.stage == .warning)
+        await flow.confirmWarning()
+        guard case .kit(let new) = flow.stage else { Issue.record("expected a kit"); return }
+        #expect(new != old)
+        await flow.confirmSaved()
+        #expect(flow.stage == .done)
+        #expect(flow.successMessage == "Your new Recovery Kit is ready. The old one no longer works.")
+
+        model.lock()
+        #expect(await model.recover(kit: old, newPassword: "a different long passphrase") == .wrongRecoveryKey)
+        #expect(await model.recover(kit: new, newPassword: "a different long passphrase") == nil)
+    }
+
+    @Test func cancellingTheFlowKeepsTheOldKit() async throws {
+        let (model, _, dir) = try makeModel()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        let old = try #require(await model.beginVault(password: password))
+        await model.completeOnboarding()
+
+        // Recently authenticated, so the flow goes straight to the warning.
+        let flow = RecoveryKitRotation(model: model, replacing: true)
+        #expect(flow.stage == .warning)
+        await flow.confirmWarning()
+        guard case .kit = flow.stage else { Issue.record("expected a kit"); return }
+        await flow.cancel()
+
+        // Nothing is pending any more, and the old kit still works after a lock.
+        #expect(await model.commitRecoveryRotation() == false)
+        model.lock()
+        #expect(await model.recover(kit: old, newPassword: "a different long passphrase") == nil)
+    }
+
+    @Test func lockingMidFlowKeepsTheOldKit() async throws {
+        let (model, _, dir) = try makeModel()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        let old = try #require(await model.beginVault(password: password))
+        await model.completeOnboarding()
+
+        let flow = RecoveryKitRotation(model: model, replacing: true)
+        await flow.confirmWarning()
+        model.lock()
+        await flow.confirmSaved()   // the vault is locked: nothing is stored
+        #expect(flow.stage != .done)
+        #expect(flow.commitError != nil)
+        await flow.cancel()
+        #expect(await model.recover(kit: old, newPassword: "a different long passphrase") == nil)
+    }
+
+    @Test func setUpFlowSkipsTheWarning() async throws {
+        let (model, _, dir) = try makeModel()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        _ = await model.beginVault(password: password)
+        await model.completeOnboarding()
+        let flow = RecoveryKitRotation(model: model, replacing: false)
+        #expect(flow.stage == .working)
+        await flow.start()
+        guard case .kit = flow.stage else { Issue.record("expected a kit"); return }
+        await flow.confirmSaved()
+        #expect(flow.stage == .done)
+        #expect(flow.successMessage == "Your Recovery Kit is ready.")
     }
 
     @Test func wrongPasswordShowsMessageAndBacksOffAfterFive() async throws {
@@ -167,6 +284,89 @@ import TuckKit
         await model.unlock(password: password)
         #expect(model.phase == .unlocked)
         #expect(model.remainingLockout() == 0)
+    }
+
+    @Test func passwordChecksBackOffLikeUnlockAndSurviveALock() async throws {
+        let clock = Clock()
+        let (model, _, dir) = try makeModel(clock: clock)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        await model.createVault(password: password)
+
+        // The Recovery Kit flow's password check: four free misses, then the wait starts.
+        for _ in 0..<4 {
+            #expect(await model.verifyPassword("nope") == false)
+            #expect(model.remainingLockout() == 0)
+            #expect(model.lockedOutUntil == nil)
+        }
+        #expect(await model.verifyPassword("nope") == false)
+        #expect(model.remainingLockout() == 5)
+        #expect(model.lockedOutUntil == clock.now.addingTimeInterval(5))
+
+        // Refused during the wait, even with the right password, and the refusal doesn't extend it.
+        #expect(await model.verifyPassword(password) == false)
+        #expect(model.remainingLockout() == 5)
+
+        // Locking (closing the window, auto-lock) does not clear it: unlock is refused too.
+        model.lock()
+        await model.unlock(password: password)
+        #expect(model.phase == .locked)
+        #expect(model.remainingLockout() == 5)
+
+        // The wait doubles with each further failure.
+        clock.advance(5.1)
+        await model.unlock(password: "nope")
+        #expect(model.remainingLockout() == 10)
+
+        clock.advance(10.1)
+        await model.unlock(password: password)
+        #expect(model.phase == .unlocked)
+        #expect(model.lockedOutUntil == nil)
+        #expect(model.remainingLockout() == 0)
+    }
+
+    @Test func lockoutStateCountsDownAndEnds() {
+        let t0 = Date(timeIntervalSince1970: 1_000)
+        #expect(LockoutState.at(t0, until: nil) == .none)
+        #expect(LockoutState.at(t0, until: t0.addingTimeInterval(5)) == .waiting(seconds: 5))
+        #expect(LockoutState.at(t0.addingTimeInterval(0.2), until: t0.addingTimeInterval(5)) == .waiting(seconds: 5))
+        #expect(LockoutState.at(t0.addingTimeInterval(4.1), until: t0.addingTimeInterval(5)) == .waiting(seconds: 1))
+        #expect(LockoutState.at(t0.addingTimeInterval(5), until: t0.addingTimeInterval(5)) == .expired)
+        #expect(LockoutState.at(t0, until: t0.addingTimeInterval(5)).isWaiting)
+        #expect(!LockoutState.expired.isWaiting)
+        #expect(AppModel.lockoutMessage(seconds: 1) == "Too many tries. Try again in 1 second.")
+        #expect(AppModel.lockoutMessage(seconds: 40) == "Too many tries. Try again in 40 seconds.")
+    }
+
+    @Test func mismatchIsOnlyReportedOnceTheConfirmationIsAsLongAsThePassword() {
+        let pw = "correct horse battery staple"
+        #expect(!MasterPasswordCheck(password: pw, confirmation: "").showsMismatch)
+        #expect(!MasterPasswordCheck(password: pw, confirmation: "c").showsMismatch)
+        #expect(!MasterPasswordCheck(password: pw, confirmation: String(pw.dropLast())).showsMismatch)
+        #expect(MasterPasswordCheck(password: pw, confirmation: String(pw.dropLast()) + "x").showsMismatch)
+        #expect(MasterPasswordCheck(password: pw, confirmation: pw + "x").showsMismatch)
+        #expect(!MasterPasswordCheck(password: pw, confirmation: pw).showsMismatch)
+    }
+
+    @Test func secretCharactersAreClassedByWeightAndUnderlineNotColourAlone() {
+        #expect(SecretCharacterClass("7") == .digit)
+        #expect(SecretCharacterClass("a") == .other)
+        #expect(SecretCharacterClass("Q") == .other)
+        #expect(SecretCharacterClass("!") == .symbol)
+        #expect(SecretCharacterClass("-") == .symbol)
+        #expect(SecretCharacterClass("é") == .other)
+
+        let text = secretAttributed("aB3!")
+        #expect(String(text.characters) == "aB3!")
+        let runs = Array(text.runs)
+        // "aB" plain, "3" bold, "!" underlined.
+        let plain = text[runs[0].range]
+        #expect(String(plain.characters) == "aB")
+        #expect(runs[0].underlineStyle == nil && runs[0].inlinePresentationIntent == nil)
+        #expect(runs[1].inlinePresentationIntent == .stronglyEmphasized)
+        #expect(runs[1].underlineStyle == nil)
+        #expect(runs[2].underlineStyle == Text.LineStyle(pattern: .solid, color: TuckTokens.Colors.warn))
+        #expect(runs[2].inlinePresentationIntent == nil)
     }
 
     @Test func lockClearsEverythingDecrypted() async throws {

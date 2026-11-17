@@ -39,7 +39,9 @@ struct ItemDetailView: View {
                     .clipShape(RoundedRectangle(cornerRadius: TuckTokens.Radii.card))
                 }
 
+                #if os(iOS)
                 actions
+                #endif
             }
             .padding(TuckTokens.Spacing.xl)
             .frame(maxWidth: 520, alignment: .leading)
@@ -53,6 +55,9 @@ struct ItemDetailView: View {
             if item.hasTotp && !item.trashed { await ticker.run(ids: [item.id], model: model) }
         }
         .onChange(of: scenePhase) { if scenePhase != .active { revealed = false } }
+        #if os(macOS)
+        .toolbar { toolbarActions }
+        #endif
         .confirmationDialog("Delete this login forever?", isPresented: $confirmDelete) {
             Button("Delete Forever", role: .destructive) {
                 Task { await model.deleteForever(id: item.id); onGone() }
@@ -62,6 +67,36 @@ struct ItemDetailView: View {
         }
     }
 
+    #if os(macOS)
+    /// Window-level actions live in the toolbar (HIG Toolbars), not in the page.
+    @ToolbarContentBuilder private var toolbarActions: some ToolbarContent {
+        if item.trashed {
+            ToolbarItem {
+                Button { Task { await model.restore(id: item.id); onGone() } } label: {
+                    Label("Restore", systemImage: "arrow.uturn.backward")
+                }
+                .help("Restore this login")
+            }
+            ToolbarItem {
+                Button { confirmDelete = true } label: { Label("Delete Forever", systemImage: "trash") }
+                    .help("Delete this login forever")
+            }
+        } else {
+            ToolbarItem {
+                Button { model.editorRequest = .edit(item.id) } label: { Label("Edit", systemImage: "pencil") }
+                    .help("Edit this login")
+            }
+            ToolbarItem {
+                Button { Task { await model.trash(id: item.id); onGone() } } label: {
+                    Label("Move to Trash", systemImage: "trash")
+                }
+                .help("Move this login to the Trash")
+            }
+        }
+    }
+    #endif
+
+    #if os(iOS)
     @ViewBuilder private var actions: some View {
         if item.trashed {
             ActionStack {
@@ -86,6 +121,8 @@ struct ItemDetailView: View {
             }
         }
     }
+
+    #endif
 
     private func rowChrome<V: View>(_ title: String, @ViewBuilder _ value: () -> V, trailing: () -> some View) -> some View {
         HStack(spacing: TuckTokens.Spacing.md) {
@@ -117,9 +154,12 @@ struct ItemDetailView: View {
         }
     }
 
+    /// Always the same length, so the mask never reveals how long the password is.
+    private static let mask = String(repeating: "•", count: 12)
+
     private func secretRow(_ password: String) -> some View {
         rowChrome("Password") {
-            Text(revealed ? password : String(repeating: "•", count: min(max(password.count, 8), 20)))
+            Text(revealed ? secretAttributed(password) : AttributedString(Self.mask))
                 .tuckType(TuckTokens.Typography.secret)
                 .textSelection(.enabled)
         } trailing: {

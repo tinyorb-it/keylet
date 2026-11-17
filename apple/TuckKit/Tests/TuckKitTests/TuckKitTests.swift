@@ -23,7 +23,7 @@ import Testing
     @Test func motionTokens() {
         #expect(TuckTokens.Motion.pressDuration == 0.16)
         #expect(TuckTokens.Motion.colorDuration == 0.12)
-        #expect(TuckTokens.Motion.sheetOpenDuration == 0.3)
+        #expect(TuckTokens.Motion.sheetOpenDuration == 0.28)
         #expect(TuckTokens.Motion.sheetCloseDuration == 0.24)
         #expect(TuckTokens.Motion.tuckDuration == 0.36)
         #expect(TuckTokens.Motion.drainDuration == 30)

@@ -10,6 +10,7 @@ nonisolated public struct MasterPasswordCheck: Equatable, Sendable {
     public let score: UInt8
     public let crackTime: String
     public let matchesConfirmation: Bool
+    public let confirmationLength: Int
 
     public var isLongEnough: Bool { length >= Self.minimumLength }
     public var isStrongEnough: Bool { score >= Self.minimumScore }
@@ -21,6 +22,13 @@ nonisolated public struct MasterPasswordCheck: Equatable, Sendable {
         score = strength?.score ?? 0
         crackTime = strength?.crackTime ?? ""
         matchesConfirmation = password == confirmation
+        confirmationLength = confirmation.count
+    }
+
+    /// Whether to say the two passwords differ: not while the confirmation is still shorter than the password
+    /// (it is probably unfinished), so typing never warns after the first character.
+    public var showsMismatch: Bool {
+        confirmationLength > 0 && confirmationLength >= length && !matchesConfirmation
     }
 
     /// The first thing that blocks creation, in plain words; `nil` when the password is fine.

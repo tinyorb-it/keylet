@@ -93,6 +93,13 @@ import TuckKit
         #expect(heights[5] - heights[4] == TuckTokens.Layout.rowHeight + 2)
     }
 
+    @Test func groupHeadingsAddTheirHeightToResults() {
+        let plain = PocketLayout.height(for: .results(count: 3), maxHeight: 560)
+        let grouped = PocketLayout.height(for: .results(count: 3, headings: 2), maxHeight: 560)
+        #expect(grouped == plain + 2 * PocketLayout.headingHeight)
+        #expect(PocketLayout.height(for: .results(count: 12, headings: 2), maxHeight: 560) == 560)
+    }
+
     @Test func noResultsUseTheCompactEmptyState() {
         let empty = PocketLayout.height(for: .empty, maxHeight: 560)
         let expected: CGFloat = 64 + 170 + 58

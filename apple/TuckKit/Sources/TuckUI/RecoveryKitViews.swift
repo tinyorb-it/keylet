@@ -178,8 +178,12 @@ enum KitPrinter {
 /// The kit lives only in this view's inputs and state; nothing here stores it.
 struct KitFlowView: View {
     let kit: String
-    /// Called after the kit is confirmed, or after "I'll do this later".
+    /// Called once the kit is confirmed (the person typed a group back). Replacing flows store the kit here.
     let onFinish: () -> Void
+    /// True when this kit will replace a working one: the copy says the current kit keeps working until the end.
+    var replacing = false
+    /// Called for "I'll do this later" / "Cancel". Defaults to `onFinish`, which is right for a kit that is already stored.
+    var onSkip: (() -> Void)?
 
     private enum Step { case show, confirm }
 
@@ -189,9 +193,11 @@ struct KitFlowView: View {
     @State private var confirmingSkip = false
     @FocusState private var entryFocused: Bool
 
-    init(kit: String, onFinish: @escaping () -> Void) {
+    init(kit: String, replacing: Bool = false, onSkip: (() -> Void)? = nil, onFinish: @escaping () -> Void) {
         self.kit = kit
         self.onFinish = onFinish
+        self.replacing = replacing
+        self.onSkip = onSkip
         _groupIndex = State(initialValue: RecoveryKit.randomConfirmIndex(for: kit))
     }
 
@@ -205,7 +211,7 @@ struct KitFlowView: View {
             }
         }
         .confirmationDialog("Skip the Recovery Kit?", isPresented: $confirmingSkip, titleVisibility: .visible) {
-            Button("Skip for now", role: .destructive, action: onFinish)
+            Button("Skip for now", role: .destructive) { (onSkip ?? onFinish)() }
             Button("Go back", role: .cancel) {}
         } message: {
             Text("Without it, a forgotten master password can't be recovered, and Tuck can't reset it for you. You can make a new kit any time in Settings.")
@@ -215,8 +221,10 @@ struct KitFlowView: View {
 
     private var show: some View {
         VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
-            Text("Your Recovery Kit").tuckType(TuckTokens.Typography.headline)
-            Text("If you forget your master password, this kit is the only way back in. Tuck can't reset it for you, so keep it somewhere safe and offline.")
+            Text(replacing ? "Your new Recovery Kit" : "Your Recovery Kit").tuckType(TuckTokens.Typography.headline)
+            Text(replacing
+                 ? "Save this kit somewhere safe and offline. Your current kit keeps working until you confirm this one on the next step."
+                 : "If you forget your master password, this kit is the only way back in. Tuck can't reset it for you, so keep it somewhere safe and offline.")
                 .tuckType(TuckTokens.Typography.body)
                 .foregroundStyle(TuckInk2())
                 .fixedSize(horizontal: false, vertical: true)
@@ -228,25 +236,29 @@ struct KitFlowView: View {
                 .help("Opens the print panel; PDF is in its menu")
 
             AdaptiveButtonRow {
-                Button("I'll do this later") { confirmingSkip = true }
-                    .buttonStyle(TuckButtonStyle())
-                    .fixedSize()
+                Button(replacing ? "Cancel" : "I'll do this later") {
+                    if replacing { (onSkip ?? onFinish)() } else { confirmingSkip = true }
+                }
+                .buttonStyle(TuckButtonStyle())
+                .fixedSize()
             } trailing: {
                 Button("I've saved it") { step = .confirm }
                     .tuckPrimaryButton()
                     .keyboardShortcut(.defaultAction)
             }
-            Text("Without a kit, a forgotten master password can't be recovered. You can make a new one in Settings.")
-                .tuckType(TuckTokens.Typography.body)
-                .foregroundStyle(TuckInk2())
-                .fixedSize(horizontal: false, vertical: true)
+            if !replacing {
+                Text("Without a kit, a forgotten master password can't be recovered. You can make a new one in Settings.")
+                    .tuckType(TuckTokens.Typography.body)
+                    .foregroundStyle(TuckInk2())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
     private var confirm: some View {
         VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
             Text("Check your copy").tuckType(TuckTokens.Typography.headline)
-            Text("Look at what you saved and type group \(groupIndex + 1) of \(RecoveryKit.groups(kit).count). That's the \(ordinal(groupIndex + 1)) set of four characters.")
+            Text("Look at what you saved and type group \(groupIndex + 1) of \(RecoveryKit.groups(kit).count). That's the \(ordinal(groupIndex + 1)) set of four characters.\(replacing ? " When it matches, your new kit replaces the old one." : "")")
                 .tuckType(TuckTokens.Typography.body)
                 .foregroundStyle(TuckInk2())
                 .fixedSize(horizontal: false, vertical: true)
@@ -257,9 +269,7 @@ struct KitFlowView: View {
                 .tuckNoAutocapitalization()
                 .autocorrectionDisabled()
                 .focused($entryFocused)
-                .padding(.horizontal, TuckTokens.Spacing.md)
-                .frame(minHeight: TuckMetrics.field)
-                .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.button))
+                .tuckField(focused: entryFocused)
                 .accessibilityLabel("Group \(groupIndex + 1) of your Recovery Kit")
                 .onChange(of: entry) {
                     let cleaned = String(RecoveryKit.normalized(entry).prefix(RecoveryKit.groupSize))
@@ -299,62 +309,144 @@ struct KitFlowView: View {
 
 // MARK: - From Settings
 
-/// Settings → Recovery Kit: set one up, or replace the current one, then the same show-and-confirm flow.
+/// Settings → Recovery Kit: set one up, or replace the current one. Asks for the master password if it
+/// wasn't typed recently, then shows the new kit and stores it only after the person confirms it.
+/// The steps live in `RecoveryKitRotation`; every way out of this sheet drops an unconfirmed kit.
 struct RecoveryKitSheet: View {
     let model: AppModel
     let request: RecoveryKitRequest
     let close: () -> Void
 
-    private enum Stage { case confirm, working, kit(String), failed }
-    @State private var stage = Stage.confirm
+    @State private var flow: RecoveryKitRotation
+    @State private var password = ""
+    @FocusState private var passwordFocused: Bool
+
+    init(model: AppModel, request: RecoveryKitRequest, close: @escaping () -> Void) {
+        self.model = model
+        self.request = request
+        self.close = close
+        _flow = State(initialValue: RecoveryKitRotation(model: model, replacing: request == .replace))
+    }
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
-                switch stage {
-                case .confirm: confirm
-                case .working:
+                switch flow.stage {
+                case .password: passwordStep
+                case .warning: warning
+                case .working, .committing:
                     HStack(spacing: TuckTokens.Spacing.sm) {
                         ProgressView().controlSize(.small)
-                        Text("Making your kit…").tuckType(TuckTokens.Typography.body)
+                        Text(flow.stage == .committing ? "Saving your kit…" : "Making your kit…")
+                            .tuckType(TuckTokens.Typography.body)
                     }
                 case .kit(let kit):
-                    KitFlowView(kit: kit, onFinish: close)
-                case .failed:
-                    Text(model.errorMessage ?? "Something went wrong. Please try again.")
+                    if let error = flow.commitError {
+                        Text(error).tuckType(TuckTokens.Typography.body).foregroundStyle(TuckTokens.Colors.danger)
+                    }
+                    KitFlowView(kit: kit, replacing: flow.replacing, onSkip: dismiss) {
+                        Task { await flow.confirmSaved() }
+                    }
+                case .done:
+                    Label(flow.successMessage, systemImage: "checkmark.circle")
+                        .tuckType(TuckTokens.Typography.body)
+                        .foregroundStyle(TuckTokens.Colors.ok)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Done", action: close).tuckPrimaryButton()
+                case .failed(let message):
+                    Text(message)
                         .tuckType(TuckTokens.Typography.body)
                         .foregroundStyle(TuckTokens.Colors.danger)
-                    Button("Close", action: close).buttonStyle(TuckButtonStyle())
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Close", action: dismiss).buttonStyle(TuckButtonStyle())
                 }
             }
             .padding(TuckTokens.Spacing.xl)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .background(TuckTokens.Colors.paper)
-        .onAppear { if request == .setUp, case .confirm = stage { start() } }
-        .onDisappear { stage = .confirm }
+        .task { model.clearError(); await flow.start() }
+        .onChange(of: model.sessionID) { dismiss() }
+        .onDisappear {
+            password = ""
+            flow.cancelInBackground()
+        }
     }
 
-    private var confirm: some View {
+    /// Cancels any unconfirmed kit, then closes. The current kit keeps working.
+    private func dismiss() {
+        Task {
+            await flow.cancel()
+            close()
+        }
+    }
+
+    private var passwordStep: some View {
         VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
-            Text("Make a new Recovery Kit?").tuckType(TuckTokens.Typography.headline)
-            Text("Your current kit will stop working. Make sure you can replace every copy of it, including any printout.")
+            Text(flow.replacing ? "Make a new Recovery Kit" : "Set up a Recovery Kit").tuckType(TuckTokens.Typography.headline)
+            Text("Enter your master password to continue.")
                 .tuckType(TuckTokens.Typography.body)
                 .foregroundStyle(TuckInk2())
-                .fixedSize(horizontal: false, vertical: true)
+            SecureField("Master password", text: $password)
+                .textFieldStyle(.plain)
+                .tuckType(TuckTokens.Typography.input)
+                .focused($passwordFocused)
+                .tuckField(focused: passwordFocused)
+                .disabled(model.isWorking)
+                .accessibilityLabel("Master password")
+                .onSubmit(submitPassword)
+            LockoutAware(model: model) { state in
+                VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
+                    LockoutNotice(state: state, error: model.errorMessage)
+                    passwordButtons(state)
+                }
+            }
+        }
+        .task { passwordFocused = true }
+    }
+
+    private func passwordButtons(_ state: LockoutState) -> some View {
+        Group {
             AdaptiveButtonRow {
-                Button("Cancel", action: close).buttonStyle(TuckButtonStyle()).fixedSize()
+                Button("Cancel", action: dismiss).buttonStyle(TuckButtonStyle()).fixedSize()
             } trailing: {
-                Button("Make a new kit") { start() }.tuckPrimaryButton()
+                Button(action: submitPassword) {
+                    if model.isWorking {
+                        HStack(spacing: TuckTokens.Spacing.sm) {
+                            ProgressView().controlSize(.small)
+                            Text("Checking…")
+                        }
+                    } else {
+                        if case .waiting(let seconds) = state { Text("Try again in \(seconds) s") } else { Text("Continue") }
+                    }
+                }
+                .tuckPrimaryButton()
+                .disabled(password.isEmpty || model.isWorking || state.isWaiting)
             }
         }
     }
 
-    private func start() {
-        // TODO: ask for the master password or biometrics before showing a new kit.
-        stage = .working
+    private var warning: some View {
+        VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
+            Text("Make a new Recovery Kit?").tuckType(TuckTokens.Typography.headline)
+            Text("Your current kit will stop working once you confirm the new one. Until then it keeps working. Make sure you can replace every copy of it, including any printout.")
+                .tuckType(TuckTokens.Typography.body)
+                .foregroundStyle(TuckInk2())
+                .fixedSize(horizontal: false, vertical: true)
+            AdaptiveButtonRow {
+                Button("Cancel", action: dismiss).buttonStyle(TuckButtonStyle()).fixedSize()
+            } trailing: {
+                Button("Make a new kit") { Task { await flow.confirmWarning() } }.tuckPrimaryButton()
+            }
+        }
+    }
+
+    private func submitPassword() {
+        guard !password.isEmpty, !model.isWorking, model.remainingLockout() == 0 else { return }
+        let pw = password
         Task {
-            if let kit = await model.rotateRecovery() { stage = .kit(kit) } else { stage = .failed }
+            await flow.submitPassword(pw)
+            if flow.stage == .password { passwordFocused = true } else { password = "" }
         }
     }
 }

@@ -11,8 +11,17 @@ enum DebugBootstrap {
 
     @MainActor
     static func run(model: AppModel, launch: LaunchOptions) async {
-        if launch.showRecoveryKit, model.phase == .noVault {
-            model.debugOnboardingKit = await model.beginVault(password: password)
+        if launch.showRecoveryKit {
+            if model.phase == .noVault {
+                model.debugOnboardingKit = await model.beginVault(password: password)
+                return
+            }
+            // The kit step only exists while a vault is being created, so with a vault already on disk (a reused
+            // --vault-path) the flag used to do nothing. Unlock it with the demo password instead and open the
+            // Settings > Recovery Kit sheet, so the flow is still reproducible.
+            if model.phase == .locked { await model.unlock(password: password) }
+            if model.phase == .unlocked { model.recoveryKitRequest = .replace }
+            else { print("DEBUG --show-recovery-kit: this vault wasn't made with the demo password; use a fresh --vault-path.") }
             return
         }
         guard launch.seedDemo else { return }

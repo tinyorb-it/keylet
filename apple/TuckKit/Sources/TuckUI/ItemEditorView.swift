@@ -19,6 +19,9 @@ public struct ItemEditorView: View {
     @State private var saving = false
     @State private var confirmTrash = false
     @State private var loadError: String?
+    @FocusState private var focus: Field?
+
+    private enum Field: Hashable { case title, username, password, url(Int), otp, notes }
 
     public init(model: AppModel, request: EditorRequest, onDone: @escaping () -> Void) {
         self.model = model
@@ -55,15 +58,17 @@ public struct ItemEditorView: View {
         VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
-                    field("Title") { TextField("e.g. GitHub", text: $title) }
-                    field("Username") {
+                    field("Title", focus: .title) { TextField("e.g. GitHub", text: $title).focused($focus, equals: .title) }
+                    field("Username", focus: .username) {
                         TextField("Email or username", text: $username)
+                            .focused($focus, equals: .username)
                             .autocorrectionDisabled().tuckNoAutocapitalization()
                     }
                     passwordField
                     urlsSection
-                    field("One-time code", footer: otpProblem ?? otpSummary, footerIsError: otpProblem != nil) {
+                    field("One-time code", focus: .otp, footer: otpProblem ?? otpSummary, footerIsError: otpProblem != nil) {
                         TextField("otpauth:// link or secret key", text: $otp)
+                            .focused($focus, equals: .otp)
                             .monospaced()
                             .autocorrectionDisabled().tuckNoAutocapitalization()
                     }
@@ -73,8 +78,9 @@ public struct ItemEditorView: View {
                             .tuckType(TuckTokens.Typography.body)
                             .scrollContentBackground(.hidden)
                             .frame(minHeight: 64, maxHeight: 120)
+                            .focused($focus, equals: .notes)
                             .padding(6)
-                            .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.button))
+                            .tuckField(focused: focus == .notes, minHeight: 0)
                             .accessibilityLabel("Notes")
                     }
                     Toggle("Favourite", isOn: $favorite)
@@ -104,6 +110,7 @@ public struct ItemEditorView: View {
             }
             .padding(TuckTokens.Spacing.lg)
         }
+        .defaultFocus($focus, .title)
         .task { await load() }
         .confirmationDialog("Move this login to the Trash?", isPresented: $confirmTrash) {
             Button("Move to Trash", role: .destructive) {
@@ -121,7 +128,7 @@ public struct ItemEditorView: View {
     }
 
     private func field<Content: View>(
-        _ title: String, footer: String? = nil, footerIsError: Bool = false,
+        _ title: String, focus field: Field, footer: String? = nil, footerIsError: Bool = false,
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
@@ -129,9 +136,7 @@ public struct ItemEditorView: View {
             content()
                 .textFieldStyle(.plain)
                 .tuckType(TuckTokens.Typography.input)
-                .padding(.horizontal, TuckTokens.Spacing.md)
-                .frame(minHeight: TuckMetrics.fieldShort)
-                .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.button))
+                .tuckField(focused: focus == field, minHeight: TuckMetrics.fieldShort)
                 .accessibilityLabel(title)
             if let footer {
                 Text(footer)
@@ -150,6 +155,7 @@ public struct ItemEditorView: View {
                 }
                 .textFieldStyle(.plain)
                 .monospaced()
+                .focused($focus, equals: .password)
                 .autocorrectionDisabled().tuckNoAutocapitalization()
                 .accessibilityLabel("Password")
                 Button { revealed.toggle() } label: { Image(systemName: revealed ? "eye.slash" : "eye") }
@@ -162,10 +168,16 @@ public struct ItemEditorView: View {
                     .help("Generate a password")
             }
             .tuckType(TuckTokens.Typography.input)
-            .padding(.leading, TuckTokens.Spacing.md)
-            .padding(.trailing, 4)
-            .frame(minHeight: TuckMetrics.field)
-            .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.button))
+            .padding(.trailing, -8)
+            .tuckField(focused: focus == .password)
+            if revealed, !password.isEmpty {
+                // The field can't style characters, so the revealed secret is also shown with its classes marked.
+                Text(secretAttributed(password))
+                    .tuckType(TuckTokens.Typography.secret)
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .accessibilityHidden(true)
+            }
             if let strength {
                 StrengthMeter(level: Int(strength.score), label: ["Weak", "Weak", "Fair", "Good", "Excellent"][min(Int(strength.score), 4)])
             }
@@ -180,6 +192,7 @@ public struct ItemEditorView: View {
                     TextField("example.com", text: $urls[i])
                         .textFieldStyle(.plain)
                         .tuckType(TuckTokens.Typography.input)
+                        .focused($focus, equals: .url(i))
                         .autocorrectionDisabled().tuckNoAutocapitalization()
                         .accessibilityLabel("Website \(i + 1)")
                     if urls.count > 1 {
@@ -190,14 +203,12 @@ public struct ItemEditorView: View {
                             .help("Remove website")
                     }
                 }
-                .padding(.horizontal, TuckTokens.Spacing.md)
-                .frame(minHeight: TuckMetrics.fieldShort)
-                .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.button))
+                .tuckField(focused: focus == .url(i), minHeight: TuckMetrics.fieldShort)
             }
             Button("Add another website", systemImage: "plus") { urls.append("") }
                 .buttonStyle(.plain)
                 .tuckType(TuckTokens.Typography.body)
-                .foregroundStyle(TuckTokens.Colors.liningInk)
+                .foregroundStyle(TuckInk2())
         }
     }
 
@@ -226,6 +237,8 @@ public struct ItemEditorView: View {
             favorite = record.favorite
         }
         loaded = true
+        await Task.yield()
+        focus = .title
     }
 
     private func save() {

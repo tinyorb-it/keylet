@@ -74,6 +74,7 @@ public struct PocketView: View {
 
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.openVaultWindow) private var openVaultWindow
     @Environment(\.pocketPresentation) private var presentation
 
@@ -98,7 +99,7 @@ public struct PocketView: View {
         .clipShape(RoundedRectangle(cornerRadius: TuckTokens.Radii.sheet, style: .continuous))
         .background { panelBackground }
         .scaleEffect(presentation.isShown ? 1 : 0.96, anchor: .top)
-        .tint(TuckTokens.Colors.lining)
+        .tuckNeutralControls()
         .onPreferenceChange(PocketFitKey.self) { fit in presentation.report(fit) }
     }
 
@@ -112,6 +113,8 @@ public struct PocketView: View {
             // clicks would fall through to the app underneath. A near-invisible fill keeps the whole panel hittable.
             Color.clear.glassEffect(.regular, in: shape)
                 .background(shape.fill(Color.black.opacity(0.004)))
+                // Increase Contrast: DESIGN.md glass-fill-contrast (.88).
+                .overlay { if contrast == .increased { shape.fill(TuckTokens.Colors.paper.opacity(0.88)) } }
         }
     }
 
@@ -158,13 +161,14 @@ private struct PocketMain: View {
     private var fitKind: PocketFitKind {
         if sheet != nil { return .sheet }
         guard isSearching else { return .home(bodyHeight: homeBody) }
-        if !results.isEmpty { return .results(count: results.count) }
+        if !results.isEmpty { return .results(count: results.count, headings: groups.count) }
         return settled ? .empty : .home(bodyHeight: homeBody)
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            searchField
+            // A sheet owns the panel: its header (back and title) replaces the search field.
+            if sheet == nil { searchField }
             ZStack {
                 if let sheet {
                     PocketSheetHost(model: model, sheet: sheet, close: { close(viaKeyboard: false) })
@@ -231,10 +235,16 @@ private struct PocketMain: View {
                 .accessibilityLabel("Clear search")
                 .help("Clear search")
             }
+            Button { open(.editor(.new), viaKeyboard: false) } label: { Image(systemName: "plus") }
+                .buttonStyle(TuckIconButtonStyle(compact: true))
+                .keyboardShortcut("n")
+                .accessibilityLabel("New login")
+                .help("New login (⌘N)")
         }
-        .padding(.horizontal, TuckTokens.Spacing.lg)
+        .padding(.trailing, TuckTokens.Spacing.xs)
+        .tuckField(focused: searchFocused, minHeight: TuckTokens.Layout.searchHeight,
+                   radius: TuckTokens.Radii.field, ringOpacity: 0.55)
         .frame(height: TuckTokens.Layout.searchHeight)
-        .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.field, style: .continuous))
         .padding(.horizontal, TuckTokens.Spacing.md)
         .padding(.top, TuckTokens.Spacing.md)
         .padding(.bottom, TuckTokens.Spacing.sm)
@@ -300,6 +310,15 @@ private struct PocketMain: View {
         }
     }
 
+    /// Results in two runs, items then commands, each under its heading.
+    private var groups: [(title: String, range: Range<Int>)] {
+        let items = results.prefix { if case .item = $0 { true } else { false } }.count
+        var out: [(String, Range<Int>)] = []
+        if items > 0 { out.append(("Logins", 0..<items)) }
+        if items < results.count { out.append(("Actions", items..<results.count)) }
+        return out
+    }
+
     private var emptyState: some View {
         VStack(spacing: TuckTokens.Spacing.sm) {
             Text("Nothing like that yet.").tuckType(TuckTokens.Typography.title)
@@ -321,9 +340,17 @@ private struct PocketMain: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 2) {
-                    ForEach(Array(results.enumerated()), id: \.offset) { index, result in
-                        resultRow(result, selected: index == selection)
-                            .id(index)
+                    ForEach(groups, id: \.title) { group in
+                        Text(group.title)
+                            .tuckType(TuckTokens.Typography.label)
+                            .foregroundStyle(TuckInk2())
+                            .padding(.horizontal, TuckTokens.Spacing.md)
+                            .frame(maxWidth: .infinity, minHeight: PocketLayout.headingHeight, alignment: .bottomLeading)
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(group.range, id: \.self) { index in
+                            resultRow(results[index], selected: index == selection)
+                                .id(index)
+                        }
                     }
                 }
                 .padding(.horizontal, TuckTokens.Spacing.sm)
@@ -353,8 +380,7 @@ private struct PocketMain: View {
                 }
                 .padding(.horizontal, TuckTokens.Spacing.md)
                 .frame(height: TuckTokens.Layout.rowHeight)
-                .background(selected ? AnyShapeStyle(TuckFill()) : AnyShapeStyle(Color.clear),
-                            in: RoundedRectangle(cornerRadius: TuckTokens.Radii.row))
+                .selectedRowChrome(selected)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -393,7 +419,7 @@ private struct PocketMain: View {
                 .foregroundStyle(TuckInk2())
                 .frame(width: TuckTokens.Layout.deviceAvatar, height: TuckTokens.Layout.deviceAvatar)
                 .background(Circle().fill(TuckTokens.Fills.avatarRing))
-                .overlay(Circle().stroke(TuckTokens.Fills.hairline, lineWidth: 1))
+                .overlay(Circle().stroke(TuckHairline(), lineWidth: 1))
                 .accessibilityHidden(true)
             Text("This \(DeviceInfo.kind.replacingOccurrences(of: "This ", with: "")) only")
                 .tuckType(TuckTokens.Typography.body)
@@ -407,7 +433,7 @@ private struct PocketMain: View {
         }
         .padding(.horizontal, TuckTokens.Spacing.lg)
         .frame(height: TuckTokens.Layout.footerHeight)
-        .overlay(alignment: .top) { Rectangle().fill(TuckTokens.Fills.hairline).frame(height: 0.5) }
+        .overlay(alignment: .top) { Rectangle().fill(TuckHairline()).frame(height: 0.5) }
     }
 
     private func footerButton(_ target: PocketSheet, symbol: String, label: String) -> some View {
@@ -498,6 +524,7 @@ struct HeroView: View {
                 Label(copied == .password ? "Copied" : "Copy password",
                       systemImage: copied == .password ? "checkmark" : "doc.on.doc")
                     .frame(maxWidth: .infinity, minHeight: TuckTokens.Layout.buttonXlHeight - 16)
+                    .overlay(alignment: .trailing) { keycap("⏎").padding(.trailing, TuckTokens.Spacing.sm) }
             }
             .tuckPrimaryButton()
             .help("Copy password (Return)")
@@ -592,6 +619,7 @@ private struct ResultRow: View {
                     .accessibilityLabel("Has a code")
             }
             if selected || hovering {
+                if selected { keycap("⏎ Copy").foregroundStyle(TuckInk2()).accessibilityHidden(true) }
                 if !item.username.isEmpty {
                     miniButton("person", "Copy username") { copy(.username) }
                 }
@@ -602,8 +630,7 @@ private struct ResultRow: View {
         }
         .padding(.horizontal, TuckTokens.Spacing.md)
         .frame(height: TuckTokens.Layout.rowHeight)
-        .background(selected || hovering ? AnyShapeStyle(TuckFill()) : AnyShapeStyle(Color.clear),
-                    in: RoundedRectangle(cornerRadius: TuckTokens.Radii.row))
+        .selectedRowChrome(selected, hovering: hovering)
         .contentShape(Rectangle())
         .onHover { hovering = $0 }
         .onTapGesture { copy(.password) }
@@ -616,8 +643,7 @@ private struct ResultRow: View {
 
     private func miniButton(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) { Image(systemName: symbol) }
-            .buttonStyle(TuckIconButtonStyle())
-            .scaleEffect(0.85)
+            .buttonStyle(TuckIconButtonStyle(compact: true))
             .accessibilityLabel(label)
             .help(label)
     }
@@ -631,5 +657,28 @@ private extension HeroSelection.Reason {
         case .favourite: "Favourite: "
         case .first: "Your first login: "
         }
+    }
+}
+
+// MARK: - Shared bits
+
+/// A small keycap chip ("⏎") for the primary action and the selected row.
+private func keycap(_ key: String) -> some View {
+    Text(key)
+        .font(.system(size: 11, weight: .semibold))
+        .padding(.horizontal, 6)
+        .frame(minHeight: 18)
+        .background(TuckFill(strong: true), in: RoundedRectangle(cornerRadius: 5))
+        .accessibilityHidden(true)
+}
+
+private extension View {
+    /// Row-selected: fill 2 plus a hairline (DESIGN.md Rows); hover alone is the quieter fill 1.
+    func selectedRowChrome(_ selected: Bool, hovering: Bool = false) -> some View {
+        let shape = RoundedRectangle(cornerRadius: TuckTokens.Radii.row)
+        return background(
+            selected ? AnyShapeStyle(TuckFill(strong: true)) : hovering ? AnyShapeStyle(TuckFill()) : AnyShapeStyle(Color.clear),
+            in: shape)
+            .overlay { if selected { shape.strokeBorder(TuckHairline(), lineWidth: 1) } }
     }
 }

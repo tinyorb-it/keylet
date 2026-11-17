@@ -129,7 +129,7 @@ public enum TuckTokens {
         public static let popDuration: Double = 0.18
         public static let popFrostedDuration: Double = 0.15
         public static let copyDuration: Double = 0.15
-        public static let sheetOpenDuration: Double = 0.3
+        public static let sheetOpenDuration: Double = 0.28
         public static let sheetCloseDuration: Double = 0.24
         public static let heightFitDuration: Double = 0.26
         public static let tuckDuration: Double = 0.36

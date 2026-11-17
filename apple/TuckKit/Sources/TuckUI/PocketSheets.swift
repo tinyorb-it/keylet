@@ -6,6 +6,9 @@ struct PocketSheetHost: View {
     let model: AppModel
     let sheet: PocketSheet
     let close: () -> Void
+    /// Keyboard focus lands on the sheet itself (the editor focuses its first field), so typing never reaches the
+    /// search field behind it and Esc still reaches the panel.
+    @FocusState private var hostFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -29,6 +32,10 @@ struct PocketSheetHost: View {
                 ItemEditorView(model: model, request: request, onDone: close)
             }
         }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($hostFocused)
+        .onAppear { if case .editor = sheet {} else { hostFocused = true } }
     }
 }
 
@@ -159,7 +166,7 @@ struct GenerateSheet: View {
                 .accessibilityLabel("Type")
 
                 HStack {
-                    Text(gen.output?.text ?? " ")
+                    Text(gen.output.map { secretAttributed($0.text) } ?? AttributedString(" "))
                         .tuckType(TuckTokens.Typography.secret)
                         .lineLimit(3)
                         .minimumScaleFactor(0.8)
@@ -243,7 +250,7 @@ struct DevicesSheet: View {
                     .font(.system(size: 18))
                     .frame(width: 40, height: 40)
                     .background(Circle().fill(TuckTokens.Fills.avatarRing))
-                    .overlay(Circle().stroke(TuckTokens.Fills.hairline, lineWidth: 1))
+                    .overlay(Circle().stroke(TuckHairline(), lineWidth: 1))
                     .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 0) {
                     Text(DeviceInfo.name).tuckType(TuckTokens.Typography.title)
@@ -383,3 +390,20 @@ private extension View {
         #endif
     }
 }
+
+#if os(macOS)
+/// The Mac Settings window (⌘,): the same content as the Pocket's Settings sheet.
+public struct SettingsView: View {
+    let model: AppModel
+    public init(model: AppModel) { self.model = model }
+
+    public var body: some View {
+        SettingsSheet(model: model)
+            .padding(.vertical, TuckTokens.Spacing.lg)
+            .tuckType(TuckTokens.Typography.body)
+            .tuckNeutralControls()
+            .frame(width: 460, height: 460)
+            .background(TuckTokens.Colors.paper)
+    }
+}
+#endif

@@ -44,6 +44,9 @@ pub enum Error {
     /// The vault already has an admin key; it can be set only once.
     #[error("the vault already has an admin key")]
     AdminKeyAlreadySet,
+    /// The op's record would exceed [`crate::MAX_RECORD`]; nothing was authored.
+    #[error("the change is too large to sync")]
+    RecordTooLarge,
     /// The export does not contain this device's own `device_add`.
     #[error("the export does not add this device")]
     NotAdded,

@@ -3,7 +3,12 @@
 
 use crate::engine::DeviceFlags;
 use crate::{
-    Error, Hlc, codec, registry::Anchor, ring::KeyRing, state::ItemState, vv::VersionVector,
+    Error, Hlc, codec,
+    mailbox::{self, MailboxState},
+    registry::Anchor,
+    ring::{KeyId, KeyRing},
+    state::ItemState,
+    vv::VersionVector,
 };
 use std::collections::BTreeMap;
 use tuck_cbor::Value;
@@ -28,6 +33,8 @@ pub struct SyncState {
     pub ring: Option<KeyRing>,
     /// The password-change marker `(hlc, author, seq)` (key 5); `None` before any change.
     pub pw_marker: Option<(Hlc, DeviceId, u64)>,
+    /// Per-mailbox Tuck Sync state (key 6); empty when absent (ADR 0003 §14).
+    pub mailboxes: BTreeMap<KeyId, MailboxState>,
 }
 
 impl SyncState {
@@ -67,17 +74,20 @@ impl SyncState {
                 ]),
             ));
         }
+        if !self.mailboxes.is_empty() {
+            map.push((Value::Int(6), mailbox::state_to_value(&self.mailboxes)));
+        }
         let mut v = Value::Map(map);
         let out = tuck_cbor::encode(&v);
         v.zeroize();
         out
     }
 
-    /// Strict decode: keys 0..=3 required, 4 (ring) and 5 (password-change marker) optional, canonical, 16-byte device ids, non-zero flag
+    /// Strict decode: keys 0..=3 required, 4 (ring), 5 (password-change marker) and 6 (mailbox state, never empty) optional, canonical, 16-byte device ids, non-zero flag
     /// values using only bits 0 and 1.
     pub fn decode(bytes: &[u8], vault_id: &VaultId) -> Result<Self, Error> {
         let v = Zeroizing::new(tuck_cbor::decode(bytes)?);
-        let mut f: Vec<Option<&Value>> = vec![None; 6];
+        let mut f: Vec<Option<&Value>> = vec![None; 7];
         for (k, val) in codec::pairs(&v)? {
             let i = usize::try_from(codec::int(k)?).map_err(|_| Error::Malformed("map keys"))?;
             *f.get_mut(i).ok_or(Error::Malformed("map keys"))? = Some(val);
@@ -113,6 +123,13 @@ impl SyncState {
                 Ok((Hlc(codec::int(h)?), codec::array::<16>(d)?, codec::int(q)?))
             })
             .transpose()?;
+        let mailboxes = f[6]
+            .map(mailbox::state_from_value)
+            .transpose()?
+            .unwrap_or_default();
+        if f[6].is_some() && mailboxes.is_empty() {
+            return Err(Error::Malformed("mailbox state"));
+        }
         let out = Self {
             vv,
             clock,
@@ -120,6 +137,7 @@ impl SyncState {
             flags,
             ring,
             pw_marker,
+            mailboxes,
         };
         if out.encode() != bytes {
             return Err(Error::Malformed("sync state"));

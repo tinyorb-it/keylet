@@ -6,9 +6,12 @@
 use crate::{
     Error,
     hlc::{Clock, Hlc},
+    mailbox::{
+        HeldSegment, MAX_READERS, MAX_SEGMENT, MailboxState, Segment, open_segment, seal_segment,
+    },
     op::{
-        DeviceRecord, MAX_DELIVERIES, Op, OpBody, OpenError, OpenedRecord, open_record_ring,
-        seal_record, split_record,
+        DeviceRecord, MAX_DELIVERIES, MAX_RECORD, Op, OpBody, OpenError, OpenedRecord,
+        open_record_ring, seal_record, split_record,
     },
     persist::{Delta, Restore, SyncState},
     registry::{Anchor, Registry},
@@ -20,9 +23,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use tuck_cbor::Value;
 use tuck_crypto::{
-    AdminKey, DeviceId, DeviceKeys, ED25519_PK_LEN, ItemId, MAX_DELIVERY_KEYS, Olk, SealedKind,
-    VaultId, VaultKey, XWingPublicKey, aad, open_sealed, open_vk_delivery, seal_to,
-    seal_vk_delivery, verify_admin, vk_commit,
+    AdminKey, AeadKey, DeviceId, DeviceKeys, ED25519_PK_LEN, ItemId, MAX_DELIVERY_KEYS, Mbid, Mbt,
+    Olk, SealedKind, VaultId, VaultKey, XWingPublicKey, aad, mailbox_reader_id, open_sealed,
+    open_vk_delivery, seal_to, seal_vk_delivery, verify_admin, vk_commit,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -198,6 +201,99 @@ pub struct Engine {
     opened: BTreeSet<(DeviceId, u64)>,
     /// The highest password change this device applied or authored.
     pw_marker: Option<ChangeKey>,
+    /// Tuck Sync state per mailbox (ADR 0003 §14), persisted as sync state key 6.
+    mailboxes: BTreeMap<KeyId, MailboxState>,
+    /// Uploads planned and not yet confirmed, by ticket. In memory only.
+    uploads: BTreeMap<u64, InFlight>,
+    next_ticket: u64,
+}
+
+/// An upload handed to the platform that has no server id yet.
+struct InFlight {
+    key: KeyId,
+    readers: Vec<DeviceId>,
+    ranges: BTreeMap<DeviceId, (u64, u64)>,
+    vv: VersionVector,
+}
+
+/// One mailbox to read (ADR 0003 §14): where it is, how to authenticate and where we left off.
+#[derive(Clone)]
+pub struct MailboxRef {
+    /// The ring key this mailbox belongs to.
+    pub key: KeyId,
+    /// The mailbox address.
+    pub mbid: [u8; 16],
+    /// The bearer token (secret).
+    pub token: Zeroizing<[u8; 32]>,
+    /// This device's reader id in the mailbox.
+    pub rid: [u8; 16],
+    /// The last segment id already read and acked.
+    pub after: u64,
+}
+
+impl MailboxRef {
+    /// The `Authorization` header value: `Bearer ` and the base64url (no padding) token.
+    pub fn authorization(&self) -> String {
+        format!("Bearer {}", crate::mailbox::base64url_nopad(&*self.token))
+    }
+
+    /// The mailbox address as 32 lowercase hex characters (the URL path segment).
+    pub fn mbid_hex(&self) -> String {
+        crate::mailbox::hex_lower(&self.mbid)
+    }
+}
+
+impl core::fmt::Debug for MailboxRef {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("MailboxRef")
+            .field("key", &self.key)
+            .field("mbid", &self.mbid)
+            .field("token", &"[redacted]")
+            .field("rid", &self.rid)
+            .field("after", &self.after)
+            .finish()
+    }
+}
+
+/// What one mailbox GET returned.
+#[derive(Clone, Debug)]
+pub struct Download {
+    /// The mailbox's ring key.
+    pub key: KeyId,
+    /// Ids of our own segments the server still holds there.
+    pub held: Vec<u64>,
+    /// Segments addressed to us, as `(id, sealed bytes)`.
+    pub segments: Vec<(u64, Vec<u8>)>,
+}
+
+/// One segment to POST.
+#[derive(Clone)]
+pub struct PlannedUpload {
+    /// Pass back to [`Engine::mailbox_uploaded`] with the server's segment id.
+    pub ticket: u64,
+    /// The mailbox's ring key.
+    pub key: KeyId,
+    /// The mailbox address.
+    pub mbid: [u8; 16],
+    /// The bearer token (secret).
+    pub token: Zeroizing<[u8; 32]>,
+    /// This device's reader id (the writer field of the request).
+    pub writer: [u8; 16],
+    /// Reader ids the segment is addressed to (1 to 255).
+    pub readers: Vec<[u8; 16]>,
+    /// The sealed segment.
+    pub segment: Vec<u8>,
+}
+
+impl core::fmt::Debug for PlannedUpload {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PlannedUpload")
+            .field("ticket", &self.ticket)
+            .field("key", &self.key)
+            .field("readers", &self.readers.len())
+            .field("segment", &self.segment.len())
+            .finish_non_exhaustive()
+    }
 }
 
 /// Most keys taken per session from one deliverer while their candidate is not valid
@@ -299,6 +395,9 @@ impl Engine {
             unsure_taken: BTreeMap::new(),
             opened: BTreeSet::new(),
             pw_marker: None,
+            mailboxes: BTreeMap::new(),
+            uploads: BTreeMap::new(),
+            next_ticket: 0,
         }
     }
 
@@ -423,6 +522,7 @@ impl Engine {
         e.acks = r.state.acks;
         e.flags = r.state.flags;
         e.pw_marker = r.state.pw_marker;
+        e.mailboxes = r.state.mailboxes;
         for it in r.base {
             if e.base.insert(*it.item_id(), it).is_some() {
                 return Err(Error::Malformed("base"));
@@ -549,6 +649,7 @@ impl Engine {
             .get(&self.id)
             .checked_add(1)
             .ok_or(Error::SeqOverflow)?;
+        let clock_before = self.clock;
         let mut hlc = self.clock.tick(now_ms);
         if matches!(body, OpBody::PasswordChange { .. }) {
             // Concurrent changes resolve by key, so a change must sort above every change we
@@ -596,7 +697,17 @@ impl Engine {
                 *admin_sig = sig;
             }
         }
-        let record = seal_record(&olk, &self.keys, &op)?;
+        let record = match seal_record(&olk, &self.keys, &op) {
+            Ok(r) if r.len() <= MAX_RECORD => r,
+            Ok(_) => {
+                self.clock = clock_before;
+                return Err(Error::RecordTooLarge);
+            }
+            Err(e) => {
+                self.clock = clock_before;
+                return Err(e);
+            }
+        };
         let opened = OpenedRecord {
             record: record.clone(),
             device_id: self.id,
@@ -1653,6 +1764,7 @@ impl Engine {
             flags: self.flags.clone(),
             ring: Some(self.ring.clone()),
             pw_marker: self.pw_marker,
+            mailboxes: self.mailboxes.clone(),
         }
     }
 
@@ -1738,6 +1850,309 @@ impl Engine {
     /// The highest HLC this device has issued or seen.
     pub fn last_hlc(&self) -> Hlc {
         self.clock.last()
+    }
+}
+
+// ---- Tuck Sync mailbox (ADR 0003 §14) -----------------------------------------------------
+
+impl Engine {
+    /// The OLK, address and token of the mailbox of `key`, if the ring holds it.
+    fn mailbox_creds(&self, key: &KeyId) -> Option<(Olk, Mbid, Mbt)> {
+        let vk = self.ring.get(key)?;
+        Some((
+            Olk::derive(vk, &self.vault_id, key.0),
+            Mbid::derive(vk, &self.vault_id, key.0),
+            Mbt::derive(vk, &self.vault_id, key.0),
+        ))
+    }
+
+    /// One mailbox per key in the ring: every one must be read, because an uploader chooses a
+    /// mailbox by its own view of what we hold.
+    pub fn mailbox_reads(&self) -> Vec<MailboxRef> {
+        self.ring
+            .ids()
+            .filter_map(|key| {
+                let (_, mbid, mbt) = self.mailbox_creds(key)?;
+                Some(MailboxRef {
+                    key: *key,
+                    mbid: mbid.0,
+                    token: Zeroizing::new(*mbt.as_bytes()),
+                    rid: mailbox_reader_id(&mbt, &self.id),
+                    after: self.mailboxes.get(key).map_or(0, |m| m.after),
+                })
+            })
+            .collect()
+    }
+
+    /// Consumes mailbox downloads: refreshes the held lists, opens every segment, feeds all
+    /// their records to one [`Engine::receive`] and records the acks of writers that are active
+    /// and signed their segment. Returns the report and, per mailbox, the highest segment id
+    /// seen, which the platform acks (then calls [`Engine::mailbox_acked`]). A segment that
+    /// fails to open is skipped, but its id still counts as seen.
+    pub fn mailbox_receive(
+        &mut self,
+        downloads: Vec<Download>,
+        now_ms: u64,
+    ) -> (ReceiveReport, Vec<(KeyId, u64)>) {
+        let mut records: Vec<Vec<u8>> = Vec::new();
+        let mut opened = Vec::new();
+        let mut seen = Vec::new();
+        for d in downloads {
+            let Some((olk, _, _)) = self.mailbox_creds(&d.key) else {
+                continue;
+            };
+            let held: BTreeSet<u64> = d.held.iter().copied().collect();
+            if let Some(m) = self.mailboxes.get_mut(&d.key) {
+                m.held.retain(|h| held.contains(&h.id));
+            }
+            let mut top = 0;
+            for (id, bytes) in &d.segments {
+                top = top.max(*id);
+                if let Ok(seg) = open_segment(&olk, &self.vault_id, d.key, bytes) {
+                    records.extend(seg.records.iter().cloned());
+                    opened.push(seg);
+                }
+            }
+            if top > 0 {
+                seen.push((d.key, top));
+            }
+        }
+        let rep = self.receive(&records, now_ms);
+        for seg in opened {
+            let Some(dpk) = self.registry.dpk(&seg.writer) else {
+                continue;
+            };
+            if self.registry.is_active(&seg.writer) && seg.verify(&dpk) {
+                self.record_ack(seg.writer, &seg.vv);
+            }
+        }
+        (rep, seen)
+    }
+
+    /// The server accepted our ack up to `upto`: advance the mailbox's `after`.
+    pub fn mailbox_acked(&mut self, key: KeyId, upto: u64) {
+        let m = self.mailboxes.entry(key).or_default();
+        m.after = m.after.max(upto);
+    }
+
+    /// `(key, author, seq)` of every key op that makes a device a holder, from valid key ops.
+    /// An author counts with seq 0, so it is always confirmed.
+    fn key_proofs(&self, genesis_epoch: u32) -> BTreeMap<DeviceId, Vec<(KeyId, DeviceId, u64)>> {
+        let mut out: BTreeMap<DeviceId, Vec<(KeyId, DeviceId, u64)>> = BTreeMap::new();
+        for h in self.log.values() {
+            let Some(op) = &h.op else { continue };
+            if op.epoch != genesis_epoch
+                || !self.registry.accepts_strict(&op.device_id, &h.dpk, op.seq)
+            {
+                continue;
+            }
+            match &op.body {
+                OpBody::VkRotate {
+                    epoch,
+                    commit,
+                    deliveries,
+                } => {
+                    let k = (*epoch, *commit);
+                    out.entry(op.device_id)
+                        .or_default()
+                        .push((k, op.device_id, 0));
+                    for (d, _) in deliveries {
+                        out.entry(*d).or_default().push((k, op.device_id, op.seq));
+                    }
+                }
+                OpBody::VkGrant {
+                    device_id, keys, ..
+                } => {
+                    for k in keys {
+                        out.entry(*device_id)
+                            .or_default()
+                            .push((*k, op.device_id, op.seq));
+                    }
+                }
+                _ => {}
+            }
+        }
+        out
+    }
+
+    /// The log records `peer` lacks per its last acknowledged VV, minus what our held segments
+    /// in mailbox `t` that list it already cover (ranges chained from the ack). Empty while
+    /// the peer has not spoken.
+    fn mailbox_needs(&self, peer: &DeviceId, t: &KeyId) -> BTreeSet<(DeviceId, u64)> {
+        let mut out = BTreeSet::new();
+        let Some(ack) = self.acks.get(peer) else {
+            return out;
+        };
+        let held: Vec<&HeldSegment> = self.mailboxes.get(t).map_or_else(Vec::new, |m| {
+            m.held.iter().filter(|h| h.readers.contains(peer)).collect()
+        });
+        let devices: BTreeSet<DeviceId> = self
+            .log
+            .keys()
+            .map(|(d, _)| *d)
+            .filter(|d| d != peer)
+            .collect();
+        for d in devices {
+            let mut cur = ack.get(&d);
+            loop {
+                let next = held
+                    .iter()
+                    .filter_map(|h| h.ranges.get(&d))
+                    .filter(|(lo, hi)| *lo <= cur.saturating_add(1) && *hi > cur)
+                    .map(|(_, hi)| *hi)
+                    .max();
+                match next {
+                    Some(hi) => cur = hi,
+                    None => break,
+                }
+            }
+            out.extend(
+                self.log
+                    .range((d, cur.saturating_add(1))..=(d, u64::MAX))
+                    .map(|(k, _)| *k),
+            );
+        }
+        out
+    }
+
+    /// Splits `need` (in `(device, seq)` order) into groups whose sealed segments stay within
+    /// [`MAX_SEGMENT`]: a conservative budget that allows for Padmé padding. Always at least one
+    /// group, possibly empty (an announcement).
+    fn split_for_segments(&self, need: &BTreeSet<(DeviceId, u64)>) -> Vec<Vec<(DeviceId, u64)>> {
+        let overhead = 512 + 40 * self.vv.iter().count();
+        let budget = MAX_SEGMENT.saturating_sub(overhead) / 9 * 8;
+        let mut out = Vec::new();
+        let mut cur = Vec::new();
+        let mut size = 0usize;
+        for k in need {
+            let len = self.log.get(k).map_or(0, |h| h.record.len()) + 9;
+            if !cur.is_empty() && size + len > budget {
+                out.push(core::mem::take(&mut cur));
+                size = 0;
+            }
+            cur.push(*k);
+            size += len;
+        }
+        out.push(cur);
+        out
+    }
+
+    /// Plans this round's uploads (ADR 0003 §14, steps 5 and 6). Supersedes any earlier plan:
+    /// uploads not confirmed with [`Engine::mailbox_uploaded`] are simply planned again.
+    ///
+    /// Each active peer is written to in the newest mailbox whose key it is confirmed to hold:
+    /// it holds the key per the log *and* its acknowledged VV covers the key op that gave it
+    /// the key (the author counts at once). Otherwise a peer addressed by a rotation could not
+    /// yet open the mailbox that carries the rotation.
+    pub fn mailbox_plan(&mut self) -> Result<Vec<PlannedUpload>, Error> {
+        self.uploads.clear();
+        if !self.can_author() {
+            return Ok(Vec::new());
+        }
+        let genesis = self.genesis_key();
+        let proofs = self.key_proofs(genesis.0);
+        let ring_ids: Vec<KeyId> = self.ring.ids().copied().collect();
+        let peers: Vec<DeviceId> = self
+            .registry
+            .active()
+            .into_iter()
+            .filter(|d| *d != self.id)
+            .collect();
+        type Needs = BTreeSet<(DeviceId, u64)>;
+        let mut boxes: BTreeMap<KeyId, Vec<(DeviceId, Needs)>> = BTreeMap::new();
+        for p in peers {
+            let ack = self.acks.get(&p);
+            let t = ring_ids
+                .iter()
+                .rev()
+                .find(|k| {
+                    proofs.get(&p).is_some_and(|v| {
+                        v.iter().any(|(pk, author, seq)| {
+                            pk == *k && (*seq == 0 || ack.is_some_and(|vv| vv.get(author) >= *seq))
+                        })
+                    })
+                })
+                .copied()
+                .unwrap_or(genesis);
+            let needs = self.mailbox_needs(&p, &t);
+            boxes.entry(t).or_default().push((p, needs));
+        }
+        let mut out = Vec::new();
+        let mut inflight = Vec::new();
+        let mut ticket = self.next_ticket;
+        for (m, entries) in boxes {
+            let announce =
+                self.mailboxes.get(&m).and_then(|s| s.announced.as_ref()) != Some(&self.vv);
+            let readers: Vec<_> = entries
+                .into_iter()
+                .filter(|(_, n)| announce || !n.is_empty())
+                .collect();
+            let Some((olk, mbid, mbt)) = self.mailbox_creds(&m) else {
+                continue;
+            };
+            for group in readers.chunks(MAX_READERS) {
+                let need: Needs = group.iter().flat_map(|(_, n)| n.iter().copied()).collect();
+                let rids: Vec<[u8; 16]> = group
+                    .iter()
+                    .map(|(d, _)| mailbox_reader_id(&mbt, d))
+                    .collect();
+                for chunk in self.split_for_segments(&need) {
+                    let records = chunk
+                        .iter()
+                        .filter_map(|k| self.log.get(k).map(|h| h.record.clone()))
+                        .collect();
+                    let seg = Segment {
+                        writer: self.id,
+                        vv: self.vv.clone(),
+                        records,
+                    };
+                    let wire = seal_segment(&olk, &self.vault_id, m, &seg, |msg| self.sign(msg))?;
+                    let mut ranges: BTreeMap<DeviceId, (u64, u64)> = BTreeMap::new();
+                    for (d, s) in &chunk {
+                        let r = ranges.entry(*d).or_insert((*s, *s));
+                        r.0 = r.0.min(*s);
+                        r.1 = r.1.max(*s);
+                    }
+                    ticket += 1;
+                    inflight.push((
+                        ticket,
+                        InFlight {
+                            key: m,
+                            readers: group.iter().map(|(d, _)| *d).collect(),
+                            ranges,
+                            vv: self.vv.clone(),
+                        },
+                    ));
+                    out.push(PlannedUpload {
+                        ticket,
+                        key: m,
+                        mbid: mbid.0,
+                        token: Zeroizing::new(*mbt.as_bytes()),
+                        writer: mailbox_reader_id(&mbt, &self.id),
+                        readers: rids.clone(),
+                        segment: wire,
+                    });
+                }
+            }
+        }
+        self.next_ticket = ticket;
+        self.uploads.extend(inflight);
+        Ok(out)
+    }
+
+    /// The server stored the planned upload `ticket` as segment `id`: remember it as held and
+    /// the VV it carried as announced. An unknown ticket does nothing.
+    pub fn mailbox_uploaded(&mut self, ticket: u64, id: u64) {
+        let Some(up) = self.uploads.remove(&ticket) else {
+            return;
+        };
+        let m = self.mailboxes.entry(up.key).or_default();
+        m.held.push(HeldSegment {
+            id,
+            readers: up.readers,
+            ranges: up.ranges,
+        });
+        m.announced = Some(up.vv);
     }
 }
 

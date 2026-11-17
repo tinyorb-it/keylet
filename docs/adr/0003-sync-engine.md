@@ -383,3 +383,104 @@ The marker is persisted as `sync_state` key 5, `[hlc, author, seq]`; it is absen
 - A recipient with no parameters is skipped.
 - A payload with the wrong parameters, or a delivery lifted into another op, has no effect.
 - Restart keeps the marker.
+
+## 14. Tuck Sync mailbox (CRYPTO §9.3, PLAN 3.4) — Accepted 2026-11-17
+
+Tuck Sync is a drop box for devices that can't reach each other directly. It stores encrypted segments until every device they are meant for has acknowledged them, or for 90 days. It has no accounts and holds no device keys. It can't read, forge or link what it stores to a device identity.
+
+**Split.**
+- The core is **sans-IO**: it builds requests and consumes responses, and the platform runs the HTTP (URLSession on Apple). *Why:* no TLS stack or proxy code in the core, iOS background sessions keep working, and every platform already has HTTP.
+- The server is its own Rust project in `server/` (AGPL-3.0, ADR 0002): axum and SQLite. It depends on no core crate, because it only ever sees opaque bytes.
+
+**One mailbox per ring key.**
+- For a key `K = (epoch, commit)`: `MBID_K` and `MBT_K` (CRYPTO §3, HKDF of K's VK at its epoch).
+- Two candidates at one epoch get different mailboxes. A rotation always moves to a new one, which a removed device can't derive.
+- **Reader id** `rid(K, D) = HMAC-SHA256(MBT_K, "tuck/v1/mb-reader" ‖ device_id)[0..16]`. It is a per-mailbox pseudonym, so the server can't link a device across epochs. Every member holding K can compute any member's rid, because an uploader lists its readers.
+
+**Segment** (envelope kind 0x09):
+- `plain` = CBOR `{0: v=1, 1: vault_id, 2: epoch, 3: commit, 4: writer device_id, 5: writer VV, 6: [records (bstr, OpRecord form §2)]}`.
+- `signed = plain ‖ Ed25519(DSK_writer, "tuck/v1/mb-seg-sig" ‖ SHA-256(plain))`.
+- `wire = Envelope(0x09, OLK_K, pad(signed, 1024), aad = "tuck/v1/mb-seg" ‖ vault_id ‖ u32(epoch))`. The floor is 1 KiB (CRYPTO §14 Q6). The rid travels outside, in the request.
+
+**Opening a segment:**
+1. AEAD, unpad, split off the signature, strict decode. The vault, epoch and commit must equal the mailbox's key. Otherwise the whole segment is dropped.
+2. The records go to `receive`. Each is self-authenticating (§2), so an unknown writer's records still count.
+3. The VV becomes `record_ack(writer, VV)` only if the writer is active and the signature passes `verify_strict` with its registry DPK. *Why sign:* a removed device still holds old OLKs. Without the signature it could post a forged high VV for an honest device and trigger early compaction, which loses edits.
+
+**Server API (v1).**
+- Auth: `Authorization: Bearer base64url(MBT)`. The server keeps `H(MBT)` and compares it in constant time.
+- Every number is big-endian, and the framing is binary.
+- `POST /v1/mb/{mbid hex}/segments`:
+  - Body: `u8 n ‖ n × reader rid[16] ‖ writer rid[16] ‖ segment`. Returns `u64 id`.
+  - Ids rise per mailbox and never repeat, even after the mailbox is deleted or the server is restored from a backup: an id is at least upload time × 2^20. *Why (found in review):* a recreated mailbox that restarted at 1 would hide new segments behind a reader's old `after`.
+  - The first upload creates the mailbox and stores `H(MBT)`. It needs a proof of work, below; without one the server answers 403, and the client fetches a challenge and retries.
+  - A GET on an unknown mailbox answers 404. Clients treat that as an empty mailbox with an empty held list.
+- `GET /v1/mb/{mbid}/segments?rid={hex}&after={id}`:
+  - Returns `u32 h ‖ h × u64` (ids of segments written by this rid that the server still holds), then `(u64 id ‖ u32 len ‖ bytes)…` for every segment after `after` that lists this rid.
+  - The batch is capped at 16 MiB, and `Tuck-More: 1` says to fetch again.
+- `POST /v1/mb/{mbid}/ack`:
+  - Body: `rid[16] ‖ u64 upto`. It removes the rid from every segment at or below `upto`.
+  - A segment with no readers left is deleted.
+- **Expiry:**
+  - Segments are deleted 90 days after upload.
+  - A mailbox with no segments, idle for 90 days, is deleted with its `H(MBT)`.
+- **Limits:** segment ≤ 4 MiB (clients split), ≤ 255 readers, mailbox ≤ 64 MiB, per-IP rate limits (429). `GET /health` is public.
+  - A segment costs `len + 64 + 16 × readers` against the 64 MiB, until it is deleted. *Why:* otherwise 1-byte segments listing 255 readers grow the reader table without limit.
+  - Rate limits key IPv6 by /64. Behind a TLS proxy, `TUCK_TRUST_PROXY=1` takes the client address from the rightmost `X-Forwarded-For` entry. *Why:* otherwise every client behind the proxy shares one bucket.
+  - An op record is at most 1 MiB (`MAX_RECORD`); authoring refuses a larger one (`ItemTooLarge`) and receive drops it. *Why (found in review):* a segment can't split one record, so a single huge note would have stopped every mailbox upload for good.
+- **Proof of work** on mailbox creation:
+  - `GET /v1/pow` returns a challenge, `u64 time ‖ HMAC(server secret, time)[0..16]`.
+  - The client sends `Tuck-PoW: hex(challenge ‖ nonce u64)`, where `SHA-256("tuck/v1/pow" ‖ challenge ‖ mbid ‖ nonce)` has 20 leading zero bits. That is about a million hashes, well under a second.
+  - The challenge is valid for 10 minutes. *Why:* mailboxes are free and anonymous, so this makes mass creation cost CPU without needing accounts.
+
+**Client state** (`sync_state` key 6, so it is sealed with the rest and written in the same commit). Per mailbox:
+- `after`, the last segment id read;
+- the VV last announced there;
+- the segments it wrote that are still held: id, readers, and per-device seq ranges covered.
+
+Uploads in flight live only in memory. A failed upload is simply planned again.
+
+**Which mailboxes to read and write.**
+- A device reads the mailbox of every key in its ring.
+  - *Why all of them:* an uploader picks a mailbox by its own, possibly older, view of what the reader holds, so the reader can't know which one it chose.
+  - Rings are small, one key per rotation, and an empty GET is cheap.
+- For each active peer P other than itself, an uploader writes to `T(P)`. That is the highest key `(epoch, commit)` in its ring that P is **confirmed** to hold, or the genesis key. Confirmed means P authored K's rotation, or `acks[P]` covers the `vk_rotate` or `vk_grant` op that gave P the key. *Why not plain Holders (found while building):* a rotation lists its recipients as holders before they have the key, so the rotation itself would go into a mailbox they can't open yet. So a peer still at the old epoch gets the key ops it needs in the old mailbox, together with the records sealed at the new epoch, and they resolve in one batch (§12). This replaces CRYPTO §9.3's "pointer op".
+
+**Sync round** (`Engine` plans, the vault commits, the platform sends):
+1. GET every mailbox, following `Tuck-More`. The server's held list refreshes our held segments.
+2. Open every segment. Feed all their records to one `receive`, so key ops and records resolve together, and record the acks.
+3. Commit.
+4. POST an ack per mailbox, up to the last id read. Advance `after` only once the ack succeeds, so a lost ack means a duplicate download, never a lost segment.
+5. **Plan the uploads.** For each peer P:
+   - `Needs(P)` is every log record of another device with seq above P's known VV (`acks[P]`), minus what our held segments listing P already cover.
+   - It is empty while P's VV is unknown. *Why:* until P has spoken we don't know what it lacks; a joiner's export already holds everything. A sponsor sets `acks[joiner]` to the export VV.
+6. For each mailbox M, the readers are `{P : T(P) = M}` whose `Needs` isn't empty, plus all of `{P : T(P) = M}` when our VV differs from the one last announced in M, or when we haven't announced there yet. Every reader announces once at first contact, so a fresh device makes itself known. The records are the union of their needs, split into segments of ≤ 4 MiB. No readers means no upload.
+7. POST them, then record each id as a held segment, which is persisted at the next commit.
+
+*Termination:* a device that only received an ack announces nothing new, since its VV didn't change. Segments are deleted once their readers ack. So two devices settle at 0 bytes on the server after one round each way.
+- *Accepted cost:* a sender can't tell a segment its reader acked from one the server dropped, so it plans the records again until the reader's VV arrives. If it syncs twice before the reader replies, the reader gets duplicates, which dedup.
+
+**Home network first** (30 s, PLAN §5): it arrives with the transports (3.3). The planner will then skip records a peer acknowledged directly within the grace period. Until then every round may upload.
+
+**Push** (APNs/FCM content-free pings): later; it needs the team ID.
+
+**Threats.**
+- **The server:**
+  - It sees per-mailbox pseudonyms, sizes, timing and IPs.
+  - It can drop, delay or replay segments. A replay is harmless (records dedup, acks only grow). A dropped segment shows up as a VV gap: the peer's announced VV stays behind, our held list no longer has the segment, and the records are planned again.
+  - It can't read, forge or reorder records, and it can't fake an ack.
+- **A removed device holding an old key:**
+  - It can read old mailboxes. Records there that are sealed at newer epochs stay closed to it; it learns what §12 already accepts.
+  - It can post junk or ack as anyone there. That is a DoS that a re-upload heals; members are trusted otherwise.
+  - It can't post a VV that counts, and it can't reach the new mailbox.
+- **Anyone without VK:** can't derive an MBID or token.
+
+**Tests (written first).**
+- Two vaults never online together converge through an in-process server. The server holds 0 bytes once both have acked.
+- A rotation reaches a device that is still reading the old mailbox.
+- A dropped segment is re-sent.
+- A forged VV in a segment from a removed device is ignored.
+- Codec and limit tests.
+- PoW accept and reject.
+- Expiry.
+- **Interop** (`tools/mailbox-interop`): real engines against the real server in-process. Convergence to 0 bytes, a settled pair stays quiet, rotation, and a mailbox recreated after expiry.

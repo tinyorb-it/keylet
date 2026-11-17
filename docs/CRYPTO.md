@@ -342,6 +342,8 @@ mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0
 - Push: devices register APNs/FCM tokens under the mailbox. Pings carry no payload (`{}` / content-available only).
 - Rotation (§6.6) creates a new mailbox. The old one keeps only a pointer op, then expires.
 
+**Refined by ADR 0003 §14 (Accepted 2026-11-17):** one mailbox per ring key; reader ids are per-mailbox HMAC pseudonyms; segments are Envelope 0x09 under OLK, signed by the writer and carrying its VV; uploads go, per peer, to the newest mailbox that peer can open (this replaces the pointer op); the server API is binary and sans-accounts, with proof of work on mailbox creation; the core is sans-IO and the platform runs HTTP.
+
 ## 10. Browser extension ↔ app
 
 - Chrome launches the native host `app.tuck.nm` (manifest `allowed_origins` = Tuck's extension ID only). The host relays over a per-user Unix socket / named pipe (owner-only permissions) to the running app.

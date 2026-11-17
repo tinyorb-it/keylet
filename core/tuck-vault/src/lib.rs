@@ -69,6 +69,9 @@ pub enum Error {
     /// The Welcome or the export it pins is malformed, altered or not for this vault.
     #[error("invalid welcome")]
     InvalidWelcome,
+    /// The item is too large to sync (its change would exceed the record size limit).
+    #[error("this item is too large to sync")]
+    ItemTooLarge,
     /// The sync engine failed (never carries secrets).
     #[error("sync error: {0}")]
     Sync(tuck_sync::Error),
@@ -93,6 +96,7 @@ impl From<tuck_sync::Error> for Error {
     fn from(e: tuck_sync::Error) -> Self {
         match e {
             tuck_sync::Error::KeyMismatch | tuck_sync::Error::NotActive => Self::ReadOnly,
+            tuck_sync::Error::RecordTooLarge => Self::ItemTooLarge,
             other => Self::Sync(other),
         }
     }

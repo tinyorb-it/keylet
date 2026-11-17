@@ -90,6 +90,9 @@ impl From<tuck_vault::Error> for TuckError {
             E::SelfRemoval => Self::InvalidInput {
                 message: "a device can't remove itself".into(),
             },
+            E::ItemTooLarge => Self::InvalidInput {
+                message: "this item is too large to sync".into(),
+            },
             E::InvalidWelcome => Self::InvalidInput {
                 message: "invalid welcome".into(),
             },

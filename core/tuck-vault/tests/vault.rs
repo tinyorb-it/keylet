@@ -678,3 +678,35 @@ fn database_bytes_never_contain_the_kit_or_rk() {
     drop(v.lock());
     check(all_db_bytes(d.path()));
 }
+
+#[test]
+fn an_item_too_large_to_sync_is_refused_distinctly() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("vault.db");
+    let mut v = tuck_vault::Vault::create_with_params(
+        &path,
+        "pw pw pw pw",
+        tuck_crypto::KdfParams::INSECURE_TEST,
+        tuck_vault::DeviceKeys::from_secret_bytes(&[7u8; 96]),
+    )
+    .unwrap()
+    .vault;
+    let login = |notes: String| tuck_vault::Login {
+        title: "t".into(),
+        username: String::new(),
+        password: String::new(),
+        urls: vec![],
+        notes,
+        totp: None,
+        favorite: false,
+        created_ms: 0,
+        modified_ms: 0,
+        trashed_ms: None,
+        extra: vec![],
+    };
+    let r = v.add(login("x".repeat(2 << 20)));
+    assert!(matches!(r, Err(tuck_vault::Error::ItemTooLarge)), "{r:?}");
+    assert!(v.list().is_empty());
+    v.add(login("ok".into())).unwrap();
+    assert_eq!(v.list().len(), 1);
+}

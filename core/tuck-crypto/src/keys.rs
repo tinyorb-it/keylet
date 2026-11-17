@@ -2,6 +2,7 @@
 
 use crate::Error;
 use hkdf::Hkdf;
+use hmac::{Hmac, Mac, digest::KeyInit};
 use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -119,6 +120,19 @@ impl Mbid {
         id.copy_from_slice(&k[..16]);
         Self(id)
     }
+}
+
+/// A device's reader id in one mailbox (ADR 0003 §14):
+/// `HMAC-SHA256(MBT, "tuck/v1/mb-reader" ‖ device_id)[0..16]`. A per-mailbox pseudonym.
+pub fn mailbox_reader_id(mbt: &Mbt, device_id: &DeviceId) -> [u8; 16] {
+    // HMAC accepts keys of any length, so this cannot fail.
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&mbt.0).expect("hmac key length");
+    mac.update(b"tuck/v1/mb-reader");
+    mac.update(device_id);
+    let full = mac.finalize().into_bytes();
+    let mut out = [0u8; 16];
+    out.copy_from_slice(&full[..16]);
+    out
 }
 
 pub(crate) fn hkdf32(ikm: &[u8], salt: &[u8], info: &[u8]) -> Zeroizing<[u8; 32]> {

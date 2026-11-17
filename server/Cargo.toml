@@ -1,0 +1,23 @@
+[package]
+name = "tuck-sync-server"
+version = "0.1.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+description = "Tuck Sync mailbox server (ADR 0003 section 14)"
+
+[workspace]
+
+[dependencies]
+axum = "0.8"
+base64 = "0.23.1"
+getrandom = "0.4.3"
+hex = "0.4.3"
+hmac = "0.13.0"
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+sha2 = "0.11.1"
+subtle = "2.6.1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "time"] }
+
+[dev-dependencies]
+http-body-util = "0.1.5"
+tower = { version = "0.5.3", features = ["util"] }

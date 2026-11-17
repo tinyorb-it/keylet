@@ -34,7 +34,7 @@ pub use kdf::{
 };
 pub use keys::{
     AeadKey, Bwt, DeviceId, DiscoveryKey, ItemId, ItemKey, Kwk, Luk, MKey, Mbid, Mbt, MetaKey, Olk,
-    VaultId, VaultKey, derive, labels, random_bytes,
+    VaultId, VaultKey, derive, labels, mailbox_reader_id, random_bytes,
 };
 pub use recovery::{KIT_SYMBOLS, RecoveryKey, RecoveryKeyError, aad_rk_wrap, backup_id};
 pub use sealed::{

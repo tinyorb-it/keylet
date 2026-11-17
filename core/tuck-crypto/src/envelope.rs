@@ -34,6 +34,8 @@ pub enum Kind {
     Export = 0x07,
     /// Attachment chunk.
     Attachment = 0x08,
+    /// Tuck Sync mailbox segment, key `OLK` (ADR 0003 §14).
+    MailboxSegment = 0x09,
     /// Admin-key wrap, key `AWK`.
     AdminWrap = 0x0A,
 }
@@ -49,6 +51,7 @@ impl Kind {
             0x06 => Self::DeviceMeta,
             0x07 => Self::Export,
             0x08 => Self::Attachment,
+            0x09 => Self::MailboxSegment,
             0x0A => Self::AdminWrap,
             other => return Err(Error::UnknownKind(other)),
         })
@@ -108,6 +111,10 @@ pub mod aad {
             author,
             &seq.to_be_bytes(),
         ])
+    }
+    /// Kind 0x09: `"tuck/v1/mb-seg" ‖ vault_id ‖ u32(epoch)`.
+    pub fn mailbox_segment(vault_id: &VaultId, epoch: u32) -> Vec<u8> {
+        cat(&[b"tuck/v1/mb-seg", vault_id, &epoch.to_be_bytes()])
     }
     /// Kind 0x08: `"tuck/v1/att" ‖ vault_id ‖ item_id ‖ att_id ‖ u32(chunk)`.
     pub fn attachment(
@@ -308,10 +315,14 @@ mod tests {
             (0, Error::BadMagic),
             (2, Error::UnsupportedVersion(9)),
             (4, Error::UnsupportedSuite(9)),
-            (3, Error::UnknownKind(9)),
+            (3, Error::UnknownKind(0x77)),
         ] {
             let mut bad = e.clone();
-            bad[i] = if i == 0 { b'X' } else { 9 };
+            bad[i] = match i {
+                0 => b'X',
+                3 => 0x77,
+                _ => 9,
+            };
             assert_eq!(open(Kind::ItemPayload, &k, 3, &bad, b"ctx"), Err(want));
         }
         assert_eq!(

@@ -26,6 +26,9 @@ pub const ADMIN_SIG_CONTEXT: &[u8] = b"tuck/v1/admin-sig";
 pub const DKPK_LEN: usize = 1216;
 /// Most deliveries one `vk_rotate` may carry.
 pub const MAX_DELIVERIES: usize = 1024;
+/// Largest op record (bytes) a device authors or accepts. Mailbox segments cannot split a
+/// record, so an unbounded record would stall every upload.
+pub const MAX_RECORD: usize = 1 << 20;
 /// Length of the `device_id ‖ seq` prefix of an op record.
 pub const RECORD_PREFIX_LEN: usize = 16 + 8;
 
@@ -627,7 +630,7 @@ pub fn seal_record(olk: &Olk, keys: &DeviceKeys, op: &Op) -> Result<Vec<u8>, Err
 
 /// Splits a record into `(device_id, seq, envelope)` without authenticating anything.
 pub fn split_record(record: &[u8]) -> Result<(DeviceId, u64, &[u8]), Error> {
-    if record.len() <= RECORD_PREFIX_LEN {
+    if record.len() <= RECORD_PREFIX_LEN || record.len() > MAX_RECORD {
         return Err(Error::Malformed("record"));
     }
     let (head, env) = record.split_at(RECORD_PREFIX_LEN);

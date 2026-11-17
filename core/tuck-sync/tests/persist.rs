@@ -123,6 +123,7 @@ fn sample_state() -> SyncState {
         flags,
         ring: None,
         pw_marker: None,
+        mailboxes: Default::default(),
     }
 }
 

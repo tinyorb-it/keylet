@@ -8,6 +8,7 @@ mod codec;
 pub mod engine;
 pub mod error;
 pub mod hlc;
+pub mod mailbox;
 pub mod op;
 pub mod persist;
 pub mod registry;
@@ -17,13 +18,15 @@ pub mod state;
 pub mod vv;
 
 pub use engine::{
-    Candidate, ChangeKey, DeviceFlags, Engine, Export, KeyActions, KeyView, PendingPasswordChange,
-    ReceiveReport,
+    Candidate, ChangeKey, DeviceFlags, Download, Engine, Export, KeyActions, KeyView, MailboxRef,
+    PendingPasswordChange, PlannedUpload, ReceiveReport,
 };
 pub use error::Error;
 pub use hlc::{Clock, DRIFT_LIMIT_MS, Hlc};
+pub use mailbox::{HeldSegment, MailboxState};
 pub use op::{
-    DeviceRecord, Op, OpBody, OpKind, OpenError, OpenedRecord, open_record, open_record_ring,
+    DeviceRecord, MAX_RECORD, Op, OpBody, OpKind, OpenError, OpenedRecord, open_record,
+    open_record_ring,
 };
 pub use persist::{Delta, Restore, SyncState};
 pub use registry::{Anchor, DeviceEntry, Registry};

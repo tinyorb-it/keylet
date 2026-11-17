@@ -1,0 +1,63 @@
+use std::{
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+use tuck_sync_server::{Config, Server};
+
+fn env_or(key: &str, default: &str) -> String {
+    std::env::var(key).unwrap_or_else(|_| default.to_string())
+}
+
+#[tokio::main]
+async fn main() {
+    let secret: [u8; 32] = match std::env::var("TUCK_SECRET") {
+        Ok(h) => hex::decode(h.trim())
+            .ok()
+            .and_then(|v| v.try_into().ok())
+            .expect("TUCK_SECRET must be 64 hex characters"),
+        Err(_) => {
+            let mut s = [0u8; 32];
+            getrandom::fill(&mut s).expect("random secret");
+            s
+        }
+    };
+    let mut cfg = Config::new(secret);
+    cfg.pow_bits = env_or("TUCK_POW_BITS", "20")
+        .parse()
+        .expect("TUCK_POW_BITS must be a number");
+    cfg.trust_proxy = matches!(env_or("TUCK_TRUST_PROXY", "").trim(), "1" | "true");
+    let listen: SocketAddr = env_or("TUCK_LISTEN", "127.0.0.1:8787")
+        .parse()
+        .expect("TUCK_LISTEN must be host:port");
+    let clock = Arc::new(|| {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs())
+    });
+    let server =
+        Server::open(&env_or("TUCK_DB", "tuck-sync.db"), cfg, clock).expect("open database");
+
+    let sweeper = server.clone();
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_secs(3600));
+        loop {
+            tick.tick().await;
+            let now = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
+            sweeper.expire(now);
+        }
+    });
+
+    let listener = tokio::net::TcpListener::bind(listen).await.expect("bind");
+    eprintln!("tuck-sync-server listening on {listen}");
+    axum::serve(
+        listener,
+        server
+            .router()
+            .into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .await
+    .expect("serve");
+}

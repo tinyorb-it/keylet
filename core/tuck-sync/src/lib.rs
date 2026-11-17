@@ -16,7 +16,10 @@ pub mod snapshot;
 pub mod state;
 pub mod vv;
 
-pub use engine::{Candidate, DeviceFlags, Engine, Export, KeyActions, KeyView, ReceiveReport};
+pub use engine::{
+    Candidate, ChangeKey, DeviceFlags, Engine, Export, KeyActions, KeyView, PendingPasswordChange,
+    ReceiveReport,
+};
 pub use error::Error;
 pub use hlc::{Clock, DRIFT_LIMIT_MS, Hlc};
 pub use op::{

@@ -1,7 +1,7 @@
 # ADR 0003 — Sync engine, device keys and pairing core (Phase 3 design pass)
 
 - **Status:** Accepted (design pass, 2026-11-17). Refines CRYPTO.md §3, §6 and §8; CRYPTO.md points here.
-- **Scope now:** `tuck-crypto` device keys, `tuck-cbor`, `tuck-sync` (PLAN 3.1) and the `tuck-pair` core (CPace + the §8.4 state machine). **Waits for the owner's iPhone / team ID:** BLE, iroh, on-device pairing, keychain storage of device keys (spikes 0.5a–d). **Built since:** the vault wiring and persistence (§8, §10). **Built since:** the export/Welcome wire form (§11). **Built since:** VK rotation (§12). **Revised 2026-11-17:** device removal and causal stability (§5, §6: the admin key and order-free removal). **Next:** the mailbox (§9.3).
+- **Scope now:** `tuck-crypto` device keys, `tuck-cbor`, `tuck-sync` (PLAN 3.1) and the `tuck-pair` core (CPace + the §8.4 state machine). **Waits for the owner's iPhone / team ID:** BLE, iroh, on-device pairing, keychain storage of device keys (spikes 0.5a–d). **Built since:** the vault wiring and persistence (§8, §10). **Built since:** the export/Welcome wire form (§11). **Built since:** VK rotation (§12). **Built since:** the password-change op (§13). **Revised 2026-11-17:** device removal and causal stability (§5, §6: the admin key and order-free removal). **Next:** the mailbox (§9.3).
 
 ## 1. Device keys
 
@@ -32,8 +32,9 @@
 | 0x11 / 0x12 | device_remove / device_lost | `{0: device_id, 1: cutoff_seq, 2: admin_sig (§5)}` |
 | 0x14 | vk_rotate | `{0: epoch', 1: commit, 2: [[device_id, delivery], …]}` (§12) |
 | 0x16 | vk_grant | `{0: device_id, 1: [[epoch, commit], …], 2: delivery}` (§12) |
+| 0x13 | password_change | `{0: [[device_id, delivery], …], 1: admin_sig}` (§13) |
 
-0x02 item_trash / 0x03 item_restore are **not used**: trash and restore are `item_put` writes of the `trashed` field. Unknown or reserved kinds (0x13 password_change, 0x15 recovery_rotate, 0x20 settings_put) are verified, kept and forwarded, but change no state yet.
+0x02 item_trash / 0x03 item_restore are **not used**: trash and restore are `item_put` writes of the `trashed` field. Unknown or reserved kinds (0x15 recovery_rotate, 0x20 settings_put) are verified, kept and forwarded, but change no state yet. 0x13 password_change is specified in §13.
 
 **Op bodies carry plaintext field writes inside the OLK envelope; there is no IK layer in ops.** OLK already gives confidentiality and integrity against everyone outside the vault. Item keys become purely local at-rest keys: each device wraps its own copy of an item under its own IK. Consequence: §6.6 step 4 ("lost" → fresh IKs everywhere) is moot, because a lost device's IKs protect only its own disk.
 
@@ -87,7 +88,7 @@ This revision closes the 2026-11-17 open problem (High): a removed device could 
   - No password-derived value leaves the device, so CRYPTO §5.1 still holds. ASK crosses devices only inside the Welcome, like VK.
   - The offline-guessing exposure is exactly `wrap_pw`'s: the same MKey, the same per-device parameters, the same file. No new verifier is published.
 - *Does an unlocked app ever hold MKey?* No. Unlock derives MKey, keeps LUK and drops MKey. LUK can't open `admin_wrap` because of its different HKDF label. So a thief holding an unlocked device can't add or remove devices without the password, even with DSK or a memory dump. MKey exists only for the moment of an unlock or an admin action, like the password itself.
-- **Password change.** Today it is local: the old MKey opens `admin_wrap` and the new MKey re-wraps it. With CRYPTO §5.3, the change op will carry each device's new `admin_wrap` next to its new `wrap_pw`, since A runs B's Argon2 for that anyway. APK stays the same.
+- **Password change** (§13): the old MKey opens `admin_wrap`; the new MKey re-wraps it, and the `password_change` op carries each other device's new `admin_wrap` next to its new LUK, since the author runs that device's Argon2 anyway. The op is admin-signed. APK stays the same.
 - **Recovery Kit.**
   - Recovery opens `admin_rk_wrap` with RSK and re-wraps ASK under the new password.
   - A new Kit re-seals ASK to RPK2 at commit, so starting one needs the master password. The exception is right after a recovery: the vault keeps the recovered ASK until that offer is answered or the vault locks.
@@ -205,7 +206,7 @@ If anything fails, the transaction rolls back and the vault stays as it was; the
 - `meta` gains `genesis_id`, `genesis_dpk` (plaintext; DPK is public) and `sync_state` (envelope).
 - `items`: **the base**, one row per item (tombstones and partial items included), §4 array form under a fresh per-device IK on every write, `hlc` column unused (0). *Why the base is per row and not one Envelope 0x04 blob:* compaction then rewrites only the items it touched. Envelope 0x04 is the wire form of an export (§11), built on demand from these rows.
 - `ops(id, device_id, seq, pending, record)`: `pending = 0` rows are verified log records, unique on `(device_id, seq)` (the first one wins, as in §6); `pending = 1` rows wait for a gap or an unknown device and may repeat a `(device_id, seq)`. Records that fail AEAD or the signature are never stored. "Invalid" is not a stored status: a verified record that doesn't decode or that a removal made ineffective stays in the log, and its effect is recomputed from the registry at load.
-- `sync_state` = Envelope 0x04 under OLK, `snapshot_id = 0¹⁶` (reserved: no export may use it), padded to the 256 B floor, holding CBOR `{0: VV, 1: clock last HLC, 2: {device_id: acked VV}, 3: {device_id: flags (bit 0 equivocation, bit 1 clock drift)}, 4: key ring (§12)}`. Encrypted, not plaintext columns, so tampering at rest (raising an ack to force early compaction, or the VV to stop fetching) fails the unlock instead of silently losing edits.
+- `sync_state` = Envelope 0x04 under OLK, `snapshot_id = 0¹⁶` (reserved: no export may use it), padded to the 256 B floor, holding CBOR `{0: VV, 1: clock last HLC, 2: {device_id: acked VV}, 3: {device_id: flags (bit 0 equivocation, bit 1 clock drift)}, 4: key ring (§12), 5: password-change marker `[hlc, author, seq]` (§13)}`. Encrypted, not plaintext columns, so tampering at rest (raising an ack to force early compaction, or the VV to stop fetching) fails the unlock instead of silently losing edits.
 - The clock is persisted, not recomputed: recomputing from stored HLCs would either let a poisoned remote HLC raise it or, after a backwards clock jump, let new writes lose to our own older ones.
 
 **Load:** decrypt the base rows, the ops and `sync_state`, then `Engine::restore`: VV, clock, acks and flags as stored; every stored record is re-opened and its signature re-verified (as a bootstrap, like `join`). Any stored log record that fails, or doesn't end up back in the log, makes the unlock fail as corrupt. Items = base ⊔ valid log ops. *Known limit:* someone who can write the database can delete uncompacted records (a gap left by compaction looks the same). That is the same class as deleting the file, which no local format prevents.
@@ -307,3 +308,78 @@ A device that can't author (locked, removed, mismatched keys) does nothing. A re
 - A joiner after a rotation opens every old record.
 - The Recovery Kit still works after a rotation.
 - A convergence property-test variant with random rotations and removals.
+
+## 13. Password change across devices (CRYPTO §5.3) — Accepted 2026-11-17
+
+A master-password change on one device reaches every other active device as one op. Until now it re-wrapped only locally.
+
+**The op.** `password_change` (0x13), an ordinary op sealed under the author's write key: `{0: [[device_id, delivery], …], 1: admin_sig}`. Recipients are strictly ascending and unique, at most 1024. There is one delivery per device active in the author's view, the author excluded, and the list may be empty. `admin_sig` is the §5 signature (the same message, kind 0x13).
+- **Delivery** = `Sealed(0x11, to the recipient's DKPK, payload, ctx_aad = "tuck/v1/pw-delivery" ‖ vault_id ‖ recipient_id ‖ author_id ‖ u64(seq))`.
+- **Payload** = `salt_pw'[16] ‖ u32(m_kib) ‖ u32(t) ‖ u32(p) ‖ LUK_B'[32] ‖ admin_wrap_B'` (big-endian). The author picks a fresh `salt_pw'` for each recipient and runs Argon2id on the new password with the recipient's parameters. That gives `MKey_B'`, and from it `LUK_B'` and `AWK_B'` (CRYPTO §5.1, bound to the recipient's device id). `admin_wrap_B' = Envelope(0x0A, AWK_B', ASK)`.
+- *Why LUK and not a finished `wrap_pw`:* `wrap_pw` holds VK at one epoch. A recipient may sit at another epoch, and it must re-wrap at every later epoch switch without a prompt (§12 keeps LUK in memory for that). With LUK, the recipient wraps its own current VK.
+  - The exposure is no worse than today. Opening a delivery needs the op's OLK and the recipient's DKSK. Anyone holding both already gets every key the recipient was ever sent, through its §12 deliveries, which also open with DKSK and an old key.
+- *Why the payload states the parameters:* the recipient applies it only if they equal its own header parameters. That stops a buggy or hostile author from setting parameters the device can't run (the iPhone AutoFill limit) or weaker ones. A device never changes its parameters after it joins.
+
+**Parameters are published.** A device record's `kdf` map (§2, CRYPTO §6.3) now carries `{0: m_kib, 1: t, 2: p}`. The genesis writes its own at creation, and a joiner puts the parameters it will join with into the record it hands its sponsor. Join fails if the sponsor's record for this DPK states other parameters. No salt is published, because every delivery brings a fresh one.
+- A recipient whose record has no parameters, or whose parameters fail `KdfParams::validate`, gets no delivery. The author reports it as skipped. This affects records written before this change: development vaults only, since on-device pairing doesn't exist yet. Such a device keeps its old password until the password is changed on it.
+
+**Who can change it.** The author must type the old password, which opens `admin_wrap` and gives ASK for the signature. A change **counts** when all three hold:
+- its admin signature verifies under APK;
+- its author is trusted;
+- its seq is ≤ `cut_all(author)` (`Registry::accepts_strict`, the rule for key ops).
+
+*Why both checks:*
+- **A thief holding an unlocked device without the password** can't sign, so it can't set a password the owner doesn't know on every device.
+- **A removed device that knows the password** holds ASK forever (§5's accepted limit). The strict cutoff voids its changes, so it can't lock the owner out of the other devices. Its remaining power is the documented removal DoS, nothing more.
+
+A change that doesn't count is kept and forwarded, but it does nothing.
+
+**Applying it.** At every commit (receive, unlock, edits), the vault asks the engine for the change that counts, lists this device, and has the highest key `(hlc, author, seq)`. It applies that change only if the key is above its *applied marker*. Applying means:
+- open the delivery with DKSK and check the payload;
+- set `salt_pw`, `admin_wrap` and `wrap_pw = wrap(LUK_B', VK, epoch)`;
+- keep `LUK_B'` in memory;
+- write the header and the marker in that commit's transaction.
+
+The marker is persisted as `sync_state` key 5, `[hlc, author, seq]`; it is absent before any change. A delivery that doesn't open, or a payload that fails the checks, still moves the marker, and the device keeps its password. Authoring a change sets the author's marker to its own op. A locally authored change's HLC is above every password change held, as device ops are bumped (§5), so a change made after seeing another one always wins.
+- **Concurrent changes:** the highest key wins on every device it lists, the losing author included. That author's password becomes the winner's.
+- **Never undone:** a change that stops counting later keeps its effect on devices that already applied it. An example is when its author is removed with a cutoff below it. Devices that hadn't applied it don't apply it. *Why:* the old password can't be brought back (no device keeps it), and keeping both would defeat the change. The resulting split, where some devices have the new password and some the old one, can only come from this race. Changing the password again on any active device ends it.
+- **Atomic with the header:** the new header and the op, or the new header and the marker, are written in one transaction. If that write fails, the header stays pending in memory and the next commit writes it, so an op is never saved without the header that matches it.
+
+**A locked or offline device.** A locked device can't open op records, because they need VK. It applies the change the next time it is unlocked, with the old password, and has synced. From then on only the new password opens it. The app on the changing device says so, and a failed unlock suggests trying the old password.
+- *Why not let a locked device take the new password early:* that needs a channel outside OLK, and a locked device can't check the registry before trusting a change. Revisit with the transports (3.3).
+- An offline device keeps opening with the old password until it syncs. No design can prevent that; removing the device can.
+
+**Removal.**
+- Removed devices known to the author get no delivery.
+- **A change authored before its author learned of a removal** delivers to the removed device too. That device then holds an offline guessing oracle for the new password at its own Argon2 cost. It can't open anyone else's delivery, and after the rotation it can't read new records. *Accepted;* the UI changes the password on the device that did the removal, after it has synced.
+- A removal never changes passwords.
+
+**VK rotation.**
+- Deliveries carry no VK, so the epoch doesn't matter.
+- The op is an ordinary op, not a key op. A recipient that lacks its key opens it once the §12 grant arrives. That can't deadlock, because the op unlocks no other record.
+- An epoch switch after a change re-wraps with the new LUK.
+- A rotation never changes passwords.
+
+**Recovery Kit.**
+- A change leaves RK, `recovery_wrap` and `admin_rk_wrap` alone, so the Kit keeps opening every device.
+- Recovery (forgot the password) is a change too: the new password goes to every other active device, signed with the ASK that the Kit opened (CRYPTO §7.1 "§5.3 propagates it").
+  - Before its first commit, recovery moves the marker past any change already held but not applied, so the recovered password wins on this device.
+  - Propagation is best effort: the recovery succeeds even if the op can't be authored. With no other active device, no op is written.
+- A new Kit still needs the current password.
+
+**Local only, as before,** on a device that can't author: read-only, removed, or a vault without APK.
+
+**Not compacted** (only item ops are). These ops are rare, about 1.3 KB per recipient.
+
+**Tests (written first):**
+- A change on A reaches B and C. Each opens with the new password, and the old one fails.
+- A locked B applies it at the next unlock with the old password.
+- In concurrent changes, the higher key wins on both.
+- The thief case (no admin signature) has no effect.
+- A removed author's change is void, and an applied change is never undone.
+- The change survives a rotation either side of it.
+- Recovery propagates.
+- The Kit still opens a device after a change.
+- A recipient with no parameters is skipped.
+- A payload with the wrong parameters, or a delivery lifted into another op, has no effect.
+- Restart keeps the marker.

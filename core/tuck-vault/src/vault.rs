@@ -10,10 +10,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tuck_cbor::Value;
 use tuck_crypto::{
-    AdminKey, DeviceId, DeviceKeys, ItemKey, KdfClass, KdfParams, Kind, Kwk, Luk, MKey, Olk,
-    RecoveryKey, SealedKind, VaultId, VaultKey, XWingPublicKey, aad, aad_rk_admin, aad_rk_wrap,
-    derive_awk, derive_luk, derive_mkey, open, open_sealed, padding, pw_verify_tag, random_bytes,
-    seal, seal_to, unwrap_admin, unwrap_vk, vk_commit, wrap_admin, wrap_vk,
+    AdminKey, AeadKey, DeviceId, DeviceKeys, ItemKey, KdfClass, KdfParams, Kind, Kwk, Luk, MKey,
+    Olk, RecoveryKey, SealedKind, VaultId, VaultKey, XWingPublicKey, aad, aad_rk_admin,
+    aad_rk_wrap, derive_awk, derive_luk, derive_mkey, open, open_sealed, padding, pw_verify_tag,
+    random_bytes, seal, seal_to, unwrap_admin, unwrap_vk, vk_commit, wrap_admin, wrap_vk,
 };
 use tuck_store::{Genesis, ItemRow, Meta, Store};
 use tuck_sync::{
@@ -38,6 +38,104 @@ fn now_ms() -> i64 {
 
 fn engine_ms() -> u64 {
     u64::try_from(now_ms()).unwrap_or(0)
+}
+
+/// The Argon2 parameters as published in a device record's `kdf` map (ADR 0003 §13):
+/// `{0: m_kib, 1: t, 2: p}`.
+fn kdf_value(p: &KdfParams) -> Value {
+    Value::Map(vec![
+        (Value::Int(0), Value::Int(i128::from(p.m_kib))),
+        (Value::Int(1), Value::Int(i128::from(p.t))),
+        (Value::Int(2), Value::Int(i128::from(p.p))),
+    ])
+}
+
+/// Reads published parameters back: exactly the three keys, each a `u32`; anything else is
+/// `None` (a record from before parameters were published).
+fn kdf_params_of(v: &Value) -> Option<KdfParams> {
+    let Value::Map(m) = v else { return None };
+    if m.len() != 3 {
+        return None;
+    }
+    let mut out = [None; 3];
+    for (k, val) in m {
+        let (Value::Int(k), Value::Int(n)) = (k, val) else {
+            return None;
+        };
+        let slot = out.get_mut(usize::try_from(*k).ok()?)?;
+        if slot.is_some() {
+            return None;
+        }
+        *slot = Some(u32::try_from(*n).ok()?);
+    }
+    let [Some(m_kib), Some(t), Some(p)] = out else {
+        return None;
+    };
+    Some(KdfParams { m_kib, t, p })
+}
+
+/// A device record for `keys` that states the Argon2 `params` this device will join with
+/// (ADR 0003 §13). `meta` is empty. A joiner hands this to its sponsor.
+pub fn device_record(keys: &DeviceKeys, device_id: [u8; 16], params: KdfParams) -> DeviceRecord {
+    DeviceRecord {
+        device_id,
+        dpk: keys.dpk(),
+        dkpk: keys.dkpk().as_bytes().to_vec(),
+        npk: keys.npk(),
+        kdf: kdf_value(&params),
+        meta: vec![],
+    }
+}
+
+/// What a password change did to the other devices.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PasswordChangeReport {
+    /// Devices that got the new password in the op.
+    pub delivered: Vec<DeviceId>,
+    /// Active devices that got nothing because their record states no usable KDF parameters;
+    /// they keep their old password.
+    pub skipped: Vec<DeviceId>,
+}
+
+/// Builds a delivery payload: `salt ‖ u32be m ‖ u32be t ‖ u32be p ‖ LUK ‖ admin_wrap`.
+fn pw_payload(salt: &[u8; 16], p: &KdfParams, luk: &Luk, admin_wrap: &[u8]) -> Zeroizing<Vec<u8>> {
+    let mut out = Zeroizing::new(Vec::with_capacity(60 + admin_wrap.len()));
+    out.extend_from_slice(salt);
+    for n in [p.m_kib, p.t, p.p] {
+        out.extend_from_slice(&n.to_be_bytes());
+    }
+    out.extend_from_slice(luk.as_bytes());
+    out.extend_from_slice(admin_wrap);
+    out
+}
+
+/// A parsed delivery payload.
+struct PwPayload {
+    salt: [u8; 16],
+    params: KdfParams,
+    luk: Luk,
+    admin_wrap: Vec<u8>,
+}
+
+fn parse_pw_payload(b: &[u8]) -> Option<PwPayload> {
+    let (salt, rest) = b.split_first_chunk::<16>()?;
+    let (m, rest) = rest.split_first_chunk::<4>()?;
+    let (t, rest) = rest.split_first_chunk::<4>()?;
+    let (p, rest) = rest.split_first_chunk::<4>()?;
+    let (luk, admin_wrap) = rest.split_first_chunk::<32>()?;
+    if admin_wrap.is_empty() {
+        return None;
+    }
+    Some(PwPayload {
+        salt: *salt,
+        params: KdfParams {
+            m_kib: u32::from_be_bytes(*m),
+            t: u32::from_be_bytes(*t),
+            p: u32::from_be_bytes(*p),
+        },
+        luk: Luk::from_bytes(*luk),
+        admin_wrap: admin_wrap.to_vec(),
+    })
 }
 
 /// A freshly created vault plus its Recovery Kit text. The kit is shown to the user once; Tuck
@@ -231,6 +329,7 @@ impl Vault {
             VaultKey::from_bytes(*vk.expose()),
             epoch,
             Some(admin.public()),
+            kdf_value(&params),
             engine_ms(),
         )?;
         // One Argon2 run gives both LUK and AWK.
@@ -348,6 +447,16 @@ impl Vault {
             return Err(Error::InvalidWelcome);
         }
         let device_id = *engine.device_id();
+        // The sponsor's record for this device may state the parameters it expects (ADR 0003
+        // §13); an empty or unreadable map is a record from before they were published.
+        let stated = engine
+            .registry()
+            .get(&device_id)
+            .and_then(|e| e.record.as_ref())
+            .and_then(|r| kdf_params_of(&r.kdf));
+        if stated.is_some_and(|p| p != params) {
+            return Err(Error::KdfMismatch);
+        }
         let salt_pw: [u8; 16] = random_bytes()?;
         let mkey = derive_mkey(password, &salt_pw, params)?;
         let luk = derive_luk(&mkey, &vault_id, &device_id);
@@ -553,8 +662,24 @@ impl LockedVault {
         v.recovered_admin = recovered_admin.or(new_admin);
         // `load` may have migrated: keep the genesis it recorded.
         v.store.update_meta(&v.meta)?;
+        // The recovered password is this device's newest decision: a change already in the log
+        // but not applied yet must not overwrite it at the commit below (ADR 0003 §13).
+        if let Some(pc) = v.engine.pending_password_change() {
+            v.engine.mark_password_change(pc.key);
+        }
         // Best effort: a failed save here must not fail the unlock; the next commit retries.
         let _ = v.settle();
+        // The new password goes to the other devices, signed with the recovered admin key
+        // (kept for the Kit offer). A failure leaves the local password set and the rest alone.
+        if v.engine.can_author()
+            && v.engine.admin_pk().is_some()
+            && !v.engine.password_recipients().is_empty()
+            && let Some(ask) = v.recovered_admin.take()
+        {
+            let _ = v.propagate_password(&ask, new_password);
+            v.recovered_admin = Some(ask);
+            let _ = v.commit();
+        }
         Ok(v)
     }
 }
@@ -598,6 +723,9 @@ pub struct UnlockedVault {
     /// Local unlock key, kept while unlocked so an epoch switch can re-wrap VK without a
     /// password prompt (ADR 0003 §12). Zeroizes on drop.
     luk: Luk,
+    /// `meta` holds a header change (a password change) that is not on disk yet; the next
+    /// commit writes it in the same transaction as the delta.
+    meta_dirty: bool,
     engine: Engine,
     /// The Login view of the engine's visible items, plus the search index.
     items: HashMap<[u8; 16], Entry>,
@@ -819,6 +947,7 @@ impl UnlockedVault {
             kwk,
             olk,
             luk,
+            meta_dirty: false,
             engine,
             items: HashMap::new(),
             pending_recovery: None,
@@ -954,6 +1083,11 @@ impl UnlockedVault {
             VaultKey::from_bytes(*vk.expose()),
             epoch,
             meta.admin_pk,
+            kdf_value(&KdfParams {
+                m_kib: meta.kdf_m,
+                t: meta.kdf_t,
+                p: meta.kdf_p,
+            }),
             now,
         )?;
         for (id, l) in &logins {
@@ -1089,7 +1223,11 @@ impl UnlockedVault {
     /// Runs after unlock or recover: saves, which runs key maintenance (when this device can
     /// author) and switches epoch if the engine writes with a different key than the header.
     fn settle(&mut self) -> Result<(), Error> {
-        if self.engine.can_author() || self.engine.write_key() != self.header_key() {
+        if self.engine.can_author()
+            || self.engine.write_key() != self.header_key()
+            || self.meta_dirty
+            || self.engine.pending_password_change().is_some()
+        {
             self.commit()?;
         }
         Ok(())
@@ -1100,6 +1238,7 @@ impl UnlockedVault {
     /// write key changed. A failed write leaves the delta unsaved (and memory at the old
     /// epoch); the next commit carries it.
     fn commit(&mut self) -> Result<(), Error> {
+        self.apply_password_change();
         if self.engine.can_author() {
             // Never blocks saving: a failed maintenance is retried at the next commit.
             let _ = self.engine.maintain_keys(engine_ms());
@@ -1117,9 +1256,71 @@ impl UnlockedVault {
             &self.meta.device_id,
             self.meta.epoch,
         )?;
-        write_delta(&mut self.store, &sealed, &d, None, None)?;
+        let meta = self.meta_dirty.then_some(&self.meta);
+        write_delta(&mut self.store, &sealed, &d, None, meta)?;
+        self.meta_dirty = false;
         self.engine.mark_persisted(&d);
         Ok(())
+    }
+
+    /// Applies the password change the engine reports (ADR 0003 §13): sets the header in memory
+    /// and marks it dirty, so the commit writes it with the marker. A delivery that doesn't
+    /// open, doesn't parse or states other parameters changes nothing but the marker.
+    fn apply_password_change(&mut self) {
+        let Some(pc) = self.engine.pending_password_change() else {
+            return;
+        };
+        let m = &self.meta;
+        let own = KdfParams {
+            m_kib: m.kdf_m,
+            t: m.kdf_t,
+            p: m.kdf_p,
+        };
+        let applied = pc
+            .payload
+            .as_deref()
+            .and_then(|p| parse_pw_payload(p))
+            .filter(|p| p.params == own)
+            .and_then(|p| {
+                let wrap_pw = wrap_vk(&p.luk, &self.vk, m.epoch, &m.vault_id, &m.device_id).ok()?;
+                Some((p, wrap_pw))
+            });
+        if let Some((p, wrap_pw)) = applied {
+            self.meta.salt_pw = p.salt;
+            self.meta.admin_wrap = Some(p.admin_wrap);
+            self.meta.wrap_pw = wrap_pw;
+            self.luk = p.luk;
+            self.meta_dirty = true;
+        }
+        self.engine.mark_password_change(pc.key);
+    }
+
+    /// Authors a `password_change` op delivering `new` to every other active device that states
+    /// usable KDF parameters (ADR 0003 §13). Changes nothing locally on failure.
+    fn propagate_password(
+        &mut self,
+        ask: &AdminKey,
+        new: &str,
+    ) -> Result<PasswordChangeReport, Error> {
+        let vault_id = self.meta.vault_id;
+        let mut payloads = Vec::new();
+        let mut report = PasswordChangeReport::default();
+        for (id, kdf) in self.engine.password_recipients() {
+            let Some(params) = kdf_params_of(&kdf).filter(|p| p.validate().is_ok()) else {
+                report.skipped.push(id);
+                continue;
+            };
+            let salt: [u8; 16] = random_bytes()?;
+            let mkey = derive_mkey(new, &salt, params)?;
+            let luk_b = derive_luk(&mkey, &vault_id, &id);
+            let awk_b = derive_awk(&mkey, &vault_id, &id);
+            drop(mkey);
+            let admin_wrap_b = wrap_admin(&awk_b, ask, &vault_id, &id)?;
+            payloads.push((id, pw_payload(&salt, &params, &luk_b, &admin_wrap_b)));
+            report.delivered.push(id);
+        }
+        self.engine.change_password(payloads, ask, engine_ms())?;
+        Ok(report)
     }
 
     /// Re-seals the whole vault under the engine's write key in one transaction (ADR 0003 §12).
@@ -1167,6 +1368,7 @@ impl UnlockedVault {
         self.kwk = new_kwk;
         self.olk = new_olk;
         self.meta = meta;
+        self.meta_dirty = false;
         self.engine.mark_persisted(d);
         Ok(())
     }
@@ -1476,9 +1678,12 @@ impl UnlockedVault {
         hits.into_iter().map(|(_, e)| summary(e)).collect()
     }
 
-    /// Changes the master password for this device: checks `old`, picks a fresh salt, and
-    /// rewraps VK. VK and item keys are unchanged. (Other devices come with sync, CRYPTO §5.3.)
-    pub fn change_password(&mut self, old: &str, new: &str) -> Result<(), Error> {
+    /// Changes the master password (CRYPTO §5.3, ADR 0003 §13): checks `old`, picks a fresh salt
+    /// and rewraps VK and the admin key; VK and item keys are unchanged. A device that can
+    /// author and holds the admin key also sends the new password to every other active device
+    /// in one op; the report says who got it and who was skipped. Any other device changes
+    /// only its own header. The header is written with the op in one commit.
+    pub fn change_password(&mut self, old: &str, new: &str) -> Result<PasswordChangeReport, Error> {
         let old_mkey = self.check_password(old)?;
         let m = &self.meta;
         let params = KdfParams {
@@ -1487,7 +1692,7 @@ impl UnlockedVault {
             p: m.kdf_p,
         };
         // The old MKey opens the admin wrap; the new one re-wraps it, in the same write.
-        let admin = if m.admin_wrap.is_some() {
+        let ask = if m.admin_wrap.is_some() {
             Some(open_admin(m, &old_mkey)?)
         } else {
             None
@@ -1499,15 +1704,23 @@ impl UnlockedVault {
         let mut meta = m.clone();
         meta.salt_pw = salt_pw;
         meta.wrap_pw = wrap_vk(&luk, &self.vk, m.epoch, &m.vault_id, &m.device_id)?;
-        if let Some(a) = &admin {
+        if let Some(a) = &ask {
             let awk = derive_awk(&mkey, &m.vault_id, &m.device_id);
             meta.admin_wrap = Some(wrap_admin(&awk, a, &m.vault_id, &m.device_id)?);
         }
         drop(mkey);
-        self.store.update_meta(&meta)?;
+        // If the op can't be authored, nothing local has changed yet.
+        let report = match &ask {
+            Some(a) if self.engine.can_author() && self.engine.admin_pk().is_some() => {
+                self.propagate_password(a, new)?
+            }
+            _ => PasswordChangeReport::default(),
+        };
         self.meta = meta;
         self.luk = luk;
-        Ok(())
+        self.meta_dirty = true;
+        self.commit()?;
+        Ok(report)
     }
 
     /// Whether a Recovery Key exists. Vaults created before schema v2 have none; the app should

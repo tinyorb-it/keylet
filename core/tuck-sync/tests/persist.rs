@@ -65,9 +65,17 @@ fn sync(a: &mut Engine, b: &mut Engine, now: u64) {
 }
 
 fn pair() -> (Engine, Engine) {
-    let mut g =
-        Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, Some(admin().public()), T0)
-            .unwrap();
+    let mut g = Engine::create_vault_with_id(
+        V,
+        IDS[0],
+        keys(1),
+        vk(),
+        1,
+        Some(admin().public()),
+        Value::Map(vec![]),
+        T0,
+    )
+    .unwrap();
     g.add_device(record_for(2), &admin(), T0 + 1).unwrap();
     let b = Engine::join(
         V,
@@ -114,6 +122,7 @@ fn sample_state() -> SyncState {
         acks,
         flags,
         ring: None,
+        pw_marker: None,
     }
 }
 
@@ -368,7 +377,17 @@ fn restore_rejects_inconsistent_storage() {
 // ---- delta ---------------------------------------------------------------------------------
 
 fn solo() -> Engine {
-    Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, Some(admin().public()), T0).unwrap()
+    Engine::create_vault_with_id(
+        V,
+        IDS[0],
+        keys(1),
+        vk(),
+        1,
+        Some(admin().public()),
+        Value::Map(vec![]),
+        T0,
+    )
+    .unwrap()
 }
 
 #[test]

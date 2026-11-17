@@ -26,6 +26,8 @@ pub struct SyncState {
     pub flags: BTreeMap<DeviceId, DeviceFlags>,
     /// The key ring (key 4); `None` for a state written before VK rotation existed.
     pub ring: Option<KeyRing>,
+    /// The password-change marker `(hlc, author, seq)` (key 5); `None` before any change.
+    pub pw_marker: Option<(Hlc, DeviceId, u64)>,
 }
 
 impl SyncState {
@@ -55,29 +57,41 @@ impl SyncState {
         if let Some(r) = &self.ring {
             map.push((Value::Int(4), r.to_value()));
         }
+        if let Some((h, d, q)) = &self.pw_marker {
+            map.push((
+                Value::Int(5),
+                Value::Array(vec![
+                    codec::int_value(h.0),
+                    Value::Bytes(d.to_vec()),
+                    codec::int_value(*q),
+                ]),
+            ));
+        }
         let mut v = Value::Map(map);
         let out = tuck_cbor::encode(&v);
         v.zeroize();
         out
     }
 
-    /// Strict decode: exactly keys 0..=3 or 0..=4, canonical, 16-byte device ids, non-zero flag
+    /// Strict decode: keys 0..=3 required, 4 (ring) and 5 (password-change marker) optional, canonical, 16-byte device ids, non-zero flag
     /// values using only bits 0 and 1.
     pub fn decode(bytes: &[u8], vault_id: &VaultId) -> Result<Self, Error> {
         let v = Zeroizing::new(tuck_cbor::decode(bytes)?);
-        let n = codec::pairs(&v)?.len();
-        if n != 4 && n != 5 {
-            return Err(Error::Malformed("map size"));
+        let mut f: Vec<Option<&Value>> = vec![None; 6];
+        for (k, val) in codec::pairs(&v)? {
+            let i = usize::try_from(codec::int(k)?).map_err(|_| Error::Malformed("map keys"))?;
+            *f.get_mut(i).ok_or(Error::Malformed("map keys"))? = Some(val);
         }
-        let f = codec::exact_map(&v, n)?;
-        let vv = VersionVector::from_value(f[0])?;
-        let clock = Hlc(codec::int(f[1])?);
+        let req = |i: usize| f[i].ok_or(Error::Malformed("map keys"));
+        let (f0, f1, f2, f3) = (req(0)?, req(1)?, req(2)?, req(3)?);
+        let vv = VersionVector::from_value(f0)?;
+        let clock = Hlc(codec::int(f1)?);
         let mut acks = BTreeMap::new();
-        for (k, val) in codec::pairs(f[2])? {
+        for (k, val) in codec::pairs(f2)? {
             acks.insert(codec::array::<16>(k)?, VersionVector::from_value(val)?);
         }
         let mut flags = BTreeMap::new();
-        for (k, val) in codec::pairs(f[3])? {
+        for (k, val) in codec::pairs(f3)? {
             let bits = codec::int(val)?;
             if bits == 0 || bits & !(FLAG_EQUIVOCATION | FLAG_CLOCK_DRIFT) != 0 {
                 return Err(Error::Malformed("device flags"));
@@ -90,9 +104,14 @@ impl SyncState {
                 },
             );
         }
-        let ring = f
-            .get(4)
-            .map(|r| KeyRing::from_value(vault_id, r))
+        let ring = f[4].map(|r| KeyRing::from_value(vault_id, r)).transpose()?;
+        let pw_marker = f[5]
+            .map(|m| -> Result<_, Error> {
+                let [h, d, q] = codec::items(m)? else {
+                    return Err(Error::Malformed("pw marker"));
+                };
+                Ok((Hlc(codec::int(h)?), codec::array::<16>(d)?, codec::int(q)?))
+            })
             .transpose()?;
         let out = Self {
             vv,
@@ -100,6 +119,7 @@ impl SyncState {
             acks,
             flags,
             ring,
+            pw_marker,
         };
         if out.encode() != bytes {
             return Err(Error::Malformed("sync state"));

@@ -20,10 +20,35 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use tuck_cbor::Value;
 use tuck_crypto::{
-    AdminKey, DeviceId, DeviceKeys, ED25519_PK_LEN, ItemId, MAX_DELIVERY_KEYS, Olk, VaultId,
-    VaultKey, XWingPublicKey, aad, open_vk_delivery, seal_vk_delivery, vk_commit,
+    AdminKey, DeviceId, DeviceKeys, ED25519_PK_LEN, ItemId, MAX_DELIVERY_KEYS, Olk, SealedKind,
+    VaultId, VaultKey, XWingPublicKey, aad, open_sealed, open_vk_delivery, seal_to,
+    seal_vk_delivery, verify_admin, vk_commit,
 };
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
+
+/// Identifies a password change: `(hlc, author, seq)`, ordered so the highest wins.
+pub type ChangeKey = (Hlc, DeviceId, u64);
+
+/// A password change that counts, lists this device and is above its applied marker
+/// (ADR 0003 §13).
+pub struct PendingPasswordChange {
+    /// The change's key.
+    pub key: ChangeKey,
+    /// The device that authored it.
+    pub author: DeviceId,
+    /// The opened delivery payload; `None` if it did not open.
+    pub payload: Option<Zeroizing<Vec<u8>>>,
+}
+
+impl core::fmt::Debug for PendingPasswordChange {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("PendingPasswordChange")
+            .field("key", &self.key)
+            .field("author", &self.author)
+            .field("payload", &self.payload.as_ref().map(|_| "<redacted>"))
+            .finish()
+    }
+}
 
 /// Most unverified records kept waiting for a gap or an unknown device.
 pub const MAX_PENDING: usize = 16_384;
@@ -171,6 +196,8 @@ pub struct Engine {
     unsure_taken: BTreeMap<DeviceId, usize>,
     /// Deliveries already decapsulated this session.
     opened: BTreeSet<(DeviceId, u64)>,
+    /// The highest password change this device applied or authored.
+    pw_marker: Option<ChangeKey>,
 }
 
 /// Most keys taken per session from one deliverer while their candidate is not valid
@@ -271,6 +298,7 @@ impl Engine {
             skipped: BTreeMap::new(),
             unsure_taken: BTreeMap::new(),
             opened: BTreeSet::new(),
+            pw_marker: None,
         }
     }
 
@@ -283,13 +311,16 @@ impl Engine {
         vk: VaultKey,
         epoch: u32,
         admin_pk: Option<[u8; ED25519_PK_LEN]>,
+        kdf: Value,
         now_ms: u64,
     ) -> Result<Self, Error> {
         let id = tuck_crypto::random_bytes::<16>()?;
-        Self::create_vault_with_id(vault_id, id, keys, vk, epoch, admin_pk, now_ms)
+        Self::create_vault_with_id(vault_id, id, keys, vk, epoch, admin_pk, kdf, now_ms)
     }
 
     /// Like [`Engine::create_vault`] with a caller-chosen device id (tests need determinism).
+    /// `kdf` is the genesis device record's KDF parameters map (ADR 0003 §13).
+    #[allow(clippy::too_many_arguments)]
     pub fn create_vault_with_id(
         vault_id: VaultId,
         device_id: DeviceId,
@@ -297,6 +328,7 @@ impl Engine {
         vk: VaultKey,
         epoch: u32,
         admin_pk: Option<[u8; ED25519_PK_LEN]>,
+        kdf: Value,
         now_ms: u64,
     ) -> Result<Self, Error> {
         let dpk = keys.dpk();
@@ -311,7 +343,7 @@ impl Engine {
             dpk,
             dkpk: e.keys.dkpk().as_bytes().to_vec(),
             npk: e.keys.npk(),
-            kdf: Value::Map(vec![]),
+            kdf,
             meta: Vec::new(),
         };
         e.author(
@@ -390,6 +422,7 @@ impl Engine {
         e.clock = Clock::resume(r.state.clock);
         e.acks = r.state.acks;
         e.flags = r.state.flags;
+        e.pw_marker = r.state.pw_marker;
         for it in r.base {
             if e.base.insert(*it.item_id(), it).is_some() {
                 return Err(Error::Malformed("base"));
@@ -517,6 +550,20 @@ impl Engine {
             .checked_add(1)
             .ok_or(Error::SeqOverflow)?;
         let mut hlc = self.clock.tick(now_ms);
+        if matches!(body, OpBody::PasswordChange { .. }) {
+            // Concurrent changes resolve by key, so a change must sort above every change we
+            // hold (ADR 0003 §13). The clock itself is untouched.
+            let top = self
+                .log
+                .values()
+                .filter_map(|h| h.op.as_ref())
+                .filter(|o| matches!(o.body, OpBody::PasswordChange { .. }))
+                .map(|o| o.hlc)
+                .max();
+            if let Some(top) = top {
+                hlc = hlc.max(Hlc(top.0.saturating_add(1)));
+            }
+        }
         if body.is_device_op() {
             // Registry replay orders adds by HLC, but absorption of remote clocks is
             // capped, so a device op must sort after every device op we hold. Only device ops
@@ -542,8 +589,9 @@ impl Engine {
         };
         if let (Some(admin), Some(msg)) = (admin, op.admin_message()) {
             let sig = Some(admin.sign(&msg));
-            if let OpBody::DeviceAdd { admin_sig, .. } | OpBody::DeviceRemove { admin_sig, .. } =
-                &mut op.body
+            if let OpBody::DeviceAdd { admin_sig, .. }
+            | OpBody::DeviceRemove { admin_sig, .. }
+            | OpBody::PasswordChange { admin_sig, .. } = &mut op.body
             {
                 *admin_sig = sig;
             }
@@ -659,6 +707,143 @@ impl Engine {
             Some(admin),
             now_ms,
         )
+    }
+
+    // ---- password change (ADR 0003 §13) -------------------------------------------------
+
+    /// Every other active device with its device record's `kdf` value, ascending by id.
+    pub fn password_recipients(&self) -> Vec<(DeviceId, Value)> {
+        let mut out: Vec<(DeviceId, Value)> = self
+            .registry
+            .active()
+            .into_iter()
+            .filter(|d| *d != self.id)
+            .filter_map(|d| {
+                let kdf = self.registry.get(&d)?.record.as_ref()?.kdf.clone();
+                Some((d, kdf))
+            })
+            .collect();
+        out.sort_by_key(|(d, _)| *d);
+        out
+    }
+
+    fn pw_ctx(&self, recipient: &DeviceId, author: &DeviceId, seq: u64) -> Vec<u8> {
+        [
+            b"tuck/v1/pw-delivery".as_slice(),
+            &self.vault_id,
+            recipient,
+            author,
+            &seq.to_be_bytes(),
+        ]
+        .concat()
+    }
+
+    /// Authors a `password_change` op delivering one sealed payload to each named device,
+    /// signed with the admin key and sealed under the write key. Recipients must be active
+    /// devices other than this one, without duplicates. Marks the change as applied here.
+    pub fn change_password(
+        &mut self,
+        payloads: Vec<(DeviceId, Zeroizing<Vec<u8>>)>,
+        admin: &AdminKey,
+        now_ms: u64,
+    ) -> Result<Vec<u8>, Error> {
+        self.require_active()?;
+        self.check_admin(admin)?;
+        let mut payloads = payloads;
+        payloads.sort_by_key(|(d, _)| *d);
+        if payloads.len() > MAX_DELIVERIES {
+            return Err(Error::Malformed("deliveries"));
+        }
+        if payloads.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(Error::Malformed("duplicate recipient"));
+        }
+        let seq = self.next_seq()?;
+        let mut deliveries = Vec::with_capacity(payloads.len());
+        for (r, payload) in &payloads {
+            if *r == self.id {
+                return Err(Error::Malformed("self recipient"));
+            }
+            if !self.registry.is_active(r) {
+                return Err(Error::UnknownDevice);
+            }
+            let pk = self.dkpk_of(r).ok_or(Error::UnknownDevice)?;
+            let ctx = self.pw_ctx(r, &self.id, seq);
+            let d = seal_to(SealedKind::PasswordWrapDelivery, &pk, payload, &ctx)?;
+            deliveries.push((*r, d));
+        }
+        let record = self.author_with(
+            OpBody::PasswordChange {
+                deliveries,
+                admin_sig: None,
+            },
+            self.write_key,
+            Some(admin),
+            now_ms,
+        )?;
+        if let Some(op) = self.log.get(&(self.id, seq)).and_then(|h| h.op.as_ref()) {
+            self.mark_password_change((op.hlc, self.id, seq));
+        }
+        Ok(record)
+    }
+
+    /// True if a held password change counts: admin-signed under APK and its author's seq is
+    /// within `cut_all` (a trusted author).
+    fn pw_valid(&self, h: &Held, op: &Op) -> bool {
+        let OpBody::PasswordChange {
+            admin_sig: Some(sig),
+            ..
+        } = &op.body
+        else {
+            return false;
+        };
+        let (Some(apk), Some(msg)) = (self.anchor.admin_pk.as_ref(), op.admin_message()) else {
+            return false;
+        };
+        verify_admin(apk, &msg, sig) && self.registry.accepts_strict(&op.device_id, &h.dpk, op.seq)
+    }
+
+    /// The password change that counts, lists this device and has the highest key, if that key
+    /// is above the marker.
+    pub fn pending_password_change(&self) -> Option<PendingPasswordChange> {
+        let mut best: Option<(ChangeKey, &[u8])> = None;
+        for h in self.log.values() {
+            let Some(op) = &h.op else { continue };
+            let OpBody::PasswordChange { deliveries, .. } = &op.body else {
+                continue;
+            };
+            let Some((_, d)) = deliveries.iter().find(|(r, _)| *r == self.id) else {
+                continue;
+            };
+            if !self.pw_valid(h, op) {
+                continue;
+            }
+            let key = (op.hlc, op.device_id, op.seq);
+            if best.is_none_or(|(k, _)| key > k) {
+                best = Some((key, d));
+            }
+        }
+        let (key, delivery) = best?;
+        if self.pw_marker.is_some_and(|m| key <= m) {
+            return None;
+        }
+        let ctx = self.pw_ctx(&self.id, &key.1, key.2);
+        let payload = open_sealed(
+            SealedKind::PasswordWrapDelivery,
+            self.keys.dkpk_pair(),
+            delivery,
+            &ctx,
+        )
+        .ok();
+        Some(PendingPasswordChange {
+            key,
+            author: key.1,
+            payload,
+        })
+    }
+
+    /// Records that the change `key` was applied (or skipped): the marker never goes down.
+    pub fn mark_password_change(&mut self, key: ChangeKey) {
+        self.pw_marker = Some(self.pw_marker.map_or(key, |m| m.max(key)));
     }
 
     /// The vault's admin public key, if it has one.
@@ -1467,6 +1652,7 @@ impl Engine {
             acks: self.acks.clone(),
             flags: self.flags.clone(),
             ring: Some(self.ring.clone()),
+            pw_marker: self.pw_marker,
         }
     }
 
@@ -1587,9 +1773,17 @@ mod tests {
 
     /// G (index 0) creates the vault and adds B (1) and C (2), who join from its export.
     fn trio() -> [Engine; 3] {
-        let mut g =
-            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, Some(admin().public()), T0)
-                .unwrap();
+        let mut g = Engine::create_vault_with_id(
+            V,
+            IDS[0],
+            keys(1),
+            vk(9),
+            1,
+            Some(admin().public()),
+            Value::Map(vec![]),
+            T0,
+        )
+        .unwrap();
         g.add_device(record_for(&keys(2), IDS[1]), &admin(), T0 + 1)
             .unwrap();
         g.add_device(record_for(&keys(3), IDS[2]), &admin(), T0 + 2)
@@ -1626,21 +1820,37 @@ mod tests {
 
     #[test]
     fn create_vault_emits_device_add_at_seq_1() {
-        let g =
-            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, Some(admin().public()), T0)
-                .unwrap();
+        let g = Engine::create_vault_with_id(
+            V,
+            IDS[0],
+            keys(1),
+            vk(9),
+            1,
+            Some(admin().public()),
+            Value::Map(vec![]),
+            T0,
+        )
+        .unwrap();
         assert_eq!(g.version_vector().get(&IDS[0]), 1);
         assert!(g.registry().is_active(&IDS[0]));
         assert_eq!(g.log_len(), 1);
-        let r = Engine::create_vault(V, keys(1), vk(9), 1, None, T0).unwrap();
+        let r = Engine::create_vault(V, keys(1), vk(9), 1, None, Value::Map(vec![]), T0).unwrap();
         assert!(r.registry().is_active(r.device_id()));
     }
 
     #[test]
     fn join_requires_own_add_and_syncs_items() {
-        let mut g =
-            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, Some(admin().public()), T0)
-                .unwrap();
+        let mut g = Engine::create_vault_with_id(
+            V,
+            IDS[0],
+            keys(1),
+            vk(9),
+            1,
+            Some(admin().public()),
+            Value::Map(vec![]),
+            T0,
+        )
+        .unwrap();
         login(&mut g, 1, "pre", T0 + 1);
         assert_eq!(
             Engine::join(V, anchor(), keys(2), vk(9), 1, &g.export(), T0).unwrap_err(),
@@ -1711,9 +1921,17 @@ mod tests {
 
     #[test]
     fn unknown_device_waits_then_resolves() {
-        let mut g =
-            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, Some(admin().public()), T0)
-                .unwrap();
+        let mut g = Engine::create_vault_with_id(
+            V,
+            IDS[0],
+            keys(1),
+            vk(9),
+            1,
+            Some(admin().public()),
+            Value::Map(vec![]),
+            T0,
+        )
+        .unwrap();
         g.add_device(record_for(&keys(2), IDS[1]), &admin(), T0 + 1)
             .unwrap();
         let mut b = Engine::join(V, anchor(), keys(2), vk(9), 1, &g.export(), T0 + 2).unwrap();
@@ -1768,9 +1986,17 @@ mod tests {
             t[i] ^= 0x40;
             recs.push(t);
         }
-        let mut other =
-            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(10), 1, Some(admin().public()), T0)
-                .unwrap();
+        let mut other = Engine::create_vault_with_id(
+            V,
+            IDS[0],
+            keys(1),
+            vk(10),
+            1,
+            Some(admin().public()),
+            Value::Map(vec![]),
+            T0,
+        )
+        .unwrap();
         recs.push(login(&mut other, 1, "other olk", T0 + 5));
         let [_, mut b, _] = trio();
         let n = recs.len();
@@ -1977,9 +2203,17 @@ mod tests {
 
     /// Four devices `[A, B, X, Y]` (ids 1..4), fully synced and acked.
     fn quad() -> Vec<Engine> {
-        let mut g =
-            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, Some(admin().public()), T0)
-                .unwrap();
+        let mut g = Engine::create_vault_with_id(
+            V,
+            IDS[0],
+            keys(1),
+            vk(9),
+            1,
+            Some(admin().public()),
+            Value::Map(vec![]),
+            T0,
+        )
+        .unwrap();
         for (k, id) in [(2u8, [2; 16]), (3, [3; 16]), (4, [4; 16])] {
             g.add_device(record_for(&keys(k), id), &admin(), T0 + u64::from(k))
                 .unwrap();
@@ -2202,6 +2436,7 @@ mod tests {
             vk(9),
             1,
             Some(admin().public()),
+            Value::Map(vec![]),
             T0 + 2 * day,
         )
         .unwrap();
@@ -2320,8 +2555,9 @@ mod tests {
         };
         if let Some(a) = admin {
             let sig = Some(a.sign(&op.admin_message().unwrap()));
-            if let OpBody::DeviceAdd { admin_sig, .. } | OpBody::DeviceRemove { admin_sig, .. } =
-                &mut op.body
+            if let OpBody::DeviceAdd { admin_sig, .. }
+            | OpBody::DeviceRemove { admin_sig, .. }
+            | OpBody::PasswordChange { admin_sig, .. } = &mut op.body
             {
                 *admin_sig = sig;
             }
@@ -2428,5 +2664,214 @@ mod tests {
         assert!(view.candidates.get(&e_key).is_none_or(|c| !c.valid));
         assert_ne!(b.write_key(), e_key);
         assert!(!reg.is_trusted(&X) && !reg.is_active(&X));
+    }
+
+    // ---- password change (ADR 0003 §13) ----------------------------------------------
+
+    fn pw(b: u8) -> Zeroizing<Vec<u8>> {
+        Zeroizing::new(vec![b; 40])
+    }
+
+    fn pw_op(
+        author: &DeviceKeys,
+        device: DeviceId,
+        seq: u64,
+        ms: u64,
+        admin: Option<&AdminKey>,
+    ) -> Vec<u8> {
+        forged(
+            author,
+            device,
+            seq,
+            ms,
+            OpBody::PasswordChange {
+                deliveries: vec![(IDS[1], vec![1; 50]), (IDS[2], vec![2; 50])],
+                admin_sig: None,
+            },
+            admin,
+        )
+    }
+
+    #[test]
+    fn password_change_reaches_every_listed_device() {
+        let mut e = trio();
+        e[0].change_password(vec![(IDS[2], pw(3)), (IDS[1], pw(2))], &admin(), T0 + 10)
+            .unwrap();
+        sync_all(&mut e, T0 + 20);
+        let pb = e[1].pending_password_change().unwrap();
+        let pc = e[2].pending_password_change().unwrap();
+        assert_eq!(pb.author, IDS[0]);
+        assert_eq!(pb.payload.as_deref(), Some(&vec![2; 40]));
+        assert_eq!(pc.payload.as_deref(), Some(&vec![3; 40]));
+        assert!(e[0].pending_password_change().is_none());
+        assert!(!format!("{pb:?}").contains("[2, 2"));
+        e[1].mark_password_change(pb.key);
+        assert!(e[1].pending_password_change().is_none());
+        assert!(e[2].pending_password_change().is_some());
+    }
+
+    #[test]
+    fn unsigned_or_wrongly_signed_change_does_nothing() {
+        let mut e = trio();
+        let seq = e[0].version_vector().get(&IDS[0]) + 1;
+        let wrong = AdminKey::from_bytes([8; 32]);
+        for (n, sig) in [None, Some(&wrong)].into_iter().enumerate() {
+            let rec = pw_op(&keys(1), IDS[0], seq, T0 + 50 + n as u64, sig);
+            let mut x = trio();
+            let [_, b, c] = &mut x;
+            for g in [b, c] {
+                assert_eq!(g.receive(std::slice::from_ref(&rec), T0 + 62).accepted, 1);
+                assert!(g.pending_password_change().is_none());
+            }
+        }
+        assert_eq!(
+            e[0].change_password(vec![(IDS[1], pw(1))], &wrong, T0 + 70)
+                .unwrap_err(),
+            Error::WrongAdminKey
+        );
+    }
+
+    #[test]
+    fn removed_authors_change_past_its_cutoff_is_void() {
+        let mut e = trio();
+        e[0].change_password(vec![(IDS[1], pw(2)), (IDS[2], pw(3))], &admin(), T0 + 10)
+            .unwrap();
+        // C never saw the change, so its cutoff for A is below it.
+        e[2].remove_device(IDS[0], false, &admin(), T0 + 20)
+            .unwrap();
+        let [a, b, c] = &mut e;
+        sync(c, b, T0 + 30);
+        sync(a, b, T0 + 31);
+        assert!(b.registry().is_removed(&IDS[0]));
+        assert!(b.pending_password_change().is_none());
+    }
+
+    #[test]
+    fn concurrent_changes_resolve_to_the_highest_key() {
+        let mut e = trio();
+        e[0].change_password(vec![(IDS[1], pw(1)), (IDS[2], pw(2))], &admin(), T0 + 100)
+            .unwrap();
+        e[2].change_password(vec![(IDS[0], pw(3)), (IDS[1], pw(4))], &admin(), T0 + 200)
+            .unwrap();
+        sync_all(&mut e, T0 + 300);
+        let top = e[2].pw_marker.unwrap();
+        assert!(top > e[0].pw_marker.unwrap());
+        let pb = e[1].pending_password_change().unwrap();
+        assert_eq!(pb.key, top);
+        assert_eq!(pb.payload.as_deref(), Some(&vec![4; 40]));
+        let pa = e[0].pending_password_change().unwrap();
+        assert_eq!(pa.key, top);
+        assert_eq!(pa.payload.as_deref(), Some(&vec![3; 40]));
+        assert!(e[2].pending_password_change().is_none());
+    }
+
+    #[test]
+    fn a_lifted_delivery_does_not_open() {
+        let mut e = trio();
+        e[0].change_password(vec![(IDS[2], pw(3))], &admin(), T0 + 10)
+            .unwrap();
+        let lifted = match &e[0].log[&(IDS[0], 4)].op.as_ref().unwrap().body {
+            OpBody::PasswordChange { deliveries, .. } => deliveries[0].1.clone(),
+            _ => panic!("not a password change"),
+        };
+        let rec = forged(
+            &keys(2),
+            IDS[1],
+            1,
+            T0 + 500,
+            OpBody::PasswordChange {
+                deliveries: vec![(IDS[2], lifted)],
+                admin_sig: None,
+            },
+            Some(&admin()),
+        );
+        assert_eq!(e[2].receive(&[rec], T0 + 510).accepted, 1);
+        let p = e[2].pending_password_change().unwrap();
+        assert_eq!(p.author, IDS[1]);
+        assert!(p.payload.is_none());
+    }
+
+    #[test]
+    fn marker_survives_state_encoding_and_restore() {
+        let mut e = trio();
+        e[0].change_password(vec![(IDS[1], pw(2))], &admin(), T0 + 10)
+            .unwrap();
+        sync_all(&mut e, T0 + 20);
+        let key = e[1].pending_password_change().unwrap().key;
+        e[1].mark_password_change(key);
+        let st = e[1].sync_state();
+        assert_eq!(st.pw_marker, Some(key));
+        assert_eq!(SyncState::decode(&st.encode(), &V).unwrap(), st);
+        let mut old = st.clone();
+        old.pw_marker = None;
+        assert_eq!(
+            SyncState::decode(&old.encode(), &V).unwrap().pw_marker,
+            None
+        );
+        let b = &e[1];
+        let r = Restore {
+            vault_id: V,
+            epoch: 1,
+            device_id: IDS[1],
+            anchor: anchor(),
+            base: b.base_items().cloned().collect(),
+            log: b.log.values().map(|h| h.record.clone()).collect(),
+            pending: b.pending.iter().map(|p| p.record.clone()).collect(),
+            state: st,
+        };
+        let back = Engine::restore(r, keys(2), vk(9), T0 + 30).unwrap();
+        assert_eq!(back.pw_marker, Some(key));
+        assert!(back.pending_password_change().is_none());
+    }
+
+    #[test]
+    fn a_change_made_after_seeing_another_sorts_above_it() {
+        let day = 24 * 3600 * 1000;
+        let mut e = trio();
+        e[0].change_password(vec![(IDS[1], pw(1))], &admin(), T0 + 3 * day)
+            .unwrap();
+        let [a, b, _] = &mut e;
+        sync(a, b, T0 + 100);
+        b.change_password(vec![(IDS[0], pw(2))], &admin(), T0 + 200)
+            .unwrap();
+        assert!(b.pw_marker.unwrap() > a.pw_marker.unwrap());
+        assert!(b.last_hlc() < a.pw_marker.unwrap().0, "clock not bumped");
+        sync(a, b, T0 + 300);
+        assert_eq!(
+            a.pending_password_change().unwrap().key,
+            b.pw_marker.unwrap()
+        );
+        assert!(b.pending_password_change().is_none());
+    }
+
+    #[test]
+    fn recipients_exclude_removed_devices_and_self() {
+        let mut e = trio();
+        let ids = |e: &Engine| -> Vec<DeviceId> {
+            e.password_recipients()
+                .into_iter()
+                .map(|(d, _)| d)
+                .collect()
+        };
+        assert_eq!(ids(&e[0]), vec![IDS[1], IDS[2]]);
+        e[0].remove_device(IDS[2], false, &admin(), T0 + 10)
+            .unwrap();
+        assert_eq!(ids(&e[0]), vec![IDS[1]]);
+        assert!(
+            e[0].change_password(vec![(IDS[2], pw(1))], &admin(), T0 + 20)
+                .is_err()
+        );
+        assert!(
+            e[0].change_password(vec![(IDS[0], pw(1))], &admin(), T0 + 20)
+                .is_err()
+        );
+        assert!(
+            e[0].change_password(vec![(IDS[1], pw(1)), (IDS[1], pw(2))], &admin(), T0 + 20)
+                .is_err()
+        );
+        assert!(
+            e[0].change_password(vec![(IDS[1], pw(1))], &admin(), T0 + 20)
+                .is_ok()
+        );
     }
 }

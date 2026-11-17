@@ -93,6 +93,9 @@ impl From<tuck_vault::Error> for TuckError {
             E::InvalidWelcome => Self::InvalidInput {
                 message: "invalid welcome".into(),
             },
+            E::KdfMismatch => Self::InvalidInput {
+                message: "the sponsor's record states other KDF parameters".into(),
+            },
             // The sync error's text never carries secrets, but nothing here needs it either.
             E::Sync(_) => internal("sync engine failure"),
             // These Display impls are secret-free by contract (see tuck-vault::Error).
@@ -651,7 +654,7 @@ impl TuckVault {
     }
 
     pub fn change_password(&self, old: String, new: String) -> Result<(), TuckError> {
-        self.with_unlocked(|v| v.change_password(&old, &new))
+        self.with_unlocked(|v| v.change_password(&old, &new).map(|_| ()))
     }
 
     pub fn list(&self) -> Result<Vec<ItemSummary>, TuckError> {

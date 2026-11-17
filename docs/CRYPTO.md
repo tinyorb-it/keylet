@@ -141,12 +141,12 @@ The app benchmarks at setup and may raise `t` (never lower it below the table). 
 | Recovery | `Sealed(kind 0x13)` of `VK ‖ epoch` to `RPK` (§7) | Lets any device rotate VK without knowing RK |
 
 ### 5.3 Changing the master password
-On device A (unlocked): derive new `LUK_A'` → write new `wrap_pw`. Then, for every other active device B in the device list:
-1. A runs Argon2id with **B's** `salt_pw_B` and `params_B` (published in B's device record, §6.3) on the new password, derives `LUK_B'` and builds `wrap_pw_B'`.
-2. A sends `Sealed(kind 0x11, to DKPK_B, plaintext = wrap_pw_B' ‖ change_id[16] ‖ u64(hlc))` as an op (§6).
-3. B, even while locked, opens it with `DKSK_B`, checks the inner signature, and replaces its `wrap_pw`. From then on the new password unlocks B. The old one stops working once B processes the change.
+On device A (unlocked, after the old password is re-checked): a fresh `salt_pw`, a new MKey, a new `wrap_pw` and `admin_wrap` for A. Then, for every other active device B in the device list:
+1. A runs Argon2id on the new password with a fresh `salt_pw_B'` and **B's** parameters, published in B's device record (§6.3), and derives `LUK_B'` and `AWK_B'` (§5.1, bound to B's device id). `admin_wrap_B' = Envelope(0x0A, AWK_B', ASK)`.
+2. A authors one admin-signed `password_change` op (0x13) carrying, per device, `Sealed(kind 0x11, to DKPK_B, salt_pw_B' ‖ params ‖ LUK_B' ‖ admin_wrap_B')`.
+3. B applies the newest change that counts and lists it, once it processes the op while unlocked: it wraps its own current VK under `LUK_B'` and replaces `salt_pw`, `wrap_pw` and `admin_wrap`. From then on only the new password unlocks B.
 
-Neither VK nor any item key changes. B's biometric wrap stays valid. The admin key doesn't change either: A re-wraps it (`admin_wrap`, §5.1) under its own new MKey now, and the change op will carry B's new `admin_wrap` next to `wrap_pw_B'` (built today: the local half only). The server only ever sees a sealed blob it can't open.
+Neither VK, ASK nor any item key changes. B's biometric wrap stays valid, and so does the Recovery Kit. The server only ever sees a sealed blob it can't open. A locked B can't open op records (they need VK), so it switches at its next unlock, made with the old password. Full rules (who may change it, concurrent changes, removal, rotation, recovery): ADR 0003 §13.
 
 ### 5.4 Device keys at rest
 DSK, DKSK and NSK are stored with "available after first unlock, this device only" protection (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` on Apple, Android Keystore-wrapped, DPAPI/TPM on Windows, Secret Service on Linux). They must be usable while the vault is locked, to receive sync data, password changes and pairing. They can't decrypt vault content: that needs VK.
@@ -195,7 +195,7 @@ Field-level last-writer-wins: per field, the higher `hlc` wins. Ties break on th
 ```
 DeviceRecord := { 0: device_id, 1: DPK[32], 2: DKPK[1216] (X-Wing pk), 3: NPK[32],
                   4: added_by device_id, 5: added_hlc, 6: status (active|removed|lost),
-                  7: kdf { salt_pw[16], m, t, p },  8: Envelope(0x06, {name, platform, model}) }
+                  7: kdf { 0: m_kib, 1: t, 2: p } (ADR 0003 §13; no salt),  8: Envelope(0x06, {name, platform, model}) }
 ```
 The device list is part of vault state and changes only through signed ops (`device_add`, `device_remove`, `device_lost`). **Root of trust:** the creating device is self-signed at `epoch 0`. Every later `device_add` must be signed by a device that was active at the time. `remove`/`lost` beats `add` for the same `device_id`.
 
@@ -204,7 +204,7 @@ The device list is part of vault state and changes only through signed ops (`dev
 Op (CBOR) := { 0: v=1, 1: vault_id, 2: epoch, 3: device_id, 4: seq u64 (per device, from 1, no gaps),
                5: hlc, 6: kind u8, 7: body bstr }
 kinds: 0x01 item_put (body = StoredItem, or a field-level delta)  0x02 item_trash  0x03 item_restore
-       0x04 item_purge  0x10 device_add  0x11 device_remove  0x12 device_lost  0x13 password_change (Sealed 0x11)
+       0x04 item_purge  0x10 device_add  0x11 device_remove  0x12 device_lost  0x13 password_change (ADR 0003 §13)
        0x14 vk_rotate (§6.6)  0x15 recovery_rotate  0x16 vk_grant (ADR 0003 §12)  0x20 settings_put
 SignedOp := Op_bytes ‖ sig[64]   where sig = Ed25519(DSK, "tuck/v1/op-sig" ‖ H(Op_bytes))
 Wire/stored form := Envelope(kind 0x03, key = OLK, plaintext = SignedOp)
@@ -251,7 +251,7 @@ Encoding details (implemented in `tuck-crypto::recovery`; vectors in `core/vecto
 - **Rotation / first-time creation** on an unlocked device, in two phases. *Begin:* generate `RK2` and derive `RPK2`, hold them in memory only (zeroized on cancel, on a second begin, and on lock) and show the new Kit; nothing is written, so the old Kit still works. *Commit* (after the person has confirmed they saved the new Kit): seal VK to `RPK2` and replace `rpk` and `recovery_wrap` in one SQLite statement; only now does the old Kit stop opening the vault. Starting a new Kit requires the master password, because commit also re-seals the admin key to `RPK2` (`admin_rk_wrap = Sealed(kind 0x15, to RPK, ASK, ctx_aad = "tuck/v1/rk-admin" ‖ vault_id ‖ device_id)`); only the offer right after a recovery skips it, using the admin key that recovery opened. Recovery opens `admin_rk_wrap` and re-wraps ASK under the new password. The same path adds a Recovery Key to a vault that has none.
 
 Uses:
-- **Forgot the master password but still have a device:** enter RK → derive RSK → open `Sealed(0x13)` (stored in the local header) → VK → choose a new master password (§5.3 propagates it).
+- **Forgot the master password but still have a device:** enter RK → derive RSK → open `Sealed(0x13)` (stored in the local header) → VK → choose a new master password; it reaches every other active device as a §5.3 change, signed with the ASK the Kit opened (ADR 0003 §13).
 - **Lost every device:** restore from the backup (§7.3).
 
 Rotation ("I lost my Recovery Kit"): any unlocked device makes `RK2`, shows it once, publishes `RPK2` (op `recovery_rotate`), re-seals VK to it, deletes the old backup slot, and creates a new one.

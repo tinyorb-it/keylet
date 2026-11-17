@@ -42,6 +42,8 @@ pub enum OpKind {
     DeviceRemove,
     /// 0x12 device lost.
     DeviceLost,
+    /// 0x13 password change.
+    PasswordChange,
     /// 0x14 VK rotation.
     VkRotate,
     /// 0x16 VK grant.
@@ -59,6 +61,7 @@ impl OpKind {
             Self::DeviceAdd => 0x10,
             Self::DeviceRemove => 0x11,
             Self::DeviceLost => 0x12,
+            Self::PasswordChange => 0x13,
             Self::VkRotate => 0x14,
             Self::VkGrant => 0x16,
             Self::Other(c) => c,
@@ -73,6 +76,7 @@ impl OpKind {
             0x10 => Self::DeviceAdd,
             0x11 => Self::DeviceRemove,
             0x12 => Self::DeviceLost,
+            0x13 => Self::PasswordChange,
             0x14 => Self::VkRotate,
             0x16 => Self::VkGrant,
             o => Self::Other(o),
@@ -163,6 +167,13 @@ pub enum OpBody {
         /// The sealed delivery.
         delivery: Vec<u8>,
     },
+    /// A master-password change delivered to every other active device (ADR 0003 §13).
+    PasswordChange {
+        /// `(recipient, delivery)`, strictly ascending by device id.
+        deliveries: Vec<(DeviceId, Vec<u8>)>,
+        /// Admin signature (body key 1); `None` if absent.
+        admin_sig: Option<[u8; ED25519_SIG_LEN]>,
+    },
     /// Unknown kind with its raw body bytes.
     Other {
         /// Wire kind code.
@@ -181,6 +192,7 @@ impl OpBody {
             Self::DeviceAdd { .. } => OpKind::DeviceAdd,
             Self::DeviceRemove { lost: false, .. } => OpKind::DeviceRemove,
             Self::DeviceRemove { lost: true, .. } => OpKind::DeviceLost,
+            Self::PasswordChange { .. } => OpKind::PasswordChange,
             Self::VkRotate { .. } => OpKind::VkRotate,
             Self::VkGrant { .. } => OpKind::VkGrant,
             Self::Other { kind, .. } => OpKind::Other(*kind),
@@ -295,6 +307,29 @@ impl OpBody {
                 ),
                 (Value::Int(2), Value::Bytes(delivery.clone())),
             ]),
+            Self::PasswordChange {
+                deliveries,
+                admin_sig,
+            } => {
+                let mut m = vec![(
+                    Value::Int(0),
+                    Value::Array(
+                        deliveries
+                            .iter()
+                            .map(|(d, b)| {
+                                Value::Array(vec![
+                                    Value::Bytes(d.to_vec()),
+                                    Value::Bytes(b.clone()),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                )];
+                if let Some(sig) = admin_sig {
+                    m.push((Value::Int(1), Value::Bytes(sig.to_vec())));
+                }
+                Value::Map(m)
+            }
             Self::Other { raw, .. } => return Zeroizing::new(raw.clone()),
         };
         let out = tuck_cbor::encode(&v);
@@ -415,6 +450,29 @@ impl OpBody {
                     delivery: codec::bytes(f[2])?.to_vec(),
                 })
             }
+            OpKind::PasswordChange => {
+                let n = if codec::pairs(&v)?.len() == 2 { 2 } else { 1 };
+                let f = codec::exact_map(&v, n)?;
+                let list = codec::items(f[0])?;
+                if list.len() > MAX_DELIVERIES {
+                    return Err(Error::Malformed("deliveries"));
+                }
+                let mut deliveries: Vec<(DeviceId, Vec<u8>)> = Vec::with_capacity(list.len());
+                for it in list {
+                    let [d, b] = codec::items(it)? else {
+                        return Err(Error::Malformed("delivery entry"));
+                    };
+                    let d: DeviceId = codec::array(d)?;
+                    if deliveries.last().is_some_and(|p| p.0 >= d) {
+                        return Err(Error::Malformed("delivery order"));
+                    }
+                    deliveries.push((d, codec::bytes(b)?.to_vec()));
+                }
+                Ok(Self::PasswordChange {
+                    deliveries,
+                    admin_sig: f.get(1).map(|x| codec::array(x)).transpose()?,
+                })
+            }
             OpKind::Other(_) => Err(Error::Malformed("op kind")),
         }
     }
@@ -461,6 +519,10 @@ impl Op {
                 device_id: *device_id,
                 cutoff: *cutoff,
                 lost: *lost,
+                admin_sig: None,
+            },
+            OpBody::PasswordChange { deliveries, .. } => OpBody::PasswordChange {
+                deliveries: deliveries.clone(),
                 admin_sig: None,
             },
             _ => return None,
@@ -1094,6 +1156,71 @@ mod tests {
             open_record_ring(&ring, &V, &rec3).unwrap_err(),
             OpenError::Invalid
         );
+    }
+
+    fn pw_body(ids: &[u8], sig: Option<[u8; 64]>) -> OpBody {
+        OpBody::PasswordChange {
+            deliveries: ids.iter().map(|i| ([*i; 16], vec![*i; 5])).collect(),
+            admin_sig: sig,
+        }
+    }
+
+    #[test]
+    fn password_change_codec_round_trip() {
+        for b in [
+            pw_body(&[], None),
+            pw_body(&[1, 2, 3], None),
+            pw_body(&[1, 9], Some([7; 64])),
+        ] {
+            let op = Op {
+                body: b.clone(),
+                ..put_op(1)
+            };
+            assert_eq!(op.kind(), OpKind::PasswordChange);
+            let back = Op::decode(&op.encode()).unwrap();
+            assert_eq!(back.body, b);
+        }
+        let signed = Op {
+            body: pw_body(&[1], Some([7; 64])),
+            ..put_op(1)
+        };
+        let unsigned = Op {
+            body: pw_body(&[1], None),
+            ..put_op(1)
+        };
+        assert_eq!(signed.admin_message(), unsigned.admin_message());
+        assert!(signed.admin_message().is_some());
+    }
+
+    #[test]
+    fn password_change_rejects_bad_lists() {
+        let enc = |ids: Vec<[u8; 16]>| {
+            tuck_cbor::encode(&Value::Map(vec![(
+                Value::Int(0),
+                Value::Array(
+                    ids.into_iter()
+                        .map(|d| {
+                            Value::Array(vec![Value::Bytes(d.to_vec()), Value::Bytes(vec![1])])
+                        })
+                        .collect(),
+                ),
+            )]))
+        };
+        let dec = |b: &[u8]| OpBody::decode(OpKind::PasswordChange, b);
+        assert!(dec(&enc(vec![[1; 16], [2; 16]])).is_ok());
+        assert!(dec(&enc(vec![[2; 16], [1; 16]])).is_err());
+        assert!(dec(&enc(vec![[1; 16], [1; 16]])).is_err());
+        let many = |n: usize| -> Vec<[u8; 16]> {
+            (0..n)
+                .map(|i| {
+                    let mut d = [0u8; 16];
+                    d[..8].copy_from_slice(&(i as u64).to_be_bytes());
+                    d
+                })
+                .collect()
+        };
+        assert!(dec(&enc(many(1024))).is_ok());
+        assert!(dec(&enc(many(1025))).is_err());
     }
 
     #[test]

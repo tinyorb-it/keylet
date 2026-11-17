@@ -193,7 +193,7 @@ Recovery Key = random 128-bit, shown once as the printable "Recovery Kit" (Vault
 ### 5.2 What leaves the device
 - **Your master password never leaves the device.** Each device checks it locally to unlock the Vault Key. If you change it on one device, the change reaches your other devices sealed to each device's own key (HPKE). The new password then works everywhere, and Tuck Sync never sees anything it could crack.
 - **To a new device you own:** the Vault Key travels only during in-person pairing (QR code → Bluetooth LE → PAKE, §6.1), or by HPKE from a device that is already trusted.
-- **To Tuck Sync:** only op-log entries encrypted under keys made from the 256-bit random Vault Key and signed by the device. **The password-wrapped key never leaves the device.** Even a full breach of Tuck Sync gives an attacker nothing to brute-force, unlike the LastPass 2022 breach.
+- **To Tuck Sync:** only op-log entries encrypted under keys made from the 256-bit random Vault Key and signed by the device. **The password-wrapped Vault Key never leaves the device;** a password change sends each device its new wrap key sealed to that device alone, inside the encrypted op-log (ADR 0003 §13). Even a full breach of Tuck Sync gives an attacker nothing to brute-force, unlike the LastPass 2022 breach.
 - **To third parties:** nothing by default. Breach checks (HIBP k-anonymity) and website icons are opt-in. The default icon is a colourful monogram generated on the device.
 
 ### 5.3 Rules

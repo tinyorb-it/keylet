@@ -64,9 +64,17 @@ fn sync(a: &mut Engine, b: &mut Engine, now: u64) {
 
 /// G with items (history, a purge, a trashed-style field, some compacted), B's record added.
 fn sponsor() -> Engine {
-    let mut g =
-        Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, Some(admin().public()), T0)
-            .unwrap();
+    let mut g = Engine::create_vault_with_id(
+        V,
+        IDS[0],
+        keys(1),
+        vk(),
+        1,
+        Some(admin().public()),
+        Value::Map(vec![]),
+        T0,
+    )
+    .unwrap();
     put(&mut g, 1, "alpha", T0 + 1);
     put(&mut g, 1, "alpha 2", T0 + 2);
     put(&mut g, 2, "beta", T0 + 3);
@@ -362,9 +370,17 @@ fn signed_by_a_non_member_is_rejected() {
 
 #[test]
 fn removed_author_is_rejected() {
-    let mut g =
-        Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, Some(admin().public()), T0)
-            .unwrap();
+    let mut g = Engine::create_vault_with_id(
+        V,
+        IDS[0],
+        keys(1),
+        vk(),
+        1,
+        Some(admin().public()),
+        Value::Map(vec![]),
+        T0,
+    )
+    .unwrap();
     g.add_device(record_for(2), &admin(), T0 + 1).unwrap();
     g.add_device(record_for(3), &admin(), T0 + 2).unwrap();
     put(&mut g, 1, "x", T0 + 3);

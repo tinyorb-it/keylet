@@ -17,7 +17,10 @@ mod welcome;
 
 pub use index::host_of;
 pub use model::{Item, ItemData, ItemKind, Login};
-pub use vault::{CreatedVault, ItemSummary, LockedVault, Sponsored, UnlockedVault, Vault};
+pub use vault::{
+    CreatedVault, ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault,
+    device_record,
+};
 pub use welcome::{ExportRef, MAX_EXPORT_LEN, PwVerify, Welcome};
 
 pub use tuck_crypto::{DeviceKeys, KdfClass, KdfParams};
@@ -59,6 +62,10 @@ pub enum Error {
     /// A device can't remove itself.
     #[error("a device can't remove itself")]
     SelfRemoval,
+    /// The sponsor's record for this device states Argon2 parameters other than the ones this
+    /// device is joining with.
+    #[error("the sponsor's record for this device states other KDF parameters")]
+    KdfMismatch,
     /// The Welcome or the export it pins is malformed, altered or not for this vault.
     #[error("invalid welcome")]
     InvalidWelcome,

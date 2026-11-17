@@ -59,9 +59,17 @@ fn join(n: u8, ex: &tuck_sync::Export, now: u64) -> Engine {
 
 /// G (index 0) creates the vault at epoch 0 and adds devices 2..=n, who join from its export.
 fn group(n: u8) -> Vec<Engine> {
-    let mut g =
-        Engine::create_vault_with_id(V, IDS[0], keys(1), vk0(), 0, Some(admin().public()), T0)
-            .unwrap();
+    let mut g = Engine::create_vault_with_id(
+        V,
+        IDS[0],
+        keys(1),
+        vk0(),
+        0,
+        Some(admin().public()),
+        Value::Map(vec![]),
+        T0,
+    )
+    .unwrap();
     for i in 2..=n {
         g.add_device(record_for(i), &admin(), T0 + u64::from(i))
             .unwrap();

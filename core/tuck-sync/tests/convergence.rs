@@ -287,9 +287,17 @@ fn shuffle<T>(v: &mut [T], mut seed: u64) {
 
 impl Harness {
     fn new(skew: [i64; 3]) -> Self {
-        let mut g =
-            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, Some(admin().public()), T0)
-                .unwrap();
+        let mut g = Engine::create_vault_with_id(
+            V,
+            IDS[0],
+            keys(1),
+            vk(),
+            1,
+            Some(admin().public()),
+            Value::Map(vec![]),
+            T0,
+        )
+        .unwrap();
         let mut records = g.records_missing_from(&VersionVector::new());
         for n in 2..=5u8 {
             records.push(

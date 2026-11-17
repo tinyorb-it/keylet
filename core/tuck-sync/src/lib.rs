@@ -11,16 +11,20 @@ pub mod hlc;
 pub mod op;
 pub mod persist;
 pub mod registry;
+pub mod ring;
 pub mod snapshot;
 pub mod state;
 pub mod vv;
 
-pub use engine::{DeviceFlags, Engine, Export, ReceiveReport};
+pub use engine::{Candidate, DeviceFlags, Engine, Export, KeyActions, KeyView, ReceiveReport};
 pub use error::Error;
 pub use hlc::{Clock, DRIFT_LIMIT_MS, Hlc};
-pub use op::{DeviceRecord, Op, OpBody, OpKind};
+pub use op::{
+    DeviceRecord, Op, OpBody, OpKind, OpenError, OpenedRecord, open_record, open_record_ring,
+};
 pub use persist::{Delta, Restore, SyncState};
 pub use registry::{DeviceEntry, Registry};
+pub use ring::{KeyId, KeyRing, MAX_RING};
 pub use snapshot::{SNAPSHOT_SIG_LABEL, SealedExport};
 pub use state::{HISTORY_CAP, ItemState, Register, SecretValue, Write};
 pub use vv::VersionVector;

@@ -100,8 +100,9 @@ Sealed details (implemented in `tuck-crypto::sealed`):
 |---|---|---|
 | 0x13 | VK to the recovery key, stored in a device's local header (§5.2, §7.1) | `"tuck/v1/rk-wrap" ‖ vault_id ‖ device_id` |
 | 0x12 | backup (§7.3) | `backup_id ‖ u64(seq)` |
+| 0x10 | VK delivery inside a `vk_rotate`/`vk_grant` op (ADR 0003 §12) | `"tuck/v1/vk-delivery" ‖ vault_id ‖ recipient_id ‖ author_id ‖ u64(seq)` |
 
-The plaintext of 0x13 is `VK ‖ u32(epoch)` (36 bytes). The wrap is stored per device, so its `ctx_aad` includes `device_id` (a wrap copied from another device or vault will not open). `ctx_aad` for 0x10, 0x11 and 0x14 are fixed with their protocols (§5.3, §8, v1).
+The plaintext of 0x13 is `VK ‖ u32(epoch)` (36 bytes). The plaintext of 0x10 is `n × (u32(epoch) ‖ VK)` (n ≥ 1; note the order), and each key is checked against `commit = HMAC-SHA256(VK, "tuck/v1/vk-commit" ‖ vault_id ‖ u32(epoch))` listed in the op. The wrap is stored per device, so its `ctx_aad` includes `device_id` (a wrap copied from another device or vault will not open). `ctx_aad` for 0x11 and 0x14 are fixed with their protocols (§5.3, §8, v1).
 
 ## 5. Local storage and unlock (per device)
 
@@ -200,7 +201,7 @@ Op (CBOR) := { 0: v=1, 1: vault_id, 2: epoch, 3: device_id, 4: seq u64 (per devi
                5: hlc, 6: kind u8, 7: body bstr }
 kinds: 0x01 item_put (body = StoredItem, or a field-level delta)  0x02 item_trash  0x03 item_restore
        0x04 item_purge  0x10 device_add  0x11 device_remove  0x12 device_lost  0x13 password_change (Sealed 0x11)
-       0x14 vk_rotate (§6.6)  0x15 recovery_rotate  0x20 settings_put
+       0x14 vk_rotate (§6.6)  0x15 recovery_rotate  0x16 vk_grant (ADR 0003 §12)  0x20 settings_put
 SignedOp := Op_bytes ‖ sig[64]   where sig = Ed25519(DSK, "tuck/v1/op-sig" ‖ H(Op_bytes))
 Wire/stored form := Envelope(kind 0x03, key = OLK, plaintext = SignedOp)
 ```
@@ -221,6 +222,8 @@ Every 1 000 ops or 7 days, a device writes a `Snapshot := { vault_id, epoch, ver
 3. A `vk_rotate` op is signed by the rotating device and published under **both** the old mailbox (as a pointer) and the new one.
 4. **Marked "lost"** (not just removed): also generate fresh IKs and re-encrypt every item, because the lost device may hold old IKs. This takes about a second for 10 000 items. *(Moot under ADR 0003 §2: IKs are now per-device at-rest keys, so a lost device's IKs protect only its own disk. Rotation of VK/OLK still applies.)*
 5. The removed device loses access to the new mailbox (MBID/MBT changed) and is refused by peers (its DPK/NPK are marked removed). It keeps whatever it already had; no system can prevent that.
+
+**Refined by ADR 0003 §12 (Accepted 2026-11-17):** keys are named `(epoch, commit)`; the `vk_rotate` op is sealed under the genesis (creation-epoch) key, which every member holds, with one 0x10 delivery per remaining device; a `vk_grant` op (0x16) gives existing keys to a device that lacks them (a joiner, or one added concurrently); every device keeps a key ring of all epochs in its encrypted sync state, so old records stay readable; concurrent rotations are resolved by a taint rule that re-rotates until no removed device holds a live key. Step 1's snapshot is not written: item rows are re-sealed locally at the epoch switch, and the export carries the ring.
 
 ## 7. Recovery Key and encrypted backup
 

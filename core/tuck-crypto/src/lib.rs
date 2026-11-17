@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+mod delivery;
 mod device;
 mod envelope;
 mod error;
@@ -19,6 +20,7 @@ mod sealed;
 #[cfg(any(test, feature = "test-vectors"))]
 pub mod vectors;
 
+pub use delivery::{MAX_DELIVERY_KEYS, open_vk_delivery, seal_vk_delivery, vk_commit};
 pub use device::{DEVICE_SECRET_LEN, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, verify_strict};
 #[cfg(any(test, feature = "test-vectors"))]
 pub use envelope::seal_with_nonce;

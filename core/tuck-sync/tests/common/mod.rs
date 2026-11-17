@@ -54,7 +54,7 @@ impl Disk {
             base: self.base.values().cloned().collect(),
             log: self.log.values().cloned().collect(),
             pending: self.pending.clone(),
-            state: SyncState::decode(&self.state).expect("stored state decodes"),
+            state: SyncState::decode(&self.state, e.vault_id()).expect("stored state decodes"),
         }
     }
 }

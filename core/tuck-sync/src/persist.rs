@@ -2,10 +2,11 @@
 //! the full restore input and the incremental delta.
 
 use crate::engine::DeviceFlags;
-use crate::{Error, Hlc, codec, state::ItemState, vv::VersionVector};
+use crate::{Error, Hlc, codec, ring::KeyRing, state::ItemState, vv::VersionVector};
 use std::collections::BTreeMap;
 use tuck_cbor::Value;
 use tuck_crypto::{DeviceId, VaultId};
+use zeroize::{Zeroize, Zeroizing};
 
 const FLAG_EQUIVOCATION: u64 = 1;
 const FLAG_CLOCK_DRIFT: u64 = 2;
@@ -21,11 +22,13 @@ pub struct SyncState {
     pub acks: BTreeMap<DeviceId, VersionVector>,
     /// Devices flagged for equivocation or clock drift.
     pub flags: BTreeMap<DeviceId, DeviceFlags>,
+    /// The key ring (key 4); `None` for a state written before VK rotation existed.
+    pub ring: Option<KeyRing>,
 }
 
 impl SyncState {
-    /// Deterministic CBOR `{0: vv, 1: clock, 2: {device: vv}, 3: {device: flag bits}}`. Flag
-    /// entries with no bit set are omitted. (`tuck_cbor::encode` sorts map keys itself.)
+    /// Deterministic CBOR `{0: vv, 1: clock, 2: {device: vv}, 3: {device: flag bits}, 4: ring}`,
+    /// key 4 only when a ring is set. Flag entries with no bit set are omitted. (`tuck_cbor::encode` sorts map keys itself.)
     pub fn encode(&self) -> Vec<u8> {
         let acks = self
             .acks
@@ -41,19 +44,30 @@ impl SyncState {
                 (bits != 0).then(|| (Value::Bytes(d.to_vec()), codec::int_value(bits)))
             })
             .collect();
-        tuck_cbor::encode(&Value::Map(vec![
+        let mut map = vec![
             (Value::Int(0), self.vv.to_value()),
             (Value::Int(1), codec::int_value(self.clock.0)),
             (Value::Int(2), Value::Map(acks)),
             (Value::Int(3), Value::Map(flags)),
-        ]))
+        ];
+        if let Some(r) = &self.ring {
+            map.push((Value::Int(4), r.to_value()));
+        }
+        let mut v = Value::Map(map);
+        let out = tuck_cbor::encode(&v);
+        v.zeroize();
+        out
     }
 
-    /// Strict decode: exactly keys 0..=3, canonical, 16-byte device ids, non-zero flag values
-    /// using only bits 0 and 1.
-    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
-        let v = tuck_cbor::decode(bytes)?;
-        let f = codec::exact_map(&v, 4)?;
+    /// Strict decode: exactly keys 0..=3 or 0..=4, canonical, 16-byte device ids, non-zero flag
+    /// values using only bits 0 and 1.
+    pub fn decode(bytes: &[u8], vault_id: &VaultId) -> Result<Self, Error> {
+        let v = Zeroizing::new(tuck_cbor::decode(bytes)?);
+        let n = codec::pairs(&v)?.len();
+        if n != 4 && n != 5 {
+            return Err(Error::Malformed("map size"));
+        }
+        let f = codec::exact_map(&v, n)?;
         let vv = VersionVector::from_value(f[0])?;
         let clock = Hlc(codec::int(f[1])?);
         let mut acks = BTreeMap::new();
@@ -74,11 +88,16 @@ impl SyncState {
                 },
             );
         }
+        let ring = f
+            .get(4)
+            .map(|r| KeyRing::from_value(vault_id, r))
+            .transpose()?;
         let out = Self {
             vv,
             clock,
             acks,
             flags,
+            ring,
         };
         if out.encode() != bytes {
             return Err(Error::Malformed("sync state"));

@@ -49,6 +49,9 @@ pub enum Error {
     /// This device can't make changes: its device keys don't match the key registered for it.
     #[error("this device can't make changes: its device keys don't match this vault")]
     ReadOnly,
+    /// A device can't remove itself.
+    #[error("a device can't remove itself")]
+    SelfRemoval,
     /// The Welcome or the export it pins is malformed, altered or not for this vault.
     #[error("invalid welcome")]
     InvalidWelcome,

@@ -6,9 +6,9 @@ use common::Disk;
 use sha2::{Digest, Sha256};
 use tuck_cbor::Value;
 use tuck_crypto::{
-    DeviceId, DeviceKeys, ED25519_PK_LEN, ItemId, Kind, Olk, VaultId, aad, padding, seal,
+    DeviceId, DeviceKeys, ED25519_PK_LEN, ItemId, Kind, Olk, VaultId, VaultKey, aad, padding, seal,
 };
-use tuck_sync::{DeviceRecord, Engine, Error, Export, SNAPSHOT_SIG_LABEL};
+use tuck_sync::{DeviceRecord, Engine, Error, Export, KeyRing, SNAPSHOT_SIG_LABEL};
 
 const V: VaultId = [7; 16];
 const T0: u64 = 1_700_000_000_000;
@@ -26,8 +26,8 @@ fn keys(n: u8) -> DeviceKeys {
     DeviceKeys::from_secret_bytes(&secret(n))
 }
 
-fn olk() -> Olk {
-    Olk::from_bytes([9; 32])
+fn vk() -> VaultKey {
+    VaultKey::from_bytes([9; 32])
 }
 
 fn record_for(n: u8) -> DeviceRecord {
@@ -64,7 +64,7 @@ fn sync(a: &mut Engine, b: &mut Engine, now: u64) {
 
 /// G with items (history, a purge, a trashed-style field, some compacted), B's record added.
 fn sponsor() -> Engine {
-    let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), olk(), 1, T0).unwrap();
+    let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, T0).unwrap();
     put(&mut g, 1, "alpha", T0 + 1);
     put(&mut g, 1, "alpha 2", T0 + 2);
     put(&mut g, 2, "beta", T0 + 3);
@@ -82,7 +82,7 @@ fn sponsor() -> Engine {
 
 fn join(g: &Engine, wire: &[u8]) -> Result<Engine, Error> {
     let (gid, gdpk) = g.genesis();
-    Engine::join_sealed(V, gid, gdpk, keys(2), olk(), 1, wire, T0 + 100)
+    Engine::join_sealed(V, gid, gdpk, keys(2), vk(), 1, wire, T0 + 100)
 }
 
 // ---- crafting wires by hand ---------------------------------------------------------
@@ -139,6 +139,7 @@ impl Craft {
                         .collect(),
                 ),
             ),
+            (Value::Int(11), self.export.ring.to_value()),
         ]);
         tuck_cbor::encode(&v)
     }
@@ -151,7 +152,7 @@ impl Craft {
         let padded = padding::pad(&signed, 256);
         let env = seal(
             Kind::Snapshot,
-            &olk(),
+            &Olk::derive(&vk(), &V, 1),
             self.epoch,
             &padded,
             &aad::snapshot(&self.vault, &self.outer_author, &self.sid),
@@ -254,16 +255,16 @@ fn wrong_olk_epoch_vault_genesis_are_rejected() {
     let g = sponsor();
     let wire = g.seal_export().unwrap().wire;
     let (gid, gdpk) = g.genesis();
-    let j = |vault, gid, gdpk, o: Olk, epoch| {
+    let j = |vault, gid, gdpk, o: VaultKey, epoch| {
         Engine::join_sealed(vault, gid, gdpk, keys(2), o, epoch, &wire, T0)
     };
-    assert!(j(V, gid, gdpk, olk(), 1).is_ok());
-    assert!(j(V, gid, gdpk, Olk::from_bytes([8; 32]), 1).is_err());
-    assert!(j(V, gid, gdpk, olk(), 2).is_err());
-    assert!(j([6; 16], gid, gdpk, olk(), 1).is_err());
+    assert!(j(V, gid, gdpk, vk(), 1).is_ok());
+    assert!(j(V, gid, gdpk, VaultKey::from_bytes([8; 32]), 1).is_err());
+    assert!(j(V, gid, gdpk, vk(), 2).is_err());
+    assert!(j([6; 16], gid, gdpk, vk(), 1).is_err());
     // The envelope opens, but the body's genesis differs from the expected anchor.
-    assert!(j(V, [9; 16], gdpk, olk(), 1).is_err());
-    assert!(j(V, gid, keys(3).dpk(), olk(), 1).is_err());
+    assert!(j(V, [9; 16], gdpk, vk(), 1).is_err());
+    assert!(j(V, gid, keys(3).dpk(), vk(), 1).is_err());
 }
 
 #[test]
@@ -305,7 +306,7 @@ fn signed_by_a_non_member_is_rejected() {
 
 #[test]
 fn removed_author_is_rejected() {
-    let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), olk(), 1, T0).unwrap();
+    let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, T0).unwrap();
     g.add_device(record_for(2), T0 + 1).unwrap();
     g.add_device(record_for(3), T0 + 2).unwrap();
     put(&mut g, 1, "x", T0 + 3);
@@ -324,8 +325,8 @@ fn non_canonical_body_is_rejected() {
     let g = sponsor();
     let c = Craft::of(&g, IDS[0], keys(1));
     let body = c.body();
-    assert_eq!(body[0], 0xAB);
-    let mut nc = vec![0xB8, 0x0B];
+    assert_eq!(body[0], 0xAC);
+    let mut nc = vec![0xB8, 0x0C];
     nc.extend_from_slice(&body[1..]);
     assert!(join(&g, &c.seal_body(&nc)).is_err());
     let mut trailing = body.clone();
@@ -348,9 +349,50 @@ fn seal_export_needs_matching_keys() {
     let mut g = sponsor();
     let mut disk = Disk::default();
     disk.save(&mut g);
-    let wrong = Engine::restore(disk.restore_input(&g), keys(9), olk(), T0 + 50).unwrap();
+    let wrong = Engine::restore(disk.restore_input(&g), keys(9), vk(), T0 + 50).unwrap();
     assert!(!wrong.can_author());
     assert_eq!(wrong.seal_export().err(), Some(Error::KeyMismatch));
-    let right = Engine::restore(disk.restore_input(&g), keys(1), olk(), T0 + 50).unwrap();
+    let right = Engine::restore(disk.restore_input(&g), keys(1), vk(), T0 + 50).unwrap();
     assert!(right.seal_export().is_ok());
+}
+
+// ---- key ring (ADR 0003 §12) ------------------------------------------------------------------
+
+#[test]
+fn export_round_trips_its_ring() {
+    let g = sponsor();
+    let mut disk = Disk::default();
+    let mut g = g;
+    disk.save(&mut g);
+    let mut r = disk.restore_input(&g);
+    let mut ring = KeyRing::new(V);
+    ring.insert(1, vk()).unwrap();
+    ring.insert(2, VaultKey::from_bytes([10; 32])).unwrap();
+    r.state.ring = Some(ring.clone());
+    let g = Engine::restore(r, keys(1), vk(), T0 + 50).unwrap();
+    assert_eq!(g.key_ring(), &ring);
+    let wire = g.seal_export().unwrap().wire;
+    let j = join(&g, &wire).unwrap();
+    assert_eq!(j.key_ring(), &ring);
+    assert_eq!(j.write_key(), g.write_key());
+    assert_eq!(g.export().ring, ring);
+}
+
+#[test]
+fn join_rejects_an_export_ring_without_the_welcome_key() {
+    let g = sponsor();
+    let (gid, gdpk) = g.genesis();
+    let mut ex = g.export();
+    let mut other = KeyRing::new(V);
+    other.insert(1, VaultKey::from_bytes([8; 32])).unwrap();
+    ex.ring = other;
+    assert_eq!(
+        Engine::join(V, gid, gdpk, keys(2), vk(), 1, &ex, T0 + 100).err(),
+        Some(Error::Malformed("export ring"))
+    );
+    // The right key at the wrong epoch does not count either.
+    let mut ring = KeyRing::new(V);
+    ring.insert(2, vk()).unwrap();
+    ex.ring = ring;
+    assert!(Engine::join(V, gid, gdpk, keys(2), vk(), 1, &ex, T0 + 100).is_err());
 }

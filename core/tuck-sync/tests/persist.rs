@@ -6,8 +6,8 @@ mod common;
 use common::Disk;
 use std::collections::BTreeMap;
 use tuck_cbor::Value;
-use tuck_crypto::{DeviceId, DeviceKeys, ItemId, Olk, VaultId};
-use tuck_sync::{DeviceFlags, DeviceRecord, Engine, Error, Hlc, SyncState, VersionVector};
+use tuck_crypto::{DeviceId, DeviceKeys, ItemId, VaultId, VaultKey};
+use tuck_sync::{DeviceFlags, DeviceRecord, Engine, Error, Hlc, KeyRing, SyncState, VersionVector};
 
 const V: VaultId = [7; 16];
 const T0: u64 = 1_700_000_000_000;
@@ -25,8 +25,8 @@ fn keys(n: u8) -> DeviceKeys {
     DeviceKeys::from_secret_bytes(&secret(n))
 }
 
-fn olk() -> Olk {
-    Olk::from_bytes([9; 32])
+fn vk() -> VaultKey {
+    VaultKey::from_bytes([9; 32])
 }
 
 fn record_for(n: u8) -> DeviceRecord {
@@ -65,14 +65,14 @@ fn sync(a: &mut Engine, b: &mut Engine, now: u64) {
 }
 
 fn pair() -> (Engine, Engine) {
-    let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), olk(), 1, T0).unwrap();
+    let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, T0).unwrap();
     g.add_device(record_for(2), T0 + 1).unwrap();
     let b = Engine::join(
         V,
         IDS[0],
         keys(1).dpk(),
         keys(2),
-        olk(),
+        vk(),
         1,
         &g.export(),
         T0 + 2,
@@ -112,6 +112,7 @@ fn sample_state() -> SyncState {
         clock: Hlc(0x1234_5678_9abc),
         acks,
         flags,
+        ring: None,
     }
 }
 
@@ -131,14 +132,14 @@ fn empty_map() -> Value {
 #[test]
 fn sync_state_round_trips() {
     let s = sample_state();
-    assert_eq!(SyncState::decode(&s.encode()).unwrap(), s);
+    assert_eq!(SyncState::decode(&s.encode(), &V).unwrap(), s);
     let d = SyncState::default();
-    assert_eq!(SyncState::decode(&d.encode()).unwrap(), d);
+    assert_eq!(SyncState::decode(&d.encode(), &V).unwrap(), d);
     // A flag entry with no bit set is omitted, so it does not survive.
     let mut z = SyncState::default();
     z.flags.insert(IDS[0], DeviceFlags::default());
     assert_eq!(
-        SyncState::decode(&z.encode()).unwrap(),
+        SyncState::decode(&z.encode(), &V).unwrap(),
         SyncState::default()
     );
 }
@@ -153,48 +154,54 @@ fn sync_state_decode_is_strict() {
     // Non-canonical: the (valid) state with its first map header made indefinite-length-ish.
     let mut loose = good.clone();
     loose.insert(0, 0x00); // trailing/leading garbage
-    assert!(SyncState::decode(&loose).is_err());
+    assert!(SyncState::decode(&loose, &V).is_err());
     let mut trailing = good.clone();
     trailing.push(0);
-    assert!(SyncState::decode(&trailing).is_err());
+    assert!(SyncState::decode(&trailing, &V).is_err());
     // An integer not in shortest form.
     let mut wide = vec![0xa4, 0x00];
     wide.extend(enc(vv.clone()));
     wide.extend([0x01, 0x18, 0x01]); // clock 1 encoded in two bytes
     wide.extend([0x02, 0xa0, 0x03, 0xa0]);
-    assert!(SyncState::decode(&wide).is_err());
+    assert!(SyncState::decode(&wide, &V).is_err());
 
     // Extra and missing keys.
     let mut extra = state_value(vv.clone(), 1, empty_map(), empty_map());
     if let Value::Map(m) = &mut extra {
         m.push((Value::Int(4), Value::Int(0)));
     }
-    assert!(SyncState::decode(&enc(extra)).is_err());
+    assert!(SyncState::decode(&enc(extra), &V).is_err());
     let missing = Value::Map(vec![
         (Value::Int(0), vv.clone()),
         (Value::Int(1), Value::Int(1)),
         (Value::Int(2), empty_map()),
     ]);
-    assert!(SyncState::decode(&enc(missing)).is_err());
+    assert!(SyncState::decode(&enc(missing), &V).is_err());
 
     // Flag values: zero, bit 2, valid.
     for bad in [0, 4, 5, 8] {
         let v = state_value(vv.clone(), 1, empty_map(), flag(bad));
-        assert!(SyncState::decode(&enc(v)).is_err(), "flag {bad}");
+        assert!(SyncState::decode(&enc(v), &V).is_err(), "flag {bad}");
     }
     let ok = state_value(vv.clone(), 1, empty_map(), flag(3));
-    assert!(SyncState::decode(&enc(ok)).is_ok());
+    assert!(SyncState::decode(&enc(ok), &V).is_ok());
 
     // Device ids of the wrong length.
     let short = |m: Value| m;
     let short_flags = short(Value::Map(vec![(Value::Bytes(vec![1; 15]), Value::Int(1))]));
-    assert!(SyncState::decode(&enc(state_value(vv.clone(), 1, empty_map(), short_flags))).is_err());
+    assert!(
+        SyncState::decode(
+            &enc(state_value(vv.clone(), 1, empty_map(), short_flags)),
+            &V
+        )
+        .is_err()
+    );
     let short_acks = Value::Map(vec![(Value::Bytes(vec![1; 15]), empty_map())]);
-    assert!(SyncState::decode(&enc(state_value(vv, 1, short_acks, empty_map()))).is_err());
+    assert!(SyncState::decode(&enc(state_value(vv, 1, short_acks, empty_map())), &V).is_err());
 
     // Truncation at every length.
     for n in 0..good.len() {
-        assert!(SyncState::decode(&good[..n]).is_err(), "prefix {n}");
+        assert!(SyncState::decode(&good[..n], &V).is_err(), "prefix {n}");
     }
 }
 
@@ -256,7 +263,7 @@ fn restore_round_trip_then_both_continue_identically() {
         missing,
     } = scenario();
     assert!(!g_disk.base.is_empty());
-    let mut g2 = Engine::restore(g_disk.restore_input(&g), keys(1), olk(), T0 + 70).unwrap();
+    let mut g2 = Engine::restore(g_disk.restore_input(&g), keys(1), vk(), T0 + 70).unwrap();
     assert_eq!(*g2.state_bytes(), *g.state_bytes());
     assert_eq!(g2.version_vector(), g.version_vector());
     assert!(g2.registry() == g.registry());
@@ -295,7 +302,7 @@ fn restore_round_trip_then_both_continue_identically() {
 #[test]
 fn restore_with_another_devices_keys_is_read_only() {
     let s = scenario();
-    let mut r = Engine::restore(s.g_disk.restore_input(&s.g), keys(2), olk(), T0 + 70).unwrap();
+    let mut r = Engine::restore(s.g_disk.restore_input(&s.g), keys(2), vk(), T0 + 70).unwrap();
     assert_eq!(*r.state_bytes(), *s.g.state_bytes());
     assert!(!r.visible_items().is_empty());
     assert!(!r.can_author());
@@ -317,7 +324,7 @@ fn restore_with_another_devices_keys_is_read_only() {
 #[test]
 fn restore_rejects_inconsistent_storage() {
     let s = scenario();
-    let restore = |d: &Disk| Engine::restore(d.restore_input(&s.g), keys(1), olk(), T0 + 70);
+    let restore = |d: &Disk| Engine::restore(d.restore_input(&s.g), keys(1), vk(), T0 + 70);
     let rebuilt = |d: &Disk| Disk {
         log: d.log.clone(),
         pending: d.pending.clone(),
@@ -344,7 +351,7 @@ fn restore_rejects_inconsistent_storage() {
     let first = r.base[0].clone();
     r.base.push(first);
     assert_eq!(
-        Engine::restore(r, keys(1), olk(), T0 + 70).err(),
+        Engine::restore(r, keys(1), vk(), T0 + 70).err(),
         Some(Error::Malformed("base"))
     );
 }
@@ -352,7 +359,7 @@ fn restore_rejects_inconsistent_storage() {
 // ---- delta ---------------------------------------------------------------------------------
 
 fn solo() -> Engine {
-    Engine::create_vault_with_id(V, IDS[0], keys(1), olk(), 1, T0).unwrap()
+    Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, T0).unwrap()
 }
 
 #[test]
@@ -422,4 +429,91 @@ fn debug_output_hides_records_and_values() {
     let mut disk = Disk::default();
     disk.save(&mut g);
     assert!(!format!("{:?}", disk.restore_input(&g)).contains("hunter2"));
+}
+
+// ---- key ring (ADR 0003 §12) ----------------------------------------------------------------
+
+fn two_epoch_ring() -> KeyRing {
+    let mut r = KeyRing::new(V);
+    r.insert(1, vk()).unwrap();
+    r.insert(2, VaultKey::from_bytes([10; 32])).unwrap();
+    r
+}
+
+#[test]
+fn sync_state_ring_round_trips_with_and_without_key_4() {
+    let mut s = sample_state();
+    let bytes = s.encode();
+    let Value::Map(m) = tuck_cbor::decode(&bytes).unwrap() else {
+        panic!()
+    };
+    assert_eq!(m.len(), 4, "no key 4 without a ring");
+    s.ring = Some(two_epoch_ring());
+    let bytes = s.encode();
+    let Value::Map(m) = tuck_cbor::decode(&bytes).unwrap() else {
+        panic!()
+    };
+    assert_eq!(m.len(), 5);
+    let back = SyncState::decode(&bytes, &V).unwrap();
+    assert_eq!(back, s);
+    assert_eq!(back.ring.as_ref().unwrap().len(), 2);
+    assert!(!format!("{back:?}").contains("[10, 10"));
+}
+
+#[test]
+fn sync_state_rejects_a_six_key_map_and_a_bad_ring() {
+    let mut s = sample_state();
+    s.ring = Some(two_epoch_ring());
+    let Value::Map(mut m) = tuck_cbor::decode(&s.encode()).unwrap() else {
+        panic!()
+    };
+    let mut six = m.clone();
+    six.push((Value::Int(5), Value::Int(0)));
+    assert!(SyncState::decode(&tuck_cbor::encode(&Value::Map(six)), &V).is_err());
+    m[4].1 = Value::Array(vec![]);
+    assert!(SyncState::decode(&tuck_cbor::encode(&Value::Map(m)), &V).is_err());
+}
+
+#[test]
+fn restore_with_a_ring_holding_two_epochs() {
+    let mut g = solo();
+    put(&mut g, 1, "alpha", T0 + 1);
+    let mut disk = Disk::default();
+    disk.save(&mut g);
+    // Epoch 1 is the write key; an epoch-2 key sits in the ring.
+    let mut r = disk.restore_input(&g);
+    r.state.ring = Some(two_epoch_ring());
+    let mut e = Engine::restore(r, keys(1), vk(), T0 + 5).unwrap();
+    assert_eq!(e.epoch(), 1);
+    assert_eq!(e.key_ring().len(), 2);
+    assert_eq!(e.visible_items().len(), 1);
+    // A ring key that no rotation in the log names is not a candidate, so it is never the
+    // write key. After a real rotation epoch 2 is the write key: epoch-1 records still open
+    // through the ring.
+    g.rotate(T0 + 2).unwrap();
+    disk.save(&mut g);
+    let wk2 = VaultKey::from_bytes(*g.write_vk().expose());
+    let mut r = disk.restore_input(&g);
+    r.epoch = 2;
+    let mut e2 = Engine::restore(r, keys(1), wk2, T0 + 5).unwrap();
+    assert_eq!(e2.epoch(), 2);
+    assert_eq!(e2.write_key(), e2.key_ring().ids().nth(1).copied().unwrap());
+    assert_eq!(e2.visible_items().len(), 1);
+    let rec = put(&mut e2, 2, "beta", T0 + 6);
+    assert_eq!(tuck_crypto::peek_header(&rec[24..]).unwrap().1, 2);
+    let _ = put(&mut e, 3, "gamma", T0 + 7);
+    // Without the older key in the ring the stored records cannot be opened.
+    let mut r = disk.restore_input(&g);
+    r.epoch = 2;
+    r.state.ring = None;
+    assert_eq!(
+        Engine::restore(
+            r,
+            keys(1),
+            VaultKey::from_bytes(*g.write_vk().expose()),
+            T0 + 5
+        )
+        .err(),
+        Some(Error::Malformed("stored record"))
+    );
 }

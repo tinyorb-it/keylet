@@ -87,6 +87,21 @@ pub mod aad {
     pub fn export(export_id: &[u8; 16]) -> Vec<u8> {
         cat(&[b"tuck/v1/export", export_id])
     }
+    /// Sealed kind 0x10: `"tuck/v1/vk-delivery" ‖ vault_id ‖ recipient ‖ author ‖ u64(seq)`.
+    pub fn vk_delivery(
+        vault_id: &VaultId,
+        recipient: &DeviceId,
+        author: &DeviceId,
+        seq: u64,
+    ) -> Vec<u8> {
+        cat(&[
+            b"tuck/v1/vk-delivery",
+            vault_id,
+            recipient,
+            author,
+            &seq.to_be_bytes(),
+        ])
+    }
     /// Kind 0x08: `"tuck/v1/att" ‖ vault_id ‖ item_id ‖ att_id ‖ u32(chunk)`.
     pub fn attachment(
         vault_id: &VaultId,

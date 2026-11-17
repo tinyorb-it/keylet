@@ -32,6 +32,9 @@ pub enum Error {
     /// The device's own sequence counter would overflow.
     #[error("sequence overflow")]
     SeqOverflow,
+    /// A device can't remove itself.
+    #[error("a device cannot remove itself")]
+    SelfRemoval,
     /// The export does not contain this device's own `device_add`.
     #[error("the export does not add this device")]
     NotAdded,

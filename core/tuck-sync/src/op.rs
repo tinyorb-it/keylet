@@ -1,11 +1,16 @@
 //! Ops, signed ops and op records (ADR 0003 §2).
 
-use crate::{Error, codec, hlc::Hlc, state::SecretValue};
+use crate::{
+    Error, codec,
+    hlc::Hlc,
+    ring::{KeyId, KeyRing},
+    state::SecretValue,
+};
 use sha2::{Digest, Sha256};
 use tuck_cbor::Value;
 use tuck_crypto::{
-    DeviceId, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, ItemId, Kind, Olk, VaultId, aad, open,
-    padding, seal, verify_strict,
+    DeviceId, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, ItemId, Kind, MAX_DELIVERY_KEYS, Olk,
+    VaultId, aad, open, padding, peek_header, seal, verify_strict,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -17,6 +22,8 @@ pub const PAD_FLOOR: usize = 256;
 pub const SIG_CONTEXT: &[u8] = b"tuck/v1/op-sig";
 /// Length of a device key-agreement public key (X-Wing).
 pub const DKPK_LEN: usize = 1216;
+/// Most deliveries one `vk_rotate` may carry.
+pub const MAX_DELIVERIES: usize = 1024;
 /// Length of the `device_id ‖ seq` prefix of an op record.
 pub const RECORD_PREFIX_LEN: usize = 16 + 8;
 
@@ -33,6 +40,10 @@ pub enum OpKind {
     DeviceRemove,
     /// 0x12 device lost.
     DeviceLost,
+    /// 0x14 VK rotation.
+    VkRotate,
+    /// 0x16 VK grant.
+    VkGrant,
     /// Reserved or unknown: verified, kept, forwarded, no state effect.
     Other(u8),
 }
@@ -46,6 +57,8 @@ impl OpKind {
             Self::DeviceAdd => 0x10,
             Self::DeviceRemove => 0x11,
             Self::DeviceLost => 0x12,
+            Self::VkRotate => 0x14,
+            Self::VkGrant => 0x16,
             Self::Other(c) => c,
         }
     }
@@ -58,6 +71,8 @@ impl OpKind {
             0x10 => Self::DeviceAdd,
             0x11 => Self::DeviceRemove,
             0x12 => Self::DeviceLost,
+            0x14 => Self::VkRotate,
+            0x16 => Self::VkGrant,
             o => Self::Other(o),
         }
     }
@@ -83,8 +98,10 @@ pub struct DeviceRecord {
 impl DeviceRecord {
     /// Checks the shape constraints the decoder enforces.
     pub fn validate(&self) -> Result<(), Error> {
-        if self.dkpk.len() != DKPK_LEN {
-            return Err(Error::Malformed("dkpk length"));
+        if self.dkpk.len() != DKPK_LEN
+            || tuck_crypto::XWingPublicKey::from_bytes(&self.dkpk).is_err()
+        {
+            return Err(Error::Malformed("dkpk"));
         }
         if !matches!(self.kdf, Value::Map(_)) {
             return Err(Error::Malformed("kdf"));
@@ -119,6 +136,24 @@ pub enum OpBody {
         /// True for `device_lost`.
         lost: bool,
     },
+    /// Rotate the vault key to `epoch`, delivering it to each listed device.
+    VkRotate {
+        /// The new epoch (at least 1; validity is judged against the log, ADR 0003 §12).
+        epoch: u32,
+        /// `vk_commit` of the new key.
+        commit: [u8; 32],
+        /// `(recipient, delivery)`, ascending by device id.
+        deliveries: Vec<(DeviceId, Vec<u8>)>,
+    },
+    /// Give existing keys to one device.
+    VkGrant {
+        /// The recipient.
+        device_id: DeviceId,
+        /// The keys delivered, strictly ascending.
+        keys: Vec<KeyId>,
+        /// The sealed delivery.
+        delivery: Vec<u8>,
+    },
     /// Unknown kind with its raw body bytes.
     Other {
         /// Wire kind code.
@@ -137,6 +172,8 @@ impl OpBody {
             Self::DeviceAdd(_) => OpKind::DeviceAdd,
             Self::DeviceRemove { lost: false, .. } => OpKind::DeviceRemove,
             Self::DeviceRemove { lost: true, .. } => OpKind::DeviceLost,
+            Self::VkRotate { .. } => OpKind::VkRotate,
+            Self::VkGrant { .. } => OpKind::VkGrant,
             Self::Other { kind, .. } => OpKind::Other(*kind),
         }
     }
@@ -144,6 +181,11 @@ impl OpBody {
     /// True for add/remove/lost.
     pub fn is_device_op(&self) -> bool {
         matches!(self, Self::DeviceAdd(_) | Self::DeviceRemove { .. })
+    }
+
+    /// True for vk_rotate/vk_grant.
+    pub fn is_key_op(&self) -> bool {
+        matches!(self, Self::VkRotate { .. } | Self::VkGrant { .. })
     }
 
     /// True for put/purge.
@@ -182,6 +224,49 @@ impl OpBody {
             } => Value::Map(vec![
                 (Value::Int(0), Value::Bytes(device_id.to_vec())),
                 (Value::Int(1), codec::int_value(*cutoff)),
+            ]),
+            Self::VkRotate {
+                epoch,
+                commit,
+                deliveries,
+            } => Value::Map(vec![
+                (Value::Int(0), codec::int_value(u64::from(*epoch))),
+                (Value::Int(1), Value::Bytes(commit.to_vec())),
+                (
+                    Value::Int(2),
+                    Value::Array(
+                        deliveries
+                            .iter()
+                            .map(|(d, b)| {
+                                Value::Array(vec![
+                                    Value::Bytes(d.to_vec()),
+                                    Value::Bytes(b.clone()),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ]),
+            Self::VkGrant {
+                device_id,
+                keys,
+                delivery,
+            } => Value::Map(vec![
+                (Value::Int(0), Value::Bytes(device_id.to_vec())),
+                (
+                    Value::Int(1),
+                    Value::Array(
+                        keys.iter()
+                            .map(|(e, c)| {
+                                Value::Array(vec![
+                                    codec::int_value(u64::from(*e)),
+                                    Value::Bytes(c.to_vec()),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+                (Value::Int(2), Value::Bytes(delivery.clone())),
             ]),
             Self::Other { raw, .. } => return Zeroizing::new(raw.clone()),
         };
@@ -243,6 +328,57 @@ impl OpBody {
                     device_id: codec::array(f[0])?,
                     cutoff: codec::int(f[1])?,
                     lost: kind == OpKind::DeviceLost,
+                })
+            }
+            OpKind::VkRotate => {
+                let f = codec::exact_map(&v, 3)?;
+                let epoch =
+                    u32::try_from(codec::int(f[0])?).map_err(|_| Error::Malformed("epoch"))?;
+                let commit = codec::array(f[1])?;
+                let list = codec::items(f[2])?;
+                if list.len() > MAX_DELIVERIES {
+                    return Err(Error::Malformed("deliveries"));
+                }
+                let mut deliveries: Vec<(DeviceId, Vec<u8>)> = Vec::with_capacity(list.len());
+                for it in list {
+                    let [d, b] = codec::items(it)? else {
+                        return Err(Error::Malformed("delivery entry"));
+                    };
+                    let d: DeviceId = codec::array(d)?;
+                    if deliveries.last().is_some_and(|p| p.0 >= d) {
+                        return Err(Error::Malformed("delivery order"));
+                    }
+                    deliveries.push((d, codec::bytes(b)?.to_vec()));
+                }
+                Ok(Self::VkRotate {
+                    epoch,
+                    commit,
+                    deliveries,
+                })
+            }
+            OpKind::VkGrant => {
+                let f = codec::exact_map(&v, 3)?;
+                let device_id = codec::array(f[0])?;
+                let list = codec::items(f[1])?;
+                if list.is_empty() || list.len() > MAX_DELIVERY_KEYS {
+                    return Err(Error::Malformed("grant keys"));
+                }
+                let mut keys: Vec<KeyId> = Vec::with_capacity(list.len());
+                for it in list {
+                    let [e, c] = codec::items(it)? else {
+                        return Err(Error::Malformed("grant key entry"));
+                    };
+                    let e = u32::try_from(codec::int(e)?).map_err(|_| Error::Malformed("epoch"))?;
+                    let id = (e, codec::array::<32>(c)?);
+                    if keys.last().is_some_and(|p| *p >= id) {
+                        return Err(Error::Malformed("grant key order"));
+                    }
+                    keys.push(id);
+                }
+                Ok(Self::VkGrant {
+                    device_id,
+                    keys,
+                    delivery: codec::bytes(f[2])?.to_vec(),
                 })
             }
             OpKind::Other(_) => Err(Error::Malformed("op kind")),
@@ -309,13 +445,20 @@ impl Op {
         let kind = OpKind::from_code(
             u8::try_from(codec::int(f[6])?).map_err(|_| Error::Malformed("op kind"))?,
         );
+        let epoch = u32::try_from(codec::int(f[2])?).map_err(|_| Error::Malformed("epoch"))?;
+        let body = OpBody::decode(kind, codec::bytes(f[7])?)?;
+        if let OpBody::VkRotate { epoch: next, .. } = &body
+            && *next == 0
+        {
+            return Err(Error::Malformed("vk_rotate epoch"));
+        }
         Ok(Self {
             vault_id: codec::array(f[1])?,
-            epoch: u32::try_from(codec::int(f[2])?).map_err(|_| Error::Malformed("epoch"))?,
+            epoch,
             device_id: codec::array(f[3])?,
             seq,
             hlc: Hlc(codec::int(f[5])?),
-            body: OpBody::decode(kind, codec::bytes(f[7])?)?,
+            body,
         })
     }
 }
@@ -375,6 +518,8 @@ pub struct OpenedRecord {
     pub device_id: DeviceId,
     /// Outer seq.
     pub seq: u64,
+    /// The envelope epoch of the key that opened the record.
+    pub epoch: u32,
     /// The exact signed bytes.
     pub op_bytes: Zeroizing<Vec<u8>>,
     /// The signature over [`signing_message`].
@@ -395,10 +540,10 @@ impl OpenedRecord {
 
     /// Strict-decodes the op and checks it repeats the outer vault, epoch, device and seq.
     /// Call only after [`OpenedRecord::verify`].
-    pub fn decode_op(&self, vault_id: &VaultId, epoch: u32) -> Result<Op, Error> {
+    pub fn decode_op(&self, vault_id: &VaultId) -> Result<Op, Error> {
         let op = Op::decode(&self.op_bytes)?;
         if op.vault_id != *vault_id
-            || op.epoch != epoch
+            || op.epoch != self.epoch
             || op.device_id != self.device_id
             || op.seq != self.seq
         {
@@ -424,7 +569,17 @@ pub fn open_record(
         env,
         &aad::op(vault_id, &device_id, seq),
     )?;
-    let signed = padding::unpad(&padded, PAD_FLOOR)?;
+    finish_open(record, device_id, seq, epoch, &padded)
+}
+
+fn finish_open(
+    record: &[u8],
+    device_id: DeviceId,
+    seq: u64,
+    epoch: u32,
+    padded: &[u8],
+) -> Result<OpenedRecord, Error> {
+    let signed = padding::unpad(padded, PAD_FLOOR)?;
     let split = signed
         .len()
         .checked_sub(ED25519_SIG_LEN)
@@ -436,9 +591,41 @@ pub fn open_record(
         record: record.to_vec(),
         device_id,
         seq,
+        epoch,
         op_bytes: Zeroizing::new(op_bytes.to_vec()),
         sig: s,
     })
+}
+
+/// Why [`open_record_ring`] failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OpenError {
+    /// No ring key at the record's epoch opens it (yet).
+    NoKey,
+    /// Not a well-formed op record.
+    Invalid,
+}
+
+/// Opens a record with every ring key at the epoch named in its envelope header.
+pub fn open_record_ring(
+    ring: &KeyRing,
+    vault_id: &VaultId,
+    record: &[u8],
+) -> Result<OpenedRecord, OpenError> {
+    let (device_id, seq, env) = split_record(record).map_err(|_| OpenError::Invalid)?;
+    let (kind, epoch) = peek_header(env).map_err(|_| OpenError::Invalid)?;
+    if kind != Kind::OpLog {
+        return Err(OpenError::Invalid);
+    }
+    let ctx = aad::op(vault_id, &device_id, seq);
+    for (id, vk) in ring.at_epoch(epoch) {
+        let olk = Olk::derive(vk, vault_id, id.0);
+        if let Ok(padded) = open(Kind::OpLog, &olk, epoch, env, &ctx) {
+            return finish_open(record, device_id, seq, epoch, &padded)
+                .map_err(|_| OpenError::Invalid);
+        }
+    }
+    Err(OpenError::NoKey)
 }
 
 #[cfg(test)]
@@ -455,6 +642,10 @@ pub(crate) mod test_util {
 
     pub fn olk(n: u8) -> Olk {
         Olk::from_bytes([n; 32])
+    }
+
+    pub fn vk(n: u8) -> tuck_crypto::VaultKey {
+        tuck_crypto::VaultKey::from_bytes([n; 32])
     }
 
     pub fn record_for(k: &DeviceKeys, id: DeviceId) -> DeviceRecord {
@@ -513,8 +704,23 @@ mod tests {
                 lost: true,
             },
             OpBody::Other {
-                kind: 0x14,
+                kind: 0x15,
                 raw: vec![1, 2, 3],
+            },
+            OpBody::VkRotate {
+                epoch: 2,
+                commit: [4; 32],
+                deliveries: vec![([1; 16], vec![1, 2]), ([2; 16], vec![3])],
+            },
+            OpBody::VkRotate {
+                epoch: 2,
+                commit: [4; 32],
+                deliveries: vec![],
+            },
+            OpBody::VkGrant {
+                device_id: [3; 16],
+                keys: vec![(0, [1; 32]), (1, [0; 32]), (1, [9; 32])],
+                delivery: vec![7, 7],
             },
         ];
         for body in bodies {
@@ -586,6 +792,193 @@ mod tests {
         assert!(Op::decode(&ad.encode()).is_err());
     }
 
+    fn key_op(kind: u8, body: Value, epoch: u64) -> Vec<u8> {
+        let mut m = vec![
+            (Value::Int(0), Value::Int(1)),
+            (Value::Int(1), Value::Bytes(V.to_vec())),
+            (Value::Int(2), Value::Int(i128::from(epoch))),
+            (Value::Int(3), Value::Bytes(D.to_vec())),
+            (Value::Int(4), Value::Int(1)),
+            (Value::Int(5), Value::Int(1000)),
+            (Value::Int(6), Value::Int(i128::from(kind))),
+        ];
+        m.push((Value::Int(7), Value::Bytes(tuck_cbor::encode(&body))));
+        tuck_cbor::encode(&Value::Map(m))
+    }
+
+    fn rotate_body(epoch: i128, devs: Vec<Value>) -> Value {
+        Value::Map(vec![
+            (Value::Int(0), Value::Int(epoch)),
+            (Value::Int(1), Value::Bytes(vec![0; 32])),
+            (Value::Int(2), Value::Array(devs)),
+        ])
+    }
+
+    fn deliv(d: u8, extra: bool) -> Value {
+        let mut v = vec![Value::Bytes(vec![d; 16]), Value::Bytes(vec![1])];
+        if extra {
+            v.push(Value::Null);
+        }
+        Value::Array(v)
+    }
+
+    fn grant_body(keys: Vec<(i128, u8)>) -> Value {
+        Value::Map(vec![
+            (Value::Int(0), Value::Bytes(vec![5; 16])),
+            (
+                Value::Int(1),
+                Value::Array(
+                    keys.into_iter()
+                        .map(|(e, c)| Value::Array(vec![Value::Int(e), Value::Bytes(vec![c; 32])]))
+                        .collect(),
+                ),
+            ),
+            (Value::Int(2), Value::Bytes(vec![1])),
+        ])
+    }
+
+    #[test]
+    fn vk_rotate_strict_rules() {
+        assert!(Op::decode(&key_op(0x14, rotate_body(2, vec![deliv(1, false)]), 1)).is_ok());
+        assert!(Op::decode(&key_op(0x14, rotate_body(2, vec![]), 1)).is_ok());
+        assert!(
+            Op::decode(&key_op(0x14, rotate_body(0, vec![]), 0)).is_err(),
+            "epoch' must be at least 1"
+        );
+        assert!(
+            Op::decode(&key_op(0x14, rotate_body(1, vec![]), 0)).is_ok(),
+            "any epoch' >= 1 decodes"
+        );
+        assert!(Op::decode(&key_op(0x14, rotate_body(3, vec![]), 1)).is_ok());
+        let max = i128::from(u32::MAX);
+        assert!(Op::decode(&key_op(0x14, rotate_body(max, vec![]), 1)).is_ok());
+        assert!(
+            Op::decode(&key_op(0x14, rotate_body(max + 1, vec![]), 1)).is_err(),
+            "overflow"
+        );
+        assert!(Op::decode(&key_op(0x14, rotate_body(1 << 33, vec![]), 1)).is_err());
+        assert!(
+            Op::decode(&key_op(
+                0x14,
+                rotate_body(2, vec![deliv(2, false), deliv(1, false)]),
+                1
+            ))
+            .is_err(),
+            "unsorted"
+        );
+        assert!(
+            Op::decode(&key_op(
+                0x14,
+                rotate_body(2, vec![deliv(1, false), deliv(1, false)]),
+                1
+            ))
+            .is_err(),
+            "duplicate"
+        );
+        assert!(
+            Op::decode(&key_op(0x14, rotate_body(2, vec![deliv(1, true)]), 1)).is_err(),
+            "3-element entry"
+        );
+        let many: Vec<Value> = (0..=MAX_DELIVERIES as u16)
+            .map(|i| {
+                Value::Array(vec![
+                    Value::Bytes([i.to_be_bytes().as_slice(), &[0; 14]].concat()),
+                    Value::Bytes(vec![]),
+                ])
+            })
+            .collect();
+        assert!(
+            Op::decode(&key_op(0x14, rotate_body(2, many), 1)).is_err(),
+            "cap"
+        );
+    }
+
+    #[test]
+    fn vk_grant_strict_rules() {
+        let ok = |k| Op::decode(&key_op(0x16, grant_body(k), 1));
+        assert!(ok(vec![(0, 1)]).is_ok());
+        assert!(ok(vec![(0, 1), (1, 0), (1, 1)]).is_ok());
+        assert!(ok(vec![]).is_err(), "empty");
+        assert!(ok(vec![(1, 1), (0, 1)]).is_err(), "unsorted");
+        assert!(ok(vec![(1, 1), (1, 0)]).is_err(), "unsorted commit");
+        assert!(ok(vec![(1, 1), (1, 1)]).is_err(), "duplicate");
+        assert!(ok(vec![(1 << 33, 1)]).is_err(), "epoch range");
+        let mut b = grant_body(vec![(1, 1)]);
+        let Value::Map(m) = &mut b else { panic!() };
+        m[1].1 = Value::Array(vec![Value::Array(vec![
+            Value::Int(1),
+            Value::Bytes(vec![1; 32]),
+            Value::Null,
+        ])]);
+        assert!(Op::decode(&key_op(0x16, b, 1)).is_err(), "3-element entry");
+        let body = OpBody::VkGrant {
+            device_id: D,
+            keys: vec![(0, [0; 32])],
+            delivery: vec![],
+        };
+        assert!(body.is_key_op() && !body.is_device_op() && !body.is_item_op());
+        assert_eq!(body.kind(), OpKind::VkGrant);
+        assert_eq!(OpKind::from_code(0x14), OpKind::VkRotate);
+        assert_eq!(OpKind::VkRotate.code(), 0x14);
+    }
+
+    #[test]
+    fn ring_open_no_key_and_invalid() {
+        let k = keys(1);
+        let mut ring = KeyRing::new(V);
+        ring.insert(1, vk(4)).unwrap();
+        let olk4 = Olk::derive(&vk(4), &V, 1);
+        let rec = seal_record(&olk4, &k, &put_op(1)).unwrap();
+        let o = open_record_ring(&ring, &V, &rec).unwrap();
+        assert_eq!(o.epoch, 1);
+        assert_eq!(o.decode_op(&V).unwrap(), put_op(1));
+        // Epoch the ring lacks, and a key of that epoch that does not open it.
+        let mut other = KeyRing::new(V);
+        assert_eq!(
+            open_record_ring(&other, &V, &rec).unwrap_err(),
+            OpenError::NoKey
+        );
+        other.insert(0, vk(1)).unwrap();
+        assert_eq!(
+            open_record_ring(&other, &V, &rec).unwrap_err(),
+            OpenError::NoKey
+        );
+        other.insert(1, vk(5)).unwrap();
+        assert_eq!(
+            open_record_ring(&other, &V, &rec).unwrap_err(),
+            OpenError::NoKey
+        );
+        other.insert(1, vk(4)).unwrap();
+        assert!(open_record_ring(&other, &V, &rec).is_ok());
+        // Garbage.
+        assert_eq!(
+            open_record_ring(&ring, &V, &[]).unwrap_err(),
+            OpenError::Invalid
+        );
+        assert_eq!(
+            open_record_ring(&ring, &V, &[1; 40]).unwrap_err(),
+            OpenError::Invalid
+        );
+        assert_eq!(
+            open_record_ring(&ring, &V, &rec[..30]).unwrap_err(),
+            OpenError::Invalid
+        );
+        // A non-OpLog envelope.
+        let env = seal(Kind::Snapshot, &olk4, 1, b"x", b"").unwrap();
+        let rec2 = [D.as_slice(), &1u64.to_be_bytes(), &env].concat();
+        assert_eq!(
+            open_record_ring(&ring, &V, &rec2).unwrap_err(),
+            OpenError::Invalid
+        );
+        // AEAD ok but not a padded signed op.
+        let env = seal(Kind::OpLog, &olk4, 1, b"short", &aad::op(&V, &D, 1)).unwrap();
+        let rec3 = [D.as_slice(), &1u64.to_be_bytes(), &env].concat();
+        assert_eq!(
+            open_record_ring(&ring, &V, &rec3).unwrap_err(),
+            OpenError::Invalid
+        );
+    }
+
     #[test]
     fn unknown_kinds_decode_as_other() {
         let op = Op {
@@ -606,7 +999,7 @@ mod tests {
         let op = put_op(3);
         let rec = seal_record(&olk, &k, &op).unwrap();
         let o = open_record(&olk, &V, 1, &rec).unwrap();
-        assert_eq!(o.decode_op(&V, 1).unwrap(), op);
+        assert_eq!(o.decode_op(&V).unwrap(), op);
         assert!(o.verify(&k.dpk()));
         assert!(!o.verify(&keys(2).dpk()));
         assert_eq!(&rec[..16], &D);
@@ -650,7 +1043,7 @@ mod tests {
         forged.extend_from_slice(&env);
         let o = open_record(&olk(4), &V, 1, &forged).unwrap();
         assert!(o.verify(&k.dpk()));
-        assert_eq!(o.decode_op(&V, 1).unwrap_err(), Error::HeaderMismatch);
+        assert_eq!(o.decode_op(&V).unwrap_err(), Error::HeaderMismatch);
     }
 
     #[test]

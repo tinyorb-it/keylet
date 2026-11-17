@@ -8,7 +8,7 @@ use common::Disk;
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use tuck_cbor::Value;
-use tuck_crypto::{DeviceId, DeviceKeys, ItemId, Olk, VaultId};
+use tuck_crypto::{DeviceId, DeviceKeys, ItemId, VaultId, VaultKey};
 use tuck_sync::op::{OpBody, open_record};
 use tuck_sync::{DeviceRecord, Engine, Error, Export, HISTORY_CAP, Hlc, VersionVector};
 
@@ -31,8 +31,8 @@ fn keys(n: u8) -> DeviceKeys {
     DeviceKeys::from_secret_bytes(&b)
 }
 
-fn olk() -> Olk {
-    Olk::from_bytes([9; 32])
+fn vk() -> VaultKey {
+    VaultKey::from_bytes([9; 32])
 }
 
 fn record_for(n: u8) -> DeviceRecord {
@@ -48,7 +48,7 @@ fn record_for(n: u8) -> DeviceRecord {
 }
 
 fn join(n: u8, export: &Export, now: u64) -> Engine {
-    Engine::join(V, IDS[0], keys(1).dpk(), keys(n), olk(), 1, export, now).unwrap()
+    Engine::join(V, IDS[0], keys(1).dpk(), keys(n), vk(), 1, export, now).unwrap()
 }
 
 // ---- actions -------------------------------------------------------------------------
@@ -260,8 +260,9 @@ struct Harness {
 }
 
 fn decode(rec: &[u8]) -> tuck_sync::Op {
-    let o = open_record(&olk(), &V, 1, rec).unwrap();
-    o.decode_op(&V, 1).unwrap()
+    let olk = tuck_crypto::Olk::derive(&vk(), &V, 1);
+    let o = open_record(&olk, &V, 1, rec).unwrap();
+    o.decode_op(&V).unwrap()
 }
 
 fn shuffle<T>(v: &mut [T], mut seed: u64) {
@@ -276,7 +277,7 @@ fn shuffle<T>(v: &mut [T], mut seed: u64) {
 
 impl Harness {
     fn new(skew: [i64; 3]) -> Self {
-        let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), olk(), 1, T0).unwrap();
+        let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, T0).unwrap();
         let mut records = g.records_missing_from(&VersionVector::new());
         for n in 2..=5u8 {
             records.push(g.add_device(record_for(n), T0 + u64::from(n)).unwrap());
@@ -539,7 +540,7 @@ impl Harness {
                 self.disks[dev].save(&mut self.e[dev]);
                 assert!(self.e[dev].delta().is_empty_change());
                 let r = self.disks[dev].restore_input(&self.e[dev]);
-                let restored = Engine::restore(r, keys(dev as u8 + 1), olk(), now)
+                let restored = Engine::restore(r, keys(dev as u8 + 1), vk(), now)
                     .expect("restore from our own saved state");
                 assert_eq!(restored.version_vector(), self.e[dev].version_vector());
                 assert_eq!(*restored.state_bytes(), *self.e[dev].state_bytes());
@@ -557,7 +558,7 @@ impl Harness {
                         self.note_device_op(&rec);
                         self.records.push(rec);
                     }
-                    Err(Error::UnknownDevice | Error::NotActive) => {}
+                    Err(Error::UnknownDevice | Error::NotActive | Error::SelfRemoval) => {}
                     Err(e) => panic!("remove failed: {e}"),
                 }
             }

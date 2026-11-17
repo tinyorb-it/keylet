@@ -6,16 +6,23 @@
 use crate::{
     Error,
     hlc::{Clock, Hlc},
-    op::{DeviceRecord, Op, OpBody, OpenedRecord, open_record, seal_record, split_record},
+    op::{
+        DeviceRecord, MAX_DELIVERIES, Op, OpBody, OpenError, OpenedRecord, open_record_ring,
+        seal_record, split_record,
+    },
     persist::{Delta, Restore, SyncState},
     registry::Registry,
+    ring::{KeyId, KeyRing, MAX_RING},
     state::{ItemState, SecretValue, Write},
     vv::VersionVector,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use tuck_cbor::Value;
-use tuck_crypto::{DeviceId, DeviceKeys, ED25519_PK_LEN, ItemId, Olk, VaultId};
+use tuck_crypto::{
+    DeviceId, DeviceKeys, ED25519_PK_LEN, ItemId, MAX_DELIVERY_KEYS, Olk, VaultId, VaultKey,
+    XWingPublicKey, aad, open_vk_delivery, seal_vk_delivery, vk_commit,
+};
 use zeroize::Zeroize;
 
 /// Most unverified records kept waiting for a gap or an unknown device.
@@ -37,10 +44,14 @@ pub struct ReceiveReport {
     pub accepted: usize,
     /// Records we already had (or that compaction already folded).
     pub duplicates: usize,
-    /// Garbage, bad signatures, wrong keys, overflow of the pending queue.
+    /// Garbage, bad signatures, overflow of the pending queue.
     pub invalid: usize,
+    /// Well-formed records no key we hold opens (dropped; the peer resends them).
+    pub no_key: usize,
     /// Records now waiting for a gap or an unknown device.
     pub pending: usize,
+    /// Keys newly inserted into the ring by deliveries.
+    pub keys_added: usize,
     /// Devices newly flagged for equivocation.
     pub equivocations: Vec<DeviceId>,
     /// Devices newly flagged for clock drift.
@@ -49,6 +60,49 @@ pub struct ReceiveReport {
     pub registry_changed: bool,
     /// Item state was rebuilt from base and valid ops (a retraction or reinstatement).
     pub items_rebuilt: bool,
+}
+
+/// One vault key as the log describes it (ADR 0003 §12).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Candidate {
+    /// Author of the earliest op naming this key (the genesis device for the genesis key).
+    pub author: DeviceId,
+    /// Seq of that op (0 for the genesis key).
+    pub seq: u64,
+    /// HLC of that op (0 for the genesis key).
+    pub hlc: Hlc,
+    /// The key counts: its rotation is accepted and its epoch chain is dense.
+    pub valid: bool,
+    /// This device's ring holds the key.
+    pub held: bool,
+    /// Valid and at least one holder is active.
+    pub live: bool,
+    /// Devices known (from the log) to hold the key.
+    pub holders: BTreeSet<DeviceId>,
+}
+
+/// The key candidates derived from the log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KeyView {
+    /// The genesis key.
+    pub genesis: KeyId,
+    /// Every candidate by id.
+    pub candidates: BTreeMap<KeyId, Candidate>,
+    /// The highest epoch with a live candidate (the genesis epoch if none).
+    pub e_max: u32,
+    /// Some live candidate at `e_max` has a known holder that is no longer active.
+    pub tainted: bool,
+}
+
+/// What [`Engine::maintain_keys`] authored.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct KeyActions {
+    /// Every record authored, in order.
+    pub records: Vec<Vec<u8>>,
+    /// A rotation was authored.
+    pub rotated: bool,
+    /// Number of `vk_grant` ops authored.
+    pub grants: usize,
 }
 
 /// What a sponsor hands a joining device.
@@ -60,6 +114,8 @@ pub struct Export {
     pub base_items: Vec<ItemState>,
     /// Every record the sponsor holds, pending ones included.
     pub records: Vec<Vec<u8>>,
+    /// Every vault key the sponsor holds.
+    pub ring: KeyRing,
 }
 
 struct Held {
@@ -87,10 +143,10 @@ enum Step {
 /// One device's view of one vault.
 pub struct Engine {
     vault_id: VaultId,
-    epoch: u32,
+    ring: KeyRing,
+    write_key: KeyId,
     id: DeviceId,
     keys: DeviceKeys,
-    olk: Olk,
     genesis_id: DeviceId,
     genesis_dpk: [u8; ED25519_PK_LEN],
     clock: Clock,
@@ -108,6 +164,33 @@ pub struct Engine {
     saved_pending: BTreeSet<[u8; 32]>,
     /// Base items changed since they were last persisted.
     dirty_base: BTreeSet<ItemId>,
+    /// Key ops (by author and seq) with an entry left out for now. In memory only.
+    skipped: BTreeMap<(DeviceId, u64), Skip>,
+    /// Unsure keys taken this session, by the author of the key op that delivered them.
+    unsure_taken: BTreeMap<DeviceId, usize>,
+    /// Deliveries already decapsulated this session.
+    opened: BTreeSet<(DeviceId, u64)>,
+}
+
+/// Most keys taken per session from one deliverer while their candidate is not valid
+/// (ADR 0003 §12).
+const MAX_UNSURE_PER_DELIVERER: usize = 64;
+
+/// Why a key op's entries were left out, so it is retried only when that can change.
+#[derive(Default)]
+struct Skip {
+    /// Entries no `vk_rotate` in the log names yet.
+    unnamed: BTreeSet<KeyId>,
+    /// An entry was left out for the ring or unsure budget.
+    budget: bool,
+}
+
+/// What a key op addressed to us carries.
+struct KeyOp {
+    author: DeviceId,
+    seq: u64,
+    delivery: Vec<u8>,
+    expected: Vec<KeyId>,
 }
 
 fn record_hash(record: &[u8]) -> [u8; 32] {
@@ -147,15 +230,30 @@ impl Engine {
         id: DeviceId,
         genesis: (DeviceId, [u8; ED25519_PK_LEN]),
         keys: DeviceKeys,
-        olk: Olk,
+        vk: VaultKey,
         epoch: u32,
+    ) -> Result<Self, Error> {
+        let mut ring = KeyRing::new(vault_id);
+        let write_key = ring.insert(epoch, vk)?;
+        Ok(Self::blank_with_ring(
+            vault_id, id, genesis, keys, ring, write_key,
+        ))
+    }
+
+    fn blank_with_ring(
+        vault_id: VaultId,
+        id: DeviceId,
+        genesis: (DeviceId, [u8; ED25519_PK_LEN]),
+        keys: DeviceKeys,
+        ring: KeyRing,
+        write_key: KeyId,
     ) -> Self {
         Self {
             vault_id,
-            epoch,
+            ring,
+            write_key,
             id,
             keys,
-            olk,
             genesis_id: genesis.0,
             genesis_dpk: genesis.1,
             clock: Clock::new(),
@@ -170,6 +268,9 @@ impl Engine {
             saved_log: BTreeSet::new(),
             saved_pending: BTreeSet::new(),
             dirty_base: BTreeSet::new(),
+            skipped: BTreeMap::new(),
+            unsure_taken: BTreeMap::new(),
+            opened: BTreeSet::new(),
         }
     }
 
@@ -178,12 +279,12 @@ impl Engine {
     pub fn create_vault(
         vault_id: VaultId,
         keys: DeviceKeys,
-        olk: Olk,
+        vk: VaultKey,
         epoch: u32,
         now_ms: u64,
     ) -> Result<Self, Error> {
         let id = tuck_crypto::random_bytes::<16>()?;
-        Self::create_vault_with_id(vault_id, id, keys, olk, epoch, now_ms)
+        Self::create_vault_with_id(vault_id, id, keys, vk, epoch, now_ms)
     }
 
     /// Like [`Engine::create_vault`] with a caller-chosen device id (tests need determinism).
@@ -191,12 +292,12 @@ impl Engine {
         vault_id: VaultId,
         device_id: DeviceId,
         keys: DeviceKeys,
-        olk: Olk,
+        vk: VaultKey,
         epoch: u32,
         now_ms: u64,
     ) -> Result<Self, Error> {
         let dpk = keys.dpk();
-        let mut e = Self::blank(vault_id, device_id, (device_id, dpk), keys, olk, epoch);
+        let mut e = Self::blank(vault_id, device_id, (device_id, dpk), keys, vk, epoch)?;
         let record = DeviceRecord {
             device_id,
             dpk,
@@ -217,18 +318,22 @@ impl Engine {
         genesis_id: DeviceId,
         genesis_dpk: [u8; ED25519_PK_LEN],
         keys: DeviceKeys,
-        olk: Olk,
+        vk: VaultKey,
         epoch: u32,
         export: &Export,
         now_ms: u64,
     ) -> Result<Self, Error> {
-        let mut e = Self::blank(
+        let write_key = (epoch, tuck_crypto::vk_commit(&vk, &vault_id, epoch));
+        if export.ring.vault_id() != &vault_id || !export.ring.contains(&write_key) {
+            return Err(Error::Malformed("export ring"));
+        }
+        let mut e = Self::blank_with_ring(
             vault_id,
             [0; 16],
             (genesis_id, genesis_dpk),
             keys,
-            olk,
-            epoch,
+            export.ring.clone(),
+            write_key,
         );
         e.vv = export.base_vv.clone();
         for it in &export.base_items {
@@ -250,6 +355,7 @@ impl Engine {
             .map(|(id, _)| *id)
             .ok_or(Error::NotAdded)?;
         e.id = id;
+        e.refresh_write_key();
         Ok(e)
     }
 
@@ -258,14 +364,19 @@ impl Engine {
     /// [`Error::Malformed`] if the stored data is inconsistent: a duplicate base item, a
     /// record that fails verification, a log record that does not end up in the log byte for
     /// byte, or a pending record at or below the version vector.
-    pub fn restore(r: Restore, keys: DeviceKeys, olk: Olk, now_ms: u64) -> Result<Self, Error> {
-        let mut e = Self::blank(
+    pub fn restore(r: Restore, keys: DeviceKeys, vk: VaultKey, now_ms: u64) -> Result<Self, Error> {
+        let mut ring = r.state.ring.unwrap_or_else(|| KeyRing::new(r.vault_id));
+        if ring.vault_id() != &r.vault_id {
+            return Err(Error::Malformed("key ring"));
+        }
+        let write_key = ring.insert(r.epoch, vk)?;
+        let mut e = Self::blank_with_ring(
             r.vault_id,
             r.device_id,
             (r.genesis_id, r.genesis_dpk),
             keys,
-            olk,
-            r.epoch,
+            ring,
+            write_key,
         );
         e.vv = r.state.vv;
         e.clock = Clock::resume(r.state.clock);
@@ -290,7 +401,7 @@ impl Engine {
         // Re-absorbing remote HLCs above used a different `now` than when they first arrived;
         // the stored clock is the truth.
         e.clock = Clock::resume(r.state.clock);
-        if rep.invalid > 0 {
+        if rep.invalid > 0 || rep.no_key > 0 {
             return Err(Error::Malformed("stored record"));
         }
         for (k, rec) in expected {
@@ -340,9 +451,26 @@ impl Engine {
         }
     }
 
-    /// The log key, for sealing exports.
-    pub(crate) fn olk(&self) -> &Olk {
-        &self.olk
+    /// The log key of the write key, for sealing exports.
+    pub(crate) fn olk(&self) -> Olk {
+        Olk::derive(self.write_vk(), &self.vault_id, self.write_key.0)
+    }
+
+    /// Every key this device holds.
+    pub fn key_ring(&self) -> &KeyRing {
+        &self.ring
+    }
+
+    /// The key this device seals new records with.
+    pub fn write_key(&self) -> KeyId {
+        self.write_key
+    }
+
+    /// The write key itself.
+    pub fn write_vk(&self) -> &VaultKey {
+        self.ring
+            .get(&self.write_key)
+            .expect("the write key is always in the ring")
     }
 
     /// Signs with this device's DSK.
@@ -358,6 +486,12 @@ impl Engine {
 
     /// Signs, seals, logs and applies a local op; returns its record.
     fn author(&mut self, body: OpBody, now_ms: u64) -> Result<Vec<u8>, Error> {
+        self.author_under(body, self.write_key, now_ms)
+    }
+
+    /// Like [`Engine::author`], sealed under ring key `key` (key ops use the genesis key).
+    fn author_under(&mut self, body: OpBody, key: KeyId, now_ms: u64) -> Result<Vec<u8>, Error> {
+        let olk = self.ring.olk(&key).ok_or(Error::Malformed("key"))?;
         let seq = self
             .vv
             .get(&self.id)
@@ -381,17 +515,18 @@ impl Engine {
         }
         let op = Op {
             vault_id: self.vault_id,
-            epoch: self.epoch,
+            epoch: key.0,
             device_id: self.id,
             seq,
             hlc,
             body,
         };
-        let record = seal_record(&self.olk, &self.keys, &op)?;
+        let record = seal_record(&olk, &self.keys, &op)?;
         let opened = OpenedRecord {
             record: record.clone(),
             device_id: self.id,
             seq,
+            epoch: key.0,
             op_bytes: op.encode(),
             sig: [0; 64],
         };
@@ -453,6 +588,9 @@ impl Engine {
         lost: bool,
         now_ms: u64,
     ) -> Result<Vec<u8>, Error> {
+        if id == self.id {
+            return Err(Error::SelfRemoval);
+        }
         self.require_active()?;
         if !self.registry.is_active(&id) {
             return Err(Error::UnknownDevice);
@@ -466,6 +604,421 @@ impl Engine {
             },
             now_ms,
         )
+    }
+
+    // ---- keys (ADR 0003 §12) -----------------------------------------------------------
+
+    /// The genesis key: the ring's key at its lowest epoch.
+    fn genesis_key(&self) -> KeyId {
+        self.ring.genesis().unwrap_or(self.write_key)
+    }
+
+    /// The delivery in a key op sealed at the genesis epoch that is addressed to us.
+    fn key_op(&self, op: &Op) -> Option<KeyOp> {
+        if op.epoch != self.genesis_key().0 {
+            return None;
+        }
+        let (delivery, expected): (&[u8], Vec<KeyId>) = match &op.body {
+            OpBody::VkRotate {
+                epoch,
+                commit,
+                deliveries,
+            } => {
+                let (_, b) = deliveries.iter().find(|(d, _)| *d == self.id)?;
+                (b, vec![(*epoch, *commit)])
+            }
+            OpBody::VkGrant {
+                device_id,
+                keys,
+                delivery,
+            } if *device_id == self.id => (delivery, keys.clone()),
+            _ => return None,
+        };
+        Some(KeyOp {
+            author: op.device_id,
+            seq: op.seq,
+            delivery: delivery.to_vec(),
+            expected,
+        })
+    }
+
+    /// Opens a delivery addressed to us in a verified key op and takes the keys that are
+    /// admitted (ADR 0003 §12): named by a `vk_rotate` in the log, and either valid or within
+    /// the unsure budget. The op is marked opened only once every entry is held, or on a
+    /// permanent failure; otherwise it is remembered in `skipped` for a retry. `retry` false
+    /// leaves an op already in `skipped` alone.
+    fn absorb(&mut self, ko: KeyOp, view: &KeyView, retry: bool, rep: &mut ReceiveReport) {
+        let slot = (ko.author, ko.seq);
+        if self.opened.contains(&slot) || (!retry && self.skipped.contains_key(&slot)) {
+            return;
+        }
+        let g = self.genesis_key();
+        let mut unsure = self.unsure_taken.get(&ko.author).copied().unwrap_or(0);
+        let admit = |id: &KeyId, ring_len: usize, unsure: usize| -> Option<bool> {
+            let c = view.candidates.get(id)?;
+            if c.valid {
+                (ring_len < MAX_RING).then_some(true)
+            } else {
+                (unsure < MAX_UNSURE_PER_DELIVERER && ring_len < MAX_RING).then_some(false)
+            }
+        };
+        let mut missing = ko.expected.iter().filter(|id| !self.ring.contains(id));
+        let Some(first) = missing.next() else {
+            self.skipped.remove(&slot);
+            self.opened.insert(slot);
+            return;
+        };
+        let any_admissible = std::iter::once(first)
+            .chain(missing)
+            .any(|id| admit(id, self.ring.len(), unsure).is_some());
+        if !any_admissible {
+            self.note_skip(slot, &ko.expected, view);
+            return;
+        }
+        let ctx = aad::vk_delivery(&self.vault_id, &self.id, &ko.author, ko.seq);
+        let fail = |this: &mut Self| {
+            this.skipped.remove(&slot);
+            this.opened.insert(slot);
+        };
+        let Ok(entries) = open_vk_delivery(self.keys.dkpk_pair(), &ko.delivery, &ctx) else {
+            return fail(self);
+        };
+        if entries.len() != ko.expected.len() {
+            return fail(self);
+        }
+        for ((e, vk), want) in entries.iter().zip(&ko.expected) {
+            if *e != want.0
+                || vk_commit(vk, &self.vault_id, *e) != want.1
+                || (*e <= g.0 && *want != g)
+            {
+                return fail(self);
+            }
+        }
+        let mut sk = Skip::default();
+        for ((e, vk), want) in entries.into_iter().zip(&ko.expected) {
+            if self.ring.contains(want) {
+                continue;
+            }
+            if !view.candidates.contains_key(want) {
+                sk.unnamed.insert(*want);
+                continue;
+            }
+            match admit(want, self.ring.len(), unsure) {
+                Some(valid) if self.ring.insert(e, vk).is_ok() => {
+                    rep.keys_added += 1;
+                    if !valid {
+                        unsure += 1;
+                    }
+                }
+                _ => sk.budget = true,
+            }
+        }
+        self.unsure_taken.insert(ko.author, unsure);
+        if sk.unnamed.is_empty() && !sk.budget {
+            self.skipped.remove(&slot);
+            self.opened.insert(slot);
+        } else {
+            self.skipped.insert(slot, sk);
+        }
+    }
+
+    fn note_skip(&mut self, slot: (DeviceId, u64), expected: &[KeyId], view: &KeyView) {
+        let mut sk = Skip::default();
+        for id in expected.iter().filter(|id| !self.ring.contains(id)) {
+            if view.candidates.contains_key(id) {
+                sk.budget = true;
+            } else {
+                sk.unnamed.insert(*id);
+            }
+        }
+        self.skipped.insert(slot, sk);
+    }
+
+    /// Re-absorbs logged key ops that were skipped for `named` (just named by a `vk_rotate`)
+    /// or for budget (when `named` is `None`, after a registry change).
+    fn retry_skipped(&mut self, named: Option<KeyId>, rep: &mut ReceiveReport) {
+        let slots: Vec<(DeviceId, u64)> = self
+            .skipped
+            .iter()
+            .filter(|(_, sk)| sk.budget || named.is_some_and(|n| sk.unnamed.contains(&n)))
+            .map(|(k, _)| *k)
+            .collect();
+        if slots.is_empty() {
+            return;
+        }
+        let view = self.key_view();
+        for slot in slots {
+            let ko = self
+                .log
+                .get(&slot)
+                .and_then(|h| h.op.as_ref())
+                .and_then(|o| self.key_op(o));
+            match ko {
+                Some(ko) => self.absorb(ko, &view, true, rep),
+                // Not in the log: a record waiting behind a gap. Forget the skip so its next
+                // step looks again.
+                None if !self.log.contains_key(&slot) => {
+                    self.skipped.remove(&slot);
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// The key candidates derived from the log (identical on devices holding the same log).
+    pub fn key_view(&self) -> KeyView {
+        let g = self.genesis_key();
+        struct Acc {
+            best: (Hlc, DeviceId, u64),
+            ok: bool,
+            holders: BTreeSet<DeviceId>,
+        }
+        let mut accs: BTreeMap<KeyId, Acc> = BTreeMap::new();
+        let mut grants: Vec<(DeviceId, &[KeyId])> = Vec::new();
+        for h in self.log.values() {
+            let Some(op) = &h.op else { continue };
+            if op.epoch != g.0 {
+                continue;
+            }
+            match &op.body {
+                OpBody::VkRotate {
+                    epoch,
+                    commit,
+                    deliveries,
+                } => {
+                    let acc = self.registry.accepts(&op.device_id, &h.dpk, op.seq);
+                    let ok = *epoch > g.0 && acc;
+                    let key = (op.hlc, op.device_id, op.seq);
+                    let a = accs.entry((*epoch, *commit)).or_insert_with(|| Acc {
+                        best: key,
+                        ok: false,
+                        holders: BTreeSet::new(),
+                    });
+                    a.best = a.best.min(key);
+                    a.ok |= ok;
+                    if acc {
+                        a.holders.insert(op.device_id);
+                        a.holders.extend(deliveries.iter().map(|(d, _)| *d));
+                    }
+                }
+                OpBody::VkGrant {
+                    device_id, keys, ..
+                } if self.registry.accepts(&op.device_id, &h.dpk, op.seq) => {
+                    grants.push((*device_id, keys));
+                }
+                _ => {}
+            }
+        }
+        let mut cands: BTreeMap<KeyId, Candidate> = BTreeMap::new();
+        let mut gholders: BTreeSet<DeviceId> = self.registry.known().map(|(d, _)| *d).collect();
+        if let Some(a) = accs.remove(&g) {
+            gholders.extend(a.holders);
+        }
+        cands.insert(
+            g,
+            Candidate {
+                author: self.genesis_id,
+                seq: 0,
+                hlc: Hlc(0),
+                valid: true,
+                held: true,
+                live: false,
+                holders: gholders,
+            },
+        );
+        let mut valid_epochs: BTreeSet<u32> = BTreeSet::from([g.0]);
+        for (id, a) in accs {
+            let valid =
+                a.ok && (g.0.checked_add(1) == Some(id.0) || valid_epochs.contains(&(id.0 - 1)));
+            if valid {
+                valid_epochs.insert(id.0);
+            }
+            cands.insert(
+                id,
+                Candidate {
+                    author: a.best.1,
+                    seq: a.best.2,
+                    hlc: a.best.0,
+                    valid,
+                    held: false,
+                    live: false,
+                    holders: a.holders,
+                },
+            );
+        }
+        for (dev, keys) in grants {
+            for k in keys {
+                if let Some(c) = cands.get_mut(k) {
+                    c.holders.insert(dev);
+                }
+            }
+        }
+        let mut e_max = g.0;
+        for (id, c) in &mut cands {
+            c.held = self.ring.contains(id);
+            c.live = c.valid && c.holders.iter().any(|d| self.registry.is_active(d));
+            if c.live {
+                e_max = e_max.max(id.0);
+            }
+        }
+        let tainted = cands.iter().any(|(id, c)| {
+            c.live
+                && id.0 == e_max
+                && c.holders
+                    .iter()
+                    .any(|d| self.registry.dpk(d).is_some() && !self.registry.is_active(d))
+        });
+        KeyView {
+            genesis: g,
+            candidates: cands,
+            e_max,
+            tainted,
+        }
+    }
+
+    /// Picks the write key: the held, valid candidate with the highest
+    /// `(epoch, hlc, author, commit)`; the genesis key is the fallback.
+    fn refresh_write_key(&mut self) {
+        let view = self.key_view();
+        self.write_key = view
+            .candidates
+            .iter()
+            .filter(|(_, c)| c.held && c.valid)
+            .max_by_key(|(id, c)| (id.0, c.hlc, c.author, id.1))
+            .map_or(view.genesis, |(id, _)| *id);
+    }
+
+    fn next_seq(&self) -> Result<u64, Error> {
+        self.vv
+            .get(&self.id)
+            .checked_add(1)
+            .ok_or(Error::SeqOverflow)
+    }
+
+    fn dkpk_of(&self, id: &DeviceId) -> Option<XWingPublicKey> {
+        let rec = self.registry.get(id)?.record.as_ref()?;
+        XWingPublicKey::from_bytes(&rec.dkpk).ok()
+    }
+
+    /// Rotates the vault key: a fresh key one epoch above the highest valid one, delivered to
+    /// every other active device and sealed under the genesis key. Returns the record.
+    pub fn rotate(&mut self, now_ms: u64) -> Result<Vec<u8>, Error> {
+        self.require_active()?;
+        let view = self.key_view();
+        let top = view
+            .candidates
+            .iter()
+            .filter(|(_, c)| c.valid)
+            .map(|(id, _)| id.0)
+            .max()
+            .unwrap_or(view.genesis.0);
+        let epoch = top
+            .checked_add(1)
+            .ok_or(Error::Malformed("epoch overflow"))?;
+        let recipients: Vec<DeviceId> = self
+            .registry
+            .active()
+            .into_iter()
+            .filter(|d| *d != self.id)
+            .collect();
+        if recipients.len() > MAX_DELIVERIES {
+            return Err(Error::Malformed("deliveries"));
+        }
+        if self.ring.len() >= MAX_RING {
+            return Err(Error::Malformed("key ring size"));
+        }
+        let seq = self.next_seq()?;
+        let vk = VaultKey::generate()?;
+        let commit = vk_commit(&vk, &self.vault_id, epoch);
+        let mut deliveries = Vec::with_capacity(recipients.len());
+        for r in &recipients {
+            // A recipient we can't seal to is skipped; maintenance never blocks on it.
+            let Some(pk) = self.dkpk_of(r) else { continue };
+            let ctx = aad::vk_delivery(&self.vault_id, r, &self.id, seq);
+            if let Ok(d) = seal_vk_delivery(&pk, &[(epoch, &vk)], &ctx) {
+                deliveries.push((*r, d));
+            }
+        }
+        let g = self.genesis_key();
+        let record = self.author_under(
+            OpBody::VkRotate {
+                epoch,
+                commit,
+                deliveries,
+            },
+            g,
+            now_ms,
+        )?;
+        // Only now: a failed authoring leaves no stray key behind. Never refused for the
+        // unsure budget, and the ring had room above.
+        self.ring.insert(epoch, vk)?;
+        self.refresh_write_key();
+        // A held candidate above `epoch` that our rotation just made valid may win instead.
+        debug_assert!(self.write_key.0 >= epoch);
+        Ok(record)
+    }
+
+    /// Key maintenance (ADR 0003 §12): rotate if the top epoch is tainted and we hold it, then
+    /// grant every other active device the keys it is not known to hold. Does nothing if this
+    /// device can't author.
+    pub fn maintain_keys(&mut self, now_ms: u64) -> Result<KeyActions, Error> {
+        let mut acts = KeyActions::default();
+        if !self.can_author() {
+            return Ok(acts);
+        }
+        let view = self.key_view();
+        if view.tainted
+            && view
+                .candidates
+                .iter()
+                .any(|(id, c)| id.0 == view.e_max && c.live && c.held)
+        {
+            acts.records.push(self.rotate(now_ms)?);
+            acts.rotated = true;
+        }
+        let view = self.key_view();
+        let g = view.genesis;
+        for d in self.registry.active() {
+            if d == self.id {
+                continue;
+            }
+            let keys: Vec<KeyId> = view
+                .candidates
+                .iter()
+                .filter(|(_, c)| c.held && !c.holders.contains(&d))
+                .map(|(id, _)| *id)
+                .take(MAX_DELIVERY_KEYS)
+                .collect();
+            if keys.is_empty() {
+                continue;
+            }
+            let Some(pk) = self.dkpk_of(&d) else { continue };
+            let seq = self.next_seq()?;
+            let entries: Vec<(u32, &VaultKey)> = keys
+                .iter()
+                .filter_map(|id| self.ring.get(id).map(|vk| (id.0, vk)))
+                .collect();
+            if entries.len() != keys.len() {
+                continue;
+            }
+            let ctx = aad::vk_delivery(&self.vault_id, &d, &self.id, seq);
+            let Ok(delivery) = seal_vk_delivery(&pk, &entries, &ctx) else {
+                continue;
+            };
+            let record = self.author_under(
+                OpBody::VkGrant {
+                    device_id: d,
+                    keys,
+                    delivery,
+                },
+                g,
+                now_ms,
+            )?;
+            acts.grants += 1;
+            acts.records.push(record);
+        }
+        self.refresh_write_key();
+        Ok(acts)
     }
 
     // ---- receipt ---------------------------------------------------------------------
@@ -483,28 +1036,47 @@ impl Engine {
     ) -> ReceiveReport {
         let mut rep = ReceiveReport::default();
         let mut work = std::mem::take(&mut self.pending);
+        let mut set_aside: Vec<&Vec<u8>> = Vec::new();
         for r in records {
-            match open_record(&self.olk, &self.vault_id, self.epoch, r) {
+            match open_record_ring(&self.ring, &self.vault_id, r) {
                 Ok(o) => work.push(o),
-                Err(_) => rep.invalid += 1,
+                Err(OpenError::NoKey) => set_aside.push(r),
+                Err(OpenError::Invalid) => rep.invalid += 1,
             }
         }
+        let mut tried_at = 0;
         loop {
-            work.sort_by_key(|c| (c.device_id, c.seq));
-            let mut next = Vec::new();
-            let mut progress = false;
-            for c in work {
-                match self.step(c, now_ms, bootstrap, &mut rep) {
-                    Step::Accepted => progress = true,
-                    Step::Done => {}
-                    Step::Wait(c) => next.push(c),
+            loop {
+                work.sort_by_key(|c| (c.device_id, c.seq));
+                let mut next = Vec::new();
+                let mut progress = false;
+                for c in work {
+                    match self.step(c, now_ms, bootstrap, &mut rep) {
+                        Step::Accepted => progress = true,
+                        Step::Done => {}
+                        Step::Wait(c) => next.push(c),
+                    }
+                }
+                work = next;
+                if !progress {
+                    break;
                 }
             }
-            work = next;
-            if !progress {
+            if set_aside.is_empty() || rep.keys_added == tried_at {
                 break;
             }
+            tried_at = rep.keys_added;
+            let mut still = Vec::new();
+            for r in set_aside {
+                match open_record_ring(&self.ring, &self.vault_id, r) {
+                    Ok(o) => work.push(o),
+                    Err(OpenError::NoKey) => still.push(r),
+                    Err(OpenError::Invalid) => rep.invalid += 1,
+                }
+            }
+            set_aside = still;
         }
+        rep.no_key += set_aside.len();
         work.sort_by(|a, b| a.record.cmp(&b.record));
         let before = work.len();
         work.dedup_by(|a, b| a.record == b.record);
@@ -515,6 +1087,7 @@ impl Engine {
         }
         rep.pending = work.len();
         self.pending = work;
+        self.refresh_write_key();
         rep
     }
 
@@ -554,7 +1127,7 @@ impl Engine {
                 rep.invalid += 1;
                 return Step::Done;
             }
-            let op = c.decode_op(&self.vault_id, self.epoch).ok();
+            let op = c.decode_op(&self.vault_id).ok();
             self.accept(c, op, dpk, now_ms, true, rep);
             return Step::Accepted;
         }
@@ -562,13 +1135,21 @@ impl Engine {
             return Step::Wait(c);
         };
         if s != cur.saturating_add(1) {
+            // A key op stuck behind a gap still delivers its keys (ADR 0003 §12).
+            if c.verify(&dpk)
+                && let Ok(op) = c.decode_op(&self.vault_id)
+                && let Some(ko) = self.key_op(&op)
+            {
+                let view = self.key_view();
+                self.absorb(ko, &view, false, rep);
+            }
             return Step::Wait(c);
         }
         if !c.verify(&dpk) {
             rep.invalid += 1;
             return Step::Done;
         }
-        let op = c.decode_op(&self.vault_id, self.epoch).ok();
+        let op = c.decode_op(&self.vault_id).ok();
         self.accept(c, op, dpk, now_ms, false, rep);
         Step::Accepted
     }
@@ -604,6 +1185,12 @@ impl Engine {
         if effective && let Some(op) = &op {
             apply_op(&mut self.items, op);
         }
+        let named = match op.as_ref().map(|o| (&o.body, o.epoch)) {
+            Some((OpBody::VkRotate { epoch, commit, .. }, e)) if e == self.genesis_key().0 => {
+                Some((*epoch, *commit))
+            }
+            _ => None,
+        };
         self.log.insert(
             (d, s),
             Held {
@@ -615,6 +1202,18 @@ impl Engine {
         );
         if !late {
             self.vv.set(d, s);
+        }
+        if let Some(id) = named {
+            self.retry_skipped(Some(id), rep);
+        }
+        if let Some(ko) = self
+            .log
+            .get(&(d, s))
+            .and_then(|h| h.op.as_ref())
+            .and_then(|o| self.key_op(o))
+        {
+            let view = self.key_view();
+            self.absorb(ko, &view, true, rep);
         }
         if is_device {
             self.refresh_registry(rep);
@@ -634,6 +1233,7 @@ impl Engine {
         }
         self.registry = new;
         rep.registry_changed = true;
+        self.retry_skipped(None, rep);
         let stale = self.log.iter().any(|(k, h)| {
             h.is_item_op() && self.registry.accepts(&k.0, &h.dpk, k.1) != h.effective
         });
@@ -786,6 +1386,7 @@ impl Engine {
             clock: self.clock.last(),
             acks: self.acks.clone(),
             flags: self.flags.clone(),
+            ring: Some(self.ring.clone()),
         }
     }
 
@@ -801,7 +1402,7 @@ impl Engine {
 
     /// The key epoch this engine works in.
     pub fn epoch(&self) -> u32 {
-        self.epoch
+        self.write_key.0
     }
 
     /// Everything a joining device needs.
@@ -812,6 +1413,7 @@ impl Engine {
             base_vv: self.vv.clone(),
             base_items: self.base.values().cloned().collect(),
             records,
+            ring: self.ring.clone(),
         }
     }
 
@@ -870,7 +1472,7 @@ impl Engine {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::op::test_util::{keys, olk, record_for};
+    use crate::op::test_util::{keys, record_for, vk};
     use crate::op::{OpKind, seal_record};
 
     const V: VaultId = [7; 16];
@@ -887,13 +1489,13 @@ mod tests {
 
     /// G (index 0) creates the vault and adds B (1) and C (2), who join from its export.
     fn trio() -> [Engine; 3] {
-        let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), olk(9), 1, T0).unwrap();
+        let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, T0).unwrap();
         g.add_device(record_for(&keys(2), IDS[1]), T0 + 1).unwrap();
         g.add_device(record_for(&keys(3), IDS[2]), T0 + 2).unwrap();
         let ex = g.export();
         let dpk = keys(1).dpk();
-        let b = Engine::join(V, IDS[0], dpk, keys(2), olk(9), 1, &ex, T0 + 3).unwrap();
-        let c = Engine::join(V, IDS[0], dpk, keys(3), olk(9), 1, &ex, T0 + 3).unwrap();
+        let b = Engine::join(V, IDS[0], dpk, keys(2), vk(9), 1, &ex, T0 + 3).unwrap();
+        let c = Engine::join(V, IDS[0], dpk, keys(3), vk(9), 1, &ex, T0 + 3).unwrap();
         [g, b, c]
     }
 
@@ -923,30 +1525,20 @@ mod tests {
 
     #[test]
     fn create_vault_emits_device_add_at_seq_1() {
-        let g = Engine::create_vault_with_id(V, IDS[0], keys(1), olk(9), 1, T0).unwrap();
+        let g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, T0).unwrap();
         assert_eq!(g.version_vector().get(&IDS[0]), 1);
         assert!(g.registry().is_active(&IDS[0]));
         assert_eq!(g.log_len(), 1);
-        let r = Engine::create_vault(V, keys(1), olk(9), 1, T0).unwrap();
+        let r = Engine::create_vault(V, keys(1), vk(9), 1, T0).unwrap();
         assert!(r.registry().is_active(r.device_id()));
     }
 
     #[test]
     fn join_requires_own_add_and_syncs_items() {
-        let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), olk(9), 1, T0).unwrap();
+        let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, T0).unwrap();
         login(&mut g, 1, "pre", T0 + 1);
         assert_eq!(
-            Engine::join(
-                V,
-                IDS[0],
-                keys(1).dpk(),
-                keys(2),
-                olk(9),
-                1,
-                &g.export(),
-                T0
-            )
-            .unwrap_err(),
+            Engine::join(V, IDS[0], keys(1).dpk(), keys(2), vk(9), 1, &g.export(), T0).unwrap_err(),
             Error::NotAdded
         );
         g.add_device(record_for(&keys(2), IDS[1]), T0 + 2).unwrap();
@@ -955,7 +1547,7 @@ mod tests {
             IDS[0],
             keys(1).dpk(),
             keys(2),
-            olk(9),
+            vk(9),
             1,
             &g.export(),
             T0 + 3,
@@ -967,17 +1559,7 @@ mod tests {
         assert_eq!(b.version_vector(), g.version_vector());
         // A wrong genesis anchor cannot be joined under.
         assert!(
-            Engine::join(
-                V,
-                IDS[0],
-                keys(5).dpk(),
-                keys(2),
-                olk(9),
-                1,
-                &g.export(),
-                T0
-            )
-            .is_err()
+            Engine::join(V, IDS[0], keys(5).dpk(), keys(2), vk(9), 1, &g.export(), T0).is_err()
         );
     }
 
@@ -1021,14 +1603,14 @@ mod tests {
 
     #[test]
     fn unknown_device_waits_then_resolves() {
-        let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), olk(9), 1, T0).unwrap();
+        let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, T0).unwrap();
         g.add_device(record_for(&keys(2), IDS[1]), T0 + 1).unwrap();
         let mut b = Engine::join(
             V,
             IDS[0],
             keys(1).dpk(),
             keys(2),
-            olk(9),
+            vk(9),
             1,
             &g.export(),
             T0 + 2,
@@ -1040,7 +1622,7 @@ mod tests {
             IDS[0],
             keys(1).dpk(),
             keys(3),
-            olk(9),
+            vk(9),
             1,
             &g.export(),
             T0 + 4,
@@ -1070,7 +1652,7 @@ mod tests {
             hlc: Hlc::from_ms(T0 + 50),
             body: OpBody::ItemPurge { item_id: item(1) },
         };
-        let forged = seal_record(&olk(9), &keys(77), &op).unwrap();
+        let forged = seal_record(&Olk::derive(&vk(9), &V, 1), &keys(77), &op).unwrap();
         let rep = g.receive(&[forged], T0 + 60);
         assert_eq!((rep.accepted, rep.invalid), (0, 1));
         assert_eq!(g.version_vector().get(&IDS[1]), 0);
@@ -1093,12 +1675,14 @@ mod tests {
             t[i] ^= 0x40;
             recs.push(t);
         }
-        let mut other = Engine::create_vault_with_id(V, IDS[0], keys(1), olk(10), 1, T0).unwrap();
+        let mut other = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(10), 1, T0).unwrap();
         recs.push(login(&mut other, 1, "other olk", T0 + 5));
         let [_, mut b, _] = trio();
         let n = recs.len();
         let rep = b.receive(&recs, T0 + 9);
-        assert_eq!(rep.invalid, n);
+        // Wrong-key records and a flipped epoch byte are "no key"; the rest is invalid.
+        assert_eq!(rep.invalid + rep.no_key, n);
+        assert!(rep.no_key >= 1);
         assert_eq!(rep.accepted, 0);
     }
 
@@ -1119,7 +1703,7 @@ mod tests {
                 writes: vec![(16, SecretValue::new(text("second")))],
             },
         };
-        let second = seal_record(&olk(9), &keys(2), &evil).unwrap();
+        let second = seal_record(&Olk::derive(&vk(9), &V, 1), &keys(2), &evil).unwrap();
         let rep = g.receive(&[second], T0 + 10);
         assert_eq!(rep.equivocations, vec![IDS[1]]);
         assert!(g.flagged_devices()[&IDS[1]].equivocation);
@@ -1174,7 +1758,7 @@ mod tests {
             },
         };
         assert_eq!(op.kind(), OpKind::Other(0x14));
-        let r = seal_record(&olk(9), &keys(2), &op).unwrap();
+        let r = seal_record(&Olk::derive(&vk(9), &V, 1), &keys(2), &op).unwrap();
         let rep = g.receive(std::slice::from_ref(&r), T0 + 6);
         assert_eq!(rep.accepted, 1);
         assert_eq!(g.version_vector().get(&IDS[1]), 1);
@@ -1280,7 +1864,7 @@ mod tests {
             IDS[0],
             keys(1).dpk(),
             keys(4),
-            olk(9),
+            vk(9),
             1,
             &e[0].export(),
             T0 + 31,
@@ -1339,7 +1923,14 @@ mod tests {
         let mut signed = op_bytes.to_vec();
         signed.extend_from_slice(&signer.sign(&crate::op::signing_message(op_bytes)));
         let padded = padding::pad(&signed, crate::op::PAD_FLOOR);
-        let env = seal(Kind::OpLog, &olk(9), 1, &padded, &aad::op(&V, &device, seq)).unwrap();
+        let env = seal(
+            Kind::OpLog,
+            &Olk::derive(&vk(9), &V, 1),
+            1,
+            &padded,
+            &aad::op(&V, &device, seq),
+        )
+        .unwrap();
         let mut rec = device.to_vec();
         rec.extend_from_slice(&seq.to_be_bytes());
         rec.extend_from_slice(&env);
@@ -1400,20 +1991,11 @@ mod tests {
     fn device_ops_sort_after_those_they_depend_on_despite_a_fast_clock() {
         let day = 24 * 3600 * 1000;
         let mut g =
-            Engine::create_vault_with_id(V, IDS[0], keys(1), olk(9), 1, T0 + 2 * day).unwrap();
+            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, T0 + 2 * day).unwrap();
         g.add_device(record_for(&keys(2), IDS[1]), T0 + 2 * day + 1)
             .unwrap();
-        let mut b = Engine::join(
-            V,
-            IDS[0],
-            keys(1).dpk(),
-            keys(2),
-            olk(9),
-            1,
-            &g.export(),
-            T0,
-        )
-        .unwrap();
+        let mut b =
+            Engine::join(V, IDS[0], keys(1).dpk(), keys(2), vk(9), 1, &g.export(), T0).unwrap();
         // B's clock is 2 days behind G's, and absorption of G's HLCs is capped at +24 h.
         b.add_device(record_for(&keys(3), IDS[2]), T0 + 5).unwrap();
         let c = Engine::join(
@@ -1421,7 +2003,7 @@ mod tests {
             IDS[0],
             keys(1).dpk(),
             keys(3),
-            olk(9),
+            vk(9),
             1,
             &b.export(),
             T0 + 6,
@@ -1447,5 +2029,70 @@ mod tests {
         let [mut g, ..] = trio();
         login(&mut g, 1, "hunter2", T0);
         assert!(!format!("{g:?}").contains("hunter2"));
+    }
+
+    #[test]
+    fn vk_rotate_with_a_wrong_epoch_is_counted_but_changes_nothing() {
+        let [mut g, b, _] = trio();
+        let n = b.version_vector().get(&IDS[1]) + 1;
+        // A genesis-epoch rotation jumping to epoch 5: it decodes, but no valid candidate
+        // sits at epoch 4, so it is an invalid candidate and changes nothing.
+        let op = Op {
+            vault_id: V,
+            epoch: 1,
+            device_id: IDS[1],
+            seq: n,
+            hlc: Hlc::from_ms(T0 + 20),
+            body: OpBody::VkRotate {
+                epoch: 5,
+                commit: [1; 32],
+                deliveries: vec![],
+            },
+        };
+        let rec = seal_record(&Olk::derive(&vk(9), &V, 1), &keys(2), &op).unwrap();
+        let (ring, key, epoch) = (g.key_ring().clone(), g.write_key(), g.epoch());
+        let items = g.state_bytes().to_vec();
+        let rep = g.receive(std::slice::from_ref(&rec), T0 + 30);
+        assert_eq!(
+            (rep.accepted, rep.invalid, rep.no_key, rep.pending),
+            (1, 0, 0, 0)
+        );
+        assert_eq!(g.version_vector().get(&IDS[1]), n);
+        assert_eq!(g.key_ring(), &ring);
+        assert_eq!((g.write_key(), g.epoch()), (key, epoch));
+        assert_eq!(g.state_bytes().to_vec(), items);
+        assert!(!rep.registry_changed);
+        // It is kept and forwarded.
+        assert!(g.records_missing_from(&VersionVector::new()).contains(&rec));
+    }
+
+    #[test]
+    fn record_at_an_epoch_without_a_key_is_no_key_not_invalid() {
+        let [mut g, ..] = trio();
+        let other = Olk::derive(&vk(9), &V, 2);
+        let op = Op {
+            vault_id: V,
+            epoch: 2,
+            device_id: IDS[1],
+            seq: 1,
+            hlc: Hlc::from_ms(T0 + 20),
+            body: OpBody::ItemPurge { item_id: item(1) },
+        };
+        let rec = seal_record(&other, &keys(2), &op).unwrap();
+        let rep = g.receive(&[rec], T0 + 30);
+        assert_eq!(
+            (rep.accepted, rep.invalid, rep.no_key, rep.pending),
+            (0, 0, 1, 0)
+        );
+    }
+
+    #[test]
+    fn engine_exposes_its_ring_and_write_key() {
+        let [g, ..] = trio();
+        assert_eq!(g.key_ring().len(), 1);
+        assert_eq!(g.write_key().0, 1);
+        assert_eq!(g.write_vk().expose(), &[9; 32]);
+        assert_eq!(g.epoch(), 1);
+        assert_eq!(g.sync_state().ring.as_ref(), Some(g.key_ring()));
     }
 }

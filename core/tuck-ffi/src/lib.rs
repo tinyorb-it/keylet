@@ -79,6 +79,9 @@ impl From<tuck_vault::Error> for TuckError {
             E::NoPendingRecovery => Self::NoPendingRecovery,
             E::NotFound => Self::NotFound,
             E::ReadOnly => Self::ReadOnly,
+            E::SelfRemoval => Self::InvalidInput {
+                message: "a device can't remove itself".into(),
+            },
             E::InvalidWelcome => Self::InvalidInput {
                 message: "invalid welcome".into(),
             },

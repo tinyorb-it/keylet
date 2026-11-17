@@ -1,7 +1,7 @@
 # ADR 0003 — Sync engine, device keys and pairing core (Phase 3 design pass)
 
 - **Status:** Accepted (design pass, 2026-11-17). Refines CRYPTO.md §3, §6 and §8; CRYPTO.md points here.
-- **Scope now:** `tuck-crypto` device keys, `tuck-cbor`, `tuck-sync` (PLAN 3.1) and the `tuck-pair` core (CPace + the §8.4 state machine). **Waits for the owner's iPhone / team ID:** BLE, iroh, on-device pairing, keychain storage of device keys (spikes 0.5a–d). **Built since:** the vault wiring and persistence (§8, §10). **Next:** the export/Welcome wire form, then VK rotation (§6.6) and the mailbox (§9.3).
+- **Scope now:** `tuck-crypto` device keys, `tuck-cbor`, `tuck-sync` (PLAN 3.1) and the `tuck-pair` core (CPace + the §8.4 state machine). **Waits for the owner's iPhone / team ID:** BLE, iroh, on-device pairing, keychain storage of device keys (spikes 0.5a–d). **Built since:** the vault wiring and persistence (§8, §10). **Built since:** the export/Welcome wire form (§11). **Next:** VK rotation (§12, Accepted 2026-11-17), then the mailbox (§9.3).
 
 ## 1. Device keys
 
@@ -30,8 +30,10 @@
 | 0x04 | item_purge | `{0: item_id}` |
 | 0x10 | device_add | `{0: device_id, 1: DPK, 2: DKPK, 3: NPK, 4: kdf (opaque map), 5: meta (bstr, Envelope 0x06)}` |
 | 0x11 / 0x12 | device_remove / device_lost | `{0: device_id, 1: cutoff_seq}` |
+| 0x14 | vk_rotate | `{0: epoch', 1: commit, 2: [[device_id, delivery], …]}` (§12) |
+| 0x16 | vk_grant | `{0: device_id, 1: [[epoch, commit], …], 2: delivery}` (§12) |
 
-0x02 item_trash / 0x03 item_restore are **not used**: trash and restore are `item_put` writes of the `trashed` field. Unknown or reserved kinds (0x13 password_change, 0x14 vk_rotate, 0x15, 0x20) are verified, kept and forwarded, but change no state yet.
+0x02 item_trash / 0x03 item_restore are **not used**: trash and restore are `item_put` writes of the `trashed` field. Unknown or reserved kinds (0x13 password_change, 0x15 recovery_rotate, 0x20 settings_put) are verified, kept and forwarded, but change no state yet.
 
 **Op bodies carry plaintext field writes inside the OLK envelope; there is no IK layer in ops.** OLK already gives confidentiality and integrity against everyone outside the vault. Item keys become purely local at-rest keys: each device wraps its own copy of an item under its own IK. Consequence: §6.6 step 4 ("lost" → fresh IKs everywhere) is moot, because a lost device's IKs protect only its own disk.
 
@@ -79,6 +81,11 @@ An item is `item_id → {field_id → Register}` plus a `purged` flag. A **write
 - **Known edge (Low, accepted):** device ops are checked against the cutoff so far in that order, item ops against the final cutoff. With two concurrent removes `c1 < s ≤ c2`, X's item op `s` stays but X's device op `s` can be dropped. It is still deterministic.
 - **Removal does not cascade:** devices that X added stay until removed themselves. On removal, the UI lists the devices X added so the user can remove them too.
 - **Trust limit (documented, not defended):** members are trusted. Two conflicting `device_add(X)` ops (only a malicious member could make them) can leave replicas counting X's ops differently. That is the same caveat as equivocation. A thief holding an unlocked device can do anything a member can before it is removed, including backdating HLCs to win the order of device ops. The defence is the visible device list, removal and VK rotation (§6.6, built in 3.2).
+- **Open problem (High, found 2026-11-17 while building §12; must be decided before release).** Replay order is author-chosen HLC, and a remove is checked only against cutoffs earlier in that order. So a device *already removed*, which still holds its DSK and an old VK, can author a `device_remove` of its remover with an HLC just above its own last op: below the remover's HLC, and allowed because the remover absorbed E's ops. That remove sorts first and wins. The removed device is active again, the owner's device is cut off at a cutoff the attacker picks, and that device's later ops (its rotation included) are retracted. No order rule based on HLC fixes this, because "concurrent" is always claimable. Options to weigh:
+  - (1) Removals must also carry a signature by a key derived from the master password. A thief with an unlocked app holds VK and LUK, not MKey. This adds a password-key op and an offline-guessing target equal to `wrap_pw`.
+  - (2) Concurrent mutual removals remove both devices, and a removal's cutoff never retracts its target's device ops. This trades the takeover for a denial of service of one device.
+  - (3) A seniority tiebreak. A stolen senior device then wins.
+  - The same root causes a correctness bug (Medium). Compaction judges causal stability on a partial registry, so a later, earlier-ordered removal can flip which devices count as active. Active devices then diverge after compacting. The rotation proptest gossips before it compacts for this reason.
 
 ## 6. Version vectors, receipt and compaction
 
@@ -131,7 +138,7 @@ If anything fails, the transaction rolls back and the vault stays as it was; the
 - `meta` gains `genesis_id`, `genesis_dpk` (plaintext; DPK is public) and `sync_state` (envelope).
 - `items`: **the base**, one row per item (tombstones and partial items included), §4 array form under a fresh per-device IK on every write, `hlc` column unused (0). *Why the base is per row and not one Envelope 0x04 blob:* compaction then rewrites only the items it touched. Envelope 0x04 is the wire form of an export (§11), built on demand from these rows.
 - `ops(id, device_id, seq, pending, record)`: `pending = 0` rows are verified log records, unique on `(device_id, seq)` (the first one wins, as in §6); `pending = 1` rows wait for a gap or an unknown device and may repeat a `(device_id, seq)`. Records that fail AEAD or the signature are never stored. "Invalid" is not a stored status: a verified record that doesn't decode or that a removal made ineffective stays in the log, and its effect is recomputed from the registry at load.
-- `sync_state` = Envelope 0x04 under OLK, `snapshot_id = 0¹⁶` (reserved: no export may use it), padded to the 256 B floor, holding CBOR `{0: VV, 1: clock last HLC, 2: {device_id: acked VV}, 3: {device_id: flags (bit 0 equivocation, bit 1 clock drift)}}`. Encrypted, not plaintext columns, so tampering at rest (raising an ack to force early compaction, or the VV to stop fetching) fails the unlock instead of silently losing edits.
+- `sync_state` = Envelope 0x04 under OLK, `snapshot_id = 0¹⁶` (reserved: no export may use it), padded to the 256 B floor, holding CBOR `{0: VV, 1: clock last HLC, 2: {device_id: acked VV}, 3: {device_id: flags (bit 0 equivocation, bit 1 clock drift)}, 4: key ring (§12)}`. Encrypted, not plaintext columns, so tampering at rest (raising an ack to force early compaction, or the VV to stop fetching) fails the unlock instead of silently losing edits.
 - The clock is persisted, not recomputed: recomputing from stored HLCs would either let a poisoned remote HLC raise it or, after a backwards clock jump, let new writes lose to our own older ones.
 
 **Load:** decrypt the base rows, the ops and `sync_state`, then `Engine::restore`: VV, clock, acks and flags as stored; every stored record is re-opened and its signature re-verified (as a bootstrap, like `join`). Any stored log record that fails, or doesn't end up back in the log, makes the unlock fail as corrupt. Items = base ⊔ valid log ops. *Known limit:* someone who can write the database can delete uncompacted records (a gap left by compaction looks the same). That is the same class as deleting the file, which no local format prevents.
@@ -143,7 +150,7 @@ If anything fails, the transaction rolls back and the vault stays as it was; the
 ## 11. Export (snapshot wire form) and the Welcome (CRYPTO §6.5, §8.5–8.6 refined, 2026-11-17)
 
 **Sealed export** (`Engine::seal_export`): what a sponsor hands a joiner; later also the snapshot inside a backup (§7.3).
-- `body` = CBOR `{0: v=1, 1: vault_id, 2: epoch, 3: author device_id, 4: snapshot_id (random, never 0¹⁶), 5: created_hlc, 6: genesis_id, 7: genesis_dpk, 8: base VV, 9: [base items, §4 array form, ascending item_id], 10: [records (bstr): log in (device, seq) order, then pending]}`.
+- `body` = CBOR `{0: v=1, 1: vault_id, 2: epoch, 3: author device_id, 4: snapshot_id (random, never 0¹⁶), 5: created_hlc, 6: genesis_id, 7: genesis_dpk, 8: base VV, 9: [base items, §4 array form, ascending item_id], 10: [records (bstr): log in (device, seq) order, then pending], 11: key ring (§12)}`.
 - `signed = body ‖ Ed25519(DSK_author, "tuck/v1/snap-sig" ‖ SHA-256(body))`.
 - `wire = author_device_id[16] ‖ snapshot_id[16] ‖ Envelope(0x04, OLK_epoch, pad(signed, 256), aad = "tuck/v1/snap" ‖ vault_id ‖ author_device_id ‖ snapshot_id)`.
 - **Open** (`Engine::join_sealed`): the outer ids → AEAD → unpad → split off the last 64 bytes → strict decode (canonical; `v`, vault, epoch, author and snapshot id must equal the outer values, the genesis must equal the anchor the caller got from the Welcome) → join as today → the author must be active in the joined registry and the signature must pass `verify_strict` with its DPK. Any failure discards the engine.
@@ -165,37 +172,71 @@ If anything fails, the transaction rolls back and the vault stays as it was; the
 
 **Vault sync hooks** (for the transports, 3.3): `version_vector()`, `records_missing_from(peer_vv)`, `receive(records)` (commits and refreshes the view), `record_ack(device, vv)` (commits).
 
-## 12. VK rotation (CRYPTO §6.6) — Proposed, not built
+## 12. VK rotation (CRYPTO §6.6) — Accepted 2026-11-17, refined while building
 
-**When:** in the same user action as a `device_remove`/`device_lost` authored by this device (only the remover rotates), and later on demand. A rotation is pointless while the removed device can still reach new keys, so the remove and the rotation are committed together.
+Refinements made while building it: key ops are sealed under the genesis key, deliveries open from records still waiting for a gap, the genesis key's holders are every known device, a new epoch is one above the highest valid one, and epochs must stay dense.
 
-**Op `vk_rotate` (0x14)**, authored at the **old** epoch (sealed under `OLK_e`, so every member still syncing sees it):
-- body `{0: epoch' = e + 1, 1: [{0: device_id, 1: Sealed(0x10, to DKPK, VK' ‖ u32(epoch'), ctx_aad = "tuck/v1/vk-delivery" ‖ vault_id ‖ device_id ‖ u32(epoch'))}], 2: commit = HMAC-SHA256(VK', "tuck/v1/vk-commit" ‖ vault_id ‖ u32(epoch'))}`.
-- One entry per device active in the rotator's view after the removal, the rotator excluded. About 1.2 KB per device.
-- A receiver checks the commitment after opening its entry with DKSK, which needs no password.
+**When.** In the same user action as a `device_remove`/`device_lost` authored by this device, and on demand. Both re-check the master password, as `sponsor` does: a thief holding an unlocked device must not be able to lock the owner's other devices out. The vault authors the remove and the rotation and commits them in one transaction. A device can't remove itself.
 
-**Epoch switch on each device:**
-- **New writes:** new ops are authored at `epoch'` under `OLK'`. Item rows are rewritten under `KWK'` with fresh IKs (they are anyway). `sync_state` moves to `OLK'`. `recovery_wrap` is re-sealed to RPK.
-- **`wrap_pw`:** it is re-wrapped under LUK, which the vault keeps in memory while unlocked and zeroizes on lock. *Why:* this avoids a password prompt. A memory dump already yields VK, DSK and DKSK, so keeping LUK adds no real exposure.
-- **Locked device:** it stores the delivery and switches at the next unlock.
-- **Old records:** they keep the epoch they were sealed under. Device ops are never compacted, so a **key ring** `{epoch → [VK…]}` is kept, sealed under the current VK in `sync_state`. Records open with their own epoch's keys. The ring also travels in the Welcome, so a joiner can verify old device ops.
+**Keys are named by `KeyId = (epoch, commit)`**, `commit = HMAC-SHA256(key = VK, "tuck/v1/vk-commit" ‖ vault_id ‖ u32(epoch))`. The creation epoch (0 for every vault Tuck makes) has exactly one key, the *genesis key*. Every member holds it, because rings are never pruned and every export carries the ring. Rotations always go above the creation epoch. Concurrent rotations can give a later epoch several keys (*candidates*).
 
-**Concurrent rotations to the same `epoch'`:**
-- Every candidate key stays in the ring, and records try them in order.
-- New writes use the winner, the `vk_rotate` with the highest `(hlc, device_id)`.
-- If the merged registry shows that any device holding a candidate key for the current epoch is no longer active, the device that removed it rotates again.
-- Rare by construction; the property tests must show it terminates.
+**Ops.** Both are *key ops*: verified, kept and forwarded like any op, **never compacted** (like device ops), not part of the registry replay. Both are **sealed under the genesis key** (op epoch = the creation epoch); a key op sealed under any other key is kept but has no effect. *Why (found while building):* a key op sealed under a newer key deadlocks a device that lacks that key, for example a device added concurrently with a rotation, whose grant would be sealed under the very key it needs. A removed device that still sees these records learns only epochs, commits and recipient ids, the same as the old-key sealing exposed; the keys travel inside deliveries.
+- `vk_rotate` (0x14): `{0: epoch', 1: commit, 2: [[device_id, delivery], …]}`. `epoch'` = 1 + the highest epoch with a valid candidate in the author's log, so a removal's rotation wins even when the remover was behind. One delivery per device active in the author's view, the author excluded, ascending `device_id` (may be empty).
+- `vk_grant` (0x16, new; 0x15 stays `recovery_rotate`): `{0: device_id, 1: [[epoch, commit], …], 2: delivery}`. Gives keys that already exist to one device; the list is strictly ascending and not empty.
+- **Delivery** = `Sealed(0x10, to the recipient's DKPK, n × (u32(epoch) ‖ VK), ctx_aad = "tuck/v1/vk-delivery" ‖ vault_id ‖ recipient_id ‖ author_id ‖ u64(seq))`. Entries come in the order the op lists them (one for a rotation). If any entry doesn't match its listed commit, or claims a key at or below the creation epoch other than the genesis key, the whole delivery is ignored. Binding `(author, seq)` stops a delivery being lifted into another op. Opening needs only DKSK.
+- Decode caps: ≤ 1024 deliveries per rotation, ≤ 4096 keys per grant.
 
-**Not affected:**
-- Causal stability and compaction, because they work by VV.
-- The removed device, which already can't open the deliveries; peers refuse its later ops through the cutoff.
-- The mailbox pointer (MBID/MBT change), which comes with 3.4.
+**Key ring.** Every key the device has ever held, `{KeyId → VK}`, never pruned: device and key ops are never compacted and stay sealed under their original key, and a joiner has to open them. Size: one 36-byte entry per candidate (100 rotations ≈ 3.6 KB). Stored as `sync_state` key 4 (array of `bstr(u32(epoch) ‖ VK)`, ascending by KeyId), so it is sealed under the current OLK: `wrap_pw` gives the current VK, which opens `sync_state`, which gives the ring. A `sync_state` without key 4 (written before rotation existed) means a ring holding only the current key.
 
-**Tests to write first:**
+**Opening records.** The epoch in the envelope header picks the ring keys to try. A record that no held key opens is *no key yet*: it is kept for the rest of that `receive`, retried whenever a delivery adds keys (so a `vk_rotate` at `e` and records at `e + 1` work in one batch), and then dropped and counted as `no_key`, not flagged. The peer resends it, because our VV never counted it. The decoded op's epoch must equal the epoch of the key that opened it. At restore every stored record must open. A delivery is opened as soon as its record verifies, even while the record waits for a gap in its author's seqs: the ring only decides what can be opened, never what is valid. So a device stuck behind an author's newer-epoch records still gets the grant that unblocks them, in the same batch.
+
+**What enters the ring** (from the independent checks, so that junk keys can never block a later rotation's key):
+- Each key must be named by a `vk_rotate` in the log. A delivery whose keys aren't all taken stays unopened. It is retried when a rotation naming one of its keys enters the log, or when the registry changes.
+- A key whose candidate is valid always enters (absolute cap 65 536). A key whose candidate isn't valid in our current view counts against the budget of the device that delivered it: 64 such keys per delivering device per session. Junk spends only its sender's budget, so it can't crowd out the removal's rotation or an honest key that only looks invalid during concurrent removals. Delivering a key needs the key itself, so a copied commit spends nothing of anyone else's budget.
+- A delivery is decapsulated at most once per session once fully taken.
+- A delivery is opened from any verified op of a known author, even one past its author's cutoff. *Why:* while devices hold different parts of the log, the registry can disagree across devices, for example during concurrent mutual removals. If a recipient refused a key because its partial view counted the rotator as cut off, while every other device counted that recipient as a holder, no one would ever grant the key, and the recipient could never open the device ops that would settle the disagreement.
+- An active member can still add valid keys, one accepted `vk_rotate` each. That is the same order of harm as flooding the log, which members can already do.
+
+**Derived from the log** (identical on devices holding the same log):
+- *Candidates*: the genesis key, plus `(epoch', commit)` of every verified `vk_rotate` sealed at the creation epoch. Two ops naming the same KeyId are one candidate: holders merge, and it is valid if either op is. *Valid*: the genesis key always. A rotation is valid when the final registry accepts its author at that seq (like item ops), `epoch'` is above the creation epoch, and, above creation + 1, the log holds a valid candidate at `epoch' − 1`. Epochs stay dense, so no member can jump the epoch toward `u32::MAX`.
+- *Holders(K)*: for the genesis key, every device the registry knows (every member holds it, so it is never granted); for a rotation, its author and recipients; plus every recipient of a verified `vk_grant` listing K. Counted only from ops the registry accepts at that seq, so a removed device can neither fake a taint by copying a live commit nor stop grants by listing recipients.
+- *Live*: valid and at least one holder is active. `E_max` = the highest epoch with a live candidate.
+- *Tainted*: some live candidate at `E_max` has a holder that is known but not active.
+
+**Write key.** A device writes with its held, valid candidate with the highest `(epoch, hlc, author)`. That is usually the global winner. A device that doesn't hold the newest key yet keeps writing at the older epoch instead of stopping (availability first). A removed device could read those few records: the same window as before the rotation reached that device.
+
+**Key maintenance** (`Engine::maintain_keys`). The vault runs it at every commit while the device can author: edits, receive, acks, unlock and sponsoring.
+1. If `E_max` is tainted and this device holds a live key at `E_max`, it rotates.
+2. For every other active device D, it collects every held candidate K with D ∉ Holders(K), valid or not (honest devices may have written under a candidate that later became invalid), and authors one `vk_grant` per D. Duplicate grants from several holders are harmless.
+
+A device that can't author (locked, removed, mismatched keys) does nothing. A remove and its rotation are authored and committed together; a sponsor's `add_device` and the maintenance that grants the joiner its keys are too. A failed maintenance never blocks saving or unlocking; it is retried at the next commit. A `device_add` whose DKPK doesn't parse as an X-Wing key doesn't decode, so every registered device can be sealed to.
+
+**Epoch switch.** Whenever the engine's write key differs from the header's (a new epoch, or a different candidate at the same epoch), the vault switches in that commit's transaction: every base row re-sealed under the new KWK with a fresh IK, `sync_state` (with the ring) under the new OLK, `wrap_pw` re-wrapped under LUK, `recovery_wrap` re-sealed to RPK, and the header epoch. LUK is kept in memory while unlocked and zeroized on lock. *Why:* no password prompt, and a memory dump already yields VK, DSK and DKSK. Biometric wraps (not built yet) will be re-made by the app after a switch.
+
+**Concurrent rotations, and why they stop.**
+- Several candidates at one epoch: every device keeps all of them and writes with its best valid one.
+- A rotation authored without knowing a concurrent removal may deliver to the removed device. That taints `E_max`, and every active holder of a live `E_max` key rotates again.
+- A rotator cut off before its rotation leaves an invalid candidate that is never written with. The device that cut it off had seen its earlier removal, so it rotates itself.
+- *Termination.* Rotations start only from user actions (finitely many) or from taint. No device becomes active again (remove beats add). Once every device op has reached every active device, new rotations and grants reach only active devices, so they create no new taint. A tainted `E_max` is then left after at most one rotation per active holder, and those rotations are clean. Grants stop once every active device holds every candidate. The property test checks this.
+- *Accepted inefficiency:* a peer that receives a removal without the rotation right after it (a cut batch) rotates as well. Transports should send a peer's whole missing range in one batch.
+
+**Locked device.** A locked device can't open op records, because they need VK. After unlock it syncs like any device: the `vk_rotate` is sealed under the genesis key, its delivery opens with DKSK, and it switches in that receive's commit. Unlock also runs maintenance, and switches if the write key differs from the header's (after a crash, or once background sync stores records while locked).
+
+**Joiner.** The sealed export body gains key 11: the sponsor's whole ring, in the same encoding. The Welcome is unchanged. Its VK and epoch are the sponsor's write key, which opens the export, and the ring must contain them. The sponsor's commit after `add_device` runs maintenance, which grants the joiner every key, so peers can see from the log that it holds them and don't grant again.
+
+**Exports, backups and restores.** Records keep their epochs. The ring travels in the export, so a backup (CRYPTO §7.3, which seals an export) can open every epoch. Restore re-opens every stored record with the ring from `sync_state`.
+
+**Not affected.**
+- Causal stability and compaction, which work by VV.
+- The registry: key ops aren't device ops.
+- The removed device: it can't open deliveries, and peers refuse its later ops through the cutoff.
+- The mailbox pointer (MBID/MBT change, 3.4): the rotation will be published under both mailboxes.
+
+**Tests (written first).**
 - 3 devices; removing C rotates. A and B converge at epoch 1, and C can't open any epoch-1 record.
 - A device that is locked during the rotation switches at its next unlock.
 - Restarts across a rotation.
-- Concurrent removals and rotations.
-- A joiner after a rotation.
+- Concurrent removals and rotations re-rotate once and end clean.
+- A joiner after a rotation opens every old record.
 - The Recovery Kit still works after a rotation.
-- A convergence property-test variant with random rotations.
+- A convergence property-test variant with random rotations and removals.

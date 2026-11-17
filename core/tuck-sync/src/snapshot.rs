@@ -1,12 +1,12 @@
 //! The sealed export: the snapshot wire form a sponsor hands a joiner (ADR 0003 §11).
 
 use crate::engine::{Engine, Export};
-use crate::{Error, Hlc, codec, state::ItemState, vv::VersionVector};
+use crate::{Error, Hlc, codec, ring::KeyRing, state::ItemState, vv::VersionVector};
 use sha2::{Digest, Sha256};
 use tuck_cbor::Value;
 use tuck_crypto::{
-    DeviceId, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, Kind, Olk, VaultId, aad, open, padding,
-    random_bytes, seal, verify_strict,
+    DeviceId, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, Kind, Olk, VaultId, VaultKey, aad, open,
+    padding, random_bytes, seal, verify_strict,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -81,6 +81,7 @@ impl Body<'_> {
                         .collect(),
                 ),
             ),
+            (Value::Int(11), self.export.ring.to_value()),
         ]);
         let out = Zeroizing::new(tuck_cbor::encode(&v));
         v.zeroize();
@@ -137,7 +138,7 @@ impl Engine {
         }
         .encode();
         let wire = seal_wire(
-            self.olk(),
+            &self.olk(),
             self.epoch(),
             self.vault_id(),
             self.device_id(),
@@ -162,7 +163,7 @@ impl Engine {
         genesis_id: DeviceId,
         genesis_dpk: [u8; ED25519_PK_LEN],
         keys: DeviceKeys,
-        olk: Olk,
+        vk: VaultKey,
         epoch: u32,
         wire: &[u8],
         now_ms: u64,
@@ -179,6 +180,7 @@ impl Engine {
         if snapshot_id == [0; 16] {
             return Err(Error::Malformed("export snapshot id"));
         }
+        let olk = Olk::derive(&vk, &vault_id, epoch);
         let padded = open(
             Kind::Snapshot,
             &olk,
@@ -207,7 +209,7 @@ impl Engine {
             genesis_id,
             genesis_dpk,
             keys,
-            olk,
+            vk,
             epoch,
             &export,
             now_ms,
@@ -237,7 +239,7 @@ fn decode_body(
         v.zeroize();
         return Err(Error::Malformed("export"));
     }
-    let f = codec::exact_map(&v, 11)?;
+    let f = codec::exact_map(&v, 12)?;
     if codec::int(f[0])? != BODY_VERSION
         || codec::array::<16>(f[1])? != *vault_id
         || codec::int(f[2])? != u64::from(epoch)
@@ -268,9 +270,11 @@ fn decode_body(
         .iter()
         .map(|r| codec::bytes(r).map(<[u8]>::to_vec))
         .collect::<Result<Vec<_>, _>>()?;
+    let ring = KeyRing::from_value(vault_id, f[11])?;
     Ok(Export {
         base_vv,
         base_items,
         records,
+        ring,
     })
 }

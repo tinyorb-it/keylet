@@ -76,21 +76,25 @@ struct ItemDetailView: View {
                     Label("Restore", systemImage: "arrow.uturn.backward")
                 }
                 .help("Restore this login")
+                .disabled(!model.canEdit)
             }
             ToolbarItem {
                 Button { confirmDelete = true } label: { Label("Delete Forever", systemImage: "trash") }
                     .help("Delete this login forever")
+                    .disabled(!model.canEdit)
             }
         } else {
             ToolbarItem {
                 Button { model.editorRequest = .edit(item.id) } label: { Label("Edit", systemImage: "pencil") }
                     .help("Edit this login")
+                    .disabled(!model.canEdit)
             }
             ToolbarItem {
                 Button { Task { await model.trash(id: item.id); onGone() } } label: {
                     Label("Move to Trash", systemImage: "trash")
                 }
                 .help("Move this login to the Trash")
+                .disabled(!model.canEdit)
             }
         }
     }
@@ -104,7 +108,9 @@ struct ItemDetailView: View {
                     Task { await model.restore(id: item.id); onGone() }
                 }
                 .tuckPrimaryButton()
+                .disabled(!model.canEdit)
                 Button("Delete Forever", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                    .disabled(!model.canEdit)
                     .buttonStyle(TuckButtonStyle())
                     .foregroundStyle(TuckTokens.Colors.danger)
                     .fixedSize()
@@ -113,9 +119,11 @@ struct ItemDetailView: View {
             ActionStack {
                 Button("Edit", systemImage: "pencil") { model.editorRequest = .edit(item.id) }
                     .tuckPrimaryButton()
+                    .disabled(!model.canEdit)
                 Button("Move to Trash", systemImage: "trash") {
                     Task { await model.trash(id: item.id); onGone() }
                 }
+                .disabled(!model.canEdit)
                 .buttonStyle(TuckButtonStyle())
                 .fixedSize()
             }

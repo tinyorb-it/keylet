@@ -61,6 +61,12 @@ nonisolated public enum PocketLayout {
     /// Body height of the compact "Nothing like that yet" state.
     public static let emptyBodyHeight: CGFloat = 170
 
+    /// The home body's height: the hero (or empty prompt) plus the read-only notice above it, when there is one.
+    /// `nil` until the content is measured.
+    public static func homeBody(content: CGFloat?, banner: CGFloat?) -> CGFloat? {
+        content.map { $0 + (banner ?? 0) }
+    }
+
     /// The tallest the panel may be on a screen whose usable height is `visibleHeight`.
     public static func maxHeight(visibleHeight: CGFloat) -> CGFloat {
         max(TuckTokens.Layout.panelMinHeight, min(TuckTokens.Layout.panelHeight, visibleHeight - screenReserve))

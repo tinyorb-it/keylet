@@ -442,4 +442,47 @@ import TuckKit
         clipboard.clearIfUnchanged(since: token)
         #expect(clipboard.contents == "something else")
     }
+
+    private func makeKeyedModel(url: URL, keys: InMemoryDeviceKeyStore) throws -> AppModel {
+        let service = try VaultService(url: url, kdfClass: .constrained, deviceKeys: keys)
+        let suite = "tuckui-tests-\(UUID().uuidString)"
+        return AppModel(service: service, settings: TuckSettings(defaults: UserDefaults(suiteName: suite)!),
+                        clipboard: InMemoryClipboard())
+    }
+
+    @Test func aNormalVaultCanBeEditedAndLockResetsTheFlag() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "tuckui-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = try makeKeyedModel(url: dir.appending(path: "v.tuckdb"), keys: InMemoryDeviceKeyStore())
+        #expect(model.canEdit)
+        await model.start()
+        await model.createVault(password: password)
+        #expect(model.phase == .unlocked && model.canEdit)
+        model.lock()
+        #expect(model.canEdit)
+    }
+
+    @Test func missingDeviceKeysOpenTheVaultReadOnly() async throws {
+        let dir = FileManager.default.temporaryDirectory
+            .appending(path: "tuckui-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appending(path: "v.tuckdb")
+        let keys = InMemoryDeviceKeyStore()
+        let first = try makeKeyedModel(url: url, keys: keys)
+        await first.start()
+        await first.createVault(password: password)
+        #expect(first.canEdit)
+        first.lock()
+        try await Task.sleep(for: .milliseconds(200))
+        keys.removeAll()
+
+        let second = try makeKeyedModel(url: url, keys: keys)
+        await second.start()
+        await second.unlock(password: password)
+        #expect(second.phase == .unlocked)
+        #expect(!second.canEdit)
+        second.lock()
+        #expect(second.canEdit)
+    }
 }

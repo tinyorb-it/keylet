@@ -53,6 +53,7 @@ struct IOSVaultTab: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { model.editorRequest = .new } label: { Image(systemName: "plus") }
                         .accessibilityLabel("New login")
+                        .disabled(!model.canEdit)
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
@@ -84,6 +85,7 @@ struct IOSVaultTab: View {
                 } actions: {
                     Button("Add a login", systemImage: "plus") { model.editorRequest = .new }
                         .tuckPrimaryButton()
+                        .disabled(!model.canEdit)
                 }
             }
         }

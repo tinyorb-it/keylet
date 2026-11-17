@@ -68,6 +68,15 @@ import TuckKit
         #expect(PocketLayout.height(for: .home(bodyHeight: 400), maxHeight: 300) == 300)
     }
 
+    @Test func theReadOnlyBannerGrowsTheHomeBodyAndTheFit() {
+        #expect(PocketLayout.homeBody(content: 300, banner: nil) == 300)
+        #expect(PocketLayout.homeBody(content: 300, banner: 90) == 390)
+        #expect(PocketLayout.homeBody(content: nil, banner: 90) == nil)
+        let plain = PocketLayout.height(for: .home(bodyHeight: 300), maxHeight: 560)
+        let withBanner = PocketLayout.height(for: .home(bodyHeight: PocketLayout.homeBody(content: 300, banner: 90)), maxHeight: 560)
+        #expect(withBanner == plain + 90)
+    }
+
     @Test func homeWithoutAMeasurementUsesTheFullHeight() {
         #expect(PocketLayout.height(for: .home(bodyHeight: nil), maxHeight: 560) == 560)
     }

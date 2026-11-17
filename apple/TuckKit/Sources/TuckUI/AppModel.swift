@@ -53,6 +53,8 @@ public final class AppModel {
     /// Changes on every lock so views can drop any state they derived from decrypted data.
     public private(set) var sessionID = UUID()
 
+    /// False when this device's keys are missing or don't match, so the vault is read-only (ADR 0003 §10).
+    public private(set) var canEdit = true
     /// True when the vault has a Recovery Kit. Assumed true until checked so no warning flashes.
     public private(set) var hasRecovery = true
     /// Set by Settings (macOS shows it in the vault window); the flow itself lives in view state.
@@ -280,6 +282,7 @@ public final class AppModel {
         errorMessage = nil
         authenticatedAt = nil
         sessionID = UUID()
+        canEdit = true
         if phase == .unlocked || phase == .starting || sessionHeld { phase = .locked }
         sessionHeld = false
         let service = service
@@ -287,6 +290,7 @@ public final class AppModel {
     }
 
     private func enterUnlocked() async {
+        canEdit = await service.canEdit
         phase = .unlocked
         lastActivity = now()
         await refreshRecovery()
@@ -449,6 +453,7 @@ public final class AppModel {
             lock()
             return
         }
+        if let e = error as? VaultError, e == .readOnly { canEdit = false }
         errorMessage = message(for: error)
     }
 

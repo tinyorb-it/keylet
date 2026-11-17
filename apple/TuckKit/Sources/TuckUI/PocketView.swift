@@ -149,6 +149,8 @@ private struct PocketMain: View {
     @State private var settled = false
     /// The home body's measured height; kept while searching so home ↔ results never flashes another height.
     @State private var homeBody: CGFloat?
+    /// The read-only notice's measured height (with its padding); part of the home body while it shows.
+    @State private var bannerHeight: CGFloat = 0
     @State private var fitTrigger = PocketTrigger.keyboard
     @FocusState private var searchFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -157,12 +159,16 @@ private struct PocketMain: View {
 
     private var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
+    private var homeFitBody: CGFloat? {
+        PocketLayout.homeBody(content: homeBody, banner: model.canEdit ? nil : bannerHeight)
+    }
+
     /// What the panel height should hug (see `PocketLayout`).
     private var fitKind: PocketFitKind {
         if sheet != nil { return .sheet }
-        guard isSearching else { return .home(bodyHeight: homeBody) }
+        guard isSearching else { return .home(bodyHeight: homeFitBody) }
         if !results.isEmpty { return .results(count: results.count, headings: groups.count) }
-        return settled ? .empty : .home(bodyHeight: homeBody)
+        return settled ? .empty : .home(bodyHeight: homeFitBody)
     }
 
     var body: some View {
@@ -175,10 +181,8 @@ private struct PocketMain: View {
                         .transition(sheetTransition)
                 } else if isSearching {
                     resultsList
-                } else if let hero = model.hero {
-                    HeroView(model: model, item: hero.item, reason: hero.reason, onHeight: { homeBody = $0 })
                 } else {
-                    EmptyHero(model: model, add: { open(.editor(.new), viaKeyboard: false) }, onHeight: { homeBody = $0 })
+                    homeContent
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -200,6 +204,23 @@ private struct PocketMain: View {
         }
         .onChange(of: query) { runSearch() }
         .onKeyPress(.escape) { escape() }
+    }
+
+    /// The hero or the empty prompt, under the read-only notice when the vault can't be edited.
+    private var homeContent: some View {
+        VStack(spacing: 0) {
+            if !model.canEdit {
+                ReadOnlyBanner()
+                    .padding(TuckTokens.Spacing.md)
+                    .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { bannerHeight = $0 }
+            }
+            if let hero = model.hero {
+                HeroView(model: model, item: hero.item, reason: hero.reason, onHeight: { homeBody = $0 })
+            } else {
+                EmptyHero(model: model, add: { open(.editor(.new), viaKeyboard: false) },
+                          canEdit: model.canEdit, onHeight: { homeBody = $0 })
+            }
+        }
     }
 
     private var sheetTransition: AnyTransition {
@@ -240,6 +261,7 @@ private struct PocketMain: View {
                 .keyboardShortcut("n")
                 .accessibilityLabel("New login")
                 .help("New login (⌘N)")
+                .disabled(!model.canEdit)
         }
         .padding(.trailing, TuckTokens.Spacing.xs)
         .tuckField(focused: searchFocused, minHeight: TuckTokens.Layout.searchHeight,
@@ -329,6 +351,7 @@ private struct PocketMain: View {
                 .multilineTextAlignment(.center)
             Button("New login", systemImage: "plus") { open(.editor(.new), viaKeyboard: false) }
                 .tuckPrimaryButton()
+                .disabled(!model.canEdit)
         }
         .padding(TuckTokens.Spacing.xl)
         .frame(maxWidth: .infinity)
@@ -571,6 +594,7 @@ struct HeroView: View {
 private struct EmptyHero: View {
     let model: AppModel
     let add: () -> Void
+    var canEdit = true
     var onHeight: ((CGFloat) -> Void)?
 
     var body: some View {
@@ -586,6 +610,7 @@ private struct EmptyHero: View {
                 .multilineTextAlignment(.center)
             Button("Add a login", systemImage: "plus", action: add)
                 .tuckPrimaryButton()
+                .disabled(!canEdit)
         }
         .padding(TuckTokens.Spacing.xl)
         .frame(maxWidth: .infinity)

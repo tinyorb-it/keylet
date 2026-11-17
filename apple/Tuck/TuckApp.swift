@@ -93,7 +93,7 @@ struct TuckCommands: Commands {
                 model.editorRequest = .new
             }
             .keyboardShortcut("n")
-            .disabled(model.phase != .unlocked)
+            .disabled(model.phase != .unlocked || !model.canEdit)
         }
         CommandMenu("Vault") {
             Button("Lock Tuck") { model.lock() }

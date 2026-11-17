@@ -63,6 +63,11 @@ private struct VaultBrowser: View {
             // The section picker is pinned to the top; the list or the empty state fills the rest, so the picker
             // never moves when the list empties.
             VStack(spacing: 0) {
+                if !model.canEdit {
+                    ReadOnlyBanner()
+                        .padding(.horizontal, TuckTokens.Spacing.md)
+                        .padding(.top, TuckTokens.Spacing.md)
+                }
                 Picker("Section", selection: $section) {
                     ForEach(VaultSection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
                 }
@@ -93,6 +98,7 @@ private struct VaultBrowser: View {
                 ToolbarItem {
                     Button { model.editorRequest = .new } label: { Label("New Login", systemImage: "plus") }
                         .help("New login (⌘N)")
+                        .disabled(!model.canEdit)
                 }
                 ToolbarItem {
                     Button { model.lock() } label: { Label("Lock Tuck", systemImage: "lock") }

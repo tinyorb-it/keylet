@@ -24,7 +24,10 @@ pub use device::{DEVICE_SECRET_LEN, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN,
 pub use envelope::seal_with_nonce;
 pub use envelope::{Kind, aad, open, peek_header, seal};
 pub use error::Error;
-pub use kdf::{KdfClass, KdfParams, derive_luk, derive_mkey, unwrap_vk, wrap_vk};
+pub use kdf::{
+    KdfClass, KdfParams, derive_luk, derive_mkey, pw_verify_matches, pw_verify_tag, unwrap_vk,
+    wrap_vk,
+};
 pub use keys::{
     AeadKey, Bwt, DeviceId, DiscoveryKey, ItemId, ItemKey, Kwk, Luk, MKey, Mbid, Mbt, MetaKey, Olk,
     VaultId, VaultKey, derive, labels, random_bytes,

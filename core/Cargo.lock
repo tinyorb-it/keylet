@@ -1587,6 +1587,7 @@ dependencies = [
  "getrandom",
  "hex",
  "hkdf",
+ "hmac",
  "hpke",
  "serde_json",
  "sha2",
@@ -1685,11 +1686,14 @@ dependencies = [
 name = "tuck-vault"
 version = "0.0.0"
 dependencies = [
+ "rusqlite",
+ "sha2",
  "tempfile",
  "thiserror",
  "tuck-cbor",
  "tuck-crypto",
  "tuck-store",
+ "tuck-sync",
  "zeroize",
 ]
 

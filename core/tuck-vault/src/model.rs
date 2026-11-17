@@ -1,11 +1,10 @@
-//! The item model and its deterministic CBOR payload (CRYPTO §6.1, Milestone A key table).
+//! The item model and the Milestone A flat CBOR payload (read only by the migration; ADR 0003 §8).
 
 use crate::Error;
 use tuck_cbor::{self as cbor, Value};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-/// CBOR map keys of the Milestone A flat payload. Keys 1-5 stay reserved for the §6.1 field
-/// model; unknown keys are preserved in [`Login::extra`].
+/// CBOR map keys of the Milestone A flat payload. Unknown keys are kept in [`Login::extra`].
 mod key {
     pub const TYPE: u64 = 0;
     pub const TITLE: u64 = 16;
@@ -53,7 +52,8 @@ pub struct Login {
     pub modified_ms: i64,
     /// Time moved to trash, Unix milliseconds, or `None` if not trashed.
     pub trashed_ms: Option<i64>,
-    /// Payload keys this version does not know, kept so newer clients' fields survive edits.
+    /// Fields this version does not know, as their current values by field id. Only entries
+    /// whose value changed are written back on update; a missing entry is never cleared.
     pub extra: Vec<(u64, Value)>,
 }
 
@@ -120,8 +120,8 @@ fn text(s: &str) -> Value {
     Value::Text(s.to_owned())
 }
 
-/// Serialises an item's data to deterministic CBOR.
-pub(crate) fn encode(data: &ItemData) -> zeroize::Zeroizing<Vec<u8>> {
+/// Serialises an item's data to the Milestone A flat payload.
+pub(crate) fn encode_flat(data: &ItemData) -> zeroize::Zeroizing<Vec<u8>> {
     let ItemData::Login(l) = data;
     let k = |n: u64| Value::Int(i128::from(n));
     let mut m = vec![
@@ -151,14 +151,14 @@ pub(crate) fn encode(data: &ItemData) -> zeroize::Zeroizing<Vec<u8>> {
     out
 }
 
-/// Parses an item payload. Fails unless the bytes are canonical and well-typed.
-pub(crate) fn decode(bytes: &[u8]) -> Result<ItemData, Error> {
+/// Parses a Milestone A flat item payload. Fails unless the bytes are canonical and well-typed.
+pub(crate) fn decode_flat(bytes: &[u8]) -> Result<ItemData, Error> {
     let mut v = cbor::decode(bytes).map_err(|_| Error::Corrupt)?;
     let r = from_value(&mut v);
     v.zeroize();
     let data = r?;
     // Defence in depth: the decoder is strict, but re-encoding must reproduce the input.
-    if encode(&data).as_slice() != bytes {
+    if encode_flat(&data).as_slice() != bytes {
         return Err(Error::Corrupt);
     }
     Ok(data)
@@ -274,8 +274,8 @@ mod tests {
     #[test]
     fn roundtrip() {
         let d = ItemData::Login(sample());
-        let b = encode(&d);
-        assert_eq!(decode(&b).unwrap(), d);
+        let b = encode_flat(&d);
+        assert_eq!(decode_flat(&b).unwrap(), d);
         assert_eq!(b[0], 0xab); // map of 11 entries
     }
 
@@ -290,20 +290,20 @@ mod tests {
             ),
             (1000, Value::Map(vec![(Value::Int(1), Value::Null)])),
         ];
-        let b = encode(&ItemData::Login(l.clone()));
-        let ItemData::Login(back) = decode(&b).unwrap();
+        let b = encode_flat(&ItemData::Login(l.clone()));
+        let ItemData::Login(back) = decode_flat(&b).unwrap();
         assert_eq!(back.extra, l.extra);
-        assert_eq!(encode(&ItemData::Login(back)).as_slice(), b.as_slice());
+        assert_eq!(encode_flat(&ItemData::Login(back)).as_slice(), b.as_slice());
     }
 
     #[test]
     fn rejects_bad_payloads() {
-        assert!(decode(&[]).is_err());
-        assert!(decode(&[0xa0]).is_err()); // empty map: missing keys
-        assert!(decode(&[0x80]).is_err());
-        let b = encode(&ItemData::Login(sample()));
+        assert!(decode_flat(&[]).is_err());
+        assert!(decode_flat(&[0xa0]).is_err()); // empty map: missing keys
+        assert!(decode_flat(&[0x80]).is_err());
+        let b = encode_flat(&ItemData::Login(sample()));
         for n in 0..b.len() {
-            assert!(decode(&b[..n]).is_err());
+            assert!(decode_flat(&b[..n]).is_err());
         }
     }
 }

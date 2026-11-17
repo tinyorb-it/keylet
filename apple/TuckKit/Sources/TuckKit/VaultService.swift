@@ -10,18 +10,27 @@ import Foundation
 public actor VaultService {
     public let url: URL
     private let kdfClass: KdfClass
+    private let deviceKeys: any DeviceKeyStore
     private var vault: TuckVault?
 
     /// - Parameters:
     ///   - url: Vault file. Defaults to the platform's standard location.
     ///   - kdfClass: Argon2id class used when creating a vault. Defaults per platform.
-    public init(url: URL? = nil, kdfClass: KdfClass = VaultLocation.defaultKdfClass) throws {
+    ///   - deviceKeys: Where this device's keys live (ADR 0003 §1). Defaults to the development
+    ///     `FileDeviceKeyStore` next to the vault file.
+    public init(
+        url: URL? = nil, kdfClass: KdfClass = VaultLocation.defaultKdfClass,
+        deviceKeys: (any DeviceKeyStore)? = nil
+    ) throws {
+        let resolved: URL
         do {
-            self.url = try url ?? VaultLocation.defaultURL()
+            resolved = try url ?? VaultLocation.defaultURL()
         } catch {
             throw VaultError.storage(error.localizedDescription)
         }
+        self.url = resolved
         self.kdfClass = kdfClass
+        self.deviceKeys = deviceKeys ?? FileDeviceKeyStore(directory: resolved.deletingLastPathComponent())
     }
 
     // MARK: Lifecycle
@@ -31,6 +40,10 @@ public actor VaultService {
 
     public var isUnlocked: Bool { vault?.isUnlocked() ?? false }
 
+    /// False while locked, and when this device's keys are missing or don't match the vault: items
+    /// can then be read but every edit throws `VaultError.readOnly`.
+    public var canEdit: Bool { vault?.canEdit() ?? false }
+
     /// Creates a new vault, leaves it unlocked and returns its Recovery Kit text.
     ///
     /// The kit is shown once and never stored: the caller keeps it in view state only.
@@ -38,7 +51,24 @@ public actor VaultService {
         guard !vaultExists else { throw VaultError.vaultAlreadyExists }
         do {
             try VaultLocation.prepareDirectory(url.deletingLastPathComponent())
-            let created = try TuckVault.create(path: url.path, password: password, kdfClass: kdfClass)
+            // The id is chosen first and the keys stored under it before the vault exists, so a
+            // crash never leaves a vault whose keys were not saved.
+            let id = try newVaultId()
+            let keys = try generateDeviceKeys()
+            do {
+                try deviceKeys.save(keys, vaultID: id)
+            } catch {
+                throw VaultError.storage("device keys could not be saved")
+            }
+            let created: TuckVault
+            do {
+                created = try TuckVault.create(
+                    path: url.path, password: password, kdfClass: kdfClass, deviceKeys: keys,
+                    vaultId: id)
+            } catch {
+                try? deviceKeys.delete(vaultID: id)
+                throw error
+            }
             vault = created
             guard let kit = created.takeRecoveryKit() else {
                 throw VaultError.internalFailure("missing recovery kit")
@@ -60,7 +90,9 @@ public actor VaultService {
         guard vaultExists else { throw VaultError.noVault }
         do {
             let v = try vault ?? openVault()
-            try v.recover(kitText: RecoveryKit.normalized(kit), newPassword: newPassword)
+            try v.recover(
+                kitText: RecoveryKit.normalized(kit), newPassword: newPassword,
+                deviceKeys: try keys(for: v))
         } catch { throw VaultError(error) }
     }
 
@@ -98,11 +130,21 @@ public actor VaultService {
         return v
     }
 
+    /// This device's keys for `v`, found by vault id. If there are none, fresh ones are made and
+    /// saved: a vault whose keys are gone then opens read-only, by design (ADR 0003 §10).
+    private func keys(for v: TuckVault) throws -> Data {
+        let id = try v.vaultId()
+        if let existing = try deviceKeys.load(vaultID: id) { return existing }
+        let fresh = try generateDeviceKeys()
+        try deviceKeys.save(fresh, vaultID: id)
+        return fresh
+    }
+
     public func unlock(password: String) throws {
         guard vaultExists else { throw VaultError.noVault }
         do {
             let v = try vault ?? TuckVault.open(path: url.path)
-            try v.unlock(password: password)
+            try v.unlock(password: password, deviceKeys: try keys(for: v))
             vault = v
         } catch { throw VaultError(error) }
     }

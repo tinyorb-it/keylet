@@ -12,7 +12,8 @@ enum PreviewSupport {
             .appendingPathComponent("tuck-preview-\(UUID().uuidString)", isDirectory: true)
         try? VaultLocation.prepareDirectory(dir)
         // Previews can't recover from a missing temp folder; this is DEBUG-only and never touches real data.
-        let service = try! VaultService(url: dir.appendingPathComponent("vault.tuckdb"))
+        let service = try! VaultService(
+            url: dir.appendingPathComponent("vault.tuckdb"), deviceKeys: InMemoryDeviceKeyStore())
         let model = AppModel(service: service, clipboard: InMemoryClipboard())
         if seeded {
             Task {

@@ -4,6 +4,9 @@ use crate::{
     DeviceId, Error, Kind, Luk, MKey, VaultId, VaultKey, aad, keys::hkdf32, labels, open, seal,
 };
 use argon2::{Algorithm, Argon2, Params, Version};
+use hmac::{Hmac, Mac, digest::KeyInit};
+use sha2::Sha256;
+use subtle::ConstantTimeEq;
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
@@ -183,6 +186,22 @@ pub fn unwrap_vk(
     Ok((key, epoch))
 }
 
+/// The password-check tag a sponsor puts in the Welcome (ADR 0003 §11):
+/// `HMAC-SHA256(HKDF-SHA256(ikm = MKey, salt = ∅, info = "tuck/v1/pw-verify", 32), vault_id)`.
+pub fn pw_verify_tag(mkey: &MKey, vault_id: &VaultId) -> [u8; 32] {
+    let key = hkdf32(mkey.expose(), &[], labels::PW_VERIFY);
+    // HMAC accepts keys of any length, so this cannot fail.
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&*key).expect("hmac key length");
+    mac.update(vault_id);
+    mac.finalize().into_bytes().into()
+}
+
+/// True if `tag` is the [`pw_verify_tag`] for this password and vault (constant-time compare).
+pub fn pw_verify_matches(mkey: &MKey, vault_id: &VaultId, tag: &[u8; 32]) -> bool {
+    let expected = Zeroizing::new(pw_verify_tag(mkey, vault_id));
+    bool::from(expected.ct_eq(tag))
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
@@ -341,5 +360,35 @@ mod tests {
         assert_eq!(a.expose(), b.expose());
         let c = derive_mkey("E\u{301}", &salt, p).unwrap(); // no case folding
         assert_ne!(a.expose(), c.expose());
+    }
+
+    #[test]
+    fn pw_verify_tag_known_answer_and_sensitivity() {
+        // Computed independently (Python hmac/hashlib with a hand-written RFC 5869 HKDF).
+        let kat = "484b7993d0f11f0e4eb644ea2764c71c88599cb4a3c64e15fae334aebd1b8af3";
+        let mk = MKey::from_bytes([1; 32]);
+        let tag = pw_verify_tag(&mk, &[2; 16]);
+        assert_eq!(hex::encode(tag), kat);
+        assert_eq!(tag, pw_verify_tag(&mk, &[2; 16]));
+        assert_ne!(tag, pw_verify_tag(&MKey::from_bytes([3; 32]), &[2; 16]));
+        assert_ne!(tag, pw_verify_tag(&mk, &[4; 16]));
+    }
+
+    #[test]
+    fn pw_verify_matches_is_exact() {
+        let mk = MKey::from_bytes([1; 32]);
+        let tag = pw_verify_tag(&mk, &[2; 16]);
+        assert!(pw_verify_matches(&mk, &[2; 16], &tag));
+        for bit in [0usize, 7, 128, 255] {
+            let mut bad = tag;
+            bad[bit / 8] ^= 1 << (bit % 8);
+            assert!(!pw_verify_matches(&mk, &[2; 16], &bad));
+        }
+        assert!(!pw_verify_matches(
+            &MKey::from_bytes([3; 32]),
+            &[2; 16],
+            &tag
+        ));
+        assert!(!pw_verify_matches(&mk, &[4; 16], &tag));
     }
 }

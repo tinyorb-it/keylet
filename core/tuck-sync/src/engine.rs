@@ -6,12 +6,14 @@
 use crate::{
     Error,
     hlc::{Clock, Hlc},
-    op::{DeviceRecord, Op, OpBody, OpenedRecord, open_record, seal_record},
+    op::{DeviceRecord, Op, OpBody, OpenedRecord, open_record, seal_record, split_record},
+    persist::{Delta, Restore, SyncState},
     registry::Registry,
     state::{ItemState, SecretValue, Write},
     vv::VersionVector,
 };
-use std::collections::BTreeMap;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, BTreeSet};
 use tuck_cbor::Value;
 use tuck_crypto::{DeviceId, DeviceKeys, ED25519_PK_LEN, ItemId, Olk, VaultId};
 use zeroize::Zeroize;
@@ -100,6 +102,16 @@ pub struct Engine {
     items: BTreeMap<ItemId, ItemState>,
     acks: BTreeMap<DeviceId, VersionVector>,
     flags: BTreeMap<DeviceId, DeviceFlags>,
+    /// Log keys the store already holds.
+    saved_log: BTreeSet<(DeviceId, u64)>,
+    /// SHA-256 of every pending record the store already holds.
+    saved_pending: BTreeSet<[u8; 32]>,
+    /// Base items changed since they were last persisted.
+    dirty_base: BTreeSet<ItemId>,
+}
+
+fn record_hash(record: &[u8]) -> [u8; 32] {
+    Sha256::digest(record).into()
 }
 
 impl core::fmt::Debug for Engine {
@@ -155,6 +167,9 @@ impl Engine {
             items: BTreeMap::new(),
             acks: BTreeMap::new(),
             flags: BTreeMap::new(),
+            saved_log: BTreeSet::new(),
+            saved_pending: BTreeSet::new(),
+            dirty_base: BTreeSet::new(),
         }
     }
 
@@ -225,6 +240,7 @@ impl Engine {
             e.base.insert(*it.item_id(), it.clone());
         }
         e.items = e.base.clone();
+        e.dirty_base = e.base.keys().copied().collect();
         e.receive_inner(&export.records, now_ms, true);
         let mine = e.keys.dpk();
         let id = e
@@ -234,6 +250,59 @@ impl Engine {
             .map(|(id, _)| *id)
             .ok_or(Error::NotAdded)?;
         e.id = id;
+        Ok(e)
+    }
+
+    /// Rebuilds an engine from what a store persisted (ADR 0003 §10). Every stored record is
+    /// re-opened and its signature re-verified as in [`Engine::join`]. Fails with
+    /// [`Error::Malformed`] if the stored data is inconsistent: a duplicate base item, a
+    /// record that fails verification, a log record that does not end up in the log byte for
+    /// byte, or a pending record at or below the version vector.
+    pub fn restore(r: Restore, keys: DeviceKeys, olk: Olk, now_ms: u64) -> Result<Self, Error> {
+        let mut e = Self::blank(
+            r.vault_id,
+            r.device_id,
+            (r.genesis_id, r.genesis_dpk),
+            keys,
+            olk,
+            r.epoch,
+        );
+        e.vv = r.state.vv;
+        e.clock = Clock::resume(r.state.clock);
+        e.acks = r.state.acks;
+        e.flags = r.state.flags;
+        for it in r.base {
+            if e.base.insert(*it.item_id(), it).is_some() {
+                return Err(Error::Malformed("base"));
+            }
+        }
+        e.items = e.base.clone();
+        let mut stored_log = BTreeSet::new();
+        let mut expected = Vec::with_capacity(r.log.len());
+        for rec in &r.log {
+            let (d, s, _) = split_record(rec).map_err(|_| Error::Malformed("stored record"))?;
+            stored_log.insert((d, s));
+            expected.push(((d, s), rec));
+        }
+        let mut all = r.log.clone();
+        all.extend(r.pending.iter().cloned());
+        let rep = e.receive_inner(&all, now_ms, true);
+        // Re-absorbing remote HLCs above used a different `now` than when they first arrived;
+        // the stored clock is the truth.
+        e.clock = Clock::resume(r.state.clock);
+        if rep.invalid > 0 {
+            return Err(Error::Malformed("stored record"));
+        }
+        for (k, rec) in expected {
+            if e.log.get(&k).is_none_or(|h| h.record != *rec) {
+                return Err(Error::Malformed("stored record"));
+            }
+        }
+        if e.pending.iter().any(|p| p.seq <= e.vv.get(&p.device_id)) {
+            return Err(Error::Malformed("stored record"));
+        }
+        e.saved_log = stored_log;
+        e.saved_pending = r.pending.iter().map(|p| record_hash(p)).collect();
         Ok(e)
     }
 
@@ -261,12 +330,30 @@ impl Engine {
 
     // ---- local ops -------------------------------------------------------------------
 
-    fn require_active(&self) -> Result<(), Error> {
-        if self.registry.is_active(&self.id) {
-            Ok(())
-        } else {
+    pub(crate) fn require_active(&self) -> Result<(), Error> {
+        if !self.registry.is_active(&self.id) {
             Err(Error::NotActive)
+        } else if self.registry.dpk(&self.id) != Some(self.keys.dpk()) {
+            Err(Error::KeyMismatch)
+        } else {
+            Ok(())
         }
+    }
+
+    /// The log key, for sealing exports.
+    pub(crate) fn olk(&self) -> &Olk {
+        &self.olk
+    }
+
+    /// Signs with this device's DSK.
+    pub(crate) fn sign(&self, msg: &[u8]) -> [u8; 64] {
+        self.keys.sign(msg)
+    }
+
+    /// True if this device is active and its keys match its registered key, so local edits
+    /// can be authored.
+    pub fn can_author(&self) -> bool {
+        self.require_active().is_ok()
     }
 
     /// Signs, seals, logs and applies a local op; returns its record.
@@ -624,9 +711,97 @@ impl Engine {
                 && let Some(op) = &h.op
             {
                 apply_op(&mut self.base, op);
+                if let OpBody::ItemPut { item_id, .. } | OpBody::ItemPurge { item_id } = &op.body {
+                    self.dirty_base.insert(*item_id);
+                }
             }
         }
         stable.len()
+    }
+
+    // ---- persistence -----------------------------------------------------------------
+
+    /// What changed since the last [`Engine::mark_persisted`] (or since restore). Does not
+    /// drain: an unsaved delta is simply carried by the next call.
+    pub fn delta(&self) -> Delta {
+        let log_added = self
+            .log
+            .iter()
+            .filter(|(k, _)| !self.saved_log.contains(*k))
+            .map(|(k, h)| (k.0, k.1, h.record.clone()))
+            .collect();
+        let log_removed = self
+            .saved_log
+            .iter()
+            .filter(|k| !self.log.contains_key(*k))
+            .copied()
+            .collect();
+        let hashes: BTreeSet<[u8; 32]> = self
+            .pending
+            .iter()
+            .map(|p| record_hash(&p.record))
+            .collect();
+        let pending = (hashes != self.saved_pending).then(|| {
+            self.pending
+                .iter()
+                .map(|p| (p.device_id, p.seq, p.record.clone()))
+                .collect()
+        });
+        let base_changed = self
+            .dirty_base
+            .iter()
+            .filter_map(|id| self.base.get(id).cloned())
+            .collect();
+        Delta {
+            log_added,
+            log_removed,
+            pending,
+            base_changed,
+            state: self.sync_state(),
+        }
+    }
+
+    /// Records that `d` was durably written. Call it right after the write committed, before
+    /// any other engine call.
+    pub fn mark_persisted(&mut self, d: &Delta) {
+        for (dev, seq, _) in &d.log_added {
+            self.saved_log.insert((*dev, *seq));
+        }
+        for k in &d.log_removed {
+            self.saved_log.remove(k);
+        }
+        if let Some(p) = &d.pending {
+            self.saved_pending = p.iter().map(|(_, _, r)| record_hash(r)).collect();
+        }
+        for it in &d.base_changed {
+            self.dirty_base.remove(it.item_id());
+        }
+    }
+
+    /// The part of the engine state that is not derived from records: version vector, clock,
+    /// acknowledgements and device flags.
+    pub fn sync_state(&self) -> SyncState {
+        SyncState {
+            vv: self.vv.clone(),
+            clock: self.clock.last(),
+            acks: self.acks.clone(),
+            flags: self.flags.clone(),
+        }
+    }
+
+    /// The compacted base items.
+    pub fn base_items(&self) -> impl Iterator<Item = &ItemState> {
+        self.base.values()
+    }
+
+    /// The vault's genesis device id and DPK.
+    pub fn genesis(&self) -> (DeviceId, [u8; ED25519_PK_LEN]) {
+        (self.genesis_id, self.genesis_dpk)
+    }
+
+    /// The key epoch this engine works in.
+    pub fn epoch(&self) -> u32 {
+        self.epoch
     }
 
     /// Everything a joining device needs.

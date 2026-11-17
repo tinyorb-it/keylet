@@ -19,6 +19,7 @@ test-vectors = []
 argon2 = { version = "=0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 chacha20poly1305 = "=0.11.0"
 hkdf = "=0.13.0"
+hmac = "=0.13.0"
 sha2 = "=0.11.1"
 getrandom = "=0.4.3"
 zeroize = { version = "=1.9.1", features = ["derive"] }

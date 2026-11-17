@@ -11,7 +11,7 @@
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use tuck_vault::{ItemData, LockedVault, Login, UnlockedVault, Vault};
+use tuck_vault::{DeviceKeys, ItemData, LockedVault, Login, UnlockedVault, Vault};
 use zeroize::Zeroizing;
 
 uniffi::setup_scaffolding!();
@@ -47,6 +47,9 @@ pub enum TuckError {
     /// `commit_recovery_rotation` was called with nothing pending.
     #[error("no recovery rotation in progress")]
     NoPendingRecovery,
+    /// This device's keys don't match the vault: items can be read, edits fail.
+    #[error("this device can't make changes to this vault")]
+    ReadOnly,
     /// The caller passed something invalid.
     #[error("invalid input: {message}")]
     InvalidInput { message: String },
@@ -75,6 +78,12 @@ impl From<tuck_vault::Error> for TuckError {
             E::NoRecovery => Self::NoRecovery,
             E::NoPendingRecovery => Self::NoPendingRecovery,
             E::NotFound => Self::NotFound,
+            E::ReadOnly => Self::ReadOnly,
+            E::InvalidWelcome => Self::InvalidInput {
+                message: "invalid welcome".into(),
+            },
+            // The sync error's text never carries secrets, but nothing here needs it either.
+            E::Sync(_) => internal("sync engine failure"),
             // These Display impls are secret-free by contract (see tuck-vault::Error).
             E::Store(e) => Self::Io {
                 message: e.to_string(),
@@ -102,6 +111,30 @@ fn parse_id(id: &str) -> Result<[u8; 16], TuckError> {
 
 fn hex_id(id: &[u8; 16]) -> String {
     id.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// A fresh random vault id (32 lowercase hex characters). The platform picks the id and stores
+/// the device keys under it before calling `TuckVault::create`.
+#[uniffi::export]
+pub fn new_vault_id() -> Result<String, TuckError> {
+    let id: [u8; 16] =
+        tuck_crypto::random_bytes().map_err(|_| internal("random source unavailable"))?;
+    Ok(hex_id(&id))
+}
+
+/// Length of the device-keys secret blob.
+const DEVICE_KEYS_LEN: usize = 96;
+
+fn device_keys(bytes: Vec<u8>) -> Result<DeviceKeys, TuckError> {
+    let bytes = Zeroizing::new(bytes);
+    let arr: &[u8; DEVICE_KEYS_LEN] =
+        bytes
+            .as_slice()
+            .try_into()
+            .map_err(|_| TuckError::InvalidInput {
+                message: "device keys must be 96 bytes".into(),
+            })?;
+    Ok(DeviceKeys::from_secret_bytes(arr))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -302,6 +335,14 @@ pub fn vault_exists(path: String) -> bool {
     Path::new(&path).is_file()
 }
 
+/// Make fresh device keys and return their 96-byte secret blob. The platform stores it in its
+/// secure store (ADR 0003 §1) and hands it back to `create`, `unlock` and `recover`.
+#[uniffi::export]
+pub fn generate_device_keys() -> Result<Vec<u8>, TuckError> {
+    let keys = DeviceKeys::generate().map_err(|_| internal("random source unavailable"))?;
+    Ok(keys.secret_bytes().to_vec())
+}
+
 /// Validate a TOTP secret or `otpauth://` URI for the editor, without returning the secret.
 #[uniffi::export]
 pub fn parse_otp(input: String) -> Result<OtpInfo, TuckError> {
@@ -456,8 +497,14 @@ impl TuckVault {
         path: String,
         password: String,
         kdf_class: KdfClass,
+        device_keys: Vec<u8>,
+        vault_id: String,
     ) -> Result<Arc<Self>, TuckError> {
-        let c = Vault::create(Path::new(&path), &password, kdf_class.into())?;
+        let keys = self::device_keys(device_keys)?;
+        let id = parse_id(&vault_id).map_err(|_| TuckError::InvalidInput {
+            message: "malformed vault id".into(),
+        })?;
+        let c = Vault::create_with_id(Path::new(&path), &password, kdf_class.into(), keys, id)?;
         Ok(Arc::new(Self {
             state: Mutex::new(State::Unlocked(Box::new(c.vault))),
             pending_kit: Mutex::new(Some(c.recovery_kit)),
@@ -482,10 +529,11 @@ impl TuckVault {
     }
 
     /// Unlock with the master password. A no-op error-free call if already unlocked.
-    pub fn unlock(&self, password: String) -> Result<(), TuckError> {
+    pub fn unlock(&self, password: String, device_keys: Vec<u8>) -> Result<(), TuckError> {
+        let keys = self::device_keys(device_keys)?;
         let mut g = self.guard()?;
         if let State::Locked(l) = &*g {
-            let u = l.unlock(&password)?;
+            let u = l.unlock(&password, keys)?;
             *g = State::Unlocked(Box::new(u));
         }
         Ok(())
@@ -495,11 +543,17 @@ impl TuckVault {
     /// this device. Only valid while locked (`InvalidInput` otherwise). Errors:
     /// `InvalidRecoveryKey` (malformed, see `check_recovery_kit`), `WrongRecoveryKey`,
     /// `NoRecovery`.
-    pub fn recover(&self, kit_text: String, new_password: String) -> Result<(), TuckError> {
+    pub fn recover(
+        &self,
+        kit_text: String,
+        new_password: String,
+        device_keys: Vec<u8>,
+    ) -> Result<(), TuckError> {
+        let keys = self::device_keys(device_keys)?;
         let mut g = self.guard()?;
         match &*g {
             State::Locked(l) => {
-                let u = l.recover(&kit_text, &new_password)?;
+                let u = l.recover(&kit_text, &new_password, keys)?;
                 *g = State::Unlocked(Box::new(u));
                 Ok(())
             }
@@ -507,6 +561,22 @@ impl TuckVault {
                 message: "vault is not locked".into(),
             }),
         }
+    }
+
+    /// The vault id as 32 lowercase hex characters (works locked or unlocked). The platform
+    /// uses it to find this vault's device keys before unlocking.
+    pub fn vault_id(&self) -> Result<String, TuckError> {
+        match &*self.guard()? {
+            State::Locked(l) => Ok(hex_id(&l.vault_id()?)),
+            State::Unlocked(u) => Ok(hex_id(&u.vault_id())),
+            State::Transitioning => Err(internal("vault state unavailable")),
+        }
+    }
+
+    /// Whether this device can make changes: false when locked or when its device keys don't
+    /// match the vault (then items can be read but edits fail with `ReadOnly`).
+    pub fn can_edit(&self) -> bool {
+        matches!(self.state.lock().as_deref(), Ok(State::Unlocked(u)) if u.can_edit())
     }
 
     /// Whether this vault has a Recovery Key (works locked or unlocked). Vaults made before
@@ -679,13 +749,30 @@ mod tests {
         }
     }
 
+    /// Fixed keys so every test can unlock what it created.
+    fn keys() -> Vec<u8> {
+        vec![7u8; 96]
+    }
+
     fn new_vault() -> (tempfile::TempDir, String, Arc<TuckVault>) {
+        let (d, p, v, _) = new_vault_with_id();
+        (d, p, v)
+    }
+
+    fn new_vault_with_id() -> (tempfile::TempDir, String, Arc<TuckVault>, String) {
+        let id = new_vault_id().unwrap();
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("v.tuckdb").to_string_lossy().into_owned();
         // Class floors still apply to real vaults, so use the cheapest class.
-        let v =
-            TuckVault::create(path.clone(), "correct horse".into(), KdfClass::Constrained).unwrap();
-        (dir, path, v)
+        let v = TuckVault::create(
+            path.clone(),
+            "correct horse".into(),
+            KdfClass::Constrained,
+            keys(),
+            id.clone(),
+        )
+        .unwrap();
+        (dir, path, v, id)
     }
 
     #[test]
@@ -705,17 +792,17 @@ mod tests {
         assert!(matches!(v.totp(id.clone(), 0), Err(TuckError::Locked)));
 
         assert!(matches!(
-            v.unlock("nope".into()),
+            v.unlock("nope".into(), keys()),
             Err(TuckError::WrongPassword)
         ));
         assert!(!v.is_unlocked());
-        v.unlock("correct horse".into()).unwrap();
+        v.unlock("correct horse".into(), keys()).unwrap();
         assert_eq!(v.get(id).unwrap().title, "Example");
 
         // A freshly opened handle starts locked.
         let again = TuckVault::open(path).unwrap();
         assert!(!again.is_unlocked());
-        again.unlock("correct horse".into()).unwrap();
+        again.unlock("correct horse".into(), keys()).unwrap();
         assert_eq!(again.list().unwrap().len(), 1);
     }
 
@@ -733,7 +820,7 @@ mod tests {
 
         // recover() is only for a locked vault.
         assert!(matches!(
-            v.recover(kit.clone(), "x".into()),
+            v.recover(kit.clone(), "x".into(), keys()),
             Err(TuckError::InvalidInput { .. })
         ));
         v.lock().unwrap();
@@ -743,24 +830,24 @@ mod tests {
             v2.take_recovery_kit().unwrap()
         };
         assert!(matches!(
-            v.recover(other, "x".into()),
+            v.recover(other, "x".into(), keys()),
             Err(TuckError::WrongRecoveryKey)
         ));
         assert!(matches!(
-            v.recover(kit[..12].into(), "x".into()),
+            v.recover(kit[..12].into(), "x".into(), keys()),
             Err(TuckError::InvalidRecoveryKey)
         ));
         assert!(!v.is_unlocked());
-        v.recover(kit.to_lowercase(), "new password".into())
+        v.recover(kit.to_lowercase(), "new password".into(), keys())
             .unwrap();
         assert!(v.is_unlocked());
         assert_eq!(v.get(id.clone()).unwrap().title, "Example");
         v.lock().unwrap();
         assert!(matches!(
-            v.unlock("correct horse".into()),
+            v.unlock("correct horse".into(), keys()),
             Err(TuckError::WrongPassword)
         ));
-        v.unlock("new password".into()).unwrap();
+        v.unlock("new password".into(), keys()).unwrap();
 
         // Rotation: new kit works, old kit does not; locked handles refuse.
         let kit2 = v.begin_recovery_rotation().unwrap();
@@ -793,14 +880,14 @@ mod tests {
             Err(TuckError::Locked)
         ));
         assert!(matches!(
-            v.recover(kit, "x".into()),
+            v.recover(kit, "x".into(), keys()),
             Err(TuckError::WrongRecoveryKey)
         ));
-        v.recover(kit2, "third password".into()).unwrap();
+        v.recover(kit2, "third password".into(), keys()).unwrap();
         // A fresh handle sees the recovery state too.
         let again = TuckVault::open(path).unwrap();
         assert!(again.has_recovery());
-        again.unlock("third password".into()).unwrap();
+        again.unlock("third password".into(), keys()).unwrap();
     }
 
     #[test]
@@ -842,16 +929,20 @@ mod tests {
         let v = TuckVault::open(path).unwrap();
         assert!(!v.has_recovery());
         assert!(matches!(
-            v.recover("0000-0000-0000-0000-0000-0000-01N0-M".into(), "x".into()),
+            v.recover(
+                "0000-0000-0000-0000-0000-0000-01N0-M".into(),
+                "x".into(),
+                keys()
+            ),
             Err(TuckError::NoRecovery)
         ));
-        v.unlock("correct horse".into()).unwrap();
+        v.unlock("correct horse".into(), keys()).unwrap();
         assert!(!v.has_recovery());
         let kit = v.begin_recovery_rotation().unwrap();
         v.commit_recovery_rotation().unwrap();
         assert!(v.has_recovery());
         v.lock().unwrap();
-        v.recover(kit, "again".into()).unwrap();
+        v.recover(kit, "again".into(), keys()).unwrap();
     }
 
     #[test]
@@ -899,8 +990,8 @@ mod tests {
         v.change_password("correct horse".into(), "battery staple".into())
             .unwrap();
         v.lock().unwrap();
-        assert!(v.unlock("correct horse".into()).is_err());
-        v.unlock("battery staple".into()).unwrap();
+        assert!(v.unlock("correct horse".into(), keys()).is_err());
+        v.unlock("battery staple".into(), keys()).unwrap();
 
         let g = generate_password(PasswordOptions {
             length: 24,
@@ -927,5 +1018,95 @@ mod tests {
             parse_otp("otpauth://totp/Acme:bob?secret=GEZDGNBVGY3TQOJQ&issuer=Acme".into()).is_ok()
         );
         assert_eq!(rate_entropy(10.0).level, 1);
+    }
+
+    #[test]
+    fn generated_device_keys_are_96_distinct_bytes() {
+        let a = generate_device_keys().unwrap();
+        let b = generate_device_keys().unwrap();
+        assert_eq!(a.len(), 96);
+        assert_eq!(b.len(), 96);
+        assert_ne!(a, b);
+    }
+
+    #[test]
+    fn vault_id_is_hex_and_stable_across_lock() {
+        let (_d, path, v) = new_vault();
+        let id = v.vault_id().unwrap();
+        assert_eq!(id.len(), 32);
+        assert!(id.chars().all(|c| matches!(c, '0'..='9' | 'a'..='f')));
+        v.lock().unwrap();
+        assert_eq!(v.vault_id().unwrap(), id);
+        assert_eq!(TuckVault::open(path).unwrap().vault_id().unwrap(), id);
+    }
+
+    #[test]
+    fn create_uses_the_chosen_vault_id() {
+        let (_d, path, v, id) = new_vault_with_id();
+        assert_eq!(id.len(), 32);
+        assert_ne!(id, new_vault_id().unwrap());
+        assert_eq!(v.vault_id().unwrap(), id);
+        assert_eq!(TuckVault::open(path).unwrap().vault_id().unwrap(), id);
+    }
+
+    #[test]
+    fn malformed_vault_id_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.tuckdb").to_string_lossy().into_owned();
+        for bad in ["", "abc", &"g".repeat(32), &"a".repeat(33)] {
+            assert!(matches!(
+                TuckVault::create(
+                    path.clone(),
+                    "pw".into(),
+                    KdfClass::Constrained,
+                    keys(),
+                    bad.to_string()
+                ),
+                Err(TuckError::InvalidInput { .. })
+            ));
+        }
+        assert!(!vault_exists(path));
+    }
+
+    #[test]
+    fn wrong_length_device_keys_are_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.tuckdb").to_string_lossy().into_owned();
+        assert!(matches!(
+            TuckVault::create(
+                path.clone(),
+                "pw".into(),
+                KdfClass::Constrained,
+                vec![0; 95],
+                new_vault_id().unwrap()
+            ),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        assert!(!vault_exists(path.clone()));
+        let (_d, _p, v) = new_vault();
+        v.lock().unwrap();
+        assert!(matches!(
+            v.unlock("correct horse".into(), vec![0; 97]),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            v.recover("x".into(), "y".into(), Vec::new()),
+            Err(TuckError::InvalidInput { .. })
+        ));
+    }
+
+    #[test]
+    fn other_device_keys_open_read_only() {
+        let (_d, _p, v) = new_vault();
+        assert!(v.can_edit());
+        v.add(input("Example")).unwrap();
+        v.lock().unwrap();
+        assert!(!v.can_edit());
+        v.unlock("correct horse".into(), generate_device_keys().unwrap())
+            .unwrap();
+        assert!(v.is_unlocked());
+        assert!(!v.can_edit());
+        assert_eq!(v.list().unwrap().len(), 1);
+        assert!(matches!(v.add(input("x")), Err(TuckError::ReadOnly)));
     }
 }

@@ -20,6 +20,9 @@ pub enum Error {
     /// This device is not an active member in its own view.
     #[error("this device is not active")]
     NotActive,
+    /// This device's keys differ from the key registered for it, so it cannot author ops.
+    #[error("this device's keys don't match its registered key")]
+    KeyMismatch,
     /// The named device is unknown or no longer active.
     #[error("unknown or inactive device")]
     UnknownDevice,

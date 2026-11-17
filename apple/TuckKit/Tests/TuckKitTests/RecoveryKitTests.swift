@@ -83,7 +83,9 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         try VaultLocation.prepareDirectory(dir)
         let vault = try TuckVault.create(
-            path: dir.appending(path: "v.tuckdb").path, password: "correct horse", kdfClass: .constrained)
+            path: dir.appending(path: "v.tuckdb").path, password: "correct horse", kdfClass: .constrained,
+            deviceKeys: try generateDeviceKeys(),
+            vaultId: try newVaultId())
         #expect(vault.takeRecoveryKit() != nil)
         #expect(vault.takeRecoveryKit() == nil)
     }

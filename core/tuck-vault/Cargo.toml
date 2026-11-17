@@ -11,9 +11,12 @@ description = "The vault data model"
 tuck-crypto = { path = "../tuck-crypto" }
 tuck-store = { path = "../tuck-store" }
 tuck-cbor = { path = "../tuck-cbor" }
+tuck-sync = { path = "../tuck-sync" }
+sha2 = "=0.11.1"
 zeroize = { version = "=1.9.1", features = ["derive"] }
 thiserror = "=2.0.21"
 
 [dev-dependencies]
 tuck-crypto = { path = "../tuck-crypto", features = ["insecure-test-kdf"] }
 tempfile = "=3.27.0"
+rusqlite = { version = "=0.43.0", features = ["bundled"] }

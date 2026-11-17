@@ -2,6 +2,9 @@
 //! reordered delivery, clock skew, compaction and removal; then heal and assert convergence,
 //! agreement with an independent reference fold, no data loss and order independence.
 
+mod common;
+
+use common::Disk;
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use tuck_cbor::Value;
@@ -153,6 +156,11 @@ enum Act {
         by: u8,
         which: u8,
     },
+    /// Persist the device's delta to its model disk, then replace the engine by one restored
+    /// from that disk.
+    Restart {
+        dev: u8,
+    },
 }
 
 fn field() -> impl Strategy<Value = Field> {
@@ -205,8 +213,9 @@ fn act(devices: bool) -> impl Strategy<Value = Act> {
         14 => (dev.clone(), dev.clone(), mode()).prop_map(|(from, to, mode)| Act::Sync { from, to, mode }),
         1 => (0u8..8).prop_map(Act::Partition),
         1 => Just(Act::Heal),
-        5 => dev.prop_map(|dev| Act::Compact { dev }),
+        5 => dev.clone().prop_map(|dev| Act::Compact { dev }),
         4 => Just(Act::Gossip),
+        2 => dev.prop_map(|dev| Act::Restart { dev }),
         if devices { 3 } else { 1 } => device_op,
     ]
 }
@@ -247,6 +256,7 @@ struct Harness {
     cuts: BTreeMap<DeviceId, u64>,
     counter: u64,
     setup: Export,
+    disks: Vec<Disk>,
 }
 
 fn decode(rec: &[u8]) -> tuck_sync::Op {
@@ -290,6 +300,7 @@ impl Harness {
             cuts: BTreeMap::new(),
             counter: 0,
             setup,
+            disks: (0..3).map(|_| Disk::default()).collect(),
         }
     }
 
@@ -521,6 +532,21 @@ impl Harness {
                     Err(Error::AlreadyKnown | Error::NotActive) => {}
                     Err(e) => panic!("add failed: {e}"),
                 }
+            }
+            Act::Restart { dev } => {
+                let dev = usize::from(dev);
+                let now = self.now(dev);
+                self.disks[dev].save(&mut self.e[dev]);
+                assert!(self.e[dev].delta().is_empty_change());
+                let r = self.disks[dev].restore_input(&self.e[dev]);
+                let restored = Engine::restore(r, keys(dev as u8 + 1), olk(), now)
+                    .expect("restore from our own saved state");
+                assert_eq!(restored.version_vector(), self.e[dev].version_vector());
+                assert_eq!(*restored.state_bytes(), *self.e[dev].state_bytes());
+                assert_eq!(restored.last_hlc(), self.e[dev].last_hlc());
+                assert_eq!(restored.pending_len(), self.e[dev].pending_len());
+                assert_eq!(restored.log_len(), self.e[dev].log_len());
+                self.e[dev] = restored;
             }
             Act::Remove { by, target, lost } => {
                 let by = usize::from(by);

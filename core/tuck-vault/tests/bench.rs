@@ -2,7 +2,7 @@
 //! Uses real Constrained-class Argon2id parameters.
 
 use std::time::Instant;
-use tuck_vault::{KdfClass, LockedVault, Login, Vault};
+use tuck_vault::{DeviceKeys, KdfClass, LockedVault, Login, Vault};
 
 #[test]
 #[ignore = "benchmark: run in release mode"]
@@ -10,9 +10,14 @@ fn ten_thousand_items() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bench.db");
     let t = Instant::now();
-    let mut v = Vault::create(&path, "benchmark password", KdfClass::Constrained)
-        .unwrap()
-        .vault;
+    let mut v = Vault::create(
+        &path,
+        "benchmark password",
+        KdfClass::Constrained,
+        DeviceKeys::from_secret_bytes(&[7u8; 96]),
+    )
+    .unwrap()
+    .vault;
     println!("create vault (1 Argon2id):  {:?}", t.elapsed());
 
     let t = Instant::now();
@@ -33,7 +38,12 @@ fn ten_thousand_items() {
 
     let locked = v.lock();
     let t = Instant::now();
-    let v = locked.unlock("benchmark password").unwrap();
+    let v = locked
+        .unlock(
+            "benchmark password",
+            DeviceKeys::from_secret_bytes(&[7u8; 96]),
+        )
+        .unwrap();
     println!(
         "unlock (Argon2id + decrypt 10 000 + index): {:?}",
         t.elapsed()
@@ -41,7 +51,12 @@ fn ten_thousand_items() {
     drop(v);
     let locked = LockedVault::open(&path).unwrap();
     let t = Instant::now();
-    let v = locked.unlock("benchmark password").unwrap();
+    let v = locked
+        .unlock(
+            "benchmark password",
+            DeviceKeys::from_secret_bytes(&[7u8; 96]),
+        )
+        .unwrap();
     println!("unlock again:               {:?}", t.elapsed());
 
     for q in [

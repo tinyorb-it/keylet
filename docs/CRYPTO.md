@@ -146,6 +146,8 @@ Neither VK nor any item key changes. B's biometric wrap stays valid. The server 
 ### 5.4 Device keys at rest
 DSK, DKSK and NSK are stored with "available after first unlock, this device only" protection (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` on Apple, Android Keystore-wrapped, DPAPI/TPM on Windows, Secret Service on Linux). They must be usable while the vault is locked, to receive sync data, password changes and pairing. They can't decrypt vault content: that needs VK.
 
+**Until the Apple team ID exists**, TuckKit keeps the device-key blob in a `0600` file next to the vault, a development stopgap (ADR 0003 §1). The core never persists device keys; it takes them from the platform at create, unlock, recover and join (ADR 0003 §10).
+
 ### 5.5 Local database
 SQLite (WAL). Every column holding user data is an Envelope. In plaintext: `item_id`, `epoch`, `hlc`, row sizes padded with Padmé, with a 256 B floor (§14 Q6), `device_id`, `seq`. No titles, URLs or usernames are ever stored in plaintext. The search index is built in memory after unlock and dropped on lock.
 
@@ -210,6 +212,8 @@ On receipt: decrypt with OLK → parse → check that `device_id` is in the devi
 
 ### 6.5 Snapshots and compaction
 Every 1 000 ops or 7 days, a device writes a `Snapshot := { vault_id, epoch, version_vector, items [StoredItem], device_list, settings, created_hlc }`, signed like an op and wrapped as Envelope 0x04. Peers that acknowledge a snapshot can drop ops it covers. Item history is kept inside items, not in the op-log.
+
+**Refined by ADR 0003 §6, §10 and §11 (2026-11-17):** compaction folds causally stable item ops into a per-row base (the `items` table); the Envelope 0x04 wire form signed by its author is the export a sponsor hands a joiner (§11), built on demand. Snapshot id `0¹⁶` is reserved for the local sync-state row.
 
 ### 6.6 VK rotation (device removed or marked lost)
 1. A device builds `VK' = rand(32)`, `epoch' = epoch + 1`, re-wraps every IK under `KWK'`, and writes a snapshot at `epoch'`.
@@ -302,8 +306,12 @@ Exact message bytes, key-confirmation order, the channel nonce, Hello encoding a
 ### 8.5 Welcome (sponsor → joiner, inside the channel)
 `Welcome := { vault_id, epoch, VK, device_list (signed state), RPK, sync_mode, server_url, pw_verify (§8.6) }`. The sponsor also signs and publishes `device_add(joiner)`. Bulk vault data then syncs over the home network, the internet or Tuck Sync (§9). BLE carries only keys and a few KB of state.
 
+**Refined by ADR 0003 §11 (2026-11-17):** exact Welcome encoding; `device_list` is replaced by a reference (length + SHA-256) to the sponsor's signed export, whose device ops are checked against the genesis anchor in the Welcome; sync mode and server URL are reserved keys until 3.3/3.4. Making a Welcome needs the master password again on the sponsor.
+
 ### 8.6 Master password on the joiner
 The joiner asks for the master password and checks it against `pw_verify = { salt_pw_S, params_S, tag = HMAC(HKDF(MKey_S, "tuck/v1/pw-verify"), vault_id) }`, sent only inside the pairing channel. After a match, the joiner derives its own `salt_pw`/`params` and writes its `wrap_pw` (§5.1). This is the only password-derived value that ever crosses devices. It goes only to a device the user just paired in person, and that device will hold an equally guessable `wrap_pw` anyway.
+
+**Refined by ADR 0003 §11:** `tag = HMAC-SHA256(HKDF-SHA256(MKey_S, salt = ∅, info = "tuck/v1/pw-verify", 32), vault_id)`; the sponsor's parameters must pass the same floor and ceiling checks as a stored header.
 
 ### 8.7 Fallback transport
 For the 6-word code, or a QR on a device without Bluetooth: the same CPace handshake over the home network. Peers find each other with an mDNS service whose instance name is `HKDF(first word, ∅, "tuck/v1/pair/lan", 8)` (hex). Only the first word is used, so a LAN observer can't guess the whole code offline (ADR 0003 §9). The "Bluetooth only" setting disables this path.

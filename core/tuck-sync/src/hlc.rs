@@ -43,6 +43,11 @@ impl Clock {
         Self::default()
     }
 
+    /// A clock restored from storage: its [`Clock::last`] is exactly `last` (no cap).
+    pub fn resume(last: Hlc) -> Self {
+        Self { last }
+    }
+
     /// The last HLC issued or observed.
     pub fn last(&self) -> Hlc {
         self.last

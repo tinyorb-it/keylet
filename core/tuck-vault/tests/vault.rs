@@ -1,9 +1,13 @@
 use std::path::{Path, PathBuf};
 use tuck_crypto::KdfParams;
 use tuck_store::Store;
-use tuck_vault::{Error, ItemData, LockedVault, Login, UnlockedVault, Vault};
+use tuck_vault::{DeviceKeys, Error, ItemData, LockedVault, Login, UnlockedVault, Vault};
 
 const PW: &str = "correct horse battery staple";
+
+fn keys() -> DeviceKeys {
+    DeviceKeys::from_secret_bytes(&[7u8; 96])
+}
 
 fn params() -> KdfParams {
     KdfParams::INSECURE_TEST
@@ -12,7 +16,7 @@ fn params() -> KdfParams {
 fn new_vault() -> (tempfile::TempDir, PathBuf, UnlockedVault) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault.db");
-    let v = Vault::create_with_params(&path, PW, params())
+    let v = Vault::create_with_params(&path, PW, params(), keys())
         .unwrap()
         .vault;
     (dir, path, v)
@@ -37,7 +41,10 @@ fn create_lock_unlock_roundtrip() {
     l.favorite = true;
     let id = v.add(l).unwrap();
     let locked = v.lock();
-    let v = LockedVault::open(&path).unwrap().unlock(PW).unwrap();
+    let v = LockedVault::open(&path)
+        .unwrap()
+        .unlock(PW, keys())
+        .unwrap();
     let item = v.get(&id).unwrap();
     let ItemData::Login(l) = &item.data;
     assert_eq!(
@@ -63,16 +70,22 @@ fn create_lock_unlock_roundtrip() {
 fn wrong_password() {
     let (_d, path, v) = new_vault();
     let locked = v.lock();
-    assert!(matches!(locked.unlock("nope"), Err(Error::WrongPassword)));
-    assert!(matches!(locked.unlock(""), Err(Error::WrongPassword)));
-    assert!(locked.unlock(PW).is_ok());
+    assert!(matches!(
+        locked.unlock("nope", keys()),
+        Err(Error::WrongPassword)
+    ));
+    assert!(matches!(
+        locked.unlock("", keys()),
+        Err(Error::WrongPassword)
+    ));
+    assert!(locked.unlock(PW, keys()).is_ok());
     assert!(LockedVault::open(&path.with_extension("missing")).is_err());
 }
 
 #[test]
 fn create_refuses_to_overwrite() {
     let (_d, path, _v) = new_vault();
-    assert!(Vault::create_with_params(&path, PW, params()).is_err());
+    assert!(Vault::create_with_params(&path, PW, params(), keys()).is_err());
 }
 
 #[test]
@@ -85,8 +98,11 @@ fn change_password() {
     ));
     v.change_password(PW, "new pw").unwrap();
     let locked = v.lock();
-    assert!(matches!(locked.unlock(PW), Err(Error::WrongPassword)));
-    assert!(locked.unlock("new pw").unwrap().get(&id).is_ok());
+    assert!(matches!(
+        locked.unlock(PW, keys()),
+        Err(Error::WrongPassword)
+    ));
+    assert!(locked.unlock("new pw", keys()).unwrap().get(&id).is_ok());
 }
 
 #[test]
@@ -101,7 +117,7 @@ fn update_trash_restore_delete() {
     v.trash(&id).unwrap();
     assert!(v.list()[0].trashed);
     assert!(v.search("new").is_empty() && v.matches_for_host("example.com").is_empty());
-    let v = v.lock().unlock(PW).unwrap();
+    let v = v.lock().unlock(PW, keys()).unwrap();
     assert!(v.list()[0].trashed);
     let mut v = v;
     v.restore(&id).unwrap();
@@ -111,7 +127,7 @@ fn update_trash_restore_delete() {
     assert!(matches!(v.get(&id), Err(Error::NotFound)));
     assert!(matches!(v.delete_forever(&id), Err(Error::NotFound)));
     assert!(matches!(v.trash(&id), Err(Error::NotFound)));
-    let v = v.lock().unlock(PW).unwrap();
+    let v = v.lock().unlock(PW, keys()).unwrap();
     assert!(v.list().is_empty());
     drop(path);
 }
@@ -192,7 +208,7 @@ fn unknown_cbor_keys_survive_edits() {
     v.update(&id, login("A2", "u", &[])).unwrap();
     v.trash(&id2).unwrap();
     v.restore(&id2).unwrap();
-    let v = v.lock().unlock(PW).unwrap();
+    let v = v.lock().unlock(PW, keys()).unwrap();
     assert_eq!(v.get(&id2).unwrap().as_login().unwrap().extra, l.extra);
     drop(path);
 }
@@ -226,19 +242,30 @@ fn raw_files_contain_no_plaintext() {
     l.notes = needles[4].into();
     let id = v.add(l.clone()).unwrap();
     v.update(&id, l.clone()).unwrap();
+    // Replaced values live on in history: none of them may reach the disk in the clear.
+    let history = ["zanzibar-old-1", "zanzibar-old-2", "zanzibar-old-3"];
+    for h in history {
+        let mut c = l.clone();
+        c.password = h.into();
+        c.title = format!("{h}-title");
+        v.update(&id, c).unwrap();
+    }
+    v.update(&id, l.clone()).unwrap();
+    v.trash(&id).unwrap();
+    v.restore(&id).unwrap();
     v.trash(&id).unwrap();
     let wal_present = path.with_extension("db-wal").exists();
     let raw = read_all(&path);
     assert!(wal_present, "expected a -wal file while the vault is open");
-    for n in needles {
+    for n in needles.iter().chain(&history) {
         assert!(!contains(&raw, n), "{n} leaked while unlocked");
     }
     assert!(contains(&raw, "TK"), "sanity: envelopes are present");
     let locked = v.lock();
-    let v = locked.unlock(PW).unwrap();
+    let v = locked.unlock(PW, keys()).unwrap();
     v.get(&id).unwrap();
     let raw = read_all(&path);
-    for n in needles {
+    for n in needles.iter().chain(&history) {
         assert!(!contains(&raw, n), "{n} leaked after lock");
     }
     // Deleted items are not recoverable from free pages either.
@@ -246,7 +273,7 @@ fn raw_files_contain_no_plaintext() {
     v.delete_forever(&id).unwrap();
     drop(v);
     let raw = read_all(&path);
-    assert!(!contains(&raw, "Zanzibar"));
+    assert!(!contains(&raw, "Zanzibar") && !contains(&raw, "zanzibar"));
 }
 
 #[test]
@@ -263,14 +290,14 @@ fn flipped_bytes_error_never_panic() {
         let mut m = meta.clone();
         m.wrap_pw[i] ^= 0x01;
         store.update_meta(&m).unwrap();
-        assert!(locked.unlock(PW).is_err(), "wrap_pw byte {i}");
+        assert!(locked.unlock(PW, keys()).is_err(), "wrap_pw byte {i}");
     }
     store.update_meta(&meta).unwrap();
     for i in 0..row.ik.len() {
         let mut r = row.clone();
         r.ik[i] ^= 0x80;
         store.put_item(&r).unwrap();
-        assert!(locked.unlock(PW).is_err(), "ik byte {i}");
+        assert!(locked.unlock(PW, keys()).is_err(), "ik byte {i}");
     }
     let step = (row.payload.len() / 64).max(1);
     for i in (0..row.payload.len())
@@ -280,14 +307,14 @@ fn flipped_bytes_error_never_panic() {
         let mut r = row.clone();
         r.payload[i] ^= 0x10;
         store.put_item(&r).unwrap();
-        assert!(locked.unlock(PW).is_err(), "payload byte {i}");
+        assert!(locked.unlock(PW, keys()).is_err(), "payload byte {i}");
     }
     // Truncations and a swap of ik/payload.
     for n in [0, 1, 9, 33, 48] {
         let mut r = row.clone();
         r.payload.truncate(n);
         store.put_item(&r).unwrap();
-        assert!(locked.unlock(PW).is_err());
+        assert!(locked.unlock(PW, keys()).is_err());
     }
     let r = tuck_store::ItemRow {
         ik: row.payload.clone(),
@@ -295,7 +322,7 @@ fn flipped_bytes_error_never_panic() {
         ..row.clone()
     };
     store.put_item(&r).unwrap();
-    assert!(locked.unlock(PW).is_err());
+    assert!(locked.unlock(PW, keys()).is_err());
     // Moving a valid row to another item id must fail (AAD binds the id).
     store.put_item(&row).unwrap();
     store
@@ -304,17 +331,63 @@ fn flipped_bytes_error_never_panic() {
             ..row.clone()
         })
         .unwrap();
-    assert!(locked.unlock(PW).is_err());
+    assert!(locked.unlock(PW, keys()).is_err());
     store.delete_item(&[9; 16]).unwrap();
     let r = tuck_store::ItemRow {
         epoch: row.epoch + 1,
         ..row.clone()
     };
     store.put_item(&r).unwrap();
-    assert!(locked.unlock(PW).is_err());
+    assert!(locked.unlock(PW, keys()).is_err());
     // Restore: unlock works again.
     store.put_item(&row).unwrap();
-    assert!(locked.unlock(PW).unwrap().get(&id).is_ok());
+    assert!(locked.unlock(PW, keys()).unwrap().get(&id).is_ok());
+
+    // The op log: flip a spread of bytes of every stored record.
+    let ops = store.ops().unwrap();
+    assert!(!ops.is_empty());
+    for op in &ops {
+        let step = (op.record.len() / 64).max(1);
+        for i in (0..op.record.len())
+            .step_by(step)
+            .chain([op.record.len() - 1])
+        {
+            let mut bad = op.record.clone();
+            bad[i] ^= 0x04;
+            store.delete_log_op(&op.device_id, op.seq).unwrap();
+            store.insert_log_op(&op.device_id, op.seq, &bad).unwrap();
+            assert!(locked.unlock(PW, keys()).is_err(), "record byte {i}");
+        }
+        for n in [0, 1, 23, 24, 25, 60] {
+            let mut bad = op.record.clone();
+            bad.truncate(n);
+            store.delete_log_op(&op.device_id, op.seq).unwrap();
+            store.insert_log_op(&op.device_id, op.seq, &bad).unwrap();
+            assert!(
+                locked.unlock(PW, keys()).is_err(),
+                "record truncated to {n}"
+            );
+        }
+        store.delete_log_op(&op.device_id, op.seq).unwrap();
+        store
+            .insert_log_op(&op.device_id, op.seq, &op.record)
+            .unwrap();
+    }
+    // The sync state envelope.
+    let blob = store.sync_state().unwrap().unwrap();
+    let step = (blob.len() / 64).max(1);
+    for i in (0..blob.len()).step_by(step).chain([blob.len() - 1]) {
+        let mut bad = blob.clone();
+        bad[i] ^= 0x20;
+        store.set_sync_state(&bad).unwrap();
+        assert!(locked.unlock(PW, keys()).is_err(), "sync_state byte {i}");
+    }
+    for n in [0, 1, 9, 33] {
+        store.set_sync_state(&blob[..n]).unwrap();
+        assert!(locked.unlock(PW, keys()).is_err());
+    }
+    store.set_sync_state(&blob).unwrap();
+    assert!(locked.unlock(PW, keys()).unwrap().get(&id).is_ok());
 }
 
 #[test]
@@ -327,7 +400,7 @@ fn rejects_weak_stored_kdf_params_in_release_semantics() {
         t: 1,
         p: 1,
     };
-    assert!(Vault::create_with_params(&dir.path().join("a.db"), PW, p).is_err());
+    assert!(Vault::create_with_params(&dir.path().join("a.db"), PW, p, keys()).is_err());
 }
 
 // ---- Recovery Key (CRYPTO §7.1) ----
@@ -335,7 +408,7 @@ fn rejects_weak_stored_kdf_params_in_release_semantics() {
 fn created() -> (tempfile::TempDir, PathBuf, UnlockedVault, String) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault.db");
-    let c = Vault::create_with_params(&path, PW, params()).unwrap();
+    let c = Vault::create_with_params(&path, PW, params(), keys()).unwrap();
     (dir, path, c.vault, c.recovery_kit.to_string())
 }
 
@@ -363,16 +436,21 @@ fn recover_with_kit_sets_new_password_and_keeps_items() {
     let locked = v.lock();
     // Typed sloppily: lowercase, no hyphens.
     let typed = kit.replace('-', "").to_lowercase();
-    let v = locked.recover(&typed, "brand new password").unwrap();
+    let v = locked
+        .recover(&typed, "brand new password", keys())
+        .unwrap();
     assert_eq!(v.get(&id).unwrap().as_login().unwrap().title, "Bank");
     drop(v);
     let locked = LockedVault::open(&path).unwrap();
-    assert!(matches!(locked.unlock(PW), Err(Error::WrongPassword)));
-    let v = locked.unlock("brand new password").unwrap();
+    assert!(matches!(
+        locked.unlock(PW, keys()),
+        Err(Error::WrongPassword)
+    ));
+    let v = locked.unlock("brand new password", keys()).unwrap();
     assert!(v.get(&id).is_ok());
     // The kit still works afterwards (recovery does not consume it).
     assert!(v.has_recovery());
-    v.lock().recover(&kit, "another one").unwrap();
+    v.lock().recover(&kit, "another one", keys()).unwrap();
 }
 
 #[test]
@@ -381,11 +459,11 @@ fn recover_rejects_wrong_or_malformed_kits() {
     let locked = v.lock();
     let other = tuck_crypto::RecoveryKey::generate().unwrap().kit_text();
     assert!(matches!(
-        locked.recover(&other, "x").err(),
+        locked.recover(&other, "x", keys()).err(),
         Some(Error::WrongRecoveryKey)
     ));
     assert!(matches!(
-        locked.recover(&kit[..10], "x").err(),
+        locked.recover(&kit[..10], "x", keys()).err(),
         Some(Error::RecoveryKey(
             tuck_crypto::RecoveryKeyError::Incomplete
         ))
@@ -393,13 +471,15 @@ fn recover_rejects_wrong_or_malformed_kits() {
     let mut typo = kit.clone().into_bytes();
     typo[1] = if typo[1] == b'2' { b'3' } else { b'2' };
     assert!(matches!(
-        locked.recover(&String::from_utf8(typo).unwrap(), "x").err(),
+        locked
+            .recover(&String::from_utf8(typo).unwrap(), "x", keys())
+            .err(),
         Some(Error::RecoveryKey(
             tuck_crypto::RecoveryKeyError::BadChecksum
         ))
     ));
     // Nothing changed: the old password still opens the vault.
-    assert!(locked.unlock(PW).is_ok());
+    assert!(locked.unlock(PW, keys()).is_ok());
 }
 
 #[test]
@@ -414,7 +494,7 @@ fn rotation_begin_keeps_old_kit_until_commit() {
     assert!(
         LockedVault::open(&path)
             .unwrap()
-            .recover(&new_kit, "x")
+            .recover(&new_kit, "x", keys())
             .is_err()
     );
     v.commit_recovery_rotation().unwrap();
@@ -427,10 +507,10 @@ fn rotation_begin_keeps_old_kit_until_commit() {
     ));
     let locked = v.lock();
     assert!(matches!(
-        locked.recover(&old_kit, "x").err(),
+        locked.recover(&old_kit, "x", keys()).err(),
         Some(Error::WrongRecoveryKey)
     ));
-    let v = locked.recover(&new_kit, "pw after rotate").unwrap();
+    let v = locked.recover(&new_kit, "pw after rotate", keys()).unwrap();
     assert!(v.get(&id).is_ok());
 }
 
@@ -444,7 +524,7 @@ fn rotation_cancel_keeps_the_old_kit() {
         Err(Error::NoPendingRecovery)
     ));
     let locked = v.lock();
-    assert!(locked.recover(&old_kit, "fresh").is_ok());
+    assert!(locked.recover(&old_kit, "fresh", keys()).is_ok());
 }
 
 #[test]
@@ -456,14 +536,14 @@ fn rotation_begin_twice_replaces_the_pending_kit() {
     v.commit_recovery_rotation().unwrap();
     let locked = v.lock();
     assert!(matches!(
-        locked.recover(&old_kit, "x").err(),
+        locked.recover(&old_kit, "x", keys()).err(),
         Some(Error::WrongRecoveryKey)
     ));
     assert!(matches!(
-        locked.recover(&first, "x").err(),
+        locked.recover(&first, "x", keys()).err(),
         Some(Error::WrongRecoveryKey)
     ));
-    assert!(locked.recover(&second, "x").is_ok());
+    assert!(locked.recover(&second, "x", keys()).is_ok());
 }
 
 #[test]
@@ -471,17 +551,17 @@ fn lock_drops_a_pending_rotation() {
     let (_d, path, mut v, old_kit) = created();
     let pending = v.begin_recovery_rotation().unwrap().to_string();
     let locked = v.lock();
-    let mut v = locked.unlock(PW).unwrap();
+    let mut v = locked.unlock(PW, keys()).unwrap();
     assert!(matches!(
         v.commit_recovery_rotation(),
         Err(Error::NoPendingRecovery)
     ));
     let locked = v.lock();
-    assert!(locked.recover(&old_kit, "x").is_ok());
+    assert!(locked.recover(&old_kit, "x", keys()).is_ok());
     assert!(matches!(
         LockedVault::open(&path)
             .unwrap()
-            .recover(&pending, "x")
+            .recover(&pending, "x", keys())
             .err(),
         Some(Error::WrongRecoveryKey)
     ));
@@ -499,7 +579,7 @@ fn verify_password_checks_without_changing_anything() {
     let after = Store::open(&path).unwrap().meta().unwrap();
     assert_eq!(before.wrap_pw, after.wrap_pw);
     assert_eq!(before.salt_pw, after.salt_pw);
-    assert!(v.lock().recover(&kit, "x").is_ok());
+    assert!(v.lock().recover(&kit, "x", keys()).is_ok());
 }
 
 #[test]
@@ -519,17 +599,17 @@ fn vault_without_recovery_can_gain_one() {
     let locked = LockedVault::open(&path).unwrap();
     assert!(matches!(
         locked
-            .recover("0000-0000-0000-0000-0000-0000-01N0-M", "x")
+            .recover("0000-0000-0000-0000-0000-0000-01N0-M", "x", keys())
             .err(),
         Some(Error::NoRecovery)
     ));
-    let mut v = locked.unlock(PW).unwrap();
+    let mut v = locked.unlock(PW, keys()).unwrap();
     assert!(!v.has_recovery());
     let kit = v.begin_recovery_rotation().unwrap().to_string();
     assert!(!v.has_recovery());
     v.commit_recovery_rotation().unwrap();
     assert!(v.has_recovery());
-    let v = v.lock().recover(&kit, "fresh").unwrap();
+    let v = v.lock().recover(&kit, "fresh", keys()).unwrap();
     assert!(v.has_recovery());
 }
 

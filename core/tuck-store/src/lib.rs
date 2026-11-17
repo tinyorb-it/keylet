@@ -1,8 +1,10 @@
 //! Encrypted persistence on SQLite (WAL) through rusqlite.
 //!
 //! This crate stores opaque blobs only. Per CRYPTO §5.5 the only plaintext columns are
-//! `item_id`, `epoch` and `hlc` (plus the device header in `meta`); titles, usernames, URLs,
-//! trash flags and timestamps live inside the encrypted payload.
+//! `item_id`, `epoch` and `hlc`, `ops.device_id`, `ops.seq` and `ops.pending` (plus the device
+//! header in `meta`, including the public genesis device id and key); titles, usernames, URLs,
+//! trash flags and timestamps live inside the encrypted payload. `meta.sync_state` is an
+//! envelope, and `ops.record` holds signed, encrypted op records.
 
 #![forbid(unsafe_code)]
 
@@ -10,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// Store errors. Messages never include blob contents.
 #[derive(Debug, thiserror::Error)]
@@ -30,6 +32,15 @@ pub enum Error {
     /// A stored value has the wrong size or range.
     #[error("malformed stored value")]
     Malformed,
+}
+
+/// The genesis device of the vault's sync registry. Nothing here is secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Genesis {
+    /// The genesis device's identifier.
+    pub device_id: [u8; 16],
+    /// The genesis device's public signing key.
+    pub dpk: [u8; 32],
 }
 
 /// The single-row device/vault header. Nothing here is secret; `wrap_pw` is an envelope.
@@ -56,6 +67,33 @@ pub struct Meta {
     pub rpk: Option<Vec<u8>>,
     /// Sealed box (kind 0x13) of `VK ‖ epoch` to `rpk`, bound to this device (CRYPTO §7.1).
     pub recovery_wrap: Option<Vec<u8>>,
+    /// The sync registry's genesis device. `None` means the vault's data has not been migrated
+    /// to the sync model yet. Written by [`Store::create`] and [`Store::set_genesis`] only.
+    pub genesis: Option<Genesis>,
+}
+
+/// One stored op record: plaintext routing columns plus the opaque signed record.
+#[derive(Clone, PartialEq, Eq)]
+pub struct OpRow {
+    /// The authoring device.
+    pub device_id: [u8; 16],
+    /// The device's sequence number.
+    pub seq: u64,
+    /// `false` for a verified log record, `true` for one waiting on a gap or unknown device.
+    pub pending: bool,
+    /// The record bytes.
+    pub record: Vec<u8>,
+}
+
+impl std::fmt::Debug for OpRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpRow")
+            .field("device_id", &self.device_id)
+            .field("seq", &self.seq)
+            .field("pending", &self.pending)
+            .field("record_len", &self.record.len())
+            .finish()
+    }
 }
 
 /// One stored item: plaintext routing columns plus two envelopes.
@@ -92,6 +130,19 @@ fn arr<const N: usize>(v: Vec<u8>) -> Result<[u8; N], Error> {
     v.try_into().map_err(|_| Error::Malformed)
 }
 
+fn seq_to_sql(seq: u64) -> Result<i64, Error> {
+    i64::try_from(seq).map_err(|_| Error::Malformed)
+}
+
+const V3_TABLES: &str = "CREATE TABLE ops (
+        id INTEGER PRIMARY KEY,
+        device_id BLOB NOT NULL,
+        seq INTEGER NOT NULL,
+        pending INTEGER NOT NULL CHECK (pending IN (0, 1)),
+        record BLOB NOT NULL
+    );
+    CREATE UNIQUE INDEX ops_log ON ops (device_id, seq) WHERE pending = 0;";
+
 fn u32_of(v: i64) -> Result<u32, Error> {
     u32::try_from(v).map_err(|_| Error::Malformed)
 }
@@ -107,9 +158,39 @@ impl Store {
 
     /// Creates a new database at `path` holding `meta`. Fails if one already exists there.
     pub fn create(path: &Path, meta: &Meta) -> Result<Self, Error> {
-        let mut conn = Connection::open(path)?;
+        Self::create_with(path, meta, |_| Ok(())).map(|(s, ())| s)
+    }
+
+    /// Like [`Store::create`], and runs `init` against the new store inside the same
+    /// transaction: if `init` fails, nothing of the vault (not even the header) is committed.
+    pub fn create_with<T>(
+        path: &Path,
+        meta: &Meta,
+        init: impl FnOnce(&Store) -> Result<T, Error>,
+    ) -> Result<(Self, T), Error> {
+        let conn = Connection::open(path)?;
         Self::configure(&conn)?;
-        let tx = conn.transaction()?;
+        conn.execute_batch("BEGIN IMMEDIATE")?;
+        let store = Self { conn };
+        // The transaction is plain SQL on the connection, so `init` can use `&Store`.
+        match store.create_in_tx(meta, init) {
+            Ok(v) => {
+                store.conn.execute_batch("COMMIT")?;
+                Ok((store, v))
+            }
+            Err(e) => {
+                let _ = store.conn.execute_batch("ROLLBACK");
+                Err(e)
+            }
+        }
+    }
+
+    fn create_in_tx<T>(
+        &self,
+        meta: &Meta,
+        init: impl FnOnce(&Store) -> Result<T, Error>,
+    ) -> Result<T, Error> {
+        let tx = &self.conn;
         let exists: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name = 'meta')",
             [],
@@ -131,7 +212,10 @@ impl Store {
                 kdf_p INTEGER NOT NULL,
                 wrap_pw BLOB NOT NULL,
                 rpk BLOB,
-                recovery_wrap BLOB
+                recovery_wrap BLOB,
+                genesis_id BLOB,
+                genesis_dpk BLOB,
+                sync_state BLOB
             );
             CREATE TABLE items (
                 item_id BLOB PRIMARY KEY,
@@ -141,10 +225,12 @@ impl Store {
                 payload BLOB NOT NULL
             );",
         )?;
+        tx.execute_batch(V3_TABLES)?;
         tx.execute(
             "INSERT INTO meta (id, schema_version, vault_id, device_id, epoch, salt_pw,
-                               kdf_m, kdf_t, kdf_p, wrap_pw, rpk, recovery_wrap)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                               kdf_m, kdf_t, kdf_p, wrap_pw, rpk, recovery_wrap,
+                               genesis_id, genesis_dpk)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
             params![
                 SCHEMA_VERSION,
                 meta.vault_id,
@@ -156,11 +242,12 @@ impl Store {
                 meta.kdf_p,
                 meta.wrap_pw,
                 meta.rpk,
-                meta.recovery_wrap
+                meta.recovery_wrap,
+                meta.genesis.as_ref().map(|g| g.device_id.to_vec()),
+                meta.genesis.as_ref().map(|g| g.dpk.to_vec()),
             ],
         )?;
-        tx.commit()?;
-        Ok(Self { conn })
+        init(self)
     }
 
     /// Opens an existing database, running migrations if it is older than [`SCHEMA_VERSION`].
@@ -205,6 +292,22 @@ impl Store {
                 return Err(e.into());
             }
         }
+        if from < 3 {
+            // v2 -> v3: the sync registry's genesis, the persisted sync state and the op log.
+            let sql = format!(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE meta ADD COLUMN genesis_id BLOB;
+                 ALTER TABLE meta ADD COLUMN genesis_dpk BLOB;
+                 ALTER TABLE meta ADD COLUMN sync_state BLOB;
+                 {V3_TABLES}
+                 UPDATE meta SET schema_version = 3;
+                 COMMIT;"
+            );
+            if let Err(e) = self.conn.execute_batch(&sql) {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(e.into());
+            }
+        }
         Ok(())
     }
 
@@ -214,7 +317,7 @@ impl Store {
             .conn
             .query_row(
                 "SELECT vault_id, device_id, epoch, salt_pw, kdf_m, kdf_t, kdf_p, wrap_pw,
-                        rpk, recovery_wrap
+                        rpk, recovery_wrap, genesis_id, genesis_dpk
                  FROM meta WHERE id = 1",
                 [],
                 |r| {
@@ -229,11 +332,21 @@ impl Store {
                         r.get::<_, Vec<u8>>(7)?,
                         r.get::<_, Option<Vec<u8>>>(8)?,
                         r.get::<_, Option<Vec<u8>>>(9)?,
+                        r.get::<_, Option<Vec<u8>>>(10)?,
+                        r.get::<_, Option<Vec<u8>>>(11)?,
                     ))
                 },
             )
             .optional()?
             .ok_or(Error::NotAVault)?;
+        let genesis = match (row.10, row.11) {
+            (None, None) => None,
+            (Some(id), Some(dpk)) => Some(Genesis {
+                device_id: arr(id)?,
+                dpk: arr(dpk)?,
+            }),
+            _ => return Err(Error::Malformed),
+        };
         Ok(Meta {
             vault_id: arr(row.0)?,
             device_id: arr(row.1)?,
@@ -245,11 +358,12 @@ impl Store {
             wrap_pw: row.7,
             rpk: row.8,
             recovery_wrap: row.9,
+            genesis,
         })
     }
 
     /// Replaces the mutable header fields (salt, KDF parameters, epoch, `wrap_pw`, `rpk`,
-    /// `recovery_wrap`).
+    /// `recovery_wrap`). Never touches `genesis` or `sync_state`; they have their own setters.
     pub fn update_meta(&self, meta: &Meta) -> Result<(), Error> {
         self.conn.execute(
             "UPDATE meta SET epoch = ?1, salt_pw = ?2, kdf_m = ?3, kdf_t = ?4, kdf_p = ?5,
@@ -265,6 +379,92 @@ impl Store {
                 meta.recovery_wrap
             ],
         )?;
+        Ok(())
+    }
+
+    /// Records the sync registry's genesis device.
+    pub fn set_genesis(&self, g: &Genesis) -> Result<(), Error> {
+        self.conn.execute(
+            "UPDATE meta SET genesis_id = ?1, genesis_dpk = ?2 WHERE id = 1",
+            params![g.device_id, g.dpk],
+        )?;
+        Ok(())
+    }
+
+    /// Reads the persisted sync-state envelope, if one was written.
+    pub fn sync_state(&self) -> Result<Option<Vec<u8>>, Error> {
+        self.conn
+            .query_row("SELECT sync_state FROM meta WHERE id = 1", [], |r| r.get(0))
+            .optional()?
+            .ok_or(Error::NotAVault)
+    }
+
+    /// Replaces the persisted sync-state envelope.
+    pub fn set_sync_state(&self, blob: &[u8]) -> Result<(), Error> {
+        self.conn
+            .execute("UPDATE meta SET sync_state = ?1 WHERE id = 1", [blob])?;
+        Ok(())
+    }
+
+    /// Reads every op row, ordered by (pending, device_id, seq, id).
+    pub fn ops(&self) -> Result<Vec<OpRow>, Error> {
+        let mut stmt = self.conn.prepare(
+            "SELECT device_id, seq, pending, record FROM ops
+             ORDER BY pending, device_id, seq, id",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+            ))
+        })?;
+        rows.map(|r| {
+            let (device_id, seq, pending, record) = r?;
+            Ok(OpRow {
+                device_id: arr(device_id)?,
+                seq: u64::try_from(seq).map_err(|_| Error::Malformed)?,
+                pending: pending != 0,
+                record,
+            })
+        })
+        .collect()
+    }
+
+    /// Inserts a verified log record (`pending = 0`). A duplicate `(device_id, seq)` is an error.
+    pub fn insert_log_op(
+        &self,
+        device_id: &[u8; 16],
+        seq: u64,
+        record: &[u8],
+    ) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO ops (device_id, seq, pending, record) VALUES (?1, ?2, 0, ?3)",
+            params![device_id, seq_to_sql(seq)?, record],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a verified log record (never a pending one). Returns whether a row existed.
+    pub fn delete_log_op(&self, device_id: &[u8; 16], seq: u64) -> Result<bool, Error> {
+        Ok(self.conn.execute(
+            "DELETE FROM ops WHERE device_id = ?1 AND seq = ?2 AND pending = 0",
+            params![device_id, seq_to_sql(seq)?],
+        )? > 0)
+    }
+
+    /// Replaces the whole pending set: deletes every pending row, then inserts `rows` as
+    /// `(device_id, seq, record)`. Verified log rows are untouched. Not atomic by itself; call
+    /// it inside [`Store::transaction`] when it must be.
+    pub fn replace_pending(&self, rows: &[(&[u8; 16], u64, &[u8])]) -> Result<(), Error> {
+        self.conn.execute("DELETE FROM ops WHERE pending = 1", [])?;
+        let mut stmt = self
+            .conn
+            .prepare("INSERT INTO ops (device_id, seq, pending, record) VALUES (?1, ?2, 1, ?3)")?;
+        for (device_id, seq, record) in rows {
+            stmt.execute(params![device_id, seq_to_sql(*seq)?, record])?;
+        }
         Ok(())
     }
 
@@ -366,7 +566,40 @@ mod tests {
             wrap_pw: vec![9; 85],
             rpk: None,
             recovery_wrap: None,
+            genesis: None,
         }
+    }
+
+    fn genesis() -> Genesis {
+        Genesis {
+            device_id: [2; 16],
+            dpk: [5; 32],
+        }
+    }
+
+    fn raw_v2(p: &Path) {
+        let c = Connection::open(p).unwrap();
+        c.execute_batch(
+            "CREATE TABLE meta (
+                id INTEGER PRIMARY KEY CHECK (id = 1), schema_version INTEGER NOT NULL,
+                vault_id BLOB NOT NULL, device_id BLOB NOT NULL, epoch INTEGER NOT NULL,
+                salt_pw BLOB NOT NULL, kdf_m INTEGER NOT NULL, kdf_t INTEGER NOT NULL,
+                kdf_p INTEGER NOT NULL, wrap_pw BLOB NOT NULL, rpk BLOB, recovery_wrap BLOB);
+             CREATE TABLE items (
+                item_id BLOB PRIMARY KEY, epoch INTEGER NOT NULL,
+                hlc INTEGER NOT NULL DEFAULT 0, ik BLOB NOT NULL, payload BLOB NOT NULL);
+             INSERT INTO meta VALUES (1, 2, x'01010101010101010101010101010101',
+                x'02020202020202020202020202020202', 0, x'03030303030303030303030303030303',
+                8, 1, 1, x'0909', x'aa', NULL);
+             INSERT INTO items VALUES (x'07070707070707070707070707070707', 0, 0, x'01', x'02');",
+        )
+        .unwrap();
+    }
+
+    fn version(s: &Store) -> u32 {
+        s.conn
+            .query_row("SELECT schema_version FROM meta", [], |r| r.get(0))
+            .unwrap()
     }
 
     #[test]
@@ -403,6 +636,38 @@ mod tests {
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
             .unwrap();
         assert_eq!(mode, "wal");
+    }
+
+    #[test]
+    fn create_with_is_one_transaction() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v.db");
+        let r = Store::create_with(&p, &meta(), |s| -> Result<(), Error> {
+            s.set_sync_state(b"x")?;
+            Err(Error::Malformed)
+        });
+        assert!(matches!(r, Err(Error::Malformed)));
+        let conn = Connection::open(&p).unwrap();
+        let n: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'meta'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(n, 0);
+        drop(conn);
+        drop(Store::create(&p, &meta()).unwrap());
+        let p2 = dir.path().join("w.db");
+        let (s, v) = Store::create_with(&p2, &meta(), |s| {
+            s.set_sync_state(b"blob")?;
+            Ok(7)
+        })
+        .unwrap();
+        assert_eq!(v, 7);
+        drop(s);
+        let s = Store::open(&p2).unwrap();
+        assert_eq!(s.sync_state().unwrap().as_deref(), Some(&b"blob"[..]));
     }
 
     #[test]
@@ -454,6 +719,8 @@ mod tests {
         assert_eq!((m.vault_id, m.wrap_pw.clone()), ([1; 16], vec![9, 9]));
         assert_eq!((m.rpk.clone(), m.recovery_wrap.clone()), (None, None));
         assert_eq!(s.all_items().unwrap().len(), 1);
+        assert_eq!(m.genesis, None);
+        assert!(s.ops().unwrap().is_empty());
         s.update_meta(&Meta {
             rpk: Some(vec![1, 2]),
             recovery_wrap: Some(vec![3]),
@@ -469,7 +736,218 @@ mod tests {
             .conn
             .query_row("SELECT schema_version FROM meta", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 2);
+        assert_eq!(v, 3);
+        assert_eq!(s.all_items().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn v2_database_migrates_to_v3() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v2.db");
+        raw_v2(&p);
+        let s = Store::open(&p).unwrap();
+        assert_eq!(version(&s), 3);
+        let m = s.meta().unwrap();
+        assert_eq!(m.vault_id, [1; 16]);
+        assert_eq!(m.rpk, Some(vec![0xaa]));
+        assert_eq!(m.genesis, None);
+        assert_eq!(s.all_items().unwrap().len(), 1);
+        assert_eq!(s.sync_state().unwrap(), None);
+        s.insert_log_op(&[1; 16], 1, b"r").unwrap();
+        s.set_genesis(&genesis()).unwrap();
+        drop(s);
+        // Reopening is a no-op.
+        let s = Store::open(&p).unwrap();
+        assert_eq!(version(&s), 3);
+        assert_eq!(s.meta().unwrap().genesis, Some(genesis()));
+        assert_eq!(s.ops().unwrap().len(), 1);
+        assert_eq!(s.all_items().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn v3_create_open_roundtrip_with_genesis() {
+        let dir = tempfile::tempdir().unwrap();
+        for (name, g) in [("a.db", None), ("b.db", Some(genesis()))] {
+            let p = dir.path().join(name);
+            let m = Meta {
+                genesis: g,
+                ..meta()
+            };
+            drop(Store::create(&p, &m).unwrap());
+            let s = Store::open(&p).unwrap();
+            assert_eq!(s.meta().unwrap(), m);
+            assert_eq!(version(&s), SCHEMA_VERSION);
+        }
+    }
+
+    #[test]
+    fn set_genesis_and_update_meta_leave_each_other_alone() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::create(&dir.path().join("v.db"), &meta()).unwrap();
+        s.set_genesis(&genesis()).unwrap();
+        s.set_sync_state(b"state").unwrap();
+        s.update_meta(&Meta {
+            epoch: 4,
+            genesis: None,
+            ..meta()
+        })
+        .unwrap();
+        let m = s.meta().unwrap();
+        assert_eq!((m.epoch, m.genesis), (4, Some(genesis())));
+        assert_eq!(s.sync_state().unwrap(), Some(b"state".to_vec()));
+    }
+
+    #[test]
+    fn malformed_genesis_is_rejected() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::create(&dir.path().join("v.db"), &meta()).unwrap();
+        for sql in [
+            "UPDATE meta SET genesis_id = x'01'",
+            "UPDATE meta SET genesis_id = x'02020202020202020202020202020202', genesis_dpk = x'01'",
+            "UPDATE meta SET genesis_id = x'01', genesis_dpk = zeroblob(32)",
+        ] {
+            s.conn
+                .execute("UPDATE meta SET genesis_id = NULL, genesis_dpk = NULL", [])
+                .unwrap();
+            s.conn.execute(sql, []).unwrap();
+            assert!(matches!(s.meta(), Err(Error::Malformed)), "{sql}");
+        }
+    }
+
+    #[test]
+    fn v1_database_reaches_v3_with_ops_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v1.db");
+        {
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch(
+                "CREATE TABLE meta (
+                    id INTEGER PRIMARY KEY CHECK (id = 1), schema_version INTEGER NOT NULL,
+                    vault_id BLOB NOT NULL, device_id BLOB NOT NULL, epoch INTEGER NOT NULL,
+                    salt_pw BLOB NOT NULL, kdf_m INTEGER NOT NULL, kdf_t INTEGER NOT NULL,
+                    kdf_p INTEGER NOT NULL, wrap_pw BLOB NOT NULL);
+                 CREATE TABLE items (
+                    item_id BLOB PRIMARY KEY, epoch INTEGER NOT NULL,
+                    hlc INTEGER NOT NULL DEFAULT 0, ik BLOB NOT NULL, payload BLOB NOT NULL);
+                 INSERT INTO meta VALUES (1, 1, x'01010101010101010101010101010101',
+                    x'02020202020202020202020202020202', 0, x'03030303030303030303030303030303',
+                    8, 1, 1, x'0909');",
+            )
+            .unwrap();
+        }
+        let s = Store::open(&p).unwrap();
+        assert_eq!(version(&s), 3);
+        s.insert_log_op(&[1; 16], 1, b"x").unwrap();
+        assert_eq!(s.ops().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn ops_insert_list_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::create(&dir.path().join("v.db"), &meta()).unwrap();
+        s.insert_log_op(&[2; 16], 2, b"b2").unwrap();
+        s.insert_log_op(&[1; 16], 5, b"a5").unwrap();
+        s.insert_log_op(&[2; 16], 1, b"b1").unwrap();
+        s.replace_pending(&[(&[0; 16], 9, b"p9".as_slice())])
+            .unwrap();
+        let got: Vec<_> = s
+            .ops()
+            .unwrap()
+            .into_iter()
+            .map(|o| (o.pending, o.device_id[0], o.seq))
+            .collect();
+        assert_eq!(
+            got,
+            vec![(false, 1, 5), (false, 2, 1), (false, 2, 2), (true, 0, 9)]
+        );
+        assert!(s.delete_log_op(&[2; 16], 1).unwrap());
+        assert!(!s.delete_log_op(&[2; 16], 1).unwrap());
+        assert_eq!(s.ops().unwrap().len(), 3);
+        let dbg = format!("{:?}", s.ops().unwrap()[0]);
+        assert!(dbg.contains("record_len") && !dbg.contains("97"));
+    }
+
+    #[test]
+    fn duplicate_verified_rejected_pending_allowed() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::create(&dir.path().join("v.db"), &meta()).unwrap();
+        s.insert_log_op(&[1; 16], 1, b"a").unwrap();
+        assert!(matches!(
+            s.insert_log_op(&[1; 16], 1, b"b"),
+            Err(Error::Sqlite(_))
+        ));
+        let d = [1u8; 16];
+        // Pending may repeat a (device, seq), even one that is also in the log.
+        s.replace_pending(&[
+            (&d, 1, b"p1".as_slice()),
+            (&d, 1, b"p2".as_slice()),
+            (&d, 3, b"p3".as_slice()),
+        ])
+        .unwrap();
+        assert_eq!(s.ops().unwrap().len(), 4);
+    }
+
+    #[test]
+    fn replace_pending_only_touches_pending() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::create(&dir.path().join("v.db"), &meta()).unwrap();
+        let d = [1u8; 16];
+        s.insert_log_op(&d, 1, b"log").unwrap();
+        s.replace_pending(&[(&d, 4, b"p4".as_slice())]).unwrap();
+        // delete_log_op must not remove the pending row with the same key.
+        assert!(!s.delete_log_op(&d, 4).unwrap());
+        s.replace_pending(&[(&d, 7, b"p7".as_slice())]).unwrap();
+        let ops = s.ops().unwrap();
+        assert_eq!(ops.len(), 2);
+        assert_eq!(
+            (ops[0].pending, ops[0].seq, ops[0].record.clone()),
+            (false, 1, b"log".to_vec())
+        );
+        assert_eq!((ops[1].pending, ops[1].seq), (true, 7));
+        s.replace_pending(&[]).unwrap();
+        assert_eq!(s.ops().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn sync_state_get_set() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::create(&dir.path().join("v.db"), &meta()).unwrap();
+        assert_eq!(s.sync_state().unwrap(), None);
+        s.set_sync_state(b"one").unwrap();
+        s.set_sync_state(b"two").unwrap();
+        assert_eq!(s.sync_state().unwrap(), Some(b"two".to_vec()));
+    }
+
+    #[test]
+    fn seq_range_is_enforced() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::create(&dir.path().join("v.db"), &meta()).unwrap();
+        let d = [1u8; 16];
+        assert!(matches!(
+            s.insert_log_op(&d, i64::MAX as u64 + 1, b"x"),
+            Err(Error::Malformed)
+        ));
+        assert!(matches!(
+            s.replace_pending(&[(&d, u64::MAX, b"x".as_slice())]),
+            Err(Error::Malformed)
+        ));
+        assert!(matches!(
+            s.delete_log_op(&d, u64::MAX),
+            Err(Error::Malformed)
+        ));
+        s.insert_log_op(&d, i64::MAX as u64, b"x").unwrap();
+        s.conn
+            .execute(
+                "INSERT INTO ops (device_id, seq, pending, record) VALUES (x'01', 1, 0, x'')",
+                [],
+            )
+            .unwrap();
+        assert!(matches!(s.ops(), Err(Error::Malformed)));
+        s.conn
+            .execute("DELETE FROM ops WHERE length(device_id) = 1", [])
+            .unwrap();
+        s.conn.execute("UPDATE ops SET seq = -1", []).unwrap();
+        assert!(matches!(s.ops(), Err(Error::Malformed)));
     }
 
     #[test]
@@ -489,5 +967,14 @@ mod tests {
         });
         assert!(r.is_err());
         assert!(s.all_items().unwrap().is_empty());
+        let r: Result<(), Error> = s.transaction(|s| {
+            s.insert_log_op(&[1; 16], 1, b"x")?;
+            s.replace_pending(&[(&[1; 16], 2, b"y".as_slice())])?;
+            s.set_sync_state(b"s")?;
+            Err(Error::Malformed)
+        });
+        assert!(r.is_err());
+        assert!(s.ops().unwrap().is_empty());
+        assert_eq!(s.sync_state().unwrap(), None);
     }
 }

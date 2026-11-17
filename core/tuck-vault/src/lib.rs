@@ -2,20 +2,25 @@
 //!
 //! A [`LockedVault`] holds only a path. [`LockedVault::unlock`] derives the keys, decrypts every
 //! item into memory and builds the search index; [`UnlockedVault::lock`] drops and zeroizes all
-//! of it. Items are stored as two envelopes each (CRYPTO §4, §6.1) with Padmé-padded payloads.
+//! of it. Items live in the sync engine as field registers (ADR 0003); each item row holds the
+//! item state as two envelopes (CRYPTO §4, §6.1) with Padmé-padded payloads.
 
 #![forbid(unsafe_code)]
 
 pub use tuck_cbor as cbor;
+pub use tuck_sync;
+mod fields;
 mod index;
 mod model;
 mod vault;
+mod welcome;
 
 pub use index::host_of;
 pub use model::{Item, ItemData, ItemKind, Login};
-pub use vault::{CreatedVault, ItemSummary, LockedVault, UnlockedVault, Vault};
+pub use vault::{CreatedVault, ItemSummary, LockedVault, Sponsored, UnlockedVault, Vault};
+pub use welcome::{ExportRef, MAX_EXPORT_LEN, PwVerify, Welcome};
 
-pub use tuck_crypto::{KdfClass, KdfParams};
+pub use tuck_crypto::{DeviceKeys, KdfClass, KdfParams};
 
 /// Vault errors. Never contain key material or plaintext.
 #[derive(Debug, thiserror::Error)]
@@ -41,6 +46,15 @@ pub enum Error {
     /// No item with that id.
     #[error("item not found")]
     NotFound,
+    /// This device can't make changes: its device keys don't match the key registered for it.
+    #[error("this device can't make changes: its device keys don't match this vault")]
+    ReadOnly,
+    /// The Welcome or the export it pins is malformed, altered or not for this vault.
+    #[error("invalid welcome")]
+    InvalidWelcome,
+    /// The sync engine failed (never carries secrets).
+    #[error("sync error: {0}")]
+    Sync(tuck_sync::Error),
     /// A cryptographic operation failed.
     #[error("crypto error: {0}")]
     Crypto(tuck_crypto::Error),
@@ -54,6 +68,15 @@ impl From<tuck_crypto::Error> for Error {
         match e {
             tuck_crypto::Error::WrongPassword => Self::WrongPassword,
             other => Self::Crypto(other),
+        }
+    }
+}
+
+impl From<tuck_sync::Error> for Error {
+    fn from(e: tuck_sync::Error) -> Self {
+        match e {
+            tuck_sync::Error::KeyMismatch | tuck_sync::Error::NotActive => Self::ReadOnly,
+            other => Self::Sync(other),
         }
     }
 }

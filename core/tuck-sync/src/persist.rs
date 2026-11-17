@@ -1,0 +1,158 @@
+//! What a store persists and how it round-trips (ADR 0003 §10): the non-record engine state,
+//! the full restore input and the incremental delta.
+
+use crate::engine::DeviceFlags;
+use crate::{Error, Hlc, codec, state::ItemState, vv::VersionVector};
+use std::collections::BTreeMap;
+use tuck_cbor::Value;
+use tuck_crypto::{DeviceId, VaultId};
+
+const FLAG_EQUIVOCATION: u64 = 1;
+const FLAG_CLOCK_DRIFT: u64 = 2;
+
+/// The engine state that cannot be recomputed from records.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct SyncState {
+    /// Highest contiguous verified seq per device.
+    pub vv: VersionVector,
+    /// The clock's last HLC.
+    pub clock: Hlc,
+    /// The latest version vector each peer acknowledged.
+    pub acks: BTreeMap<DeviceId, VersionVector>,
+    /// Devices flagged for equivocation or clock drift.
+    pub flags: BTreeMap<DeviceId, DeviceFlags>,
+}
+
+impl SyncState {
+    /// Deterministic CBOR `{0: vv, 1: clock, 2: {device: vv}, 3: {device: flag bits}}`. Flag
+    /// entries with no bit set are omitted. (`tuck_cbor::encode` sorts map keys itself.)
+    pub fn encode(&self) -> Vec<u8> {
+        let acks = self
+            .acks
+            .iter()
+            .map(|(d, v)| (Value::Bytes(d.to_vec()), v.to_value()))
+            .collect();
+        let flags = self
+            .flags
+            .iter()
+            .filter_map(|(d, f)| {
+                let bits = (if f.equivocation { FLAG_EQUIVOCATION } else { 0 })
+                    | (if f.clock_drift { FLAG_CLOCK_DRIFT } else { 0 });
+                (bits != 0).then(|| (Value::Bytes(d.to_vec()), codec::int_value(bits)))
+            })
+            .collect();
+        tuck_cbor::encode(&Value::Map(vec![
+            (Value::Int(0), self.vv.to_value()),
+            (Value::Int(1), codec::int_value(self.clock.0)),
+            (Value::Int(2), Value::Map(acks)),
+            (Value::Int(3), Value::Map(flags)),
+        ]))
+    }
+
+    /// Strict decode: exactly keys 0..=3, canonical, 16-byte device ids, non-zero flag values
+    /// using only bits 0 and 1.
+    pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        let v = tuck_cbor::decode(bytes)?;
+        let f = codec::exact_map(&v, 4)?;
+        let vv = VersionVector::from_value(f[0])?;
+        let clock = Hlc(codec::int(f[1])?);
+        let mut acks = BTreeMap::new();
+        for (k, val) in codec::pairs(f[2])? {
+            acks.insert(codec::array::<16>(k)?, VersionVector::from_value(val)?);
+        }
+        let mut flags = BTreeMap::new();
+        for (k, val) in codec::pairs(f[3])? {
+            let bits = codec::int(val)?;
+            if bits == 0 || bits & !(FLAG_EQUIVOCATION | FLAG_CLOCK_DRIFT) != 0 {
+                return Err(Error::Malformed("device flags"));
+            }
+            flags.insert(
+                codec::array::<16>(k)?,
+                DeviceFlags {
+                    equivocation: bits & FLAG_EQUIVOCATION != 0,
+                    clock_drift: bits & FLAG_CLOCK_DRIFT != 0,
+                },
+            );
+        }
+        let out = Self {
+            vv,
+            clock,
+            acks,
+            flags,
+        };
+        if out.encode() != bytes {
+            return Err(Error::Malformed("sync state"));
+        }
+        Ok(out)
+    }
+}
+
+/// Everything [`crate::Engine::restore`] needs from a store.
+pub struct Restore {
+    /// The vault id.
+    pub vault_id: VaultId,
+    /// The key epoch.
+    pub epoch: u32,
+    /// This device's id.
+    pub device_id: DeviceId,
+    /// The genesis device's id.
+    pub genesis_id: DeviceId,
+    /// The genesis device's DPK.
+    pub genesis_dpk: [u8; 32],
+    /// The compacted base items.
+    pub base: Vec<ItemState>,
+    /// Stored verified log records.
+    pub log: Vec<Vec<u8>>,
+    /// Stored pending records.
+    pub pending: Vec<Vec<u8>>,
+    /// The persisted sync state.
+    pub state: SyncState,
+}
+
+impl core::fmt::Debug for Restore {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Restore")
+            .field("device_id", &self.device_id)
+            .field("base", &self.base.len())
+            .field("log", &self.log.len())
+            .field("pending", &self.pending.len())
+            .finish_non_exhaustive()
+    }
+}
+
+/// What changed since the last save: write it in one transaction, then call
+/// [`crate::Engine::mark_persisted`].
+#[derive(Clone)]
+pub struct Delta {
+    /// Log records to insert, as `(device, seq, record)`.
+    pub log_added: Vec<(DeviceId, u64, Vec<u8>)>,
+    /// Log records to delete (folded into the base).
+    pub log_removed: Vec<(DeviceId, u64)>,
+    /// The complete pending set, present only if it changed.
+    pub pending: Option<Vec<(DeviceId, u64, Vec<u8>)>>,
+    /// Base items to upsert.
+    pub base_changed: Vec<ItemState>,
+    /// The sync state to store.
+    pub state: SyncState,
+}
+
+impl Delta {
+    /// True if there is no log, pending or base change (the sync state may still differ).
+    pub fn is_empty_change(&self) -> bool {
+        self.log_added.is_empty()
+            && self.log_removed.is_empty()
+            && self.pending.is_none()
+            && self.base_changed.is_empty()
+    }
+}
+
+impl core::fmt::Debug for Delta {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Delta")
+            .field("log_added", &self.log_added.len())
+            .field("log_removed", &self.log_removed.len())
+            .field("pending", &self.pending.as_ref().map(Vec::len))
+            .field("base_changed", &self.base_changed.len())
+            .finish_non_exhaustive()
+    }
+}

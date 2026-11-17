@@ -30,6 +30,8 @@ pub mod labels {
     pub const META: &[u8] = b"tuck/v1/meta";
     /// Local unlock key (derived from the Argon2id output, not from VK).
     pub const LUK: &[u8] = b"tuck/v1/luk";
+    /// Password-check tag key (ADR 0003 §11), derived from `MKey`.
+    pub const PW_VERIFY: &[u8] = b"tuck/v1/pw-verify";
 }
 
 /// A 32-byte AEAD key usable with [`crate::seal`] and [`crate::open`].

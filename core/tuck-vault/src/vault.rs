@@ -1,19 +1,30 @@
 use crate::Error;
+use crate::fields::{self, id as field};
 use crate::index::{IndexEntry, host_of};
 use crate::model::{self, Item, ItemData, Login};
+use crate::welcome::{ExportRef, PwVerify, Welcome};
+use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
+use tuck_cbor::Value;
 use tuck_crypto::{
-    DeviceId, ItemKey, KdfClass, KdfParams, Kind, Kwk, RecoveryKey, SealedKind, VaultId, VaultKey,
-    XWingPublicKey, aad, aad_rk_wrap, derive_luk, derive_mkey, open, open_sealed, padding,
-    random_bytes, seal, seal_to, unwrap_vk, wrap_vk,
+    DeviceId, DeviceKeys, ItemKey, KdfClass, KdfParams, Kind, Kwk, Olk, RecoveryKey, SealedKind,
+    VaultId, VaultKey, XWingPublicKey, aad, aad_rk_wrap, derive_luk, derive_mkey, open,
+    open_sealed, padding, pw_verify_tag, random_bytes, seal, seal_to, unwrap_vk, wrap_vk,
 };
-use tuck_store::{ItemRow, Meta, Store};
+use tuck_store::{Genesis, ItemRow, Meta, Store};
+use tuck_sync::{
+    Delta, DeviceRecord, Engine, ItemState, ReceiveReport, Restore, SealedExport, SyncState,
+    VersionVector,
+};
 use zeroize::Zeroizing;
 
 /// Payload padding floor (CRYPTO §5.5).
 const PAYLOAD_FLOOR: usize = 256;
+
+/// The reserved snapshot id of the persisted sync state (ADR 0003 §10).
+const SYNC_STATE_SNAPSHOT_ID: [u8; 16] = [0; 16];
 
 fn now_ms() -> i64 {
     SystemTime::now()
@@ -21,6 +32,10 @@ fn now_ms() -> i64 {
         .ok()
         .and_then(|d| i64::try_from(d.as_millis()).ok())
         .unwrap_or(0)
+}
+
+fn engine_ms() -> u64 {
+    u64::try_from(now_ms()).unwrap_or(0)
 }
 
 /// A freshly created vault plus its Recovery Kit text. The kit is shown to the user once; Tuck
@@ -62,6 +77,37 @@ fn make_recovery_wrap(
     )?)
 }
 
+/// Removes a database file and its journal files.
+fn remove_db_files(path: &Path) {
+    for ext in ["", "-wal", "-shm"] {
+        let mut name = path.as_os_str().to_owned();
+        name.push(ext);
+        let _ = std::fs::remove_file(PathBuf::from(name));
+    }
+}
+
+/// Fails unless `path` is absent or an empty file (SQLite creates the file before its first
+/// transaction, so a crash can leave a zero-byte file and a retry must still work). Never
+/// touches an existing non-empty file.
+fn check_fresh_path(path: &Path) -> Result<(), Error> {
+    match std::fs::metadata(path) {
+        Ok(m) if m.len() > 0 || !m.is_file() => Err(Error::Store(tuck_store::Error::AlreadyExists)),
+        _ => Ok(()),
+    }
+}
+
+/// Creates the store with the header and the first save in one transaction. A failure removes
+/// the files again (the caller already checked the path was absent or empty).
+fn create_store(path: &Path, meta: &Meta, sealed: &SealedDelta, d: &Delta) -> Result<Store, Error> {
+    match Store::create_with(path, meta, |s| write_delta_rows(s, sealed, d)) {
+        Ok((store, ())) => Ok(store),
+        Err(e) => {
+            remove_db_files(path);
+            Err(e.into())
+        }
+    }
+}
+
 /// Creates vaults.
 pub struct Vault;
 
@@ -69,8 +115,25 @@ impl Vault {
     /// Creates a new vault database at `path` protected by `password`, using the default
     /// Argon2id parameters for `class`, and a Recovery Key whose kit text is returned once.
     /// Fails if a vault already exists there.
-    pub fn create(path: &Path, password: &str, class: KdfClass) -> Result<CreatedVault, Error> {
-        Self::create_with_params(path, password, class.params())
+    pub fn create(
+        path: &Path,
+        password: &str,
+        class: KdfClass,
+        keys: DeviceKeys,
+    ) -> Result<CreatedVault, Error> {
+        Self::create_with_params(path, password, class.params(), keys)
+    }
+
+    /// Like [`Vault::create`] with a vault id the caller chose, so the platform can store the
+    /// device keys under it before the vault exists.
+    pub fn create_with_id(
+        path: &Path,
+        password: &str,
+        class: KdfClass,
+        keys: DeviceKeys,
+        vault_id: [u8; 16],
+    ) -> Result<CreatedVault, Error> {
+        Self::create_inner(path, password, class.params(), keys, vault_id)
     }
 
     /// Like [`Vault::create`] with explicit parameters, which must meet some class floor.
@@ -78,12 +141,43 @@ impl Vault {
         path: &Path,
         password: &str,
         params: KdfParams,
+        keys: DeviceKeys,
     ) -> Result<CreatedVault, Error> {
-        let vault_id: [u8; 16] = random_bytes()?;
+        Self::create_inner(path, password, params, keys, random_bytes()?)
+    }
+
+    /// Like [`Vault::create_with_params`] with a caller-chosen vault id.
+    pub fn create_with_params_and_id(
+        path: &Path,
+        password: &str,
+        params: KdfParams,
+        keys: DeviceKeys,
+        vault_id: [u8; 16],
+    ) -> Result<CreatedVault, Error> {
+        Self::create_inner(path, password, params, keys, vault_id)
+    }
+
+    fn create_inner(
+        path: &Path,
+        password: &str,
+        params: KdfParams,
+        keys: DeviceKeys,
+        vault_id: [u8; 16],
+    ) -> Result<CreatedVault, Error> {
+        check_fresh_path(path)?;
         let device_id: [u8; 16] = random_bytes()?;
         let salt_pw: [u8; 16] = random_bytes()?;
         let vk = VaultKey::generate()?;
         let epoch = 0;
+        let dpk = keys.dpk();
+        let mut engine = Engine::create_vault_with_id(
+            vault_id,
+            device_id,
+            keys,
+            Olk::derive(&vk, &vault_id, epoch),
+            epoch,
+            engine_ms(),
+        )?;
         let luk = derive_luk(
             &derive_mkey(password, &salt_pw, params)?,
             &vault_id,
@@ -102,12 +196,139 @@ impl Vault {
             wrap_pw: wrap_vk(&luk, &vk, epoch, &vault_id, &device_id)?,
             rpk: Some(rpk.as_bytes().to_vec()),
             recovery_wrap: Some(make_recovery_wrap(&rpk, &vk, epoch, &vault_id, &device_id)?),
+            genesis: Some(Genesis { device_id, dpk }),
         };
-        let store = Store::create(path, &meta)?;
+        // The header, the genesis and the first save go in as one transaction: a crash leaves
+        // either nothing or a complete vault.
+        let kwk = Kwk::derive(&vk, &vault_id, epoch);
+        engine.compact();
+        let d = engine.delta();
+        let olk = Olk::derive(&vk, &vault_id, epoch);
+        let sealed = seal_delta(&d, &kwk, &olk, &vault_id, &device_id, epoch)?;
+        let store = create_store(path, &meta, &sealed, &d)?;
+        engine.mark_persisted(&d);
+        let vault = UnlockedVault::new(store, meta, vk, path.to_owned(), engine);
         Ok(CreatedVault {
-            vault: UnlockedVault::new(store, meta, vk, path.to_owned()),
+            vault,
             recovery_kit: rk.kit_text(),
         })
+    }
+
+    /// Joins an existing vault from a [`Welcome`] and the export it pins (ADR 0003 §11), with
+    /// this device's `class` parameters. Nothing is written until the password, the export and
+    /// the engine all check out; a failure afterwards removes the file again.
+    pub fn join(
+        path: &Path,
+        welcome: &Welcome,
+        password: &str,
+        class: KdfClass,
+        keys: DeviceKeys,
+        export_wire: &[u8],
+    ) -> Result<UnlockedVault, Error> {
+        let params = class.params();
+        params.validate_for(class)?;
+        Self::join_inner(path, welcome, password, params, keys, export_wire)
+    }
+
+    /// Like [`Vault::join`] with explicit parameters, which must meet some class floor.
+    pub fn join_with_params(
+        path: &Path,
+        welcome: &Welcome,
+        password: &str,
+        params: KdfParams,
+        keys: DeviceKeys,
+        export_wire: &[u8],
+    ) -> Result<UnlockedVault, Error> {
+        Self::join_inner(path, welcome, password, params, keys, export_wire)
+    }
+
+    fn join_inner(
+        path: &Path,
+        welcome: &Welcome,
+        password: &str,
+        params: KdfParams,
+        keys: DeviceKeys,
+        export_wire: &[u8],
+    ) -> Result<UnlockedVault, Error> {
+        check_fresh_path(path)?;
+        if !welcome.check_password(password) {
+            return Err(Error::WrongPassword);
+        }
+        let e = &welcome.export;
+        if u64::try_from(export_wire.len()).ok() != Some(e.len)
+            || Sha256::digest(export_wire).as_slice() != e.sha256
+            || export_wire.get(16..32) != Some(&e.snapshot_id[..])
+        {
+            return Err(Error::InvalidWelcome);
+        }
+        let (vault_id, epoch) = (welcome.vault_id, welcome.epoch);
+        let vk = VaultKey::from_bytes(*welcome.vk.expose());
+        let mut engine = Engine::join_sealed(
+            vault_id,
+            welcome.genesis_id,
+            welcome.genesis_dpk,
+            keys,
+            Olk::derive(&vk, &vault_id, epoch),
+            epoch,
+            export_wire,
+            engine_ms(),
+        )
+        .map_err(|_| Error::InvalidWelcome)?;
+        if !engine.can_author() {
+            return Err(Error::InvalidWelcome);
+        }
+        let device_id = *engine.device_id();
+        let salt_pw: [u8; 16] = random_bytes()?;
+        let luk = derive_luk(
+            &derive_mkey(password, &salt_pw, params)?,
+            &vault_id,
+            &device_id,
+        );
+        let recovery_wrap = match &welcome.rpk {
+            Some(rpk) => {
+                let rpk = XWingPublicKey::from_bytes(rpk)?;
+                Some(make_recovery_wrap(&rpk, &vk, epoch, &vault_id, &device_id)?)
+            }
+            None => None,
+        };
+        let meta = Meta {
+            vault_id,
+            device_id,
+            epoch,
+            salt_pw,
+            kdf_m: params.m_kib,
+            kdf_t: params.t,
+            kdf_p: params.p,
+            wrap_pw: wrap_vk(&luk, &vk, epoch, &vault_id, &device_id)?,
+            rpk: welcome.rpk.clone(),
+            recovery_wrap,
+            genesis: Some(Genesis {
+                device_id: welcome.genesis_id,
+                dpk: welcome.genesis_dpk,
+            }),
+        };
+        let kwk = Kwk::derive(&vk, &vault_id, epoch);
+        engine.compact();
+        let d = engine.delta();
+        let olk = Olk::derive(&vk, &vault_id, epoch);
+        let sealed = seal_delta(&d, &kwk, &olk, &vault_id, &device_id, epoch)?;
+        let store = create_store(path, &meta, &sealed, &d)?;
+        engine.mark_persisted(&d);
+        Ok(UnlockedVault::new(store, meta, vk, path.to_owned(), engine))
+    }
+}
+
+/// A fresh Welcome and the export it pins, ready for the pairing channel.
+pub struct Sponsored {
+    /// The encoded [`Welcome`] (carries VK).
+    pub welcome: Zeroizing<Vec<u8>>,
+    /// The sealed export the joiner fetches.
+    pub export: SealedExport,
+}
+
+impl core::fmt::Debug for Sponsored {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("Sponsored { [redacted] }")
     }
 }
 
@@ -134,9 +355,17 @@ impl LockedVault {
             .is_ok_and(|m| m.rpk.is_some() && m.recovery_wrap.is_some())
     }
 
+    /// The vault id, read from the plaintext header (works while locked, so the platform can
+    /// find this vault's device keys before unlocking).
+    pub fn vault_id(&self) -> Result<[u8; 16], Error> {
+        Ok(Store::open(&self.path)?.meta()?.vault_id)
+    }
+
     /// Derives the keys from `password` and decrypts every item. A wrong password gives
-    /// [`Error::WrongPassword`]; any tampered item gives [`Error::Corrupt`].
-    pub fn unlock(&self, password: &str) -> Result<UnlockedVault, Error> {
+    /// [`Error::WrongPassword`]; any tampered item gives [`Error::Corrupt`]. A Milestone A vault
+    /// is migrated to the sync data model here (ADR 0003 §8). If `keys` don't match the
+    /// vault's registered key for this device, the vault opens read-only.
+    pub fn unlock(&self, password: &str, keys: DeviceKeys) -> Result<UnlockedVault, Error> {
         let store = Store::open(&self.path)?;
         let meta = store.meta()?;
         let params = KdfParams {
@@ -153,14 +382,20 @@ impl LockedVault {
         if epoch != meta.epoch {
             return Err(Error::Corrupt);
         }
-        UnlockedVault::load(store, meta, vk, self.path.clone())
+        UnlockedVault::load(store, meta, vk, self.path.clone(), keys)
     }
 
     /// Forgot-password path (CRYPTO §7.1): parses the Recovery Kit, opens the recovery wrap with
     /// it, and sets `new_password` for this device (fresh `salt_pw`, the stored KDF parameters).
     /// Items and VK are unchanged. A kit that parses but does not open the wrap gives
-    /// [`Error::WrongRecoveryKey`]; a malformed one gives [`Error::RecoveryKey`].
-    pub fn recover(&self, kit_text: &str, new_password: &str) -> Result<UnlockedVault, Error> {
+    /// [`Error::WrongRecoveryKey`]; a malformed one gives [`Error::RecoveryKey`]. Migrates a
+    /// Milestone A vault like [`LockedVault::unlock`].
+    pub fn recover(
+        &self,
+        kit_text: &str,
+        new_password: &str,
+        keys: DeviceKeys,
+    ) -> Result<UnlockedVault, Error> {
         let rk = RecoveryKey::parse(kit_text)?;
         let store = Store::open(&self.path)?;
         let meta = store.meta()?;
@@ -198,8 +433,9 @@ impl LockedVault {
             ..meta
         };
         // Decrypt every item first: the header is only rewritten once VK is proven good.
-        let v = UnlockedVault::load(store, new_meta.clone(), vk, self.path.clone())?;
-        v.store.update_meta(&new_meta)?;
+        let v = UnlockedVault::load(store, new_meta, vk, self.path.clone(), keys)?;
+        // `load` may have migrated: keep the genesis it recorded.
+        v.store.update_meta(&v.meta)?;
         Ok(v)
     }
 }
@@ -238,6 +474,10 @@ pub struct UnlockedVault {
     path: PathBuf,
     vk: VaultKey,
     kwk: Kwk,
+    /// Encrypts the persisted sync state (the engine holds its own copy for the op-log).
+    olk: Olk,
+    engine: Engine,
+    /// The Login view of the engine's visible items, plus the search index.
     items: HashMap<[u8; 16], Entry>,
     /// A Recovery Key made by `begin_recovery_rotation` and not yet committed. Memory only;
     /// zeroized on drop, cancel, replace and lock.
@@ -272,27 +512,274 @@ fn is_live(e: &Entry) -> bool {
     e.item.as_login().is_some_and(|l| l.trashed_ms.is_none())
 }
 
+/// Opens one item row to its unpadded plaintext payload (AEAD, epoch and padding checked).
+fn open_row(
+    kwk: &Kwk,
+    vault_id: &VaultId,
+    epoch: u32,
+    row: &ItemRow,
+) -> Result<Zeroizing<Vec<u8>>, Error> {
+    if row.epoch != epoch {
+        return Err(Error::Corrupt);
+    }
+    let ik_bytes = open(
+        Kind::ItemKey,
+        kwk,
+        epoch,
+        &row.ik,
+        &aad::item_key(vault_id, &row.item_id),
+    )
+    .map_err(|_| Error::Corrupt)?;
+    let ik = ItemKey::from_bytes((**ik_bytes).try_into().map_err(|_| Error::Corrupt)?);
+    let padded = open(
+        Kind::ItemPayload,
+        &ik,
+        epoch,
+        &row.payload,
+        &aad::item(vault_id, &row.item_id),
+    )
+    .map_err(|_| Error::Corrupt)?;
+    let plain = padding::unpad(&padded, PAYLOAD_FLOOR).map_err(|_| Error::Corrupt)?;
+    Ok(Zeroizing::new(plain.to_vec()))
+}
+
+/// Everything of a [`Delta`] that needs keys, sealed before the transaction opens (crypto
+/// errors can't pass through `Store::transaction`).
+struct SealedDelta {
+    rows: Vec<ItemRow>,
+    sync_state: Vec<u8>,
+}
+
+fn seal_delta(
+    d: &Delta,
+    kwk: &Kwk,
+    olk: &Olk,
+    vault_id: &VaultId,
+    device_id: &DeviceId,
+    epoch: u32,
+) -> Result<SealedDelta, Error> {
+    let mut rows = Vec::with_capacity(d.base_changed.len());
+    for state in &d.base_changed {
+        let item_id = *state.item_id();
+        let ik = ItemKey::generate()?;
+        let padded = Zeroizing::new(padding::pad(&state.encode(), PAYLOAD_FLOOR));
+        rows.push(ItemRow {
+            item_id,
+            epoch,
+            hlc: 0,
+            ik: seal(
+                Kind::ItemKey,
+                kwk,
+                epoch,
+                ik.expose(),
+                &aad::item_key(vault_id, &item_id),
+            )?,
+            payload: seal(
+                Kind::ItemPayload,
+                &ik,
+                epoch,
+                &padded,
+                &aad::item(vault_id, &item_id),
+            )?,
+        });
+    }
+    let state = Zeroizing::new(d.state.encode());
+    let padded_state = Zeroizing::new(padding::pad(&state, PAYLOAD_FLOOR));
+    let sync_state = seal(
+        Kind::Snapshot,
+        olk,
+        epoch,
+        &padded_state,
+        &aad::snapshot(vault_id, device_id, &SYNC_STATE_SNAPSHOT_ID),
+    )?;
+    Ok(SealedDelta { rows, sync_state })
+}
+
+/// Writes a sealed delta in one transaction (with the genesis, when migrating).
+fn write_delta(
+    store: &mut Store,
+    sealed: &SealedDelta,
+    d: &Delta,
+    genesis: Option<&Genesis>,
+) -> Result<(), Error> {
+    store.transaction(|s| {
+        if let Some(g) = genesis {
+            s.set_genesis(g)?;
+        }
+        write_delta_rows(s, sealed, d)
+    })?;
+    Ok(())
+}
+
+/// The writes of a sealed delta, for a caller that already holds the transaction.
+fn write_delta_rows(s: &Store, sealed: &SealedDelta, d: &Delta) -> Result<(), tuck_store::Error> {
+    for row in &sealed.rows {
+        s.put_item(row)?;
+    }
+    for (dev, seq, record) in &d.log_added {
+        s.insert_log_op(dev, *seq, record)?;
+    }
+    for (dev, seq) in &d.log_removed {
+        s.delete_log_op(dev, *seq)?;
+    }
+    if let Some(p) = &d.pending {
+        let rows: Vec<(&[u8; 16], u64, &[u8])> = p
+            .iter()
+            .map(|(dv, sq, r)| (dv, *sq, r.as_slice()))
+            .collect();
+        s.replace_pending(&rows)?;
+    }
+    s.set_sync_state(&sealed.sync_state)?;
+    Ok(())
+}
+
 impl UnlockedVault {
-    fn new(store: Store, meta: Meta, vk: VaultKey, path: PathBuf) -> Self {
+    fn new(store: Store, meta: Meta, vk: VaultKey, path: PathBuf, engine: Engine) -> Self {
         let kwk = Kwk::derive(&vk, &meta.vault_id, meta.epoch);
-        Self {
+        let olk = Olk::derive(&vk, &meta.vault_id, meta.epoch);
+        let mut v = Self {
             store,
             meta,
             path,
             vk,
             kwk,
+            olk,
+            engine,
             items: HashMap::new(),
             pending_recovery: None,
-        }
+        };
+        v.rebuild_view();
+        v
     }
 
-    fn load(store: Store, meta: Meta, vk: VaultKey, path: PathBuf) -> Result<Self, Error> {
-        let mut v = Self::new(store, meta, vk, path);
-        for row in v.store.all_items()? {
-            let (item, _) = v.decrypt_row(&row)?;
-            v.insert_mem(item);
+    /// Loads an existing vault: migrates a Milestone A one (no genesis yet) or restores the
+    /// engine from what was persisted.
+    fn load(
+        mut store: Store,
+        mut meta: Meta,
+        vk: VaultKey,
+        path: PathBuf,
+        keys: DeviceKeys,
+    ) -> Result<Self, Error> {
+        let (vault_id, epoch) = (meta.vault_id, meta.epoch);
+        let kwk = Kwk::derive(&vk, &vault_id, epoch);
+        let engine_olk = Olk::derive(&vk, &vault_id, epoch);
+        let engine = match &meta.genesis {
+            None => {
+                let dpk = keys.dpk();
+                let engine = Self::migrate(&mut store, &meta, &kwk, &vk, keys, engine_olk)?;
+                meta.genesis = Some(Genesis {
+                    device_id: meta.device_id,
+                    dpk,
+                });
+                engine
+            }
+            Some(g) => Self::restore_engine(&store, &meta, g, &kwk, &vk, keys, engine_olk)?,
+        };
+        Ok(Self::new(store, meta, vk, path, engine))
+    }
+
+    /// ADR 0003 §8: turns every flat item into one `item_put`, compacts, and rewrites the
+    /// store in one transaction. Writes nothing on failure.
+    fn migrate(
+        store: &mut Store,
+        meta: &Meta,
+        kwk: &Kwk,
+        vk: &VaultKey,
+        keys: DeviceKeys,
+        olk: Olk,
+    ) -> Result<Engine, Error> {
+        let (vault_id, epoch) = (meta.vault_id, meta.epoch);
+        let mut rows = store.all_items()?;
+        rows.sort_by_key(|r| r.item_id);
+        let mut logins = Vec::with_capacity(rows.len());
+        for row in &rows {
+            let plain = open_row(kwk, &vault_id, epoch, row)?;
+            let ItemData::Login(l) = model::decode_flat(&plain)?;
+            logins.push((row.item_id, l));
         }
-        Ok(v)
+        let now = engine_ms();
+        let dpk = keys.dpk();
+        let mut engine =
+            Engine::create_vault_with_id(vault_id, meta.device_id, keys, olk, epoch, now)?;
+        for (id, l) in &logins {
+            engine.put(*id, fields::from_flat(l), now)?;
+        }
+        engine.compact();
+        let d = engine.delta();
+        let state_olk = Olk::derive(vk, &vault_id, epoch);
+        let sealed = seal_delta(&d, kwk, &state_olk, &vault_id, &meta.device_id, epoch)?;
+        let genesis = Genesis {
+            device_id: meta.device_id,
+            dpk,
+        };
+        write_delta(store, &sealed, &d, Some(&genesis))?;
+        engine.mark_persisted(&d);
+        Ok(engine)
+    }
+
+    fn restore_engine(
+        store: &Store,
+        meta: &Meta,
+        genesis: &Genesis,
+        kwk: &Kwk,
+        vk: &VaultKey,
+        keys: DeviceKeys,
+        olk: Olk,
+    ) -> Result<Engine, Error> {
+        let (vault_id, epoch) = (meta.vault_id, meta.epoch);
+        let mut base = Vec::new();
+        for row in store.all_items()? {
+            let plain = open_row(kwk, &vault_id, epoch, &row)?;
+            let state = ItemState::decode(&plain).map_err(|_| Error::Corrupt)?;
+            if *state.item_id() != row.item_id {
+                return Err(Error::Corrupt);
+            }
+            base.push(state);
+        }
+        let (mut log, mut pending) = (Vec::new(), Vec::new());
+        for row in store.ops()? {
+            let (device_id, seq, _) =
+                tuck_sync::op::split_record(&row.record).map_err(|_| Error::Corrupt)?;
+            if device_id != row.device_id || seq != row.seq {
+                return Err(Error::Corrupt);
+            }
+            if row.pending {
+                pending.push(row.record);
+            } else {
+                log.push(row.record);
+            }
+        }
+        let blob = store.sync_state()?.ok_or(Error::Corrupt)?;
+        let state_olk = Olk::derive(vk, &vault_id, epoch);
+        let plain = open(
+            Kind::Snapshot,
+            &state_olk,
+            epoch,
+            &blob,
+            &aad::snapshot(&vault_id, &meta.device_id, &SYNC_STATE_SNAPSHOT_ID),
+        )
+        .map_err(|_| Error::Corrupt)?;
+        let state =
+            SyncState::decode(padding::unpad(&plain, PAYLOAD_FLOOR).map_err(|_| Error::Corrupt)?)
+                .map_err(|_| Error::Corrupt)?;
+        Engine::restore(
+            Restore {
+                vault_id,
+                epoch,
+                device_id: meta.device_id,
+                genesis_id: genesis.device_id,
+                genesis_dpk: genesis.dpk,
+                base,
+                log,
+                pending,
+                state,
+            },
+            keys,
+            olk,
+            engine_ms(),
+        )
+        .map_err(|_| Error::Corrupt)
     }
 
     fn insert_mem(&mut self, item: Item) {
@@ -301,116 +788,197 @@ impl UnlockedVault {
         self.items.insert(item.id, Entry { item, index });
     }
 
-    fn decrypt_row(&self, row: &ItemRow) -> Result<(Item, ItemKey), Error> {
-        let (vid, epoch) = (&self.meta.vault_id, self.meta.epoch);
-        if row.epoch != epoch {
-            return Err(Error::Corrupt);
+    fn rebuild_view(&mut self) {
+        self.items.clear();
+        let logins: Vec<Item> = self
+            .engine
+            .visible_items()
+            .into_iter()
+            .filter_map(|st| {
+                fields::login_of(st).map(|l| Item {
+                    id: *st.item_id(),
+                    data: ItemData::Login(l),
+                })
+            })
+            .collect();
+        for item in logins {
+            self.insert_mem(item);
         }
-        let ik_bytes = open(
-            Kind::ItemKey,
-            &self.kwk,
-            epoch,
-            &row.ik,
-            &aad::item_key(vid, &row.item_id),
-        )
-        .map_err(|_| Error::Corrupt)?;
-        let ik = ItemKey::from_bytes((**ik_bytes).try_into().map_err(|_| Error::Corrupt)?);
-        let padded = open(
-            Kind::ItemPayload,
-            &ik,
-            epoch,
-            &row.payload,
-            &aad::item(vid, &row.item_id),
-        )
-        .map_err(|_| Error::Corrupt)?;
-        let data =
-            model::decode(padding::unpad(&padded, PAYLOAD_FLOOR).map_err(|_| Error::Corrupt)?)?;
-        Ok((
-            Item {
-                id: row.item_id,
-                data,
-            },
-            ik,
-        ))
     }
 
-    fn write(&mut self, item: Item, ik: &ItemKey) -> Result<(), Error> {
-        let (vid, epoch) = (self.meta.vault_id, self.meta.epoch);
-        let padded = padding::pad(&model::encode(&item.data), PAYLOAD_FLOOR);
-        let row = ItemRow {
-            item_id: item.id,
-            epoch,
-            hlc: 0,
-            ik: seal(
-                Kind::ItemKey,
-                &self.kwk,
-                epoch,
-                ik.expose(),
-                &aad::item_key(&vid, &item.id),
-            )?,
-            payload: seal(
-                Kind::ItemPayload,
-                ik,
-                epoch,
-                &padded,
-                &aad::item(&vid, &item.id),
-            )?,
-        };
-        self.store.put_item(&row)?;
-        self.insert_mem(item);
+    /// Brings one view entry in line with the engine.
+    fn refresh(&mut self, id: &[u8; 16]) {
+        let login = self.engine.item(id).and_then(fields::login_of);
+        match login {
+            Some(l) => self.insert_mem(Item {
+                id: *id,
+                data: ItemData::Login(l),
+            }),
+            None => {
+                self.items.remove(id);
+            }
+        }
+    }
+
+    /// Compacts, then writes everything the engine changed since the last save in one
+    /// transaction. A failed write leaves the delta unsaved; the next commit carries it.
+    fn commit(&mut self) -> Result<(), Error> {
+        self.engine.compact();
+        let d = self.engine.delta();
+        let sealed = seal_delta(
+            &d,
+            &self.kwk,
+            &self.olk,
+            &self.meta.vault_id,
+            &self.meta.device_id,
+            self.meta.epoch,
+        )?;
+        write_delta(&mut self.store, &sealed, &d, None)?;
+        self.engine.mark_persisted(&d);
         Ok(())
+    }
+
+    fn require_edit(&self) -> Result<(), Error> {
+        if self.engine.can_author() {
+            Ok(())
+        } else {
+            Err(Error::ReadOnly)
+        }
+    }
+
+    /// Adds `joiner` to the vault and builds the Welcome and export for it (ADR 0003 §11). The
+    /// master password is checked first; the added device is committed before anything is
+    /// returned.
+    pub fn sponsor(&mut self, password: &str, joiner: DeviceRecord) -> Result<Sponsored, Error> {
+        self.require_edit()?;
+        let m = &self.meta;
+        let params = KdfParams {
+            m_kib: m.kdf_m,
+            t: m.kdf_t,
+            p: m.kdf_p,
+        };
+        let mkey = derive_mkey(password, &m.salt_pw, params)?;
+        let luk = derive_luk(&mkey, &m.vault_id, &m.device_id);
+        unwrap_vk(&luk, &m.wrap_pw, &m.vault_id, &m.device_id)?;
+        self.engine.add_device(joiner, engine_ms())?;
+        self.commit()?;
+        let export = self.engine.seal_export()?;
+        let m = &self.meta;
+        let (genesis_id, genesis_dpk) = self.engine.genesis();
+        let welcome = Welcome::new(
+            m.vault_id,
+            m.epoch,
+            VaultKey::from_bytes(*self.vk.expose()),
+            genesis_id,
+            genesis_dpk,
+            m.rpk.clone(),
+            PwVerify {
+                salt_pw: m.salt_pw,
+                params,
+                tag: pw_verify_tag(&mkey, &m.vault_id),
+            },
+            ExportRef {
+                snapshot_id: export.snapshot_id,
+                len: export.wire.len() as u64,
+                sha256: export.sha256,
+            },
+        );
+        Ok(Sponsored {
+            welcome: welcome.encode(),
+            export,
+        })
+    }
+
+    /// What this device has verified (and will forward).
+    pub fn version_vector(&self) -> &VersionVector {
+        self.engine.version_vector()
+    }
+
+    /// Verified records the peer lacks.
+    pub fn records_missing_from(&self, peer: &VersionVector) -> Vec<Vec<u8>> {
+        self.engine.records_missing_from(peer)
+    }
+
+    /// Takes in records from a peer, saves the result and refreshes the item view. Works on a
+    /// read-only vault too: nothing is authored.
+    pub fn receive(&mut self, records: &[Vec<u8>]) -> Result<ReceiveReport, Error> {
+        let report = self.engine.receive(records, engine_ms());
+        let r = self.commit();
+        self.rebuild_view();
+        r.map(|()| report)
+    }
+
+    /// Records that `device` holds `vv` and saves it (which may compact).
+    pub fn record_ack(&mut self, device: DeviceId, vv: &VersionVector) -> Result<(), Error> {
+        self.engine.record_ack(device, vv);
+        let r = self.commit();
+        self.rebuild_view();
+        r
+    }
+
+    /// Whether this device can make changes. `false` when its device keys don't match the key
+    /// registered for it: items can still be read.
+    pub fn can_edit(&self) -> bool {
+        self.engine.can_author()
+    }
+
+    /// The vault id.
+    pub fn vault_id(&self) -> [u8; 16] {
+        self.meta.vault_id
+    }
+
+    /// The sync engine, read-only.
+    pub fn engine(&self) -> &Engine {
+        &self.engine
     }
 
     /// Adds a login, stamping `created_ms` and `modified_ms` with the current time.
     pub fn add(&mut self, mut login: Login) -> Result<[u8; 16], Error> {
+        self.require_edit()?;
         let id: [u8; 16] = random_bytes()?;
         let now = now_ms();
         login.created_ms = now;
         login.modified_ms = now;
-        let ik = ItemKey::generate()?;
-        self.write(
-            Item {
-                id,
-                data: ItemData::Login(login),
-            },
-            &ik,
-        )?;
-        Ok(id)
+        self.engine
+            .put(id, fields::writes_for_new(&login), engine_ms())?;
+        let r = self.commit();
+        self.refresh(&id);
+        r.map(|()| id)
     }
 
-    fn load_ik(&self, id: &[u8; 16]) -> Result<ItemKey, Error> {
-        let row = self.store.get_item(id)?.ok_or(Error::NotFound)?;
-        Ok(self.decrypt_row(&row)?.1)
+    /// Writes the difference between the current view and `new`; nothing if there is none.
+    fn apply(&mut self, id: &[u8; 16], old: &Login, mut new: Login) -> Result<(), Error> {
+        new.created_ms = old.created_ms;
+        new.modified_ms = old.modified_ms;
+        let mut writes = fields::diff(old, &new);
+        if writes.is_empty() {
+            return Ok(());
+        }
+        writes.push((field::MODIFIED, Value::Int(i128::from(now_ms()))));
+        self.engine.put(*id, writes, engine_ms())?;
+        let r = self.commit();
+        self.refresh(id);
+        r
     }
 
-    /// Replaces an item's content. Keeps `created_ms` and trash state of the stored item
-    /// unless the caller changed them, and sets `modified_ms` to now.
-    pub fn update(&mut self, id: &[u8; 16], mut login: Login) -> Result<(), Error> {
-        let created = self.get(id)?.as_login().map_or(0, |l| l.created_ms);
-        let ik = self.load_ik(id)?;
-        login.created_ms = created;
-        login.modified_ms = now_ms();
-        self.write(
-            Item {
-                id: *id,
-                data: ItemData::Login(login),
-            },
-            &ik,
-        )
+    /// Replaces an item's content: only the fields that differ are written. Keeps
+    /// `created_ms` and sets `modified_ms` to now; a call that changes nothing writes nothing.
+    pub fn update(&mut self, id: &[u8; 16], login: Login) -> Result<(), Error> {
+        self.require_edit()?;
+        let old = self.current(id)?;
+        self.apply(id, &old, login)
+    }
+
+    fn current(&self, id: &[u8; 16]) -> Result<Login, Error> {
+        self.get(id)?.as_login().cloned().ok_or(Error::Corrupt)
     }
 
     fn edit(&mut self, id: &[u8; 16], f: impl FnOnce(&mut Login)) -> Result<(), Error> {
-        let mut login = self.get(id)?.as_login().cloned().ok_or(Error::Corrupt)?;
-        f(&mut login);
-        login.modified_ms = now_ms();
-        let ik = self.load_ik(id)?;
-        self.write(
-            Item {
-                id: *id,
-                data: ItemData::Login(login),
-            },
-            &ik,
-        )
+        self.require_edit()?;
+        let old = self.current(id)?;
+        let mut new = old.clone();
+        f(&mut new);
+        self.apply(id, &old, new)
     }
 
     /// Moves an item to the trash.
@@ -423,14 +991,16 @@ impl UnlockedVault {
         self.edit(id, |l| l.trashed_ms = None)
     }
 
-    /// Permanently deletes an item.
+    /// Permanently deletes an item (a purge on every device).
     pub fn delete_forever(&mut self, id: &[u8; 16]) -> Result<(), Error> {
+        self.require_edit()?;
         if !self.items.contains_key(id) {
             return Err(Error::NotFound);
         }
-        self.store.delete_item(id)?;
-        self.items.remove(id);
-        Ok(())
+        self.engine.purge(*id, engine_ms())?;
+        let r = self.commit();
+        self.refresh(id);
+        r
     }
 
     /// Returns the decrypted item.

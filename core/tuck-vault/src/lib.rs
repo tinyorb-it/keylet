@@ -32,6 +32,9 @@ pub enum Error {
     /// This vault has no Recovery Key yet.
     #[error("this vault has no recovery key")]
     NoRecovery,
+    /// `commit_recovery_rotation` was called with no pending Recovery Key.
+    #[error("no recovery rotation in progress")]
+    NoPendingRecovery,
     /// Stored data failed authentication or could not be parsed.
     #[error("vault data is corrupt")]
     Corrupt,

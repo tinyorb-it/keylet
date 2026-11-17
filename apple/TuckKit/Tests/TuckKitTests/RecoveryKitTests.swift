@@ -135,28 +135,67 @@ import Testing
         }
     }
 
-    @Test func rotateMakesTheOldKitStopWorking() async throws {
+    @Test func rotationKeepsTheOldKitUntilCommit() async throws {
         let (service, dir) = try makeService()
         defer { try? FileManager.default.removeItem(at: dir) }
         let first = try await service.create(password: "correct horse")
-        let second = try await service.rotateRecovery()
+        let second = try await service.beginRecoveryRotation()
         #expect(first != second)
         #expect(VaultService.checkKit(second) == .valid)
-        await service.lock()
 
+        // Before commit the old kit still recovers and the new one does not.
+        await service.lock()
         await #expect(throws: VaultError.wrongRecoveryKey) {
-            try await service.recover(kit: first, newPassword: "another password")
+            try await service.recover(kit: second, newPassword: "another password")
         }
-        try await service.recover(kit: second, newPassword: "another password")
+        try await service.recover(kit: first, newPassword: "another password")
+
+        // A pending kit does not survive a lock, so commit now has nothing to store.
+        await #expect(throws: VaultError.noPendingRecovery) { try await service.commitRecoveryRotation() }
+
+        let third = try await service.beginRecoveryRotation()
+        try await service.commitRecoveryRotation()
+        await service.lock()
+        await #expect(throws: VaultError.wrongRecoveryKey) {
+            try await service.recover(kit: first, newPassword: "yet another password")
+        }
+        try await service.recover(kit: third, newPassword: "yet another password")
         #expect(await service.isUnlocked)
     }
 
-    @Test func rotateNeedsAnUnlockedVault() async throws {
+    @Test func cancelKeepsTheOldKit() async throws {
+        let (service, dir) = try makeService()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let first = try await service.create(password: "correct horse")
+        _ = try await service.beginRecoveryRotation()
+        await service.cancelRecoveryRotation()
+        await #expect(throws: VaultError.noPendingRecovery) { try await service.commitRecoveryRotation() }
+        await service.cancelRecoveryRotation()   // nothing pending: still fine
+        await service.lock()
+        try await service.recover(kit: first, newPassword: "another password")
+    }
+
+    @Test func rotationNeedsAnUnlockedVault() async throws {
         let (service, dir) = try makeService()
         defer { try? FileManager.default.removeItem(at: dir) }
         _ = try await service.create(password: "correct horse")
         await service.lock()
-        await #expect(throws: VaultError.locked) { _ = try await service.rotateRecovery() }
+        await #expect(throws: VaultError.locked) { _ = try await service.beginRecoveryRotation() }
+        await #expect(throws: VaultError.locked) { try await service.commitRecoveryRotation() }
+        await #expect(throws: VaultError.locked) { _ = try await service.verifyPassword("correct horse") }
+    }
+
+    @Test func verifyPasswordChecksWithoutChangingAnything() async throws {
+        let (service, dir) = try makeService()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let kit = try await service.create(password: "correct horse")
+        #expect(try await service.verifyPassword("correct horse"))
+        #expect(try await service.verifyPassword("wrong horse") == false)
+        #expect(await service.isUnlocked)
+        await service.lock()
+        try await service.unlock(password: "correct horse")   // the password is unchanged
+        await service.lock()
+        try await service.recover(kit: kit, newPassword: "correct horse")
     }
 
     @Test func errorMessagesArePlain() {

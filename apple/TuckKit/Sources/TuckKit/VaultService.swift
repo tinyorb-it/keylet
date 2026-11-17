@@ -64,9 +64,27 @@ public actor VaultService {
         } catch { throw VaultError(error) }
     }
 
-    /// Makes a new kit (the old one stops working) and returns its text, to be shown once.
-    public func rotateRecovery() throws -> String {
-        try call { try $0.rotateRecovery() }
+    /// Starts a new kit and returns its text, to be shown once. Nothing is stored and the current
+    /// kit keeps working until `commitRecoveryRotation()`. Calling it again replaces the pending kit.
+    public func beginRecoveryRotation() throws -> String {
+        try call { try $0.beginRecoveryRotation() }
+    }
+
+    /// Makes the pending kit the vault's kit. Only now does the old one stop working.
+    /// Throws `noPendingRecovery` if nothing is pending (for example after a lock).
+    public func commitRecoveryRotation() throws {
+        try call { try $0.commitRecoveryRotation() }
+    }
+
+    /// Drops the pending kit, if any. The current kit is untouched. Always safe to call.
+    public func cancelRecoveryRotation() {
+        try? vault?.cancelRecoveryRotation()
+    }
+
+    /// Whether `password` is this vault's master password. Changes nothing. Takes about as long as
+    /// an unlock, which is why this is an async actor call and never runs on the main thread.
+    public func verifyPassword(_ password: String) throws -> Bool {
+        try call { try $0.verifyPassword(password: password) }
     }
 
     /// Live feedback on kit text while it is typed or pasted. No vault needed.

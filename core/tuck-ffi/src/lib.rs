@@ -41,9 +41,12 @@ pub enum TuckError {
     /// The Recovery Kit text is malformed; `check_recovery_kit` says how.
     #[error("invalid recovery key")]
     InvalidRecoveryKey,
-    /// This vault has no Recovery Key yet; `rotate_recovery` (while unlocked) makes one.
+    /// This vault has no Recovery Key yet; `begin_recovery_rotation` (while unlocked) starts one.
     #[error("no recovery key")]
     NoRecovery,
+    /// `commit_recovery_rotation` was called with nothing pending.
+    #[error("no recovery rotation in progress")]
+    NoPendingRecovery,
     /// The caller passed something invalid.
     #[error("invalid input: {message}")]
     InvalidInput { message: String },
@@ -70,6 +73,7 @@ impl From<tuck_vault::Error> for TuckError {
             E::WrongRecoveryKey => Self::WrongRecoveryKey,
             E::RecoveryKey(_) => Self::InvalidRecoveryKey,
             E::NoRecovery => Self::NoRecovery,
+            E::NoPendingRecovery => Self::NoPendingRecovery,
             E::NotFound => Self::NotFound,
             // These Display impls are secret-free by contract (see tuck-vault::Error).
             E::Store(e) => Self::Io {
@@ -397,7 +401,7 @@ enum State {
 #[derive(uniffi::Object)]
 pub struct TuckVault {
     state: Mutex<State>,
-    /// The kit text from `create`/`rotate_recovery`, held until `take_recovery_kit` hands it out
+    /// The kit text from `create`, held until `take_recovery_kit` hands it out
     /// once. Zeroized on drop.
     pending_kit: Mutex<Option<Zeroizing<String>>>,
 }
@@ -460,7 +464,7 @@ impl TuckVault {
         }))
     }
 
-    /// The Recovery Kit text (`XXXX-XXXX-…`) made by `create` or `rotate_recovery`, returned
+    /// The Recovery Kit text (`XXXX-XXXX-…`) made by `create`, returned
     /// exactly once; later calls return `None`. Tuck never stores the kit.
     pub fn take_recovery_kit(&self) -> Option<String> {
         let mut g = self.pending_kit.lock().ok()?;
@@ -506,7 +510,7 @@ impl TuckVault {
     }
 
     /// Whether this vault has a Recovery Key (works locked or unlocked). Vaults made before
-    /// recovery existed return `false`; offer `rotate_recovery` to make one.
+    /// recovery existed return `false`; offer `begin_recovery_rotation` to make one.
     pub fn has_recovery(&self) -> bool {
         match self.state.lock().as_deref() {
             Ok(State::Locked(l)) => l.has_recovery(),
@@ -515,10 +519,35 @@ impl TuckVault {
         }
     }
 
-    /// Make a new Recovery Key and return its kit text, to be shown once. The old kit stops
-    /// working. Also how a vault without recovery gets one.
-    pub fn rotate_recovery(&self) -> Result<String, TuckError> {
-        self.with_unlocked(|v| v.rotate_recovery().map(|k| (*k).clone()))
+    /// Start a Recovery Key rotation: make a new key, keep it in memory only and return its kit
+    /// text, to be shown once. Nothing is written, so the current kit keeps working. Calling it
+    /// again replaces the pending key. Also how a vault without recovery gets one.
+    pub fn begin_recovery_rotation(&self) -> Result<String, TuckError> {
+        self.with_unlocked(|v| v.begin_recovery_rotation().map(|k| (*k).clone()))
+    }
+
+    /// Finish the rotation: seal the vault key to the pending key and replace the stored recovery
+    /// data in one transaction. Only now does the old kit stop working. Errors with
+    /// `NoPendingRecovery` if nothing is pending (for example after a lock).
+    pub fn commit_recovery_rotation(&self) -> Result<(), TuckError> {
+        self.with_unlocked(UnlockedVault::commit_recovery_rotation)
+    }
+
+    /// Drop the pending Recovery Key. The current kit is untouched. Fine to call with nothing pending.
+    pub fn cancel_recovery_rotation(&self) -> Result<(), TuckError> {
+        self.with_unlocked(|v| {
+            v.cancel_recovery_rotation();
+            Ok(())
+        })
+    }
+
+    /// Whether `password` is this vault's master password. Changes nothing; takes about as long
+    /// as an unlock (Argon2), so call it off the main thread.
+    pub fn verify_password(&self, password: String) -> Result<bool, TuckError> {
+        match &*self.guard()? {
+            State::Unlocked(v) => Ok(v.verify_password(&password)),
+            _ => Err(TuckError::Locked),
+        }
     }
 
     /// Lock the vault, zeroizing every key and decrypted item. Locking twice is fine.
@@ -734,11 +763,35 @@ mod tests {
         v.unlock("new password".into()).unwrap();
 
         // Rotation: new kit works, old kit does not; locked handles refuse.
-        let kit2 = v.rotate_recovery().unwrap();
+        let kit2 = v.begin_recovery_rotation().unwrap();
+        assert!(matches!(v.verify_password("wrong".into()), Ok(false)));
+        assert!(matches!(v.verify_password("new password".into()), Ok(true)));
+        v.commit_recovery_rotation().unwrap();
+        assert!(matches!(
+            v.commit_recovery_rotation(),
+            Err(TuckError::NoPendingRecovery)
+        ));
+        v.begin_recovery_rotation().unwrap();
+        v.cancel_recovery_rotation().unwrap();
+        assert!(matches!(
+            v.commit_recovery_rotation(),
+            Err(TuckError::NoPendingRecovery)
+        ));
         assert_ne!(kit, kit2);
         assert!(v.take_recovery_kit().is_none());
         v.lock().unwrap();
-        assert!(matches!(v.rotate_recovery(), Err(TuckError::Locked)));
+        assert!(matches!(
+            v.begin_recovery_rotation(),
+            Err(TuckError::Locked)
+        ));
+        assert!(matches!(
+            v.commit_recovery_rotation(),
+            Err(TuckError::Locked)
+        ));
+        assert!(matches!(
+            v.verify_password("x".into()),
+            Err(TuckError::Locked)
+        ));
         assert!(matches!(
             v.recover(kit, "x".into()),
             Err(TuckError::WrongRecoveryKey)
@@ -794,7 +847,8 @@ mod tests {
         ));
         v.unlock("correct horse".into()).unwrap();
         assert!(!v.has_recovery());
-        let kit = v.rotate_recovery().unwrap();
+        let kit = v.begin_recovery_rotation().unwrap();
+        v.commit_recovery_rotation().unwrap();
         assert!(v.has_recovery());
         v.lock().unwrap();
         v.recover(kit, "again".into()).unwrap();

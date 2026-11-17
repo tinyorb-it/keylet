@@ -20,6 +20,8 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
     case invalidRecoveryKey
     /// This vault has no Recovery Kit yet.
     case noRecovery
+    /// A new Recovery Kit was being made but is no longer pending (the vault locked in between).
+    case noPendingRecovery
 
     public var errorDescription: String? {
         switch self {
@@ -35,6 +37,7 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
         case .wrongRecoveryKey: "That Recovery Kit doesn't match this vault."
         case .invalidRecoveryKey: "Check the Recovery Kit — a character looks wrong."
         case .noRecovery: "This vault has no Recovery Kit yet."
+        case .noPendingRecovery: "That new Recovery Kit was never saved. Your current kit still works. Please start again."
         }
     }
 
@@ -53,6 +56,7 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
             case .WrongRecoveryKey: self = .wrongRecoveryKey
             case .InvalidRecoveryKey: self = .invalidRecoveryKey
             case .NoRecovery: self = .noRecovery
+            case .NoPendingRecovery: self = .noPendingRecovery
             }
         } else {
             self = .internalFailure(String(describing: type(of: error)))

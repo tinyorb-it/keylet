@@ -239,6 +239,9 @@ pub struct UnlockedVault {
     vk: VaultKey,
     kwk: Kwk,
     items: HashMap<[u8; 16], Entry>,
+    /// A Recovery Key made by `begin_recovery_rotation` and not yet committed. Memory only;
+    /// zeroized on drop, cancel, replace and lock.
+    pending_recovery: Option<RecoveryKey>,
 }
 
 impl core::fmt::Debug for UnlockedVault {
@@ -279,6 +282,7 @@ impl UnlockedVault {
             vk,
             kwk,
             items: HashMap::new(),
+            pending_recovery: None,
         }
     }
 
@@ -520,15 +524,29 @@ impl UnlockedVault {
     }
 
     /// Whether a Recovery Key exists. Vaults created before schema v2 have none; the app should
-    /// offer [`UnlockedVault::rotate_recovery`] to make one.
+    /// offer [`UnlockedVault::begin_recovery_rotation`] to make one.
     pub fn has_recovery(&self) -> bool {
         self.meta.rpk.is_some() && self.meta.recovery_wrap.is_some()
     }
 
-    /// Makes a new Recovery Key, replacing `RPK` and the recovery wrap, and returns its kit text
-    /// (shown once). The old kit stops working. Also how a vault without recovery gets one.
-    pub fn rotate_recovery(&mut self) -> Result<Zeroizing<String>, Error> {
+    /// Phase one of a Recovery Key rotation: makes `RK2`, keeps it in memory only and returns its
+    /// kit text (shown once). Writes nothing, so the current kit keeps working. Calling it again
+    /// replaces the pending key. Also how a vault without recovery gets its first one.
+    pub fn begin_recovery_rotation(&mut self) -> Result<Zeroizing<String>, Error> {
         let rk = RecoveryKey::generate()?;
+        let text = rk.kit_text();
+        self.pending_recovery = Some(rk);
+        Ok(text)
+    }
+
+    /// Phase two: seals VK to the pending `RPK2` and replaces `rpk` and `recovery_wrap` in one
+    /// statement (atomic in SQLite). Only now does the old kit stop working. Errors with
+    /// [`Error::NoPendingRecovery`] if nothing is pending.
+    pub fn commit_recovery_rotation(&mut self) -> Result<(), Error> {
+        let rk = self
+            .pending_recovery
+            .as_ref()
+            .ok_or(Error::NoPendingRecovery)?;
         let rpk = rk.public_key();
         let m = &self.meta;
         let mut meta = m.clone();
@@ -542,7 +560,29 @@ impl UnlockedVault {
         meta.rpk = Some(rpk.as_bytes().to_vec());
         self.store.update_meta(&meta)?;
         self.meta = meta;
-        Ok(rk.kit_text())
+        self.pending_recovery = None;
+        Ok(())
+    }
+
+    /// Drops the pending Recovery Key, if any. The current kit is untouched.
+    pub fn cancel_recovery_rotation(&mut self) {
+        self.pending_recovery = None;
+    }
+
+    /// Whether the master password is right, checked against this device's stored parameters and
+    /// `wrap_pw`. Changes nothing; costs one Argon2 run by design.
+    pub fn verify_password(&self, password: &str) -> bool {
+        let m = &self.meta;
+        let params = KdfParams {
+            m_kib: m.kdf_m,
+            t: m.kdf_t,
+            p: m.kdf_p,
+        };
+        let Ok(mkey) = derive_mkey(password, &m.salt_pw, params) else {
+            return false;
+        };
+        let luk = derive_luk(&mkey, &m.vault_id, &m.device_id);
+        unwrap_vk(&luk, &m.wrap_pw, &m.vault_id, &m.device_id).is_ok()
     }
 
     /// Locks the vault: closes the database and zeroizes VK, derived keys, every decrypted item

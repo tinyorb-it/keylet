@@ -6,7 +6,8 @@ use crate::welcome::{ExportRef, PwVerify, Welcome};
 use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::Mutex;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tuck_cbor::Value;
 use tuck_crypto::{
     AdminKey, DeviceId, DeviceKeys, ItemKey, KdfClass, KdfParams, Kind, Kwk, Luk, MKey, Olk,
@@ -606,6 +607,16 @@ pub struct UnlockedVault {
     /// The admin key opened with the Recovery Kit by `recover`; consumed by
     /// `begin_recovery_rotation(None)`, dropped by cancel and lock. Zeroizes on drop.
     recovered_admin: Option<AdminKey>,
+    /// Throttles every master-password check on this unlocked vault. Memory only; lock drops it.
+    throttle: Mutex<PasswordThrottle>,
+}
+
+/// Wrong-password back-off: the first 4 failures are free; from the 5th on, the next check must
+/// wait `min(2^(failures-5) s, 300 s)`.
+#[derive(Debug, Default)]
+struct PasswordThrottle {
+    failures: u32,
+    not_before: Option<Instant>,
 }
 
 /// A Recovery Key rotation between begin and commit: the new key and the admin key that will be
@@ -812,6 +823,7 @@ impl UnlockedVault {
             items: HashMap::new(),
             pending_recovery: None,
             recovered_admin: None,
+            throttle: Mutex::new(PasswordThrottle::default()),
         };
         v.rebuild_view();
         v
@@ -1162,6 +1174,16 @@ impl UnlockedVault {
     /// Checks the master password against this device's stored salt, parameters and `wrap_pw`.
     /// Returns the derived `MKey` on success. Authors and writes nothing.
     fn check_password(&self, password: &str) -> Result<MKey, Error> {
+        let mut t = self.throttle.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(nb) = t.not_before {
+            let now = Instant::now();
+            if nb > now {
+                let ms = (nb - now).as_millis().min(u128::from(u64::MAX)) as u64;
+                return Err(Error::TooManyAttempts {
+                    retry_after_ms: ms.max(1),
+                });
+            }
+        }
         let m = &self.meta;
         let params = KdfParams {
             m_kib: m.kdf_m,
@@ -1170,8 +1192,21 @@ impl UnlockedVault {
         };
         let mkey = derive_mkey(password, &m.salt_pw, params)?;
         let luk = derive_luk(&mkey, &m.vault_id, &m.device_id);
-        unwrap_vk(&luk, &m.wrap_pw, &m.vault_id, &m.device_id)?;
-        Ok(mkey)
+        match unwrap_vk(&luk, &m.wrap_pw, &m.vault_id, &m.device_id) {
+            Ok(_) => {
+                t.failures = 0;
+                t.not_before = None;
+                Ok(mkey)
+            }
+            Err(e) => {
+                t.failures = t.failures.saturating_add(1);
+                if t.failures >= 5 {
+                    let secs = 1u64 << (t.failures - 5).min(8);
+                    t.not_before = Some(Instant::now() + Duration::from_secs(secs.min(300)));
+                }
+                Err(e.into())
+            }
+        }
     }
 
     fn require_edit(&self) -> Result<(), Error> {
@@ -1552,8 +1587,12 @@ impl UnlockedVault {
 
     /// Whether the master password is right, checked against this device's stored parameters and
     /// `wrap_pw`. Changes nothing; costs one Argon2 run by design.
-    pub fn verify_password(&self, password: &str) -> bool {
-        self.check_password(password).is_ok()
+    pub fn verify_password(&self, password: &str) -> Result<bool, Error> {
+        match self.check_password(password) {
+            Ok(_) => Ok(true),
+            Err(Error::WrongPassword) => Ok(false),
+            Err(e) => Err(e),
+        }
     }
 
     /// Locks the vault: closes the database and zeroizes VK, derived keys, every decrypted item

@@ -22,6 +22,13 @@ struct IOSVaultTab: View {
     var body: some View {
         NavigationStack(path: $path) {
             List {
+                if !model.canEdit {
+                    ReadOnlyBanner()
+                        .listRowInsets(EdgeInsets(top: TuckTokens.Spacing.md, leading: TuckTokens.Spacing.md,
+                                                  bottom: TuckTokens.Spacing.sm, trailing: TuckTokens.Spacing.md))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
                 if !isSearching, let hero = model.hero {
                     HeroView(model: model, item: hero.item, reason: hero.reason)
                         .listRowInsets(EdgeInsets())

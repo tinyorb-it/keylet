@@ -117,3 +117,12 @@ import Testing
         #endif
     }
 }
+
+@Suite struct VaultErrorThrottleTests {
+    @Test func tooManyAttemptsMapsToAPlainMessageRoundedUp() {
+        let e = VaultError(TuckError.TooManyAttempts(retryAfterMs: 1_200))
+        #expect(e == .tooManyAttempts(retryAfterMs: 1_200))
+        #expect(e.errorDescription == "Too many wrong passwords. Try again in 2 seconds.")
+        #expect(VaultError.tooManyAttempts(retryAfterMs: 1).errorDescription == "Too many wrong passwords. Try again in 1 second.")
+    }
+}

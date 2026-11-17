@@ -26,6 +26,9 @@ pub enum TuckError {
     /// The password did not unlock the vault.
     #[error("wrong password")]
     WrongPassword,
+    /// Too many wrong passwords on the unlocked vault; try again after `retry_after_ms`.
+    #[error("too many wrong passwords; retry in {retry_after_ms} ms")]
+    TooManyAttempts { retry_after_ms: u64 },
     /// The vault is locked.
     #[error("vault is locked")]
     Locked,
@@ -75,6 +78,7 @@ impl From<tuck_vault::Error> for TuckError {
         use tuck_vault::Error as E;
         match e {
             E::WrongPassword => Self::WrongPassword,
+            E::TooManyAttempts { retry_after_ms } => Self::TooManyAttempts { retry_after_ms },
             E::Corrupt => Self::Corrupt,
             E::WrongRecoveryKey => Self::WrongRecoveryKey,
             E::RecoveryKey(_) => Self::InvalidRecoveryKey,
@@ -627,7 +631,7 @@ impl TuckVault {
     /// as an unlock (Argon2), so call it off the main thread.
     pub fn verify_password(&self, password: String) -> Result<bool, TuckError> {
         match &*self.guard()? {
-            State::Unlocked(v) => Ok(v.verify_password(&password)),
+            State::Unlocked(v) => Ok(v.verify_password(&password)?),
             _ => Err(TuckError::Locked),
         }
     }

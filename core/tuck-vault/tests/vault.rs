@@ -570,12 +570,12 @@ fn lock_drops_a_pending_rotation() {
 #[test]
 fn verify_password_checks_without_changing_anything() {
     let (_d, path, v, kit) = created();
-    assert!(v.verify_password(PW));
-    assert!(!v.verify_password("nope"));
-    assert!(!v.verify_password(""));
+    assert!(v.verify_password(PW).unwrap());
+    assert!(!v.verify_password("nope").unwrap());
+    assert!(!v.verify_password("").unwrap());
     // Still unlocked, same wraps, same kit.
     let before = Store::open(&path).unwrap().meta().unwrap();
-    assert!(v.verify_password(PW));
+    assert!(v.verify_password(PW).unwrap());
     let after = Store::open(&path).unwrap().meta().unwrap();
     assert_eq!(before.wrap_pw, after.wrap_pw);
     assert_eq!(before.salt_pw, after.salt_pw);

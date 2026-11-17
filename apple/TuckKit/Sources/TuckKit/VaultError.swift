@@ -4,6 +4,8 @@ import Foundation
 /// Errors from `VaultService`, with plain-English messages that are safe to show to people.
 public enum VaultError: Error, Equatable, LocalizedError, Sendable {
     case wrongPassword
+    /// Too many wrong passwords on the unlocked vault; the next check is refused for a while.
+    case tooManyAttempts(retryAfterMs: UInt64)
     case locked
     case notFound
     case corrupt
@@ -30,6 +32,7 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
     public var errorDescription: String? {
         switch self {
         case .wrongPassword: "That password didn't unlock this vault."
+        case .tooManyAttempts(let ms): Self.tooManyMessage(retryAfterMs: ms)
         case .locked: "The vault is locked. Unlock it to continue."
         case .notFound: "That item couldn't be found. It may have been deleted."
         case .corrupt: "This vault's data looks damaged and can't be read."
@@ -47,12 +50,18 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
         }
     }
 
+    private static func tooManyMessage(retryAfterMs ms: UInt64) -> String {
+        let s = max(1, (ms + 999) / 1000)
+        return "Too many wrong passwords. Try again in \(s) \(s == 1 ? "second" : "seconds")."
+    }
+
     init(_ error: any Error) {
         if let e = error as? VaultError {
             self = e
         } else if let e = error as? TuckError {
             switch e {
             case .WrongPassword: self = .wrongPassword
+            case .TooManyAttempts(let ms): self = .tooManyAttempts(retryAfterMs: ms)
             case .Locked: self = .locked
             case .NotFound: self = .notFound
             case .Corrupt: self = .corrupt

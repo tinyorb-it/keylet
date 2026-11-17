@@ -28,6 +28,9 @@ pub enum Error {
     /// The master password is wrong (or the password wrap was altered).
     #[error("wrong password")]
     WrongPassword,
+    /// Too many wrong master passwords on this unlocked vault; no check was run.
+    #[error("too many wrong passwords; retry in {retry_after_ms} ms")]
+    TooManyAttempts { retry_after_ms: u64 },
     /// The Recovery Kit text is malformed (incomplete, bad character, bad checksum, too long).
     #[error("invalid recovery key: {0}")]
     RecoveryKey(tuck_crypto::RecoveryKeyError),

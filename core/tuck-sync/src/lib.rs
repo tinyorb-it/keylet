@@ -1,14 +1,22 @@
-//! The sync engine: an encrypted, signed op-log with field-level last-writer-wins on hybrid
-//! logical clocks. It exchanges version vectors, applies missing operations and compacts into
-//! snapshots. Transports (iroh for direct paths, Tuck Sync as a drop box) sit behind a common
-//! interface.
+//! The sync engine: an encrypted, signed op-log with field-level registers on hybrid logical
+//! clocks, a device registry with removal cutoffs, version-vector sync and compaction
+//! (ADR 0003 §2-§7). Transports sit outside this crate; all time is passed in.
 
 #![forbid(unsafe_code)]
 
-#[cfg(test)]
-mod tests {
-    #[test]
-    fn skeleton_compiles() {
-        assert_eq!(env!("CARGO_PKG_NAME"), "tuck-sync");
-    }
-}
+mod codec;
+pub mod engine;
+pub mod error;
+pub mod hlc;
+pub mod op;
+pub mod registry;
+pub mod state;
+pub mod vv;
+
+pub use engine::{DeviceFlags, Engine, Export, ReceiveReport};
+pub use error::Error;
+pub use hlc::{Clock, DRIFT_LIMIT_MS, Hlc};
+pub use op::{DeviceRecord, Op, OpBody, OpKind};
+pub use registry::{DeviceEntry, Registry};
+pub use state::{HISTORY_CAP, ItemState, Register, SecretValue, Write};
+pub use vv::VersionVector;

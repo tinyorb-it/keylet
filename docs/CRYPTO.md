@@ -179,8 +179,10 @@ Every key except 21 and 25 is always written. Floats and CBOR tags are not suppo
 
 Field-level last-writer-wins: per field, the higher `hlc` wins. Ties break on the greater `device_id`. Every replaced `secret`-kind value is appended to the item's password history (also encrypted), so concurrent edits never lose a password.
 
+**Refined by ADR 0003 §4 (2026-11-17):** the field model is a state-based CRDT. Each field keeps its winner plus the 32 newest replaced writes as history (all fields with id ≥ 16, not only secrets); purge is a remove-wins tombstone; field ids and the at-rest array encoding are in ADR 0003 §4, and the Milestone A migration in §8.
+
 ### 6.2 Hybrid logical clock
-`hlc = u48(unix_ms) << 16 | u16(counter)`. Standard HLC update rules. Clocks more than 24 h ahead of local time are clamped and flagged in the UI ("Your iPad's clock looks wrong").
+`hlc = u48(unix_ms) << 16 | u16(counter)`. Standard HLC update rules. Merges always use the op's signed HLC, never a clamped one, because devices clamping differently would diverge. The local clock absorbs remote HLCs only up to local time + 24 h. A remote HLC beyond that flags the sending device in the UI ("Your iPad's clock looks wrong") (ADR 0003 §3).
 
 ### 6.3 Device records
 ```
@@ -202,6 +204,8 @@ Wire/stored form := Envelope(kind 0x03, key = OLK, plaintext = SignedOp)
 ```
 On receipt: decrypt with OLK → parse → check that `device_id` is in the device list and was active at `hlc` → `verify_strict` the signature → check that `seq` = last_seen(device_id)+1, buffering it if ahead → apply.
 
+**Refined by ADR 0003 §2, §5–6:** the stored/sent form is an OpRecord (`device_id ‖ u64(seq) ‖` the envelope), op bodies carry plaintext field writes (no IK layer), item_trash/restore are `item_put` writes, device validity uses seq cutoffs, and compaction waits for causal stability.
+
 **Version vector:** `{device_id → highest contiguous seq}`. If a seq is missing for longer than a sync round, ask another peer for it. A server that drops ops is detected; it can't forge, change or reorder them.
 
 ### 6.5 Snapshots and compaction
@@ -211,7 +215,7 @@ Every 1 000 ops or 7 days, a device writes a `Snapshot := { vault_id, epoch, ver
 1. A device builds `VK' = rand(32)`, `epoch' = epoch + 1`, re-wraps every IK under `KWK'`, and writes a snapshot at `epoch'`.
 2. For each remaining active device: `Sealed(kind 0x10, to DKPK, VK' ‖ epoch')`. For the recovery key: `Sealed(0x13, to RPK, VK' ‖ epoch')`.
 3. A `vk_rotate` op is signed by the rotating device and published under **both** the old mailbox (as a pointer) and the new one.
-4. **Marked "lost"** (not just removed): also generate fresh IKs and re-encrypt every item, because the lost device may hold old IKs. This takes about a second for 10 000 items.
+4. **Marked "lost"** (not just removed): also generate fresh IKs and re-encrypt every item, because the lost device may hold old IKs. This takes about a second for 10 000 items. *(Moot under ADR 0003 §2: IKs are now per-device at-rest keys, so a lost device's IKs protect only its own disk. Rotation of VK/OLK still applies.)*
 5. The removed device loses access to the new mailbox (MBID/MBT changed) and is refused by peers (its DPK/NPK are marked removed). It keeps whatever it already had; no system can prevent that.
 
 ## 7. Recovery Key and encrypted backup
@@ -289,8 +293,11 @@ Valid for 120 s. One use. Regenerated on dismiss.
 4. Hello exchange (both directions):
      Hello := { device_id, DPK, DKPK, NPK, platform, sig = Ed25519(DSK, "tuck/v1/pair/hello" ‖ T ‖ H(fields)) }
 5. SAS: 4 emoji = 4 × 6 bits of HKDF(K ‖ T_final, "tuck/v1/pair/sas") over a fixed 64-emoji table.
-     Both screens show them, and the user must tap "They match" on the sponsor.
+     Both screens show them, and the user must tap "They match" on both devices: the sponsor's tap sends
+     the Welcome, and the joiner's releases it (ADR 0003 §9).
 ```
+
+Exact message bytes, key-confirmation order, the channel nonce, Hello encoding and the SAS emoji table: ADR 0003 §9.
 
 ### 8.5 Welcome (sponsor → joiner, inside the channel)
 `Welcome := { vault_id, epoch, VK, device_list (signed state), RPK, sync_mode, server_url, pw_verify (§8.6) }`. The sponsor also signs and publishes `device_add(joiner)`. Bulk vault data then syncs over the home network, the internet or Tuck Sync (§9). BLE carries only keys and a few KB of state.
@@ -299,7 +306,7 @@ Valid for 120 s. One use. Regenerated on dismiss.
 The joiner asks for the master password and checks it against `pw_verify = { salt_pw_S, params_S, tag = HMAC(HKDF(MKey_S, "tuck/v1/pw-verify"), vault_id) }`, sent only inside the pairing channel. After a match, the joiner derives its own `salt_pw`/`params` and writes its `wrap_pw` (§5.1). This is the only password-derived value that ever crosses devices. It goes only to a device the user just paired in person, and that device will hold an equally guessable `wrap_pw` anyway.
 
 ### 8.7 Fallback transport
-For the 6-word code, or a QR on a device without Bluetooth: the same CPace handshake over the home network. Peers find each other with an mDNS service whose instance name is `HKDF(code, "tuck/v1/pair/lan")[0..8]` (hex). The "Bluetooth only" setting disables this path.
+For the 6-word code, or a QR on a device without Bluetooth: the same CPace handshake over the home network. Peers find each other with an mDNS service whose instance name is `HKDF(first word, ∅, "tuck/v1/pair/lan", 8)` (hex). Only the first word is used, so a LAN observer can't guess the whole code offline (ADR 0003 §9). The "Bluetooth only" setting disables this path.
 
 ## 9. Sync transport
 

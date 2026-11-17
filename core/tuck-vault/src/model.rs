@@ -1,7 +1,7 @@
 //! The item model and its deterministic CBOR payload (CRYPTO §6.1, Milestone A key table).
 
 use crate::Error;
-use crate::cbor::{self, Value};
+use tuck_cbor::{self as cbor, Value};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 /// CBOR map keys of the Milestone A flat payload. Keys 1-5 stay reserved for the §6.1 field

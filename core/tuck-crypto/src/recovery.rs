@@ -197,7 +197,7 @@ impl RecoveryKey {
     /// `RSK, RPK`: the recovery X-Wing key pair.
     pub fn keypair(&self) -> XWingKeyPair {
         let seed = hkdf32(&self.0, SALT, b"tuck/v1/recovery-kem");
-        XWingKeyPair::from_seed(*seed)
+        XWingKeyPair::from_seed(&seed)
     }
 
     /// `RPK` only (what a device stores and seals to).

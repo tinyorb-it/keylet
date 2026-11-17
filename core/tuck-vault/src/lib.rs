@@ -6,7 +6,7 @@
 
 #![forbid(unsafe_code)]
 
-pub mod cbor;
+pub use tuck_cbor as cbor;
 mod index;
 mod model;
 mod vault;

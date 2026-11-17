@@ -107,8 +107,8 @@ impl core::fmt::Debug for XWingKeyPair {
 
 impl XWingKeyPair {
     /// Expands a 32-byte seed (draft-connolly-cfrg-xwing-kem-11 derandomized key generation).
-    pub fn from_seed(seed: [u8; XWING_SEED_LEN]) -> Self {
-        let seed = Zeroizing::new(seed);
+    pub fn from_seed(seed: &[u8; XWING_SEED_LEN]) -> Self {
+        let seed = Zeroizing::new(*seed);
         let sk = <XWing as Kem>::PrivateKey::from_bytes(&*seed)
             .expect("a 32-byte seed is always a valid X-Wing private key");
         let pk = XWing::sk_to_pk(&sk);
@@ -126,7 +126,7 @@ impl XWingKeyPair {
     /// A fresh random key pair from the OS CSPRNG.
     pub fn generate() -> Result<Self, Error> {
         let mut seed = crate::random_bytes::<XWING_SEED_LEN>()?;
-        let kp = Self::from_seed(seed);
+        let kp = Self::from_seed(&seed);
         seed.zeroize();
         Ok(kp)
     }
@@ -227,7 +227,7 @@ mod tests {
     use super::*;
 
     fn kp(b: u8) -> XWingKeyPair {
-        XWingKeyPair::from_seed([b; 32])
+        XWingKeyPair::from_seed(&[b; 32])
     }
 
     #[test]

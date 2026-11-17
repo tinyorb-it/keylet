@@ -25,7 +25,7 @@ fn xwing_draft11_kat_seed_to_public_key() {
     for v in &vs {
         let seed: [u8; 32] = field(v, "seed").try_into().unwrap();
         assert_eq!(field(v, "sk"), seed, "draft-11 private key is the seed");
-        let kp = XWingKeyPair::from_seed(seed);
+        let kp = XWingKeyPair::from_seed(&seed);
         assert_eq!(kp.public().as_bytes().as_slice(), field(v, "pk").as_slice());
         // The wire parser accepts the draft's public key.
         XWingPublicKey::from_bytes(&field(v, "pk")).unwrap();

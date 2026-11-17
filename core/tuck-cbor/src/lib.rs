@@ -1,4 +1,6 @@
-//! A small deterministic CBOR (RFC 8949 §4.2.1) codec: definite lengths, shortest integers,
+#![forbid(unsafe_code)]
+
+//! `tuck-cbor`: a small deterministic CBOR (RFC 8949 §4.2.1) codec: definite lengths, shortest integers,
 //! map keys sorted by their encoded bytes. The decoder rejects anything non-canonical, so
 //! `decode(bytes)` succeeding means `encode(decode(bytes)) == bytes`.
 //!

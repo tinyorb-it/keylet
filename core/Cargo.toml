@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "tuck-crypto",
+    "tuck-cbor",
     "tuck-vault",
     "tuck-store",
     "tuck-sync",
@@ -30,6 +31,15 @@ opt-level = 3
 [profile.test.package.argon2]
 opt-level = 3
 [profile.test.package.blake2]
+opt-level = 3
+# Signatures and ristretto255 run in every sync/pairing property test; keep them fast in debug.
+[profile.dev.package.curve25519-dalek]
+opt-level = 3
+[profile.dev.package.ed25519-dalek]
+opt-level = 3
+[profile.test.package.curve25519-dalek]
+opt-level = 3
+[profile.test.package.ed25519-dalek]
 opt-level = 3
 
 # Mobile static lib: small and fast. Unwinding stays on (no `panic = "abort"`) so UniFFI can

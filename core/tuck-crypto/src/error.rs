@@ -54,4 +54,7 @@ pub enum Error {
     /// A public key or key seed is malformed.
     #[error("invalid public key")]
     InvalidKey,
+    /// An Ed25519 signature or verifying key did not verify.
+    #[error("bad signature")]
+    BadSignature,
 }

@@ -221,7 +221,7 @@ Recovery Key = random 128-bit, shown once as the printable "Recovery Kit" (Vault
 1. The device being added (usually the desktop) shows a QR code containing a one-time 128-bit secret, its temporary public key and a Bluetooth service ID. The code expires after 2 minutes.
 2. The phone scans it and then **advertises** over Bluetooth LE. The desktop **scans** and connects. (The phone is the peripheral and the desktop the central, because `btleplug` on Windows/Linux only supports the central role.)
 3. Over that link the two devices run a PAKE handshake keyed by the QR secret. **Bluetooth's own pairing is not trusted**: its "Just Works" mode has no man-in-the-middle protection. Bluetooth is only a pipe, and all the security comes from the QR secret.
-4. Both screens show the same 4 emoji. When the user confirms, the trusted device sends the Vault Key and the device list, and the new device's avatar pops into the constellation.
+4. Both screens show the same 4 emoji. When the user confirms on both, the trusted device sends the Vault Key and the device list, and the new device's avatar pops into the constellation.
 5. The vault itself then syncs over Wi-Fi, the internet or Tuck Sync. It's already encrypted, and Bluetooth is too slow for it.
 6. **Fallback** for devices with no camera (Mac mini, desktop PCs) or no Bluetooth: type a 6-word code instead, using the same PAKE, over the local network. A **"Bluetooth only"** setting turns the fallback off for people who want the strictest mode.
 7. **Extension ↔ app:** the first connection shows a matching code in the extension and in the app. The native-messaging manifest allows only Tuck's own extension ID.
@@ -407,6 +407,16 @@ Each step lists its tier (per `lean-run`: **haiku** = scout/read, **sonnet** = b
 - [ ] **2.5 Design passes** — `apple-design` review → `emil-design-eng` / `review-animations` → `impeccable polish` → `break-ui` worst-case data. *opus reviews / sonnet fixes* · Done: no Critical/High findings remain.
 
 ### Phase 3 — Sync + pairing (≈ 5 weeks) → *internal alpha*
+> **Progress (2026-11-17):** design pass in `docs/adr/0003-sync-engine.md` (device keys, the op-log and its validity rules, the field-model CRDT, compaction, the migration plan, pairing message bytes).
+> - ✅ `tuck-crypto` device keys: Ed25519 DSK/NSK and X-Wing DKSK.
+> - ✅ `tuck-cbor`, split out of `tuck-vault`.
+> - ✅ `tuck-sync` engine; the 3.1 property tests pass.
+> - ✅ `tuck-pair` core: CPace passes the draft-21 vectors, plus the §8.4 state machine over an in-memory pipe.
+>
+> Still to do:
+> - Wire `tuck-sync` into the vault and store (ADR §8 migration).
+> - VK rotation.
+> - BLE, iroh and on-device pairing, which need an iPhone and the team ID.
 - [ ] **3.1 `tuck-sync`** — op-log, HLC, version vectors, LWW merge, compaction. *opus designs / sonnet builds* · Done: property tests show 3 devices with random edits and partitions converge with no data loss.
 - [ ] **3.2 `tuck-pair`** — QR code + Bluetooth LE + PAKE pairing, emoji confirmation, 6-word fallback, device list, removal + key rotation. *opus* · Done: Mac ↔ iPhone pairing works with Wi-Fi off. A man-in-the-middle test on the Bluetooth link fails.
 - [ ] **3.3 Transport** — iroh endpoints, home-network discovery (broadcasts random IDs, never device names), direct internet, only syncs when there's something to send. *sonnet* · Done: an edit reaches a device on the same Wi-Fi in < 1 s with zero server traffic. 0 traffic while idle.

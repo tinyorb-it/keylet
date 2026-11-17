@@ -1,0 +1,35 @@
+//! Errors. None of them carries key material or plaintext.
+
+use tuck_cbor::CborError;
+
+/// Everything that can go wrong in the sync engine.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Error {
+    /// A crypto primitive failed (open, seal, padding, randomness).
+    #[error("crypto: {0}")]
+    Crypto(#[from] tuck_crypto::Error),
+    /// The bytes are not canonical CBOR.
+    #[error("cbor: {0}")]
+    Cbor(#[from] CborError),
+    /// The structure is well-formed CBOR but not a valid object of the named kind.
+    #[error("malformed {0}")]
+    Malformed(&'static str),
+    /// The decrypted op repeats a different vault, epoch, device or seq than the record header.
+    #[error("record header and op disagree")]
+    HeaderMismatch,
+    /// This device is not an active member in its own view.
+    #[error("this device is not active")]
+    NotActive,
+    /// The named device is unknown or no longer active.
+    #[error("unknown or inactive device")]
+    UnknownDevice,
+    /// The device is already in the registry (or was removed: removal beats add).
+    #[error("device already known")]
+    AlreadyKnown,
+    /// The device's own sequence counter would overflow.
+    #[error("sequence overflow")]
+    SeqOverflow,
+    /// The export does not contain this device's own `device_add`.
+    #[error("the export does not add this device")]
+    NotAdded,
+}

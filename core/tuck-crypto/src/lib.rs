@@ -3,11 +3,12 @@
 //! password derivation, and Padmé padding. All secrets are zeroized on drop. No other crate
 //! touches raw cryptographic libraries.
 //!
-//! Public-key parts: sealed boxes over HPKE/X-Wing and the Recovery Key (§4, §7.1). Ed25519 and
-//! CPace are not in this crate yet.
+//! Public-key parts: sealed boxes over HPKE/X-Wing and the Recovery Key (§4, §7.1). Device keys (Ed25519 + X-Wing)
+//! are in `device`. CPace is not in this crate yet.
 
 #![forbid(unsafe_code)]
 
+mod device;
 mod envelope;
 mod error;
 mod kdf;
@@ -18,6 +19,7 @@ mod sealed;
 #[cfg(any(test, feature = "test-vectors"))]
 pub mod vectors;
 
+pub use device::{DEVICE_SECRET_LEN, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, verify_strict};
 #[cfg(any(test, feature = "test-vectors"))]
 pub use envelope::seal_with_nonce;
 pub use envelope::{Kind, aad, open, peek_header, seal};

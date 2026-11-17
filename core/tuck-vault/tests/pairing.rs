@@ -287,6 +287,44 @@ fn assert_invalid(b: &[u8]) {
     assert!(matches!(Welcome::decode(b), Err(Error::InvalidWelcome)));
 }
 
+fn w_has_admin(wire: &[u8]) -> bool {
+    Welcome::decode(wire).unwrap().has_admin_key()
+}
+
+#[test]
+fn welcome_carries_ask_and_joiner_derives_the_same_apk() {
+    let mut f = fixture();
+    let s = sponsor(&mut f, &joiner_keys());
+    assert!(w_has_admin(&s.welcome));
+    let apk = f.a.engine().admin_pk().unwrap();
+    let b = join(&f, &s, "b.db").unwrap();
+    assert_eq!(b.engine().admin_pk(), Some(apk));
+    // The header on disk has the APK and both wraps.
+    let m = tuck_store::Store::open(b.path()).unwrap().meta().unwrap();
+    assert_eq!(m.admin_pk, Some(apk));
+    assert!(m.admin_wrap.is_some() && m.admin_rk_wrap.is_some());
+}
+
+#[test]
+fn tampered_ask_in_the_welcome_fails_the_join() {
+    let mut f = fixture();
+    let s = sponsor(&mut f, &joiner_keys());
+    let good = decoded(&s.welcome);
+    // Another 32-byte key, and no key at all: either way the joiner's APK is not the export's.
+    let mut other = good.clone();
+    *entry(&mut other, 9) = bytes(32);
+    let mut missing = good.clone();
+    missing.retain(|(k, _)| *k != int(9));
+    for (i, m) in [other, missing].into_iter().enumerate() {
+        let w = Welcome::decode(&enc(m)).unwrap();
+        let path = f.dir.path().join(format!("t{i}.db"));
+        let e = Vault::join_with_params(&path, &w, PW, params(), joiner_keys(), &s.export.wire)
+            .unwrap_err();
+        assert!(matches!(e, Error::InvalidWelcome), "{e:?}");
+        assert!(db_files(&path).is_empty());
+    }
+}
+
 #[test]
 fn welcome_strictness() {
     let mut f = fixture();
@@ -305,9 +343,20 @@ fn welcome_strictness() {
     assert!(w.rpk.is_none());
     assert_eq!(w.encode().len(), s.welcome.len() - 4 - 1216);
 
-    // Unknown top-level key 9 is ignored.
+    // Key 9 is the admin signing key: 32 bytes, optional.
+    assert!(w_has_admin(&s.welcome));
     let mut m = good.clone();
-    m.push((int(9), Value::Text("later".into())));
+    m.retain(|(k, _)| *k != int(9));
+    assert!(!Welcome::decode(&enc(m)).unwrap().has_admin_key());
+    for bad in [bytes(31), bytes(33), Value::Text("x".into())] {
+        let mut m = good.clone();
+        *entry(&mut m, 9) = bad;
+        assert_invalid(&enc(m));
+    }
+
+    // Unknown top-level key 10 is ignored.
+    let mut m = good.clone();
+    m.push((int(10), Value::Text("later".into())));
     Welcome::decode(&enc(m)).unwrap();
 
     // Unknown key inside pw_verify.

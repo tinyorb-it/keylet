@@ -22,6 +22,8 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
     case noRecovery
     /// A new Recovery Kit was being made but is no longer pending (the vault locked in between).
     case noPendingRecovery
+    /// Starting a new Recovery Kit needs the master password, and none was given.
+    case passwordRequired
     /// This device's keys are missing or don't match the vault: items can be read, edits fail.
     case readOnly
 
@@ -40,6 +42,7 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
         case .invalidRecoveryKey: "Check the Recovery Kit — a character looks wrong."
         case .noRecovery: "This vault has no Recovery Kit yet."
         case .noPendingRecovery: "That new Recovery Kit was never saved. Your current kit still works. Please start again."
+        case .passwordRequired: "Enter your master password to make a new Recovery Kit."
         case .readOnly: "This device can't make changes to this vault because its device keys are missing or don't match. You can still view and copy items."
         }
     }
@@ -60,6 +63,7 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
             case .InvalidRecoveryKey: self = .invalidRecoveryKey
             case .NoRecovery: self = .noRecovery
             case .NoPendingRecovery: self = .noPendingRecovery
+            case .PasswordRequired: self = .passwordRequired
             case .ReadOnly: self = .readOnly
             }
         } else {

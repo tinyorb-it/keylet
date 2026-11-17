@@ -44,6 +44,9 @@ pub enum TuckError {
     /// This vault has no Recovery Key yet; `begin_recovery_rotation` (while unlocked) starts one.
     #[error("no recovery key")]
     NoRecovery,
+    /// Starting a Recovery Key rotation needs the master password (the vault has an admin key).
+    #[error("the master password is required")]
+    PasswordRequired,
     /// `commit_recovery_rotation` was called with nothing pending.
     #[error("no recovery rotation in progress")]
     NoPendingRecovery,
@@ -77,6 +80,7 @@ impl From<tuck_vault::Error> for TuckError {
             E::RecoveryKey(_) => Self::InvalidRecoveryKey,
             E::NoRecovery => Self::NoRecovery,
             E::NoPendingRecovery => Self::NoPendingRecovery,
+            E::PasswordRequired => Self::PasswordRequired,
             E::NotFound => Self::NotFound,
             E::ReadOnly => Self::ReadOnly,
             E::SelfRemoval => Self::InvalidInput {
@@ -594,9 +598,14 @@ impl TuckVault {
 
     /// Start a Recovery Key rotation: make a new key, keep it in memory only and return its kit
     /// text, to be shown once. Nothing is written, so the current kit keeps working. Calling it
-    /// again replaces the pending key. Also how a vault without recovery gets one.
-    pub fn begin_recovery_rotation(&self) -> Result<String, TuckError> {
-        self.with_unlocked(|v| v.begin_recovery_rotation().map(|k| (*k).clone()))
+    /// again replaces the pending key. Also how a vault without recovery gets one. `password`
+    /// is the master password; `None` is allowed only right after a recovery (or on a vault
+    /// without an admin key), otherwise `PasswordRequired`. A wrong password gives `WrongPassword`.
+    pub fn begin_recovery_rotation(&self, password: Option<String>) -> Result<String, TuckError> {
+        self.with_unlocked(|v| {
+            v.begin_recovery_rotation(password.as_deref())
+                .map(|k| (*k).clone())
+        })
     }
 
     /// Finish the rotation: seal the vault key to the pending key and replace the stored recovery
@@ -853,7 +862,17 @@ mod tests {
         v.unlock("new password".into(), keys()).unwrap();
 
         // Rotation: new kit works, old kit does not; locked handles refuse.
-        let kit2 = v.begin_recovery_rotation().unwrap();
+        assert!(matches!(
+            v.begin_recovery_rotation(None),
+            Err(TuckError::PasswordRequired)
+        ));
+        assert!(matches!(
+            v.begin_recovery_rotation(Some("wrong".into())),
+            Err(TuckError::WrongPassword)
+        ));
+        let kit2 = v
+            .begin_recovery_rotation(Some("new password".into()))
+            .unwrap();
         assert!(matches!(v.verify_password("wrong".into()), Ok(false)));
         assert!(matches!(v.verify_password("new password".into()), Ok(true)));
         v.commit_recovery_rotation().unwrap();
@@ -861,7 +880,8 @@ mod tests {
             v.commit_recovery_rotation(),
             Err(TuckError::NoPendingRecovery)
         ));
-        v.begin_recovery_rotation().unwrap();
+        v.begin_recovery_rotation(Some("new password".into()))
+            .unwrap();
         v.cancel_recovery_rotation().unwrap();
         assert!(matches!(
             v.commit_recovery_rotation(),
@@ -871,7 +891,7 @@ mod tests {
         assert!(v.take_recovery_kit().is_none());
         v.lock().unwrap();
         assert!(matches!(
-            v.begin_recovery_rotation(),
+            v.begin_recovery_rotation(None),
             Err(TuckError::Locked)
         ));
         assert!(matches!(
@@ -941,7 +961,9 @@ mod tests {
         ));
         v.unlock("correct horse".into(), keys()).unwrap();
         assert!(!v.has_recovery());
-        let kit = v.begin_recovery_rotation().unwrap();
+        let kit = v
+            .begin_recovery_rotation(Some("correct horse".into()))
+            .unwrap();
         v.commit_recovery_rotation().unwrap();
         assert!(v.has_recovery());
         v.lock().unwrap();

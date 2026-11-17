@@ -47,6 +47,8 @@ pub enum SealedKind {
     RecoveryVk = 0x13,
     /// Share to a person (v1).
     Share = 0x14,
+    /// Admin key sealed to the recovery key.
+    RecoveryAdmin = 0x15,
 }
 
 impl SealedKind {
@@ -57,6 +59,7 @@ impl SealedKind {
             0x12 => Self::Backup,
             0x13 => Self::RecoveryVk,
             0x14 => Self::Share,
+            0x15 => Self::RecoveryAdmin,
             other => return Err(Error::UnknownKind(other)),
         })
     }

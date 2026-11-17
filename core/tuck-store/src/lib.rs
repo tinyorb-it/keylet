@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// Store errors. Messages never include blob contents.
 #[derive(Debug, thiserror::Error)]
@@ -70,6 +70,13 @@ pub struct Meta {
     /// The sync registry's genesis device. `None` means the vault's data has not been migrated
     /// to the sync model yet. Written by [`Store::create`] and [`Store::set_genesis`] only.
     pub genesis: Option<Genesis>,
+    /// The vault's admin public key `APK` (Ed25519, 32 bytes). `None` for a vault made before
+    /// schema v4 until its next unlock. Not secret.
+    pub admin_pk: Option<[u8; 32]>,
+    /// Envelope (kind 0x0A) of the admin signing key under this device's `AWK` (ADR 0003 §5).
+    pub admin_wrap: Option<Vec<u8>>,
+    /// Sealed box (kind 0x15) of the admin signing key to `rpk`, bound to this device.
+    pub admin_rk_wrap: Option<Vec<u8>>,
 }
 
 /// One stored op record: plaintext routing columns plus the opaque signed record.
@@ -215,7 +222,10 @@ impl Store {
                 recovery_wrap BLOB,
                 genesis_id BLOB,
                 genesis_dpk BLOB,
-                sync_state BLOB
+                sync_state BLOB,
+                admin_pk BLOB,
+                admin_wrap BLOB,
+                admin_rk_wrap BLOB
             );
             CREATE TABLE items (
                 item_id BLOB PRIMARY KEY,
@@ -229,8 +239,8 @@ impl Store {
         tx.execute(
             "INSERT INTO meta (id, schema_version, vault_id, device_id, epoch, salt_pw,
                                kdf_m, kdf_t, kdf_p, wrap_pw, rpk, recovery_wrap,
-                               genesis_id, genesis_dpk)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                               genesis_id, genesis_dpk, admin_pk, admin_wrap, admin_rk_wrap)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
             params![
                 SCHEMA_VERSION,
                 meta.vault_id,
@@ -245,6 +255,9 @@ impl Store {
                 meta.recovery_wrap,
                 meta.genesis.as_ref().map(|g| g.device_id.to_vec()),
                 meta.genesis.as_ref().map(|g| g.dpk.to_vec()),
+                meta.admin_pk.as_ref().map(|k| k.to_vec()),
+                meta.admin_wrap,
+                meta.admin_rk_wrap,
             ],
         )?;
         init(self)
@@ -308,6 +321,21 @@ impl Store {
                 return Err(e.into());
             }
         }
+        if from < 4 {
+            // v3 -> v4: the admin key's public half and its two wraps (ADR 0003 §5, §8).
+            let r = self.conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE meta ADD COLUMN admin_pk BLOB;
+                 ALTER TABLE meta ADD COLUMN admin_wrap BLOB;
+                 ALTER TABLE meta ADD COLUMN admin_rk_wrap BLOB;
+                 UPDATE meta SET schema_version = 4;
+                 COMMIT;",
+            );
+            if let Err(e) = r {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(e.into());
+            }
+        }
         Ok(())
     }
 
@@ -317,7 +345,8 @@ impl Store {
             .conn
             .query_row(
                 "SELECT vault_id, device_id, epoch, salt_pw, kdf_m, kdf_t, kdf_p, wrap_pw,
-                        rpk, recovery_wrap, genesis_id, genesis_dpk
+                        rpk, recovery_wrap, genesis_id, genesis_dpk,
+                        admin_pk, admin_wrap, admin_rk_wrap
                  FROM meta WHERE id = 1",
                 [],
                 |r| {
@@ -334,6 +363,9 @@ impl Store {
                         r.get::<_, Option<Vec<u8>>>(9)?,
                         r.get::<_, Option<Vec<u8>>>(10)?,
                         r.get::<_, Option<Vec<u8>>>(11)?,
+                        r.get::<_, Option<Vec<u8>>>(12)?,
+                        r.get::<_, Option<Vec<u8>>>(13)?,
+                        r.get::<_, Option<Vec<u8>>>(14)?,
                     ))
                 },
             )
@@ -347,6 +379,7 @@ impl Store {
             }),
             _ => return Err(Error::Malformed),
         };
+        let admin_pk = row.12.map(arr).transpose()?;
         Ok(Meta {
             vault_id: arr(row.0)?,
             device_id: arr(row.1)?,
@@ -359,15 +392,19 @@ impl Store {
             rpk: row.8,
             recovery_wrap: row.9,
             genesis,
+            admin_pk,
+            admin_wrap: row.13,
+            admin_rk_wrap: row.14,
         })
     }
 
     /// Replaces the mutable header fields (salt, KDF parameters, epoch, `wrap_pw`, `rpk`,
-    /// `recovery_wrap`). Never touches `genesis` or `sync_state`; they have their own setters.
+    /// `recovery_wrap`, and the admin key fields). Never touches `genesis` or `sync_state`; they have their own setters.
     pub fn update_meta(&self, meta: &Meta) -> Result<(), Error> {
         self.conn.execute(
             "UPDATE meta SET epoch = ?1, salt_pw = ?2, kdf_m = ?3, kdf_t = ?4, kdf_p = ?5,
-                             wrap_pw = ?6, rpk = ?7, recovery_wrap = ?8 WHERE id = 1",
+                             wrap_pw = ?6, rpk = ?7, recovery_wrap = ?8,
+                             admin_pk = ?9, admin_wrap = ?10, admin_rk_wrap = ?11 WHERE id = 1",
             params![
                 meta.epoch,
                 meta.salt_pw,
@@ -376,7 +413,10 @@ impl Store {
                 meta.kdf_p,
                 meta.wrap_pw,
                 meta.rpk,
-                meta.recovery_wrap
+                meta.recovery_wrap,
+                meta.admin_pk.as_ref().map(|k| k.to_vec()),
+                meta.admin_wrap,
+                meta.admin_rk_wrap
             ],
         )?;
         Ok(())
@@ -567,6 +607,9 @@ mod tests {
             rpk: None,
             recovery_wrap: None,
             genesis: None,
+            admin_pk: None,
+            admin_wrap: None,
+            admin_rk_wrap: None,
         }
     }
 
@@ -736,17 +779,17 @@ mod tests {
             .conn
             .query_row("SELECT schema_version FROM meta", [], |r| r.get(0))
             .unwrap();
-        assert_eq!(v, 3);
+        assert_eq!(v, SCHEMA_VERSION);
         assert_eq!(s.all_items().unwrap().len(), 1);
     }
 
     #[test]
-    fn v2_database_migrates_to_v3() {
+    fn v2_database_migrates_to_current() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("v2.db");
         raw_v2(&p);
         let s = Store::open(&p).unwrap();
-        assert_eq!(version(&s), 3);
+        assert_eq!(version(&s), SCHEMA_VERSION);
         let m = s.meta().unwrap();
         assert_eq!(m.vault_id, [1; 16]);
         assert_eq!(m.rpk, Some(vec![0xaa]));
@@ -758,9 +801,49 @@ mod tests {
         drop(s);
         // Reopening is a no-op.
         let s = Store::open(&p).unwrap();
-        assert_eq!(version(&s), 3);
+        assert_eq!(version(&s), SCHEMA_VERSION);
         assert_eq!(s.meta().unwrap().genesis, Some(genesis()));
         assert_eq!(s.ops().unwrap().len(), 1);
+        assert_eq!(s.all_items().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn v3_database_migrates_to_v4_with_admin_columns() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v3.db");
+        raw_v2(&p);
+        {
+            let c = Connection::open(&p).unwrap();
+            c.execute_batch(&format!(
+                "ALTER TABLE meta ADD COLUMN genesis_id BLOB;
+                 ALTER TABLE meta ADD COLUMN genesis_dpk BLOB;
+                 ALTER TABLE meta ADD COLUMN sync_state BLOB;
+                 {V3_TABLES}
+                 UPDATE meta SET schema_version = 3;"
+            ))
+            .unwrap();
+        }
+        let s = Store::open(&p).unwrap();
+        assert_eq!(version(&s), 4);
+        let m = s.meta().unwrap();
+        assert_eq!(
+            (m.admin_pk, m.admin_wrap, m.admin_rk_wrap),
+            (None, None, None)
+        );
+        assert_eq!(m.rpk, Some(vec![0xaa]));
+        s.update_meta(&Meta {
+            admin_pk: Some([7; 32]),
+            admin_wrap: Some(vec![1, 2]),
+            admin_rk_wrap: Some(vec![3]),
+            ..m
+        })
+        .unwrap();
+        drop(s);
+        let s = Store::open(&p).unwrap();
+        let m = s.meta().unwrap();
+        assert_eq!(m.admin_pk, Some([7; 32]));
+        assert_eq!(m.admin_wrap, Some(vec![1, 2]));
+        assert_eq!(m.admin_rk_wrap, Some(vec![3]));
         assert_eq!(s.all_items().unwrap().len(), 1);
     }
 
@@ -771,6 +854,9 @@ mod tests {
             let p = dir.path().join(name);
             let m = Meta {
                 genesis: g,
+                admin_pk: Some([8; 32]),
+                admin_wrap: Some(vec![4]),
+                admin_rk_wrap: Some(vec![5]),
                 ..meta()
             };
             drop(Store::create(&p, &m).unwrap());
@@ -815,7 +901,7 @@ mod tests {
     }
 
     #[test]
-    fn v1_database_reaches_v3_with_ops_table() {
+    fn v1_database_reaches_current_with_ops_table() {
         let dir = tempfile::tempdir().unwrap();
         let p = dir.path().join("v1.db");
         {
@@ -836,7 +922,7 @@ mod tests {
             .unwrap();
         }
         let s = Store::open(&p).unwrap();
-        assert_eq!(version(&s), 3);
+        assert_eq!(version(&s), SCHEMA_VERSION);
         s.insert_log_op(&[1; 16], 1, b"x").unwrap();
         assert_eq!(s.ops().unwrap().len(), 1);
     }

@@ -141,7 +141,7 @@ import Testing
         let (service, dir) = try makeService()
         defer { try? FileManager.default.removeItem(at: dir) }
         let first = try await service.create(password: "correct horse")
-        let second = try await service.beginRecoveryRotation()
+        let second = try await service.beginRecoveryRotation(password: "correct horse")
         #expect(first != second)
         #expect(VaultService.checkKit(second) == .valid)
 
@@ -155,7 +155,7 @@ import Testing
         // A pending kit does not survive a lock, so commit now has nothing to store.
         await #expect(throws: VaultError.noPendingRecovery) { try await service.commitRecoveryRotation() }
 
-        let third = try await service.beginRecoveryRotation()
+        let third = try await service.beginRecoveryRotation(password: nil)   // right after a recovery
         try await service.commitRecoveryRotation()
         await service.lock()
         await #expect(throws: VaultError.wrongRecoveryKey) {
@@ -165,11 +165,24 @@ import Testing
         #expect(await service.isUnlocked)
     }
 
+    @Test func rotationChecksThePassword() async throws {
+        let (service, dir) = try makeService()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try await service.create(password: "correct horse")
+        await #expect(throws: VaultError.wrongPassword) {
+            _ = try await service.beginRecoveryRotation(password: "nope")
+        }
+        await #expect(throws: VaultError.passwordRequired) {
+            _ = try await service.beginRecoveryRotation(password: nil)
+        }
+        _ = try await service.beginRecoveryRotation(password: "correct horse")
+    }
+
     @Test func cancelKeepsTheOldKit() async throws {
         let (service, dir) = try makeService()
         defer { try? FileManager.default.removeItem(at: dir) }
         let first = try await service.create(password: "correct horse")
-        _ = try await service.beginRecoveryRotation()
+        _ = try await service.beginRecoveryRotation(password: "correct horse")
         await service.cancelRecoveryRotation()
         await #expect(throws: VaultError.noPendingRecovery) { try await service.commitRecoveryRotation() }
         await service.cancelRecoveryRotation()   // nothing pending: still fine
@@ -182,7 +195,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         _ = try await service.create(password: "correct horse")
         await service.lock()
-        await #expect(throws: VaultError.locked) { _ = try await service.beginRecoveryRotation() }
+        await #expect(throws: VaultError.locked) { _ = try await service.beginRecoveryRotation(password: "correct horse") }
         await #expect(throws: VaultError.locked) { try await service.commitRecoveryRotation() }
         await #expect(throws: VaultError.locked) { _ = try await service.verifyPassword("correct horse") }
     }

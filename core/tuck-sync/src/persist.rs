@@ -2,7 +2,9 @@
 //! the full restore input and the incremental delta.
 
 use crate::engine::DeviceFlags;
-use crate::{Error, Hlc, codec, ring::KeyRing, state::ItemState, vv::VersionVector};
+use crate::{
+    Error, Hlc, codec, registry::Anchor, ring::KeyRing, state::ItemState, vv::VersionVector,
+};
 use std::collections::BTreeMap;
 use tuck_cbor::Value;
 use tuck_crypto::{DeviceId, VaultId};
@@ -114,10 +116,8 @@ pub struct Restore {
     pub epoch: u32,
     /// This device's id.
     pub device_id: DeviceId,
-    /// The genesis device's id.
-    pub genesis_id: DeviceId,
-    /// The genesis device's DPK.
-    pub genesis_dpk: [u8; 32],
+    /// The trust anchor: genesis id, genesis DPK and admin public key.
+    pub anchor: Anchor,
     /// The compacted base items.
     pub base: Vec<ItemState>,
     /// Stored verified log records.

@@ -45,6 +45,7 @@ Notation: `‖` concatenation · `u8/u16/u32/u64` big-endian unsigned integers �
 | `DSK/DPK` Device signing pair | Ed25519 | `rand` at device setup | OS keystore (§5.4) | `DPK` yes |
 | `DKSK/DKPK` Device KEM pair | X-Wing | `rand` at device setup | OS keystore | `DKPK` yes |
 | `NSK/NPK` Transport (iroh) key | Ed25519 | `rand` at device setup, separate from DSK | OS keystore | `NPK` yes (it is the EndpointId) |
+| `ASK/APK` Admin key | Ed25519 | `rand` at vault creation; signs every device add and removal (ADR 0003 §5) | only wrapped: under a password-derived key and to RPK, per device (§5.1, §7.1); never held while merely unlocked | `ASK` only inside the pairing Welcome; `APK` yes (trust anchor) |
 | `device_id` | 16 | `rand(16)` | header | yes |
 
 **Derived from VK** (all `HKDF(VK, salt = vault_id, info = label ‖ u32(epoch), 32)`):
@@ -85,10 +86,11 @@ where header = magic ‖ version ‖ kind ‖ suite ‖ epoch   (9 bytes)
 | 0x06 | device metadata | MK | `"tuck/v1/meta" ‖ vault_id ‖ device_id` |
 | 0x07 | `.tuck` export | EK (§11) | `"tuck/v1/export" ‖ export_id[16]` |
 | 0x08 | attachment chunk | per-attachment key, wrapped like IK | `"tuck/v1/att" ‖ vault_id ‖ item_id ‖ att_id[16] ‖ u32(chunk)` |
+| 0x0A | admin wrap | AWK (§5.1) | `"tuck/v1/admin-wrap" ‖ vault_id ‖ device_id` |
 
 Decryption rejects unknown `version`/`suite`/`kind`, and any `epoch` this device doesn't hold a key for.
 
-**Sealed box (public-key):** `Sealed := magic "TS" ‖ version 0x01 ‖ kind u8 ‖ suite 0x01 ‖ enc[1120] ‖ ct`. Here `enc` is the HPKE encapsulated key (X-Wing ciphertext, 1120 bytes) and `ct` is the HPKE `Seal(info = "tuck/v1/sealed/" ‖ kind, aad = header ‖ ctx_aad)`. Sealed kinds: 0x10 VK delivery to a device, 0x11 password-wrap delivery (§5.3), 0x12 backup (§7.3), 0x13 VK to the recovery key, 0x14 share to a person (v1).
+**Sealed box (public-key):** `Sealed := magic "TS" ‖ version 0x01 ‖ kind u8 ‖ suite 0x01 ‖ enc[1120] ‖ ct`. Here `enc` is the HPKE encapsulated key (X-Wing ciphertext, 1120 bytes) and `ct` is the HPKE `Seal(info = "tuck/v1/sealed/" ‖ kind, aad = header ‖ ctx_aad)`. Sealed kinds: 0x10 VK delivery to a device, 0x11 password-wrap delivery (§5.3), 0x12 backup (§7.3), 0x13 VK to the recovery key, 0x14 share to a person (v1), 0x15 admin key to the recovery key (§7.1).
 
 Sealed details (implemented in `tuck-crypto::sealed`):
 - HPKE base mode (RFC 9180 §5.1.1, `mode = 0x00`) with KEM 0x647A (X-Wing), KDF 0x0001 (HKDF-SHA256), AEAD 0x0003 (ChaCha20Poly1305). `header` for the AAD is the 5 bytes `magic ‖ version ‖ kind ‖ suite`.
@@ -114,6 +116,8 @@ pw_norm   = NFKC(password) as UTF-8        (no trimming, no case folding)
 MKey      = Argon2id(pw_norm, salt_pw, m, t, p, out = 32)
 LUK       = HKDF(MKey, salt = vault_id, info = "tuck/v1/luk" ‖ device_id, 32)
 wrap_pw   = Envelope(kind 0x05, key = LUK, plaintext = VK ‖ u32(epoch))
+AWK       = HKDF(MKey, salt = vault_id, info = "tuck/v1/admin-wrap" ‖ device_id, 32)
+admin_wrap = Envelope(kind 0x0A, key = AWK, plaintext = ASK)      (ADR 0003 §5)
 ```
 Default params by device class. Each device picks its own, because nothing password-derived leaves the device:
 
@@ -142,7 +146,7 @@ On device A (unlocked): derive new `LUK_A'` → write new `wrap_pw`. Then, for e
 2. A sends `Sealed(kind 0x11, to DKPK_B, plaintext = wrap_pw_B' ‖ change_id[16] ‖ u64(hlc))` as an op (§6).
 3. B, even while locked, opens it with `DKSK_B`, checks the inner signature, and replaces its `wrap_pw`. From then on the new password unlocks B. The old one stops working once B processes the change.
 
-Neither VK nor any item key changes. B's biometric wrap stays valid. The server only ever sees a sealed blob it can't open.
+Neither VK nor any item key changes. B's biometric wrap stays valid. The admin key doesn't change either: A re-wraps it (`admin_wrap`, §5.1) under its own new MKey now, and the change op will carry B's new `admin_wrap` next to `wrap_pw_B'` (built today: the local half only). The server only ever sees a sealed blob it can't open.
 
 ### 5.4 Device keys at rest
 DSK, DKSK and NSK are stored with "available after first unlock, this device only" protection (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` on Apple, Android Keystore-wrapped, DPAPI/TPM on Windows, Secret Service on Linux). They must be usable while the vault is locked, to receive sync data, password changes and pairing. They can't decrypt vault content: that needs VK.
@@ -244,7 +248,7 @@ Encoding details (implemented in `tuck-crypto::recovery`; vectors in `core/vecto
 - **Parsing** ignores case, spaces, other whitespace and `-`. `I` and `L` read as `1`, `O` as `0`; `U` and everything else outside the alphabet is invalid. Results, in this order: `BadCharacter { position }` (first invalid symbol within the first 29; `position` counts symbols only, from 0), `TooLong` (more than 29 symbols), `Incomplete` (fewer than 29), `BadChecksum`.
 - **Local header (schema v2):** a device stores `rpk` (the 1216-byte `RPK`) and `recovery_wrap = Sealed(kind 0x13, to RPK, plaintext = VK ‖ u32(epoch), ctx_aad = "tuck/v1/rk-wrap" ‖ vault_id ‖ device_id)` next to `wrap_pw`. Both are NULL on vaults created before v2. RK itself is never stored.
 - **Recovery (forgot the master password):** parse the Kit → derive `RSK` → open `recovery_wrap` → `VK` and `epoch` (the epoch must equal the header's) → pick a new master password: new `salt_pw`, same KDF parameters, new `wrap_pw` (kind 0x05). VK and every item key are unchanged, and the Kit keeps working. A Kit that parses but does not open the wrap is `WrongRecoveryKey`, distinct from a wrong password.
-- **Rotation / first-time creation** on an unlocked device, in two phases. *Begin:* generate `RK2` and derive `RPK2`, hold them in memory only (zeroized on cancel, on a second begin, and on lock) and show the new Kit; nothing is written, so the old Kit still works. *Commit* (after the person has confirmed they saved the new Kit): seal VK to `RPK2` and replace `rpk` and `recovery_wrap` in one SQLite statement; only now does the old Kit stop opening the vault. Showing a new Kit requires the master password to have been verified recently. The same path adds a Recovery Key to a vault that has none.
+- **Rotation / first-time creation** on an unlocked device, in two phases. *Begin:* generate `RK2` and derive `RPK2`, hold them in memory only (zeroized on cancel, on a second begin, and on lock) and show the new Kit; nothing is written, so the old Kit still works. *Commit* (after the person has confirmed they saved the new Kit): seal VK to `RPK2` and replace `rpk` and `recovery_wrap` in one SQLite statement; only now does the old Kit stop opening the vault. Starting a new Kit requires the master password, because commit also re-seals the admin key to `RPK2` (`admin_rk_wrap = Sealed(kind 0x15, to RPK, ASK, ctx_aad = "tuck/v1/rk-admin" ‖ vault_id ‖ device_id)`); only the offer right after a recovery skips it, using the admin key that recovery opened. Recovery opens `admin_rk_wrap` and re-wraps ASK under the new password. The same path adds a Recovery Key to a vault that has none.
 
 Uses:
 - **Forgot the master password but still have a device:** enter RK → derive RSK → open `Sealed(0x13)` (stored in the local header) → VK → choose a new master password (§5.3 propagates it).

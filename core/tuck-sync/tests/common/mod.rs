@@ -4,8 +4,22 @@
 #![allow(dead_code)]
 
 use std::collections::BTreeMap;
-use tuck_crypto::{DeviceId, ItemId};
-use tuck_sync::{Delta, Engine, ItemState, Restore, SyncState};
+use tuck_crypto::{AdminKey, DeviceId, ItemId};
+use tuck_sync::{Anchor, Delta, Engine, ItemState, Restore, SyncState};
+
+/// The admin key every test vault is created with.
+pub fn admin() -> AdminKey {
+    AdminKey::from_bytes([7; 32])
+}
+
+/// The anchor of a test vault whose genesis is `id` with `dpk`.
+pub fn anchor(id: DeviceId, dpk: [u8; 32]) -> Anchor {
+    Anchor {
+        genesis_id: id,
+        genesis_dpk: dpk,
+        admin_pk: Some(admin().public()),
+    }
+}
 
 /// What a database would hold for one device.
 #[derive(Default)]
@@ -44,13 +58,11 @@ impl Disk {
 
     /// The restore input for engine `e`'s identity (device id, vault, genesis).
     pub fn restore_input(&self, e: &Engine) -> Restore {
-        let (genesis_id, genesis_dpk) = e.genesis();
         Restore {
             vault_id: *e.vault_id(),
             epoch: e.epoch(),
             device_id: *e.device_id(),
-            genesis_id,
-            genesis_dpk,
+            anchor: e.anchor(),
             base: self.base.values().cloned().collect(),
             log: self.log.values().cloned().collect(),
             pending: self.pending.clone(),

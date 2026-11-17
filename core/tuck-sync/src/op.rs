@@ -20,6 +20,8 @@ pub const OP_VERSION: u64 = 1;
 pub const PAD_FLOOR: usize = 256;
 /// Domain separation for op signatures.
 pub const SIG_CONTEXT: &[u8] = b"tuck/v1/op-sig";
+/// Domain separation for admin signatures on device ops (ADR 0003 §5).
+pub const ADMIN_SIG_CONTEXT: &[u8] = b"tuck/v1/admin-sig";
 /// Length of a device key-agreement public key (X-Wing).
 pub const DKPK_LEN: usize = 1216;
 /// Most deliveries one `vk_rotate` may carry.
@@ -126,7 +128,12 @@ pub enum OpBody {
         item_id: ItemId,
     },
     /// Add a device.
-    DeviceAdd(DeviceRecord),
+    DeviceAdd {
+        /// The new device's public record.
+        record: DeviceRecord,
+        /// Admin signature (body key 6); `None` if absent.
+        admin_sig: Option<[u8; ED25519_SIG_LEN]>,
+    },
     /// Remove (`lost == false`) or mark lost a device.
     DeviceRemove {
         /// Target device.
@@ -135,6 +142,8 @@ pub enum OpBody {
         cutoff: u64,
         /// True for `device_lost`.
         lost: bool,
+        /// Admin signature (body key 2); `None` if absent.
+        admin_sig: Option<[u8; ED25519_SIG_LEN]>,
     },
     /// Rotate the vault key to `epoch`, delivering it to each listed device.
     VkRotate {
@@ -169,7 +178,7 @@ impl OpBody {
         match self {
             Self::ItemPut { .. } => OpKind::ItemPut,
             Self::ItemPurge { .. } => OpKind::ItemPurge,
-            Self::DeviceAdd(_) => OpKind::DeviceAdd,
+            Self::DeviceAdd { .. } => OpKind::DeviceAdd,
             Self::DeviceRemove { lost: false, .. } => OpKind::DeviceRemove,
             Self::DeviceRemove { lost: true, .. } => OpKind::DeviceLost,
             Self::VkRotate { .. } => OpKind::VkRotate,
@@ -180,7 +189,7 @@ impl OpBody {
 
     /// True for add/remove/lost.
     pub fn is_device_op(&self) -> bool {
-        matches!(self, Self::DeviceAdd(_) | Self::DeviceRemove { .. })
+        matches!(self, Self::DeviceAdd { .. } | Self::DeviceRemove { .. })
     }
 
     /// True for vk_rotate/vk_grant.
@@ -211,20 +220,38 @@ impl OpBody {
             Self::ItemPurge { item_id } => {
                 Value::Map(vec![(Value::Int(0), Value::Bytes(item_id.to_vec()))])
             }
-            Self::DeviceAdd(r) => Value::Map(vec![
-                (Value::Int(0), Value::Bytes(r.device_id.to_vec())),
-                (Value::Int(1), Value::Bytes(r.dpk.to_vec())),
-                (Value::Int(2), Value::Bytes(r.dkpk.clone())),
-                (Value::Int(3), Value::Bytes(r.npk.to_vec())),
-                (Value::Int(4), r.kdf.clone()),
-                (Value::Int(5), Value::Bytes(r.meta.clone())),
-            ]),
+            Self::DeviceAdd {
+                record: r,
+                admin_sig,
+            } => {
+                let mut m = vec![
+                    (Value::Int(0), Value::Bytes(r.device_id.to_vec())),
+                    (Value::Int(1), Value::Bytes(r.dpk.to_vec())),
+                    (Value::Int(2), Value::Bytes(r.dkpk.clone())),
+                    (Value::Int(3), Value::Bytes(r.npk.to_vec())),
+                    (Value::Int(4), r.kdf.clone()),
+                    (Value::Int(5), Value::Bytes(r.meta.clone())),
+                ];
+                if let Some(sig) = admin_sig {
+                    m.push((Value::Int(6), Value::Bytes(sig.to_vec())));
+                }
+                Value::Map(m)
+            }
             Self::DeviceRemove {
-                device_id, cutoff, ..
-            } => Value::Map(vec![
-                (Value::Int(0), Value::Bytes(device_id.to_vec())),
-                (Value::Int(1), codec::int_value(*cutoff)),
-            ]),
+                device_id,
+                cutoff,
+                admin_sig,
+                ..
+            } => {
+                let mut m = vec![
+                    (Value::Int(0), Value::Bytes(device_id.to_vec())),
+                    (Value::Int(1), codec::int_value(*cutoff)),
+                ];
+                if let Some(sig) = admin_sig {
+                    m.push((Value::Int(2), Value::Bytes(sig.to_vec())));
+                }
+                Value::Map(m)
+            }
             Self::VkRotate {
                 epoch,
                 commit,
@@ -310,7 +337,9 @@ impl OpBody {
                 })
             }
             OpKind::DeviceAdd => {
-                let f = codec::exact_map(&v, 6)?;
+                let n = if codec::pairs(&v)?.len() == 7 { 7 } else { 6 };
+                let f = codec::exact_map(&v, n)?;
+                let admin_sig = f.get(6).map(|x| codec::array(x)).transpose()?;
                 let r = DeviceRecord {
                     device_id: codec::array(f[0])?,
                     dpk: codec::array(f[1])?,
@@ -320,14 +349,19 @@ impl OpBody {
                     meta: codec::bytes(f[5])?.to_vec(),
                 };
                 r.validate()?;
-                Ok(Self::DeviceAdd(r))
+                Ok(Self::DeviceAdd {
+                    record: r,
+                    admin_sig,
+                })
             }
             OpKind::DeviceRemove | OpKind::DeviceLost => {
-                let f = codec::exact_map(&v, 2)?;
+                let n = if codec::pairs(&v)?.len() == 3 { 3 } else { 2 };
+                let f = codec::exact_map(&v, n)?;
                 Ok(Self::DeviceRemove {
                     device_id: codec::array(f[0])?,
                     cutoff: codec::int(f[1])?,
                     lost: kind == OpKind::DeviceLost,
+                    admin_sig: f.get(2).map(|x| codec::array(x)).transpose()?,
                 })
             }
             OpKind::VkRotate => {
@@ -407,6 +441,39 @@ impl Op {
     /// The op kind.
     pub fn kind(&self) -> OpKind {
         self.body.kind()
+    }
+
+    /// The message the admin key signs for a device op (ADR 0003 §5):
+    /// `"tuck/v1/admin-sig" ‖ vault_id ‖ author ‖ u64be(seq) ‖ u32be(epoch) ‖ u64be(hlc) ‖ u8(kind) ‖
+    /// SHA-256(body without the signature key)`. `None` for any other kind of op.
+    pub fn admin_message(&self) -> Option<Vec<u8>> {
+        let unsigned = match &self.body {
+            OpBody::DeviceAdd { record, .. } => OpBody::DeviceAdd {
+                record: record.clone(),
+                admin_sig: None,
+            },
+            OpBody::DeviceRemove {
+                device_id,
+                cutoff,
+                lost,
+                ..
+            } => OpBody::DeviceRemove {
+                device_id: *device_id,
+                cutoff: *cutoff,
+                lost: *lost,
+                admin_sig: None,
+            },
+            _ => return None,
+        };
+        let mut m = ADMIN_SIG_CONTEXT.to_vec();
+        m.extend_from_slice(&self.vault_id);
+        m.extend_from_slice(&self.device_id);
+        m.extend_from_slice(&self.seq.to_be_bytes());
+        m.extend_from_slice(&self.epoch.to_be_bytes());
+        m.extend_from_slice(&self.hlc.0.to_be_bytes());
+        m.push(self.kind().code());
+        m.extend_from_slice(&Sha256::digest(unsigned.encode().as_slice()));
+        Some(m)
     }
 
     /// Deterministic CBOR `{0: v, 1: vault_id, 2: epoch, 3: device_id, 4: seq, 5: hlc, 6: kind,
@@ -692,16 +759,25 @@ mod tests {
         let bodies = vec![
             put_op(1).body,
             OpBody::ItemPurge { item_id: [1; 16] },
-            OpBody::DeviceAdd(record_for(&k, D)),
+            OpBody::DeviceAdd {
+                record: record_for(&k, D),
+                admin_sig: None,
+            },
+            OpBody::DeviceAdd {
+                record: record_for(&k, D),
+                admin_sig: Some([8; 64]),
+            },
             OpBody::DeviceRemove {
                 device_id: [9; 16],
                 cutoff: 4,
                 lost: false,
+                admin_sig: None,
             },
             OpBody::DeviceRemove {
                 device_id: [9; 16],
                 cutoff: 0,
                 lost: true,
+                admin_sig: Some([7; 64]),
             },
             OpBody::Other {
                 kind: 0x15,
@@ -786,10 +862,51 @@ mod tests {
         let mut r = record_for(&k, D);
         r.dkpk.pop();
         let ad = Op {
-            body: OpBody::DeviceAdd(r),
+            body: OpBody::DeviceAdd {
+                record: r,
+                admin_sig: None,
+            },
             ..put_op(1)
         };
         assert!(Op::decode(&ad.encode()).is_err());
+    }
+
+    #[test]
+    fn admin_message_binds_the_op_slot_clock_and_body_but_not_the_signature() {
+        let rm = |sig, lost, seq, dev| Op {
+            device_id: dev,
+            seq,
+            body: OpBody::DeviceRemove {
+                device_id: [9; 16],
+                cutoff: 4,
+                lost,
+                admin_sig: sig,
+            },
+            ..put_op(1)
+        };
+        let base = rm(None, false, 5, D).admin_message().unwrap();
+        assert!(base.starts_with(ADMIN_SIG_CONTEXT));
+        assert_eq!(
+            rm(Some([1; 64]), false, 5, D).admin_message().unwrap(),
+            base
+        );
+        assert_ne!(rm(None, true, 5, D).admin_message().unwrap(), base);
+        assert_ne!(rm(None, false, 6, D).admin_message().unwrap(), base);
+        assert_ne!(rm(None, false, 5, [4; 16]).admin_message().unwrap(), base);
+        let mut later = rm(None, false, 5, D);
+        later.hlc = Hlc(later.hlc.0 + 1);
+        assert_ne!(later.admin_message().unwrap(), base);
+        let mut other_epoch = rm(None, false, 5, D);
+        other_epoch.epoch += 1;
+        assert_ne!(other_epoch.admin_message().unwrap(), base);
+        assert!(put_op(1).admin_message().is_none());
+        // The signature key is optional on the wire and must be 64 bytes when present.
+        let signed = rm(Some([1; 64]), false, 5, D);
+        assert_eq!(Op::decode(&signed.encode()).unwrap(), signed);
+        let mut bad = signed.encode().to_vec();
+        assert!(Op::decode(&bad).is_ok());
+        bad.truncate(bad.len() - 1);
+        assert!(Op::decode(&bad).is_err());
     }
 
     fn key_op(kind: u8, body: Value, epoch: u64) -> Vec<u8> {

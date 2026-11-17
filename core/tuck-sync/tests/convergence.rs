@@ -4,7 +4,7 @@
 
 mod common;
 
-use common::Disk;
+use common::{Disk, admin};
 use proptest::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
 use tuck_cbor::Value;
@@ -48,7 +48,16 @@ fn record_for(n: u8) -> DeviceRecord {
 }
 
 fn join(n: u8, export: &Export, now: u64) -> Engine {
-    Engine::join(V, IDS[0], keys(1).dpk(), keys(n), vk(), 1, export, now).unwrap()
+    Engine::join(
+        V,
+        common::anchor(IDS[0], keys(1).dpk()),
+        keys(n),
+        vk(),
+        1,
+        export,
+        now,
+    )
+    .unwrap()
 }
 
 // ---- actions -------------------------------------------------------------------------
@@ -252,8 +261,9 @@ struct Harness {
     creates: Vec<(ItemId, usize, u64)>,
     /// Every device op ever authored, decoded by the harness itself.
     dev_ops: Vec<tuck_sync::Op>,
-    /// Final removal cutoffs from the harness's own replay (see `replay_cutoffs`).
+    /// Final item cutoffs and removed devices from the harness's own model (`replay_model`).
     cuts: BTreeMap<DeviceId, u64>,
+    removed: BTreeSet<DeviceId>,
     counter: u64,
     setup: Export,
     disks: Vec<Disk>,
@@ -277,14 +287,22 @@ fn shuffle<T>(v: &mut [T], mut seed: u64) {
 
 impl Harness {
     fn new(skew: [i64; 3]) -> Self {
-        let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, T0).unwrap();
+        let mut g =
+            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, Some(admin().public()), T0)
+                .unwrap();
         let mut records = g.records_missing_from(&VersionVector::new());
         for n in 2..=5u8 {
-            records.push(g.add_device(record_for(n), T0 + u64::from(n)).unwrap());
+            records.push(
+                g.add_device(record_for(n), &admin(), T0 + u64::from(n))
+                    .unwrap(),
+            );
         }
         let setup = g.export();
         for n in [4usize, 5] {
-            records.push(g.remove_device(IDS[n - 1], false, T0 + 10).unwrap());
+            records.push(
+                g.remove_device(IDS[n - 1], false, &admin(), T0 + 10)
+                    .unwrap(),
+            );
         }
         let e = vec![g, join(2, &setup, T0 + 6), join(3, &setup, T0 + 6)];
         let dev_ops = records.iter().map(|r| decode(r)).collect();
@@ -299,6 +317,7 @@ impl Harness {
             creates: vec![],
             dev_ops,
             cuts: BTreeMap::new(),
+            removed: BTreeSet::new(),
             counter: 0,
             setup,
             disks: (0..3).map(|_| Disk::default()).collect(),
@@ -309,35 +328,62 @@ impl Harness {
         self.dev_ops.push(decode(rec));
     }
 
-    /// An independent, naive replay of the device ops (genesis G; an op counts if its author
-    /// is known and within its cutoff so far; remove beats add; cutoff = max).
-    fn replay_cutoffs(&self) -> BTreeMap<DeviceId, u64> {
-        let mut ops: Vec<&tuck_sync::Op> = self.dev_ops.iter().collect();
-        ops.sort_by_key(|o| (o.hlc, o.device_id, o.seq));
-        let mut known: BTreeSet<DeviceId> = BTreeSet::from([IDS[0]]);
-        let mut cuts: BTreeMap<DeviceId, u64> = BTreeMap::new();
-        for o in ops {
-            let ok =
-                known.contains(&o.device_id) && cuts.get(&o.device_id).is_none_or(|c| o.seq <= *c);
-            if !ok {
-                continue;
-            }
+    /// An independent, naive model of ADR 0003 §5 (it never touches `Registry`). Returns the
+    /// item cutoff `cut` of every device that has one, and every removed device.
+    fn replay_model(&self) -> (BTreeMap<DeviceId, u64>, BTreeSet<DeviceId>) {
+        let apk = admin().public();
+        let signed = |o: &tuck_sync::Op, sig: &Option<[u8; 64]>| {
+            sig.as_ref()
+                .is_some_and(|s| tuck_crypto::verify_admin(&apk, &o.admin_message().unwrap(), s))
+        };
+        let mut adds: Vec<(&tuck_sync::Op, DeviceId)> = Vec::new();
+        let mut removes: Vec<(&tuck_sync::Op, DeviceId, u64)> = Vec::new();
+        for o in &self.dev_ops {
             match &o.body {
-                OpBody::DeviceAdd(r) => {
-                    if !cuts.contains_key(&r.device_id) {
-                        known.insert(r.device_id);
+                OpBody::DeviceAdd { record, admin_sig } => {
+                    let genesis_self = o.device_id == IDS[0] && o.seq == 1;
+                    if genesis_self || signed(o, admin_sig) {
+                        adds.push((o, record.device_id));
                     }
                 }
                 OpBody::DeviceRemove {
-                    device_id, cutoff, ..
-                } => {
-                    let e = cuts.entry(*device_id).or_insert(*cutoff);
-                    *e = (*e).max(*cutoff);
-                }
+                    device_id,
+                    cutoff,
+                    admin_sig,
+                    ..
+                } if signed(o, admin_sig) => removes.push((o, *device_id, *cutoff)),
                 _ => {}
             }
         }
-        cuts
+        adds.sort_by_key(|(o, _)| (o.hlc, o.device_id, o.seq));
+        // cut_all: the minimum cutoff over every signed remove.
+        let mut cut_all: BTreeMap<DeviceId, u64> = BTreeMap::new();
+        for (_, target, cutoff) in &removes {
+            let e = cut_all.entry(*target).or_insert(*cutoff);
+            *e = (*e).min(*cutoff);
+        }
+        let admitted = |limit: &BTreeMap<DeviceId, u64>| {
+            let mut set: BTreeSet<DeviceId> = BTreeSet::from([IDS[0]]);
+            for (o, target) in &adds {
+                if set.contains(&o.device_id) && limit.get(&o.device_id).is_none_or(|c| o.seq <= *c)
+                {
+                    set.insert(*target);
+                }
+            }
+            set
+        };
+        let trusted = admitted(&cut_all);
+        // cut: the minimum cutoff over the removes whose author is trusted and within cut_all.
+        let mut cuts: BTreeMap<DeviceId, u64> = BTreeMap::new();
+        for (o, target, cutoff) in &removes {
+            let is_in = trusted.contains(&o.device_id)
+                && cut_all.get(&o.device_id).is_none_or(|c| o.seq <= *c);
+            if is_in {
+                let e = cuts.entry(*target).or_insert(*cutoff);
+                *e = (*e).min(*cutoff);
+            }
+        }
+        (cuts, cut_all.into_keys().collect())
     }
 
     fn now(&self, dev: usize) -> u64 {
@@ -525,7 +571,7 @@ impl Harness {
                 let by = usize::from(by);
                 let now = self.now(by);
                 let rec = record_for(6 + which);
-                match self.e[by].add_device(rec, now) {
+                match self.e[by].add_device(rec, &admin(), now) {
                     Ok(rec) => {
                         self.note_device_op(&rec);
                         self.records.push(rec);
@@ -553,7 +599,7 @@ impl Harness {
                 let by = usize::from(by);
                 let target = IDS[TARGETS[usize::from(target)]];
                 let now = self.now(by);
-                match self.e[by].remove_device(target, lost, now) {
+                match self.e[by].remove_device(target, lost, &admin(), now) {
                     Ok(rec) => {
                         self.note_device_op(&rec);
                         self.records.push(rec);
@@ -569,7 +615,7 @@ impl Harness {
     /// compaction and may lack folded ops by design). G is never a target, so never empty.
     fn members(&self) -> Vec<usize> {
         (0..3)
-            .filter(|&i| !self.cuts.contains_key(&IDS[i]))
+            .filter(|&i| !self.removed.contains(&IDS[i]))
             .collect()
     }
 
@@ -660,7 +706,7 @@ fn engine_view(e: &Engine) -> BTreeMap<ItemId, (bool, BTreeMap<u64, Vec<RefWrite
 }
 
 fn check_all(h: &mut Harness) {
-    h.cuts = h.replay_cutoffs();
+    (h.cuts, h.removed) = h.replay_model();
     h.heal_and_quiesce();
 
     // 1. convergence
@@ -744,7 +790,7 @@ fn check_all(h: &mut Harness) {
             }
         }
         for (id, cut) in &h.cuts {
-            assert_eq!(h.e[m].registry().cutoff(id), Some(*cut), "cutoff agreement");
+            assert_eq!(h.e[m].registry().cut(id), Some(*cut), "cutoff agreement");
         }
     }
 

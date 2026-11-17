@@ -98,8 +98,11 @@ public actor VaultService {
 
     /// Starts a new kit and returns its text, to be shown once. Nothing is stored and the current
     /// kit keeps working until `commitRecoveryRotation()`. Calling it again replaces the pending kit.
-    public func beginRecoveryRotation() throws -> String {
-        try call { try $0.beginRecoveryRotation() }
+    /// - Parameter password: the master password, needed to re-seal the vault's admin key to the new
+    ///   kit. Pass nil only right after a recovery, when the core already holds the admin key;
+    ///   otherwise a missing password throws `passwordRequired` and a wrong one `wrongPassword`.
+    public func beginRecoveryRotation(password: String?) throws -> String {
+        try call { try $0.beginRecoveryRotation(password: password) }
     }
 
     /// Makes the pending kit the vault's kit. Only now does the old one stop working.

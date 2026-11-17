@@ -2,13 +2,13 @@
 
 mod common;
 
-use common::Disk;
+use common::{Disk, admin};
 use sha2::{Digest, Sha256};
 use tuck_cbor::Value;
 use tuck_crypto::{
-    DeviceId, DeviceKeys, ED25519_PK_LEN, ItemId, Kind, Olk, VaultId, VaultKey, aad, padding, seal,
+    AdminKey, DeviceId, DeviceKeys, ItemId, Kind, Olk, VaultId, VaultKey, aad, padding, seal,
 };
-use tuck_sync::{DeviceRecord, Engine, Error, Export, KeyRing, SNAPSHOT_SIG_LABEL};
+use tuck_sync::{Anchor, DeviceRecord, Engine, Error, Export, KeyRing, SNAPSHOT_SIG_LABEL};
 
 const V: VaultId = [7; 16];
 const T0: u64 = 1_700_000_000_000;
@@ -64,7 +64,9 @@ fn sync(a: &mut Engine, b: &mut Engine, now: u64) {
 
 /// G with items (history, a purge, a trashed-style field, some compacted), B's record added.
 fn sponsor() -> Engine {
-    let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, T0).unwrap();
+    let mut g =
+        Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, Some(admin().public()), T0)
+            .unwrap();
     put(&mut g, 1, "alpha", T0 + 1);
     put(&mut g, 1, "alpha 2", T0 + 2);
     put(&mut g, 2, "beta", T0 + 3);
@@ -76,13 +78,12 @@ fn sponsor() -> Engine {
     assert!(g.compact() > 0);
     put(&mut g, 4, "delta", T0 + 8);
     put(&mut g, 1, "alpha 3", T0 + 9);
-    g.add_device(record_for(2), T0 + 10).unwrap();
+    g.add_device(record_for(2), &admin(), T0 + 10).unwrap();
     g
 }
 
 fn join(g: &Engine, wire: &[u8]) -> Result<Engine, Error> {
-    let (gid, gdpk) = g.genesis();
-    Engine::join_sealed(V, gid, gdpk, keys(2), vk(), 1, wire, T0 + 100)
+    Engine::join_sealed(V, g.anchor(), keys(2), vk(), 1, wire, T0 + 100)
 }
 
 // ---- crafting wires by hand ---------------------------------------------------------
@@ -93,7 +94,7 @@ struct Craft {
     author: DeviceId,
     outer_author: DeviceId,
     sid: [u8; 16],
-    genesis: (DeviceId, [u8; ED25519_PK_LEN]),
+    anchor: Anchor,
     export: Export,
     signer: DeviceKeys,
 }
@@ -106,7 +107,7 @@ impl Craft {
             author,
             outer_author: author,
             sid: [5; 16],
-            genesis: g.genesis(),
+            anchor: g.anchor(),
             export: g.export(),
             signer,
         }
@@ -115,15 +116,18 @@ impl Craft {
     fn body(&self) -> Vec<u8> {
         let mut items: Vec<_> = self.export.base_items.iter().collect();
         items.sort_by_key(|i| *i.item_id());
-        let v = Value::Map(vec![
+        let mut m = vec![
             (Value::Int(0), Value::Int(1)),
             (Value::Int(1), Value::Bytes(self.vault.to_vec())),
             (Value::Int(2), Value::Int(self.epoch.into())),
             (Value::Int(3), Value::Bytes(self.author.to_vec())),
             (Value::Int(4), Value::Bytes(self.sid.to_vec())),
             (Value::Int(5), Value::Int(0)),
-            (Value::Int(6), Value::Bytes(self.genesis.0.to_vec())),
-            (Value::Int(7), Value::Bytes(self.genesis.1.to_vec())),
+            (Value::Int(6), Value::Bytes(self.anchor.genesis_id.to_vec())),
+            (
+                Value::Int(7),
+                Value::Bytes(self.anchor.genesis_dpk.to_vec()),
+            ),
             (Value::Int(8), self.export.base_vv.to_value()),
             (
                 Value::Int(9),
@@ -140,8 +144,11 @@ impl Craft {
                 ),
             ),
             (Value::Int(11), self.export.ring.to_value()),
-        ]);
-        tuck_cbor::encode(&v)
+        ];
+        if let Some(apk) = self.anchor.admin_pk {
+            m.push((Value::Int(12), Value::Bytes(apk.to_vec())));
+        }
+        tuck_cbor::encode(&Value::Map(m))
     }
 
     fn seal_body(&self, body: &[u8]) -> Vec<u8> {
@@ -254,17 +261,66 @@ fn truncation_is_rejected() {
 fn wrong_olk_epoch_vault_genesis_are_rejected() {
     let g = sponsor();
     let wire = g.seal_export().unwrap().wire;
-    let (gid, gdpk) = g.genesis();
-    let j = |vault, gid, gdpk, o: VaultKey, epoch| {
-        Engine::join_sealed(vault, gid, gdpk, keys(2), o, epoch, &wire, T0)
+    let a = g.anchor();
+    let j = |vault, anchor, o: VaultKey, epoch| {
+        Engine::join_sealed(vault, anchor, keys(2), o, epoch, &wire, T0)
     };
-    assert!(j(V, gid, gdpk, vk(), 1).is_ok());
-    assert!(j(V, gid, gdpk, VaultKey::from_bytes([8; 32]), 1).is_err());
-    assert!(j(V, gid, gdpk, vk(), 2).is_err());
-    assert!(j([6; 16], gid, gdpk, vk(), 1).is_err());
+    assert!(j(V, a, vk(), 1).is_ok());
+    assert!(j(V, a, VaultKey::from_bytes([8; 32]), 1).is_err());
+    assert!(j(V, a, vk(), 2).is_err());
+    assert!(j([6; 16], a, vk(), 1).is_err());
     // The envelope opens, but the body's genesis differs from the expected anchor.
-    assert!(j(V, [9; 16], gdpk, vk(), 1).is_err());
-    assert!(j(V, gid, keys(3).dpk(), vk(), 1).is_err());
+    let wrong_id = Anchor {
+        genesis_id: [9; 16],
+        ..a
+    };
+    let wrong_dpk = Anchor {
+        genesis_dpk: keys(3).dpk(),
+        ..a
+    };
+    assert!(j(V, wrong_id, vk(), 1).is_err());
+    assert!(j(V, wrong_dpk, vk(), 1).is_err());
+}
+
+#[test]
+fn the_admin_key_in_the_export_must_equal_the_callers_anchor() {
+    let g = sponsor();
+    let wire = g.seal_export().unwrap().wire;
+    let a = g.anchor();
+    assert!(a.admin_pk.is_some());
+    let j = |anchor| Engine::join_sealed(V, anchor, keys(2), vk(), 1, &wire, T0);
+    assert!(j(a).is_ok());
+    let other = Anchor {
+        admin_pk: Some(AdminKey::from_bytes([8; 32]).public()),
+        ..a
+    };
+    assert_eq!(j(other).err(), Some(Error::Malformed("export admin key")));
+    let none = Anchor {
+        admin_pk: None,
+        ..a
+    };
+    assert_eq!(j(none).err(), Some(Error::Malformed("export admin key")));
+    // An export without the key does not join under an anchor that has one.
+    let mut c = Craft::of(&g, IDS[0], keys(1));
+    c.anchor.admin_pk = None;
+    assert_eq!(
+        join(&g, &c.wire()).err(),
+        Some(Error::Malformed("export admin key"))
+    );
+    // Both absent passes the check; with no admin key B's add has no effect, so B isn't in.
+    assert_eq!(
+        Engine::join_sealed(V, none, keys(2), vk(), 1, &c.wire(), T0).err(),
+        Some(Error::NotAdded)
+    );
+}
+
+#[test]
+fn the_export_carries_the_anchor() {
+    let g = sponsor();
+    assert_eq!(g.export().anchor, g.anchor());
+    let j = join(&g, &g.seal_export().unwrap().wire).unwrap();
+    assert_eq!(j.anchor(), g.anchor());
+    assert_eq!(j.admin_pk(), Some(admin().public()));
 }
 
 #[test]
@@ -306,14 +362,16 @@ fn signed_by_a_non_member_is_rejected() {
 
 #[test]
 fn removed_author_is_rejected() {
-    let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, T0).unwrap();
-    g.add_device(record_for(2), T0 + 1).unwrap();
-    g.add_device(record_for(3), T0 + 2).unwrap();
+    let mut g =
+        Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, Some(admin().public()), T0)
+            .unwrap();
+    g.add_device(record_for(2), &admin(), T0 + 1).unwrap();
+    g.add_device(record_for(3), &admin(), T0 + 2).unwrap();
     put(&mut g, 1, "x", T0 + 3);
     // C keeps OLK and a valid-looking export; G then removes C.
     let before = Craft::of(&g, IDS[2], keys(3)).wire();
     assert!(join(&g, &before).is_ok());
-    g.remove_device(IDS[2], false, T0 + 4).unwrap();
+    g.remove_device(IDS[2], false, &admin(), T0 + 4).unwrap();
     let after = Craft::of(&g, IDS[2], keys(3)).wire();
     assert!(join(&g, &after).is_err());
     // G's own export of the same state is fine.
@@ -325,8 +383,8 @@ fn non_canonical_body_is_rejected() {
     let g = sponsor();
     let c = Craft::of(&g, IDS[0], keys(1));
     let body = c.body();
-    assert_eq!(body[0], 0xAC);
-    let mut nc = vec![0xB8, 0x0C];
+    assert_eq!(body[0], 0xAD);
+    let mut nc = vec![0xB8, 0x0D];
     nc.extend_from_slice(&body[1..]);
     assert!(join(&g, &c.seal_body(&nc)).is_err());
     let mut trailing = body.clone();
@@ -381,18 +439,17 @@ fn export_round_trips_its_ring() {
 #[test]
 fn join_rejects_an_export_ring_without_the_welcome_key() {
     let g = sponsor();
-    let (gid, gdpk) = g.genesis();
     let mut ex = g.export();
     let mut other = KeyRing::new(V);
     other.insert(1, VaultKey::from_bytes([8; 32])).unwrap();
     ex.ring = other;
     assert_eq!(
-        Engine::join(V, gid, gdpk, keys(2), vk(), 1, &ex, T0 + 100).err(),
+        Engine::join(V, g.anchor(), keys(2), vk(), 1, &ex, T0 + 100).err(),
         Some(Error::Malformed("export ring"))
     );
     // The right key at the wrong epoch does not count either.
     let mut ring = KeyRing::new(V);
     ring.insert(2, vk()).unwrap();
     ex.ring = ring;
-    assert!(Engine::join(V, gid, gdpk, keys(2), vk(), 1, &ex, T0 + 100).is_err());
+    assert!(Engine::join(V, g.anchor(), keys(2), vk(), 1, &ex, T0 + 100).is_err());
 }

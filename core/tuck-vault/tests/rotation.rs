@@ -345,7 +345,7 @@ fn pending_recovery_rotation_survives_a_switch() {
     let mut n = net(1);
     let mut a = n.devices.pop().unwrap();
     populate(&mut a);
-    let kit2 = a.begin_recovery_rotation().unwrap().to_string();
+    let kit2 = a.begin_recovery_rotation(Some(PW)).unwrap().to_string();
     a.rotate_vault_key(PW).unwrap();
     a.commit_recovery_rotation().unwrap();
     let path: PathBuf = a.path().to_owned();

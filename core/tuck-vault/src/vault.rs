@@ -9,15 +9,15 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tuck_cbor::Value;
 use tuck_crypto::{
-    DeviceId, DeviceKeys, ItemKey, KdfClass, KdfParams, Kind, Kwk, Luk, MKey, Olk, RecoveryKey,
-    SealedKind, VaultId, VaultKey, XWingPublicKey, aad, aad_rk_wrap, derive_luk, derive_mkey, open,
-    open_sealed, padding, pw_verify_tag, random_bytes, seal, seal_to, unwrap_vk, vk_commit,
-    wrap_vk,
+    AdminKey, DeviceId, DeviceKeys, ItemKey, KdfClass, KdfParams, Kind, Kwk, Luk, MKey, Olk,
+    RecoveryKey, SealedKind, VaultId, VaultKey, XWingPublicKey, aad, aad_rk_admin, aad_rk_wrap,
+    derive_awk, derive_luk, derive_mkey, open, open_sealed, padding, pw_verify_tag, random_bytes,
+    seal, seal_to, unwrap_admin, unwrap_vk, vk_commit, wrap_admin, wrap_vk,
 };
 use tuck_store::{Genesis, ItemRow, Meta, Store};
 use tuck_sync::{
-    Delta, DeviceRecord, Engine, ItemState, ReceiveReport, Restore, SealedExport, SyncState,
-    VersionVector,
+    Anchor, Delta, DeviceRecord, Engine, ItemState, ReceiveReport, Restore, SealedExport,
+    SyncState, VersionVector,
 };
 use zeroize::Zeroizing;
 
@@ -76,6 +76,57 @@ fn make_recovery_wrap(
         &recovery_plaintext(vk, epoch),
         &aad_rk_wrap(vault_id, device_id),
     )?)
+}
+
+/// Seals the admin key to the Recovery public key, bound to this vault and device (ADR 0003 §5).
+fn make_admin_rk_wrap(
+    rpk: &XWingPublicKey,
+    admin: &AdminKey,
+    vault_id: &VaultId,
+    device_id: &DeviceId,
+) -> Result<Vec<u8>, Error> {
+    Ok(seal_to(
+        SealedKind::RecoveryAdmin,
+        rpk,
+        admin.expose(),
+        &aad_rk_admin(vault_id, device_id),
+    )?)
+}
+
+/// Both wraps of the admin key for this device: `admin_wrap` under the AWK of `mkey`, and
+/// `admin_rk_wrap` sealed to `rpk` when there is one.
+fn admin_wraps(
+    admin: &AdminKey,
+    mkey: &MKey,
+    rpk: Option<&[u8]>,
+    vault_id: &VaultId,
+    device_id: &DeviceId,
+) -> Result<(Vec<u8>, Option<Vec<u8>>), Error> {
+    let awk = derive_awk(mkey, vault_id, device_id);
+    let wrap = wrap_admin(&awk, admin, vault_id, device_id)?;
+    let rk_wrap = match rpk {
+        Some(rpk) => {
+            let rpk = XWingPublicKey::from_bytes(rpk)?;
+            Some(make_admin_rk_wrap(&rpk, admin, vault_id, device_id)?)
+        }
+        None => None,
+    };
+    Ok((wrap, rk_wrap))
+}
+
+/// Opens `admin_wrap` with the AWK of `mkey`. No admin key gives a `NoAdminKey` error; a wrap
+/// that doesn't open, or whose public key isn't the header's `admin_pk`, is `Corrupt`.
+fn open_admin(meta: &Meta, mkey: &MKey) -> Result<AdminKey, Error> {
+    let (Some(apk), Some(wrap)) = (meta.admin_pk, meta.admin_wrap.as_deref()) else {
+        return Err(tuck_sync::Error::NoAdminKey.into());
+    };
+    let awk = derive_awk(mkey, &meta.vault_id, &meta.device_id);
+    let admin =
+        unwrap_admin(&awk, wrap, &meta.vault_id, &meta.device_id).map_err(|_| Error::Corrupt)?;
+    if admin.public() != apk {
+        return Err(Error::Corrupt);
+    }
+    Ok(admin)
 }
 
 /// Removes a database file and its journal files.
@@ -171,21 +222,29 @@ impl Vault {
         let vk = VaultKey::generate()?;
         let epoch = 0;
         let dpk = keys.dpk();
+        let admin = AdminKey::generate()?;
         let mut engine = Engine::create_vault_with_id(
             vault_id,
             device_id,
             keys,
             VaultKey::from_bytes(*vk.expose()),
             epoch,
+            Some(admin.public()),
             engine_ms(),
         )?;
-        let luk = derive_luk(
-            &derive_mkey(password, &salt_pw, params)?,
-            &vault_id,
-            &device_id,
-        );
+        // One Argon2 run gives both LUK and AWK.
+        let mkey = derive_mkey(password, &salt_pw, params)?;
+        let luk = derive_luk(&mkey, &vault_id, &device_id);
         let rk = RecoveryKey::generate()?;
         let rpk = rk.public_key();
+        let (admin_wrap, admin_rk_wrap) = admin_wraps(
+            &admin,
+            &mkey,
+            Some(rpk.as_bytes().as_slice()),
+            &vault_id,
+            &device_id,
+        )?;
+        drop(mkey);
         let meta = Meta {
             vault_id,
             device_id,
@@ -198,6 +257,9 @@ impl Vault {
             rpk: Some(rpk.as_bytes().to_vec()),
             recovery_wrap: Some(make_recovery_wrap(&rpk, &vk, epoch, &vault_id, &device_id)?),
             genesis: Some(Genesis { device_id, dpk }),
+            admin_pk: Some(admin.public()),
+            admin_wrap: Some(admin_wrap),
+            admin_rk_wrap,
         };
         // The header, the genesis and the first save go in as one transaction: a crash leaves
         // either nothing or a complete vault.
@@ -264,10 +326,16 @@ impl Vault {
         }
         let (vault_id, epoch) = (welcome.vault_id, welcome.epoch);
         let vk = VaultKey::from_bytes(*welcome.vk.expose());
+        let anchor = Anchor {
+            genesis_id: welcome.genesis_id,
+            genesis_dpk: welcome.genesis_dpk,
+            admin_pk: welcome.admin.as_ref().map(AdminKey::public),
+        };
+        // The export carries its own APK; `join_sealed` rejects it unless it equals the one
+        // derived from the Welcome's ASK.
         let mut engine = Engine::join_sealed(
             vault_id,
-            welcome.genesis_id,
-            welcome.genesis_dpk,
+            anchor,
             keys,
             VaultKey::from_bytes(*vk.expose()),
             epoch,
@@ -280,11 +348,16 @@ impl Vault {
         }
         let device_id = *engine.device_id();
         let salt_pw: [u8; 16] = random_bytes()?;
-        let luk = derive_luk(
-            &derive_mkey(password, &salt_pw, params)?,
-            &vault_id,
-            &device_id,
-        );
+        let mkey = derive_mkey(password, &salt_pw, params)?;
+        let luk = derive_luk(&mkey, &vault_id, &device_id);
+        let (admin_wrap, admin_rk_wrap) = match &welcome.admin {
+            Some(a) => {
+                let (w, r) = admin_wraps(a, &mkey, welcome.rpk.as_deref(), &vault_id, &device_id)?;
+                (Some(w), r)
+            }
+            None => (None, None),
+        };
+        drop(mkey);
         let recovery_wrap = match &welcome.rpk {
             Some(rpk) => {
                 let rpk = XWingPublicKey::from_bytes(rpk)?;
@@ -307,6 +380,9 @@ impl Vault {
                 device_id: welcome.genesis_id,
                 dpk: welcome.genesis_dpk,
             }),
+            admin_pk: anchor.admin_pk,
+            admin_wrap,
+            admin_rk_wrap,
         };
         let kwk = Kwk::derive(&vk, &vault_id, epoch);
         engine.compact();
@@ -381,16 +457,16 @@ impl LockedVault {
             t: meta.kdf_t,
             p: meta.kdf_p,
         };
-        let luk = derive_luk(
-            &derive_mkey(password, &meta.salt_pw, params)?,
-            &meta.vault_id,
-            &meta.device_id,
-        );
+        let mkey = derive_mkey(password, &meta.salt_pw, params)?;
+        let luk = derive_luk(&mkey, &meta.vault_id, &meta.device_id);
         let (vk, epoch) = unwrap_vk(&luk, &meta.wrap_pw, &meta.vault_id, &meta.device_id)?;
         if epoch != meta.epoch {
             return Err(Error::Corrupt);
         }
-        let mut v = UnlockedVault::load(store, meta, vk, luk, self.path.clone(), keys)?;
+        let (mut v, _new_admin) =
+            UnlockedVault::load(store, meta, vk, luk, &mkey, self.path.clone(), keys)?;
+        v.reseal_admin_rk(&mkey);
+        drop(mkey);
         // Best effort: a failed save here must not fail the unlock; the next commit retries.
         let _ = v.settle();
         Ok(v)
@@ -433,18 +509,47 @@ impl LockedVault {
             p: meta.kdf_p,
         };
         let salt_pw: [u8; 16] = random_bytes()?;
-        let luk = derive_luk(
-            &derive_mkey(new_password, &salt_pw, params)?,
-            &meta.vault_id,
-            &meta.device_id,
-        );
+        let mkey = derive_mkey(new_password, &salt_pw, params)?;
+        let luk = derive_luk(&mkey, &meta.vault_id, &meta.device_id);
+        // The Kit opens the admin key too; it is re-wrapped under the new password and kept
+        // in memory for the follow-up Kit rotation. Admin maintenance never fails a recovery:
+        // a missing or unreadable `admin_rk_wrap` leaves the vault with no usable admin wrap.
+        let mut admin_wrap = meta.admin_wrap.clone();
+        let mut recovered_admin = None;
+        if let (Some(apk), Some(rk_wrap)) = (meta.admin_pk, meta.admin_rk_wrap.as_deref()) {
+            let opened = open_sealed(
+                SealedKind::RecoveryAdmin,
+                &rk.keypair(),
+                rk_wrap,
+                &aad_rk_admin(&meta.vault_id, &meta.device_id),
+            )
+            .ok()
+            .and_then(|pt| <[u8; 32]>::try_from(pt.as_slice()).ok())
+            .map(AdminKey::from_bytes)
+            .filter(|a| a.public() == apk);
+            admin_wrap = match &opened {
+                Some(a) => {
+                    let awk = derive_awk(&mkey, &meta.vault_id, &meta.device_id);
+                    Some(wrap_admin(&awk, a, &meta.vault_id, &meta.device_id)?)
+                }
+                None => None,
+            };
+            recovered_admin = opened;
+        } else if meta.admin_pk.is_some() {
+            // The old wrap is under the forgotten password's key and can't be opened again.
+            admin_wrap = None;
+        }
         let new_meta = Meta {
             salt_pw,
             wrap_pw: wrap_vk(&luk, &vk, epoch, &meta.vault_id, &meta.device_id)?,
+            admin_wrap,
             ..meta
         };
         // Decrypt every item first: the header is only rewritten once VK is proven good.
-        let mut v = UnlockedVault::load(store, new_meta, vk, luk, self.path.clone(), keys)?;
+        let (mut v, new_admin) =
+            UnlockedVault::load(store, new_meta, vk, luk, &mkey, self.path.clone(), keys)?;
+        drop(mkey);
+        v.recovered_admin = recovered_admin.or(new_admin);
         // `load` may have migrated: keep the genesis it recorded.
         v.store.update_meta(&v.meta)?;
         // Best effort: a failed save here must not fail the unlock; the next commit retries.
@@ -497,7 +602,17 @@ pub struct UnlockedVault {
     items: HashMap<[u8; 16], Entry>,
     /// A Recovery Key made by `begin_recovery_rotation` and not yet committed. Memory only;
     /// zeroized on drop, cancel, replace and lock.
-    pending_recovery: Option<RecoveryKey>,
+    pending_recovery: Option<PendingRecovery>,
+    /// The admin key opened with the Recovery Kit by `recover`; consumed by
+    /// `begin_recovery_rotation(None)`, dropped by cancel and lock. Zeroizes on drop.
+    recovered_admin: Option<AdminKey>,
+}
+
+/// A Recovery Key rotation between begin and commit: the new key and the admin key that will be
+/// sealed to it (`None` only for a vault without an admin key). Zeroizes on drop.
+struct PendingRecovery {
+    rk: RecoveryKey,
+    admin: Option<AdminKey>,
 }
 
 impl core::fmt::Debug for UnlockedVault {
@@ -638,10 +753,14 @@ fn write_delta(
     sealed: &SealedDelta,
     d: &Delta,
     genesis: Option<&Genesis>,
+    meta: Option<&Meta>,
 ) -> Result<(), Error> {
     store.transaction(|s| {
         if let Some(g) = genesis {
             s.set_genesis(g)?;
+        }
+        if let Some(m) = meta {
+            s.update_meta(m)?;
         }
         write_delta_rows(s, sealed, d)
     })?;
@@ -692,26 +811,47 @@ impl UnlockedVault {
             engine,
             items: HashMap::new(),
             pending_recovery: None,
+            recovered_admin: None,
         };
         v.rebuild_view();
         v
     }
 
     /// Loads an existing vault: migrates a Milestone A one (no genesis yet) or restores the
-    /// engine from what was persisted.
+    /// engine from what was persisted. A vault without an admin key gets one here when it is
+    /// being migrated or its registry knows no device but this one; the key and its wraps are
+    /// written in the same transaction as the migration. Returns the new admin key, if one was
+    /// made (the caller drops it or keeps it for a follow-up). `mkey` is only borrowed.
+    #[allow(clippy::too_many_arguments)]
     fn load(
         mut store: Store,
         mut meta: Meta,
         vk: VaultKey,
         luk: Luk,
+        mkey: &MKey,
         path: PathBuf,
         keys: DeviceKeys,
-    ) -> Result<Self, Error> {
+    ) -> Result<(Self, Option<AdminKey>), Error> {
         let (vault_id, epoch) = (meta.vault_id, meta.epoch);
         let kwk = Kwk::derive(&vk, &vault_id, epoch);
-        let engine = match &meta.genesis {
+        let mut new_admin = None;
+        let engine = match meta.genesis.clone() {
             None => {
                 let dpk = keys.dpk();
+                if meta.admin_pk.is_none() {
+                    let admin = AdminKey::generate()?;
+                    let (w, r) = admin_wraps(
+                        &admin,
+                        mkey,
+                        meta.rpk.as_deref(),
+                        &vault_id,
+                        &meta.device_id,
+                    )?;
+                    meta.admin_pk = Some(admin.public());
+                    meta.admin_wrap = Some(w);
+                    meta.admin_rk_wrap = r;
+                    new_admin = Some(admin);
+                }
                 let engine = Self::migrate(&mut store, &meta, &kwk, &vk, keys)?;
                 meta.genesis = Some(Genesis {
                     device_id: meta.device_id,
@@ -719,9 +859,60 @@ impl UnlockedVault {
                 });
                 engine
             }
-            Some(g) => Self::restore_engine(&store, &meta, g, &kwk, &vk, keys)?,
+            Some(g) => {
+                let mut engine = Self::restore_engine(&store, &meta, &g, &kwk, &vk, keys)?;
+                let only_self = engine
+                    .registry()
+                    .known()
+                    .all(|(id, _)| *id == meta.device_id);
+                if meta.admin_pk.is_none() && only_self {
+                    let admin = AdminKey::generate()?;
+                    let (w, r) = admin_wraps(
+                        &admin,
+                        mkey,
+                        meta.rpk.as_deref(),
+                        &vault_id,
+                        &meta.device_id,
+                    )?;
+                    let mut updated = meta.clone();
+                    updated.admin_pk = Some(admin.public());
+                    updated.admin_wrap = Some(w);
+                    updated.admin_rk_wrap = r;
+                    store.update_meta(&updated)?;
+                    engine.set_admin_pk(admin.public())?;
+                    meta = updated;
+                    new_admin = Some(admin);
+                }
+                engine
+            }
         };
-        Ok(Self::new(store, meta, vk, luk, path, engine))
+        Ok((Self::new(store, meta, vk, luk, path, engine), new_admin))
+    }
+
+    /// Best effort, after a password unlock: a vault whose Recovery Kit predates the admin key
+    /// gets its `admin_rk_wrap` now (sealing needs only RPK). Never fails the unlock.
+    fn reseal_admin_rk(&mut self, mkey: &MKey) {
+        let m = &self.meta;
+        if m.admin_pk.is_none() || m.admin_rk_wrap.is_some() {
+            return;
+        }
+        let Some(rpk) = m.rpk.as_deref() else {
+            return;
+        };
+        let Ok(admin) = open_admin(m, mkey) else {
+            return;
+        };
+        let Ok(rpk) = XWingPublicKey::from_bytes(rpk) else {
+            return;
+        };
+        let Ok(wrap) = make_admin_rk_wrap(&rpk, &admin, &m.vault_id, &m.device_id) else {
+            return;
+        };
+        let mut meta = m.clone();
+        meta.admin_rk_wrap = Some(wrap);
+        if self.store.update_meta(&meta).is_ok() {
+            self.meta = meta;
+        }
     }
 
     /// ADR 0003 §8: turns every flat item into one `item_put`, compacts, and rewrites the
@@ -750,6 +941,7 @@ impl UnlockedVault {
             keys,
             VaultKey::from_bytes(*vk.expose()),
             epoch,
+            meta.admin_pk,
             now,
         )?;
         for (id, l) in &logins {
@@ -763,7 +955,7 @@ impl UnlockedVault {
             device_id: meta.device_id,
             dpk,
         };
-        write_delta(store, &sealed, &d, Some(&genesis))?;
+        write_delta(store, &sealed, &d, Some(&genesis), Some(meta))?;
         engine.mark_persisted(&d);
         Ok(engine)
     }
@@ -819,8 +1011,11 @@ impl UnlockedVault {
                 vault_id,
                 epoch,
                 device_id: meta.device_id,
-                genesis_id: genesis.device_id,
-                genesis_dpk: genesis.dpk,
+                anchor: Anchor {
+                    genesis_id: genesis.device_id,
+                    genesis_dpk: genesis.dpk,
+                    admin_pk: meta.admin_pk,
+                },
                 base,
                 log,
                 pending,
@@ -910,7 +1105,7 @@ impl UnlockedVault {
             &self.meta.device_id,
             self.meta.epoch,
         )?;
-        write_delta(&mut self.store, &sealed, &d, None)?;
+        write_delta(&mut self.store, &sealed, &d, None, None)?;
         self.engine.mark_persisted(&d);
         Ok(())
     }
@@ -993,7 +1188,9 @@ impl UnlockedVault {
     pub fn sponsor(&mut self, password: &str, joiner: DeviceRecord) -> Result<Sponsored, Error> {
         self.require_edit()?;
         let mkey = self.check_password(password)?;
-        self.engine.add_device(joiner, engine_ms())?;
+        // ASK lives only in this call: it signs the add and travels in the Welcome.
+        let admin = open_admin(&self.meta, &mkey)?;
+        self.engine.add_device(joiner, &admin, engine_ms())?;
         // The commit also runs key maintenance (which grants the joiner every key) and may
         // switch epoch, so the Welcome below reads the CURRENT key and epoch.
         self.commit()?;
@@ -1022,6 +1219,7 @@ impl UnlockedVault {
                 len: export.wire.len() as u64,
                 sha256: export.sha256,
             },
+            Some(admin),
         );
         Ok(Sponsored {
             welcome: welcome.encode(),
@@ -1040,13 +1238,18 @@ impl UnlockedVault {
         lost: bool,
     ) -> Result<(), Error> {
         self.require_edit()?;
-        self.check_password(password)?;
-        self.engine
-            .remove_device(device, lost, engine_ms())
+        let mkey = self.check_password(password)?;
+        let admin = open_admin(&self.meta, &mkey)?;
+        drop(mkey);
+        let removed = self
+            .engine
+            .remove_device(device, lost, &admin, engine_ms())
             .map_err(|e| match e {
                 tuck_sync::Error::SelfRemoval => Error::SelfRemoval,
                 other => other.into(),
-            })?;
+            });
+        drop(admin);
+        removed?;
         let rotated = self.engine.rotate(engine_ms());
         // Save what was authored even if the rotation failed.
         let saved = self.commit();
@@ -1241,27 +1444,31 @@ impl UnlockedVault {
     /// Changes the master password for this device: checks `old`, picks a fresh salt, and
     /// rewraps VK. VK and item keys are unchanged. (Other devices come with sync, CRYPTO §5.3.)
     pub fn change_password(&mut self, old: &str, new: &str) -> Result<(), Error> {
+        let old_mkey = self.check_password(old)?;
         let m = &self.meta;
         let params = KdfParams {
             m_kib: m.kdf_m,
             t: m.kdf_t,
             p: m.kdf_p,
         };
-        let old_luk = derive_luk(
-            &derive_mkey(old, &m.salt_pw, params)?,
-            &m.vault_id,
-            &m.device_id,
-        );
-        unwrap_vk(&old_luk, &m.wrap_pw, &m.vault_id, &m.device_id)?;
+        // The old MKey opens the admin wrap; the new one re-wraps it, in the same write.
+        let admin = if m.admin_wrap.is_some() {
+            Some(open_admin(m, &old_mkey)?)
+        } else {
+            None
+        };
+        drop(old_mkey);
         let salt_pw: [u8; 16] = random_bytes()?;
-        let luk = derive_luk(
-            &derive_mkey(new, &salt_pw, params)?,
-            &m.vault_id,
-            &m.device_id,
-        );
+        let mkey = derive_mkey(new, &salt_pw, params)?;
+        let luk = derive_luk(&mkey, &m.vault_id, &m.device_id);
         let mut meta = m.clone();
         meta.salt_pw = salt_pw;
         meta.wrap_pw = wrap_vk(&luk, &self.vk, m.epoch, &m.vault_id, &m.device_id)?;
+        if let Some(a) = &admin {
+            let awk = derive_awk(&mkey, &m.vault_id, &m.device_id);
+            meta.admin_wrap = Some(wrap_admin(&awk, a, &m.vault_id, &m.device_id)?);
+        }
+        drop(mkey);
         self.store.update_meta(&meta)?;
         self.meta = meta;
         self.luk = luk;
@@ -1277,22 +1484,45 @@ impl UnlockedVault {
     /// Phase one of a Recovery Key rotation: makes `RK2`, keeps it in memory only and returns its
     /// kit text (shown once). Writes nothing, so the current kit keeps working. Calling it again
     /// replaces the pending key. Also how a vault without recovery gets its first one.
-    pub fn begin_recovery_rotation(&mut self) -> Result<Zeroizing<String>, Error> {
+    ///
+    /// The new kit must also hold the admin key, so this needs it: `Some(password)` checks the
+    /// password (wrong: [`Error::WrongPassword`]) and opens the admin key; `None` uses the one
+    /// [`LockedVault::recover`] just opened (taken here), and is allowed without it only for a
+    /// vault that has no admin key. Otherwise [`Error::PasswordRequired`]. The admin key stays in
+    /// memory with the pending kit until commit, cancel or lock.
+    pub fn begin_recovery_rotation(
+        &mut self,
+        password: Option<&str>,
+    ) -> Result<Zeroizing<String>, Error> {
         let rk = RecoveryKey::generate()?;
+        let admin = match password {
+            Some(pw) => {
+                let mkey = self.check_password(pw)?;
+                let admin = if self.meta.admin_pk.is_some() {
+                    Some(open_admin(&self.meta, &mkey)?)
+                } else {
+                    None
+                };
+                self.recovered_admin = None;
+                admin
+            }
+            None if self.meta.admin_pk.is_none() => None,
+            None => Some(self.recovered_admin.take().ok_or(Error::PasswordRequired)?),
+        };
         let text = rk.kit_text();
-        self.pending_recovery = Some(rk);
+        self.pending_recovery = Some(PendingRecovery { rk, admin });
         Ok(text)
     }
 
-    /// Phase two: seals VK to the pending `RPK2` and replaces `rpk` and `recovery_wrap` in one
-    /// statement (atomic in SQLite). Only now does the old kit stop working. Errors with
-    /// [`Error::NoPendingRecovery`] if nothing is pending.
+    /// Phase two: seals VK (and the admin key) to the pending `RPK2` and replaces `rpk`,
+    /// `recovery_wrap` and `admin_rk_wrap` in one statement (atomic in SQLite). Only now does the
+    /// old kit stop working. Errors with [`Error::NoPendingRecovery`] if nothing is pending.
     pub fn commit_recovery_rotation(&mut self) -> Result<(), Error> {
-        let rk = self
+        let pending = self
             .pending_recovery
             .as_ref()
             .ok_or(Error::NoPendingRecovery)?;
-        let rpk = rk.public_key();
+        let rpk = pending.rk.public_key();
         let m = &self.meta;
         let mut meta = m.clone();
         meta.recovery_wrap = Some(make_recovery_wrap(
@@ -1302,6 +1532,10 @@ impl UnlockedVault {
             &m.vault_id,
             &m.device_id,
         )?);
+        meta.admin_rk_wrap = match &pending.admin {
+            Some(a) => Some(make_admin_rk_wrap(&rpk, a, &m.vault_id, &m.device_id)?),
+            None => None,
+        };
         meta.rpk = Some(rpk.as_bytes().to_vec());
         self.store.update_meta(&meta)?;
         self.meta = meta;
@@ -1309,25 +1543,17 @@ impl UnlockedVault {
         Ok(())
     }
 
-    /// Drops the pending Recovery Key, if any. The current kit is untouched.
+    /// Drops the pending Recovery Key and its admin key, and any admin key `recover` kept. The
+    /// current kit is untouched.
     pub fn cancel_recovery_rotation(&mut self) {
         self.pending_recovery = None;
+        self.recovered_admin = None;
     }
 
     /// Whether the master password is right, checked against this device's stored parameters and
     /// `wrap_pw`. Changes nothing; costs one Argon2 run by design.
     pub fn verify_password(&self, password: &str) -> bool {
-        let m = &self.meta;
-        let params = KdfParams {
-            m_kib: m.kdf_m,
-            t: m.kdf_t,
-            p: m.kdf_p,
-        };
-        let Ok(mkey) = derive_mkey(password, &m.salt_pw, params) else {
-            return false;
-        };
-        let luk = derive_luk(&mkey, &m.vault_id, &m.device_id);
-        unwrap_vk(&luk, &m.wrap_pw, &m.vault_id, &m.device_id).is_ok()
+        self.check_password(password).is_ok()
     }
 
     /// Locks the vault: closes the database and zeroizes VK, derived keys, every decrypted item

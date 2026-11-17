@@ -1,7 +1,9 @@
 //! The sealed export: the snapshot wire form a sponsor hands a joiner (ADR 0003 §11).
 
 use crate::engine::{Engine, Export};
-use crate::{Error, Hlc, codec, ring::KeyRing, state::ItemState, vv::VersionVector};
+use crate::{
+    Error, Hlc, codec, registry::Anchor, ring::KeyRing, state::ItemState, vv::VersionVector,
+};
 use sha2::{Digest, Sha256};
 use tuck_cbor::Value;
 use tuck_crypto::{
@@ -49,7 +51,6 @@ struct Body<'a> {
     author: &'a DeviceId,
     snapshot_id: &'a [u8; 16],
     created: Hlc,
-    genesis: (DeviceId, [u8; ED25519_PK_LEN]),
     export: &'a Export,
 }
 
@@ -57,15 +58,21 @@ impl Body<'_> {
     fn encode(&self) -> Zeroizing<Vec<u8>> {
         let mut items: Vec<&ItemState> = self.export.base_items.iter().collect();
         items.sort_by_key(|i| *i.item_id());
-        let mut v = Value::Map(vec![
+        let mut m = vec![
             (Value::Int(0), codec::int_value(BODY_VERSION)),
             (Value::Int(1), Value::Bytes(self.vault_id.to_vec())),
             (Value::Int(2), codec::int_value(u64::from(self.epoch))),
             (Value::Int(3), Value::Bytes(self.author.to_vec())),
             (Value::Int(4), Value::Bytes(self.snapshot_id.to_vec())),
             (Value::Int(5), codec::int_value(self.created.0)),
-            (Value::Int(6), Value::Bytes(self.genesis.0.to_vec())),
-            (Value::Int(7), Value::Bytes(self.genesis.1.to_vec())),
+            (
+                Value::Int(6),
+                Value::Bytes(self.export.anchor.genesis_id.to_vec()),
+            ),
+            (
+                Value::Int(7),
+                Value::Bytes(self.export.anchor.genesis_dpk.to_vec()),
+            ),
             (Value::Int(8), self.export.base_vv.to_value()),
             (
                 Value::Int(9),
@@ -82,7 +89,11 @@ impl Body<'_> {
                 ),
             ),
             (Value::Int(11), self.export.ring.to_value()),
-        ]);
+        ];
+        if let Some(apk) = self.export.anchor.admin_pk {
+            m.push((Value::Int(12), Value::Bytes(apk.to_vec())));
+        }
+        let mut v = Value::Map(m);
         let out = Zeroizing::new(tuck_cbor::encode(&v));
         v.zeroize();
         out
@@ -133,7 +144,6 @@ impl Engine {
             author: self.device_id(),
             snapshot_id: &snapshot_id,
             created: self.last_hlc(),
-            genesis: self.genesis(),
             export: &export,
         }
         .encode();
@@ -155,13 +165,12 @@ impl Engine {
     }
 
     /// Opens a sealed export and joins from it (see [`Engine::join`]). The genesis must equal
-    /// the anchor the caller got from the Welcome; the author must be an active member of the
+    /// the anchor the caller got from the Welcome (the admin key included: both absent, or equal); the author must be an active member of the
     /// joined registry and its signature over the body must verify.
     #[allow(clippy::too_many_arguments)]
     pub fn join_sealed(
         vault_id: VaultId,
-        genesis_id: DeviceId,
-        genesis_dpk: [u8; ED25519_PK_LEN],
+        anchor: Anchor,
         keys: DeviceKeys,
         vk: VaultKey,
         epoch: u32,
@@ -196,24 +205,8 @@ impl Engine {
         let (body_bytes, sig) = signed.split_at(split);
         let sig: [u8; ED25519_SIG_LEN] = sig.try_into().map_err(|_| Error::Malformed("export"))?;
 
-        let export = decode_body(
-            body_bytes,
-            &vault_id,
-            epoch,
-            &author,
-            &snapshot_id,
-            (&genesis_id, &genesis_dpk),
-        )?;
-        let engine = Engine::join(
-            vault_id,
-            genesis_id,
-            genesis_dpk,
-            keys,
-            vk,
-            epoch,
-            &export,
-            now_ms,
-        )?;
+        let export = decode_body(body_bytes, &vault_id, epoch, &author, &snapshot_id, &anchor)?;
+        let engine = Engine::join(vault_id, anchor, keys, vk, epoch, &export, now_ms)?;
         let dpk = engine
             .registry()
             .is_active(&author)
@@ -232,14 +225,19 @@ fn decode_body(
     epoch: u32,
     author: &DeviceId,
     snapshot_id: &[u8; 16],
-    genesis: (&DeviceId, &[u8; ED25519_PK_LEN]),
+    anchor: &Anchor,
 ) -> Result<Export, Error> {
     let mut v = Zeroizing::new(tuck_cbor::decode(bytes)?);
     if tuck_cbor::encode(&v) != bytes {
         v.zeroize();
         return Err(Error::Malformed("export"));
     }
-    let f = codec::exact_map(&v, 12)?;
+    let n = if codec::pairs(&v)?.len() == 13 {
+        13
+    } else {
+        12
+    };
+    let f = codec::exact_map(&v, n)?;
     if codec::int(f[0])? != BODY_VERSION
         || codec::array::<16>(f[1])? != *vault_id
         || codec::int(f[2])? != u64::from(epoch)
@@ -249,10 +247,17 @@ fn decode_body(
         return Err(Error::Malformed("export header"));
     }
     codec::int(f[5])?;
-    if codec::array::<16>(f[6])? != *genesis.0
-        || codec::array::<ED25519_PK_LEN>(f[7])? != *genesis.1
+    if codec::array::<16>(f[6])? != anchor.genesis_id
+        || codec::array::<ED25519_PK_LEN>(f[7])? != anchor.genesis_dpk
     {
         return Err(Error::Malformed("export genesis"));
+    }
+    let admin_pk = f
+        .get(12)
+        .map(|x| codec::array::<ED25519_PK_LEN>(x))
+        .transpose()?;
+    if admin_pk != anchor.admin_pk {
+        return Err(Error::Malformed("export admin key"));
     }
     let base_vv = VersionVector::from_value(f[8])?;
     let mut base_items: Vec<ItemState> = Vec::new();
@@ -276,5 +281,6 @@ fn decode_body(
         base_items,
         records,
         ring,
+        anchor: *anchor,
     })
 }

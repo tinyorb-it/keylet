@@ -23,7 +23,7 @@ pub use op::{
     DeviceRecord, Op, OpBody, OpKind, OpenError, OpenedRecord, open_record, open_record_ring,
 };
 pub use persist::{Delta, Restore, SyncState};
-pub use registry::{DeviceEntry, Registry};
+pub use registry::{Anchor, DeviceEntry, Registry};
 pub use ring::{KeyId, KeyRing, MAX_RING};
 pub use snapshot::{SNAPSHOT_SIG_LABEL, SealedExport};
 pub use state::{HISTORY_CAP, ItemState, Register, SecretValue, Write};

@@ -189,6 +189,49 @@ fn edit_after_migration_keeps_history() {
 }
 
 #[test]
+fn unlock_migration_creates_the_admin_key() {
+    let (_d, path) = fixture_copy();
+    assert!(
+        Store::open(&path)
+            .unwrap()
+            .meta()
+            .unwrap()
+            .admin_pk
+            .is_none()
+    );
+    let v = unlock(&path);
+    let apk = v.engine().admin_pk().unwrap();
+    let m = Store::open(&path).unwrap().meta().unwrap();
+    assert_eq!(m.admin_pk, Some(apk));
+    assert!(m.admin_wrap.is_some() && m.admin_rk_wrap.is_some());
+    // The key works: the password opens it, so a device can be removed or sponsored later.
+    assert!(
+        v.lock()
+            .unlock(PASSWORD, keys())
+            .unwrap()
+            .engine()
+            .admin_pk()
+            == Some(apk)
+    );
+}
+
+#[test]
+fn recover_migration_creates_the_admin_key_and_keeps_it_for_rotation() {
+    let (_d, path) = fixture_copy();
+    let mut v = LockedVault::open(&path)
+        .unwrap()
+        .recover(KIT, "new pw", keys())
+        .unwrap();
+    let apk = v.engine().admin_pk().unwrap();
+    assert_eq!(
+        Store::open(&path).unwrap().meta().unwrap().admin_pk,
+        Some(apk)
+    );
+    v.begin_recovery_rotation(None).unwrap();
+    v.commit_recovery_rotation().unwrap();
+}
+
+#[test]
 fn recover_migrates() {
     let (_d, path) = fixture_copy();
     let v = LockedVault::open(&path)

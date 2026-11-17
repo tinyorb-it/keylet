@@ -5,7 +5,8 @@ import TuckKit
 /// The steps of making a new Recovery Kit from an unlocked vault, kept out of the views so the
 /// cancel paths can be tested.
 ///
-/// Order: master password (unless entered within the last two minutes) → a warning that the current
+/// Order: master password (always asked for a Kit rotation, since the new kit must re-seal the
+/// vault's admin key; skipped only for the offer right after recovery) → a warning that the current
 /// kit stops working (only when replacing) → the new kit is made but not stored → the person
 /// confirms they saved it → it is stored. Any exit before the last step calls `cancel()`, so the
 /// current kit keeps working.
@@ -28,6 +29,8 @@ final class RecoveryKitRotation {
     @ObservationIgnored private let model: AppModel
     @ObservationIgnored private var hasPending = false
     @ObservationIgnored private var started = false
+    /// The verified master password, kept only until the kit is made, stored or cancelled.
+    @ObservationIgnored private var password: String?
 
     /// - Parameters:
     ///   - replacing: true when a kit exists, so the person is warned that it will stop working.
@@ -35,7 +38,7 @@ final class RecoveryKitRotation {
     init(model: AppModel, replacing: Bool, requirePassword: Bool = true, warn: Bool? = nil) {
         self.model = model
         self.replacing = replacing
-        if requirePassword && !model.isRecentlyAuthenticated {
+        if requirePassword {
             stage = .password
         } else if warn ?? replacing {
             stage = .warning
@@ -54,6 +57,7 @@ final class RecoveryKitRotation {
     /// Checks the master password; on success moves on to the warning or the new kit.
     func submitPassword(_ password: String) async {
         guard stage == .password, await model.verifyPassword(password) else { return }
+        self.password = password
         if replacing {
             stage = .warning
         } else {
@@ -71,7 +75,9 @@ final class RecoveryKitRotation {
 
     private func begin() async {
         stage = .working
-        if let kit = await model.beginRecoveryRotation() {
+        let kit = await model.beginRecoveryRotation(password: password)
+        password = nil
+        if let kit {
             hasPending = true
             stage = .kit(kit)
         } else {
@@ -85,6 +91,7 @@ final class RecoveryKitRotation {
         stage = .committing
         commitError = nil
         if await model.commitRecoveryRotation() {
+            password = nil
             hasPending = false
             stage = .done
         } else {
@@ -95,6 +102,7 @@ final class RecoveryKitRotation {
 
     /// Back, cancel, close, dismissed sheet or lock: drop the pending kit. Does nothing after a commit.
     func cancel() async {
+        password = nil
         guard hasPending else { return }
         hasPending = false
         await model.cancelRecoveryRotation()
@@ -102,6 +110,7 @@ final class RecoveryKitRotation {
 
     /// For `onDisappear`, which can't await.
     func cancelInBackground() {
+        password = nil
         guard hasPending else { return }
         Task { await cancel() }
     }

@@ -11,7 +11,7 @@ use crate::{
         seal_record, split_record,
     },
     persist::{Delta, Restore, SyncState},
-    registry::Registry,
+    registry::{Anchor, Registry},
     ring::{KeyId, KeyRing, MAX_RING},
     state::{ItemState, SecretValue, Write},
     vv::VersionVector,
@@ -20,8 +20,8 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use tuck_cbor::Value;
 use tuck_crypto::{
-    DeviceId, DeviceKeys, ED25519_PK_LEN, ItemId, MAX_DELIVERY_KEYS, Olk, VaultId, VaultKey,
-    XWingPublicKey, aad, open_vk_delivery, seal_vk_delivery, vk_commit,
+    AdminKey, DeviceId, DeviceKeys, ED25519_PK_LEN, ItemId, MAX_DELIVERY_KEYS, Olk, VaultId,
+    VaultKey, XWingPublicKey, aad, open_vk_delivery, seal_vk_delivery, vk_commit,
 };
 use zeroize::Zeroize;
 
@@ -116,6 +116,8 @@ pub struct Export {
     pub records: Vec<Vec<u8>>,
     /// Every vault key the sponsor holds.
     pub ring: KeyRing,
+    /// The trust anchor the sponsor works under.
+    pub anchor: Anchor,
 }
 
 struct Held {
@@ -147,8 +149,7 @@ pub struct Engine {
     write_key: KeyId,
     id: DeviceId,
     keys: DeviceKeys,
-    genesis_id: DeviceId,
-    genesis_dpk: [u8; ED25519_PK_LEN],
+    anchor: Anchor,
     clock: Clock,
     vv: VersionVector,
     registry: Registry,
@@ -228,7 +229,7 @@ impl Engine {
     fn blank(
         vault_id: VaultId,
         id: DeviceId,
-        genesis: (DeviceId, [u8; ED25519_PK_LEN]),
+        anchor: Anchor,
         keys: DeviceKeys,
         vk: VaultKey,
         epoch: u32,
@@ -236,14 +237,14 @@ impl Engine {
         let mut ring = KeyRing::new(vault_id);
         let write_key = ring.insert(epoch, vk)?;
         Ok(Self::blank_with_ring(
-            vault_id, id, genesis, keys, ring, write_key,
+            vault_id, id, anchor, keys, ring, write_key,
         ))
     }
 
     fn blank_with_ring(
         vault_id: VaultId,
         id: DeviceId,
-        genesis: (DeviceId, [u8; ED25519_PK_LEN]),
+        anchor: Anchor,
         keys: DeviceKeys,
         ring: KeyRing,
         write_key: KeyId,
@@ -254,11 +255,10 @@ impl Engine {
             write_key,
             id,
             keys,
-            genesis_id: genesis.0,
-            genesis_dpk: genesis.1,
+            anchor,
             clock: Clock::new(),
             vv: VersionVector::new(),
-            registry: Registry::replay(genesis.0, genesis.1, &[]),
+            registry: Registry::replay(&anchor, &[]),
             log: BTreeMap::new(),
             pending: Vec::new(),
             base: BTreeMap::new(),
@@ -275,16 +275,18 @@ impl Engine {
     }
 
     /// Creates a vault with a random device id. This device is the genesis; `device_add(self)`
-    /// is seq 1.
+    /// is seq 1. `admin_pk` is the vault's admin public key (`None` for a vault that has none
+    /// yet: it can't add or remove devices).
     pub fn create_vault(
         vault_id: VaultId,
         keys: DeviceKeys,
         vk: VaultKey,
         epoch: u32,
+        admin_pk: Option<[u8; ED25519_PK_LEN]>,
         now_ms: u64,
     ) -> Result<Self, Error> {
         let id = tuck_crypto::random_bytes::<16>()?;
-        Self::create_vault_with_id(vault_id, id, keys, vk, epoch, now_ms)
+        Self::create_vault_with_id(vault_id, id, keys, vk, epoch, admin_pk, now_ms)
     }
 
     /// Like [`Engine::create_vault`] with a caller-chosen device id (tests need determinism).
@@ -294,10 +296,16 @@ impl Engine {
         keys: DeviceKeys,
         vk: VaultKey,
         epoch: u32,
+        admin_pk: Option<[u8; ED25519_PK_LEN]>,
         now_ms: u64,
     ) -> Result<Self, Error> {
         let dpk = keys.dpk();
-        let mut e = Self::blank(vault_id, device_id, (device_id, dpk), keys, vk, epoch)?;
+        let anchor = Anchor {
+            genesis_id: device_id,
+            genesis_dpk: dpk,
+            admin_pk,
+        };
+        let mut e = Self::blank(vault_id, device_id, anchor, keys, vk, epoch)?;
         let record = DeviceRecord {
             device_id,
             dpk,
@@ -306,7 +314,13 @@ impl Engine {
             kdf: Value::Map(vec![]),
             meta: Vec::new(),
         };
-        e.author(OpBody::DeviceAdd(record), now_ms)?;
+        e.author(
+            OpBody::DeviceAdd {
+                record,
+                admin_sig: None,
+            },
+            now_ms,
+        )?;
         Ok(e)
     }
 
@@ -315,8 +329,7 @@ impl Engine {
     #[allow(clippy::too_many_arguments)]
     pub fn join(
         vault_id: VaultId,
-        genesis_id: DeviceId,
-        genesis_dpk: [u8; ED25519_PK_LEN],
+        anchor: Anchor,
         keys: DeviceKeys,
         vk: VaultKey,
         epoch: u32,
@@ -330,7 +343,7 @@ impl Engine {
         let mut e = Self::blank_with_ring(
             vault_id,
             [0; 16],
-            (genesis_id, genesis_dpk),
+            anchor,
             keys,
             export.ring.clone(),
             write_key,
@@ -351,7 +364,9 @@ impl Engine {
         let id = e
             .registry
             .known()
-            .find(|(_, en)| en.dpk == Some(mine) && en.cutoff.is_none() && en.record.is_some())
+            .find(|(_, en)| {
+                en.dpk == Some(mine) && en.trusted && !en.removed && en.record.is_some()
+            })
             .map(|(id, _)| *id)
             .ok_or(Error::NotAdded)?;
         e.id = id;
@@ -370,14 +385,7 @@ impl Engine {
             return Err(Error::Malformed("key ring"));
         }
         let write_key = ring.insert(r.epoch, vk)?;
-        let mut e = Self::blank_with_ring(
-            r.vault_id,
-            r.device_id,
-            (r.genesis_id, r.genesis_dpk),
-            keys,
-            ring,
-            write_key,
-        );
+        let mut e = Self::blank_with_ring(r.vault_id, r.device_id, r.anchor, keys, ring, write_key);
         e.vv = r.state.vv;
         e.clock = Clock::resume(r.state.clock);
         e.acks = r.state.acks;
@@ -486,11 +494,22 @@ impl Engine {
 
     /// Signs, seals, logs and applies a local op; returns its record.
     fn author(&mut self, body: OpBody, now_ms: u64) -> Result<Vec<u8>, Error> {
-        self.author_under(body, self.write_key, now_ms)
+        self.author_with(body, self.write_key, None, now_ms)
     }
 
     /// Like [`Engine::author`], sealed under ring key `key` (key ops use the genesis key).
     fn author_under(&mut self, body: OpBody, key: KeyId, now_ms: u64) -> Result<Vec<u8>, Error> {
+        self.author_with(body, key, None, now_ms)
+    }
+
+    /// Authors an op; a device op is signed with `admin` once its seq and HLC are fixed.
+    fn author_with(
+        &mut self,
+        body: OpBody,
+        key: KeyId,
+        admin: Option<&AdminKey>,
+        now_ms: u64,
+    ) -> Result<Vec<u8>, Error> {
         let olk = self.ring.olk(&key).ok_or(Error::Malformed("key"))?;
         let seq = self
             .vv
@@ -499,7 +518,7 @@ impl Engine {
             .ok_or(Error::SeqOverflow)?;
         let mut hlc = self.clock.tick(now_ms);
         if body.is_device_op() {
-            // Registry replay orders device ops by HLC, but absorption of remote clocks is
+            // Registry replay orders adds by HLC, but absorption of remote clocks is
             // capped, so a device op must sort after every device op we hold. Only device ops
             // get the bump; the clock (and so item HLCs) is untouched.
             let top = self
@@ -513,7 +532,7 @@ impl Engine {
                 hlc = hlc.max(Hlc(top.0.saturating_add(1)));
             }
         }
-        let op = Op {
+        let mut op = Op {
             vault_id: self.vault_id,
             epoch: key.0,
             device_id: self.id,
@@ -521,6 +540,14 @@ impl Engine {
             hlc,
             body,
         };
+        if let (Some(admin), Some(msg)) = (admin, op.admin_message()) {
+            let sig = Some(admin.sign(&msg));
+            if let OpBody::DeviceAdd { admin_sig, .. } | OpBody::DeviceRemove { admin_sig, .. } =
+                &mut op.body
+            {
+                *admin_sig = sig;
+            }
+        }
         let record = seal_record(&olk, &self.keys, &op)?;
         let opened = OpenedRecord {
             record: record.clone(),
@@ -570,40 +597,84 @@ impl Engine {
         self.author(OpBody::ItemPurge { item_id }, now_ms)
     }
 
-    /// Adds a device (the sponsor side of pairing).
-    pub fn add_device(&mut self, record: DeviceRecord, now_ms: u64) -> Result<Vec<u8>, Error> {
+    /// Checks that `admin` is this vault's admin key.
+    fn check_admin(&self, admin: &AdminKey) -> Result<(), Error> {
+        match self.anchor.admin_pk {
+            None => Err(Error::NoAdminKey),
+            Some(apk) if apk != admin.public() => Err(Error::WrongAdminKey),
+            Some(_) => Ok(()),
+        }
+    }
+
+    /// Adds a device (the sponsor side of pairing), signed with the admin key.
+    pub fn add_device(
+        &mut self,
+        record: DeviceRecord,
+        admin: &AdminKey,
+        now_ms: u64,
+    ) -> Result<Vec<u8>, Error> {
         self.require_active()?;
+        self.check_admin(admin)?;
         record.validate()?;
         if self.registry.get(&record.device_id).is_some() {
             return Err(Error::AlreadyKnown);
         }
-        self.author(OpBody::DeviceAdd(record), now_ms)
+        self.author_with(
+            OpBody::DeviceAdd {
+                record,
+                admin_sig: None,
+            },
+            self.write_key,
+            Some(admin),
+            now_ms,
+        )
     }
 
-    /// Removes (or marks lost) an active device, accepting its ops up to our version-vector
-    /// entry for it.
+    /// Removes (or marks lost) a known device other than this one that has no `cut` yet,
+    /// accepting its ops up to our version-vector entry for it. Signed with the admin key.
     pub fn remove_device(
         &mut self,
         id: DeviceId,
         lost: bool,
+        admin: &AdminKey,
         now_ms: u64,
     ) -> Result<Vec<u8>, Error> {
         if id == self.id {
             return Err(Error::SelfRemoval);
         }
         self.require_active()?;
-        if !self.registry.is_active(&id) {
+        self.check_admin(admin)?;
+        if !self.registry.is_known(&id) || self.registry.cut(&id).is_some() {
             return Err(Error::UnknownDevice);
         }
         let cutoff = self.vv.get(&id);
-        self.author(
+        self.author_with(
             OpBody::DeviceRemove {
                 device_id: id,
                 cutoff,
                 lost,
+                admin_sig: None,
             },
+            self.write_key,
+            Some(admin),
             now_ms,
         )
+    }
+
+    /// The vault's admin public key, if it has one.
+    pub fn admin_pk(&self) -> Option<[u8; ED25519_PK_LEN]> {
+        self.anchor.admin_pk
+    }
+
+    /// Sets the admin public key of a vault that has none (a migrated vault). Fails if one is
+    /// set. Rebuilds the registry.
+    pub fn set_admin_pk(&mut self, apk: [u8; ED25519_PK_LEN]) -> Result<(), Error> {
+        if self.anchor.admin_pk.is_some() {
+            return Err(Error::AdminKeyAlreadySet);
+        }
+        self.anchor.admin_pk = Some(apk);
+        self.refresh_registry(&mut ReceiveReport::default());
+        Ok(())
     }
 
     // ---- keys (ADR 0003 §12) -----------------------------------------------------------
@@ -786,7 +857,7 @@ impl Engine {
                     commit,
                     deliveries,
                 } => {
-                    let acc = self.registry.accepts(&op.device_id, &h.dpk, op.seq);
+                    let acc = self.registry.accepts_strict(&op.device_id, &h.dpk, op.seq);
                     let ok = *epoch > g.0 && acc;
                     let key = (op.hlc, op.device_id, op.seq);
                     let a = accs.entry((*epoch, *commit)).or_insert_with(|| Acc {
@@ -803,7 +874,7 @@ impl Engine {
                 }
                 OpBody::VkGrant {
                     device_id, keys, ..
-                } if self.registry.accepts(&op.device_id, &h.dpk, op.seq) => {
+                } if self.registry.accepts_strict(&op.device_id, &h.dpk, op.seq) => {
                     grants.push((*device_id, keys));
                 }
                 _ => {}
@@ -817,7 +888,7 @@ impl Engine {
         cands.insert(
             g,
             Candidate {
-                author: self.genesis_id,
+                author: self.anchor.genesis_id,
                 seq: 0,
                 hlc: Hlc(0),
                 valid: true,
@@ -1227,7 +1298,7 @@ impl Engine {
             .filter_map(|h| h.op.as_ref().map(|o| (o, &h.dpk)))
             .filter(|(o, _)| o.body.is_device_op())
             .collect();
-        let new = Registry::replay(self.genesis_id, self.genesis_dpk, &ops);
+        let new = Registry::replay(&self.anchor, &ops);
         if new == self.registry {
             return;
         }
@@ -1284,20 +1355,29 @@ impl Engine {
         if !self.registry.is_active(&self.id) {
             return 0;
         }
+        // Per trusted device Y other than us (ADR 0003 §6): either Y is removed and we hold
+        // its ops up to `cut_all(Y)` (satisfied for every op), or Y's ack covers the op and
+        // we hold Y's own ops up to that ack.
         let mut views: Vec<&VersionVector> = Vec::new();
-        for e in self.registry.active() {
-            let v = if e == self.id {
-                &self.vv
-            } else if let Some(v) = self.acks.get(&e) {
-                v
-            } else {
-                return 0;
-            };
-            if self.vv.get(&e) < v.get(&e) {
-                return 0; // we are missing some of E's own ops
+        for (y, _) in self.registry.trusted() {
+            if *y == self.id {
+                continue;
             }
-            views.push(v);
+            if self.registry.is_removed(y)
+                && self
+                    .registry
+                    .cut_all(y)
+                    .is_some_and(|c| self.vv.get(y) >= c)
+            {
+                continue;
+            }
+            match self.acks.get(y) {
+                Some(v) if self.vv.get(y) >= v.get(y) => views.push(v),
+                _ => return 0,
+            }
         }
+        // Our own view always covers our own ops.
+        views.push(&self.vv);
         let stable: Vec<(DeviceId, u64)> = self
             .log
             .iter()
@@ -1397,7 +1477,12 @@ impl Engine {
 
     /// The vault's genesis device id and DPK.
     pub fn genesis(&self) -> (DeviceId, [u8; ED25519_PK_LEN]) {
-        (self.genesis_id, self.genesis_dpk)
+        (self.anchor.genesis_id, self.anchor.genesis_dpk)
+    }
+
+    /// The trust anchor: genesis id, genesis DPK and admin public key.
+    pub fn anchor(&self) -> Anchor {
+        self.anchor
     }
 
     /// The key epoch this engine works in.
@@ -1414,6 +1499,7 @@ impl Engine {
             base_items: self.base.values().cloned().collect(),
             records,
             ring: self.ring.clone(),
+            anchor: self.anchor,
         }
     }
 
@@ -1479,6 +1565,18 @@ mod tests {
     const T0: u64 = 1_700_000_000_000;
     const IDS: [DeviceId; 3] = [[1; 16], [2; 16], [3; 16]];
 
+    fn admin() -> AdminKey {
+        AdminKey::from_bytes([7; 32])
+    }
+
+    fn anchor() -> Anchor {
+        Anchor {
+            genesis_id: IDS[0],
+            genesis_dpk: keys(1).dpk(),
+            admin_pk: Some(admin().public()),
+        }
+    }
+
     fn item(n: u8) -> ItemId {
         [n; 16]
     }
@@ -1489,13 +1587,16 @@ mod tests {
 
     /// G (index 0) creates the vault and adds B (1) and C (2), who join from its export.
     fn trio() -> [Engine; 3] {
-        let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, T0).unwrap();
-        g.add_device(record_for(&keys(2), IDS[1]), T0 + 1).unwrap();
-        g.add_device(record_for(&keys(3), IDS[2]), T0 + 2).unwrap();
+        let mut g =
+            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, Some(admin().public()), T0)
+                .unwrap();
+        g.add_device(record_for(&keys(2), IDS[1]), &admin(), T0 + 1)
+            .unwrap();
+        g.add_device(record_for(&keys(3), IDS[2]), &admin(), T0 + 2)
+            .unwrap();
         let ex = g.export();
-        let dpk = keys(1).dpk();
-        let b = Engine::join(V, IDS[0], dpk, keys(2), vk(9), 1, &ex, T0 + 3).unwrap();
-        let c = Engine::join(V, IDS[0], dpk, keys(3), vk(9), 1, &ex, T0 + 3).unwrap();
+        let b = Engine::join(V, anchor(), keys(2), vk(9), 1, &ex, T0 + 3).unwrap();
+        let c = Engine::join(V, anchor(), keys(3), vk(9), 1, &ex, T0 + 3).unwrap();
         [g, b, c]
     }
 
@@ -1525,41 +1626,48 @@ mod tests {
 
     #[test]
     fn create_vault_emits_device_add_at_seq_1() {
-        let g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, T0).unwrap();
+        let g =
+            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, Some(admin().public()), T0)
+                .unwrap();
         assert_eq!(g.version_vector().get(&IDS[0]), 1);
         assert!(g.registry().is_active(&IDS[0]));
         assert_eq!(g.log_len(), 1);
-        let r = Engine::create_vault(V, keys(1), vk(9), 1, T0).unwrap();
+        let r = Engine::create_vault(V, keys(1), vk(9), 1, None, T0).unwrap();
         assert!(r.registry().is_active(r.device_id()));
     }
 
     #[test]
     fn join_requires_own_add_and_syncs_items() {
-        let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, T0).unwrap();
+        let mut g =
+            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, Some(admin().public()), T0)
+                .unwrap();
         login(&mut g, 1, "pre", T0 + 1);
         assert_eq!(
-            Engine::join(V, IDS[0], keys(1).dpk(), keys(2), vk(9), 1, &g.export(), T0).unwrap_err(),
+            Engine::join(V, anchor(), keys(2), vk(9), 1, &g.export(), T0).unwrap_err(),
             Error::NotAdded
         );
-        g.add_device(record_for(&keys(2), IDS[1]), T0 + 2).unwrap();
-        let b = Engine::join(
-            V,
-            IDS[0],
-            keys(1).dpk(),
-            keys(2),
-            vk(9),
-            1,
-            &g.export(),
-            T0 + 3,
-        )
-        .unwrap();
+        g.add_device(record_for(&keys(2), IDS[1]), &admin(), T0 + 2)
+            .unwrap();
+        let b = Engine::join(V, anchor(), keys(2), vk(9), 1, &g.export(), T0 + 3).unwrap();
         assert_eq!(b.device_id(), &IDS[1]);
         assert_eq!(b.visible_items().len(), 1);
         assert_eq!(b.state_bytes(), g.state_bytes());
         assert_eq!(b.version_vector(), g.version_vector());
         // A wrong genesis anchor cannot be joined under.
         assert!(
-            Engine::join(V, IDS[0], keys(5).dpk(), keys(2), vk(9), 1, &g.export(), T0).is_err()
+            Engine::join(
+                V,
+                Anchor {
+                    genesis_dpk: keys(5).dpk(),
+                    ..anchor()
+                },
+                keys(2),
+                vk(9),
+                1,
+                &g.export(),
+                T0,
+            )
+            .is_err()
         );
     }
 
@@ -1603,31 +1711,16 @@ mod tests {
 
     #[test]
     fn unknown_device_waits_then_resolves() {
-        let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, T0).unwrap();
-        g.add_device(record_for(&keys(2), IDS[1]), T0 + 1).unwrap();
-        let mut b = Engine::join(
-            V,
-            IDS[0],
-            keys(1).dpk(),
-            keys(2),
-            vk(9),
-            1,
-            &g.export(),
-            T0 + 2,
-        )
-        .unwrap();
-        let add_c = g.add_device(record_for(&keys(3), IDS[2]), T0 + 3).unwrap();
-        let mut c = Engine::join(
-            V,
-            IDS[0],
-            keys(1).dpk(),
-            keys(3),
-            vk(9),
-            1,
-            &g.export(),
-            T0 + 4,
-        )
-        .unwrap();
+        let mut g =
+            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, Some(admin().public()), T0)
+                .unwrap();
+        g.add_device(record_for(&keys(2), IDS[1]), &admin(), T0 + 1)
+            .unwrap();
+        let mut b = Engine::join(V, anchor(), keys(2), vk(9), 1, &g.export(), T0 + 2).unwrap();
+        let add_c = g
+            .add_device(record_for(&keys(3), IDS[2]), &admin(), T0 + 3)
+            .unwrap();
+        let mut c = Engine::join(V, anchor(), keys(3), vk(9), 1, &g.export(), T0 + 4).unwrap();
         let rc = login(&mut c, 1, "from c", T0 + 5);
         let rep = b.receive(&[rc], T0 + 6);
         assert_eq!((rep.accepted, rep.pending), (0, 1));
@@ -1675,7 +1768,9 @@ mod tests {
             t[i] ^= 0x40;
             recs.push(t);
         }
-        let mut other = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(10), 1, T0).unwrap();
+        let mut other =
+            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(10), 1, Some(admin().public()), T0)
+                .unwrap();
         recs.push(login(&mut other, 1, "other olk", T0 + 5));
         let [_, mut b, _] = trio();
         let n = recs.len();
@@ -1794,8 +1889,10 @@ mod tests {
         e[1].receive(&[c1.clone(), c2.clone(), c3.clone()], T0 + 13);
         e[0].receive(std::slice::from_ref(&c1), T0 + 13);
         assert_eq!(e[1].visible_items().len(), 2);
-        let rm = e[0].remove_device(IDS[2], false, T0 + 14).unwrap();
-        assert_eq!(e[0].registry().cutoff(&IDS[2]), Some(1));
+        let rm = e[0]
+            .remove_device(IDS[2], false, &admin(), T0 + 14)
+            .unwrap();
+        assert_eq!(e[0].registry().cut(&IDS[2]), Some(1));
         // G still accepts (verifies, counts) later ops from C, with no effect.
         e[0].receive(&[c2, c3], T0 + 15);
         assert_eq!(e[0].version_vector().get(&IDS[2]), 3);
@@ -1808,11 +1905,11 @@ mod tests {
         assert_eq!(e[1].item(&item(1)).unwrap().value(16), Some(&text("c1")));
         // C is not active any more and cannot be removed twice.
         assert_eq!(
-            e[0].remove_device(IDS[2], true, T0 + 17),
+            e[0].remove_device(IDS[2], true, &admin(), T0 + 17),
             Err(Error::UnknownDevice)
         );
         assert_eq!(
-            e[0].add_device(record_for(&keys(3), IDS[2]), T0 + 18),
+            e[0].add_device(record_for(&keys(3), IDS[2]), &admin(), T0 + 18),
             Err(Error::AlreadyKnown)
         );
         e[2].receive(&e[0].records_missing_from(e[2].version_vector()), T0 + 19);
@@ -1823,23 +1920,25 @@ mod tests {
     }
 
     #[test]
-    fn concurrent_removes_take_the_max_cutoff() {
+    fn concurrent_removes_take_the_min_cutoff() {
         let mut e = trio();
         sync_all(&mut e, T0 + 5);
         let c1 = login(&mut e[2], 1, "c1", T0 + 10);
         let c2 = login(&mut e[2], 2, "c2", T0 + 11);
         e[0].receive(std::slice::from_ref(&c1), T0 + 12);
         e[1].receive(&[c1, c2], T0 + 12);
-        let r0 = e[0].remove_device(IDS[2], false, T0 + 13).unwrap();
-        let r1 = e[1].remove_device(IDS[2], true, T0 + 13).unwrap();
+        let r0 = e[0]
+            .remove_device(IDS[2], false, &admin(), T0 + 13)
+            .unwrap();
+        let r1 = e[1].remove_device(IDS[2], true, &admin(), T0 + 13).unwrap();
         e[0].receive(&[r1], T0 + 14);
         e[1].receive(&[r0], T0 + 14);
         sync_all(&mut e, T0 + 20);
-        assert_eq!(e[0].registry().cutoff(&IDS[2]), Some(2));
-        assert_eq!(e[1].registry().cutoff(&IDS[2]), Some(2));
-        assert_eq!(e[0].visible_items().len(), 2);
+        assert_eq!(e[0].registry().cut(&IDS[2]), Some(1));
+        assert_eq!(e[1].registry().cut(&IDS[2]), Some(1));
+        assert_eq!(e[0].visible_items().len(), 1);
         assert_eq!(e[0].state_bytes(), e[1].state_bytes());
-        assert!(e[0].registry().get(&IDS[2]).unwrap().lost);
+        assert!(e[0].registry().lost(&IDS[2]));
     }
 
     #[test]
@@ -1857,19 +1956,9 @@ mod tests {
         assert_eq!(e[0].log_len(), log - 4);
         assert_eq!(e[0].state_bytes(), before);
         // A sponsor's export now carries a base; the joiner gets the same state.
-        e[0].add_device(record_for(&keys(4), [4; 16]), T0 + 30)
+        e[0].add_device(record_for(&keys(4), [4; 16]), &admin(), T0 + 30)
             .unwrap();
-        let j = Engine::join(
-            V,
-            IDS[0],
-            keys(1).dpk(),
-            keys(4),
-            vk(9),
-            1,
-            &e[0].export(),
-            T0 + 31,
-        )
-        .unwrap();
+        let j = Engine::join(V, anchor(), keys(4), vk(9), 1, &e[0].export(), T0 + 31).unwrap();
         assert_eq!(j.state_bytes(), e[0].state_bytes());
         assert_eq!(j.version_vector(), e[0].version_vector());
         // The joiner can read the device list and keep syncing.
@@ -1884,6 +1973,122 @@ mod tests {
         e[0].receive(&[r], T0 + 51);
         let c = e[0].compact();
         assert_eq!(c, 0, "C's op is not acked by B");
+    }
+
+    /// Four devices `[A, B, X, Y]` (ids 1..4), fully synced and acked.
+    fn quad() -> Vec<Engine> {
+        let mut g =
+            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, Some(admin().public()), T0)
+                .unwrap();
+        for (k, id) in [(2u8, [2; 16]), (3, [3; 16]), (4, [4; 16])] {
+            g.add_device(record_for(&keys(k), id), &admin(), T0 + u64::from(k))
+                .unwrap();
+        }
+        let ex = g.export();
+        let mut e = vec![g];
+        for k in 2..=4u8 {
+            e.push(Engine::join(V, anchor(), keys(k), vk(9), 1, &ex, T0 + 10).unwrap());
+        }
+        for _ in 0..3 {
+            for i in 0..4 {
+                for j in (i + 1)..4 {
+                    pull(&mut e, i, j, T0 + 11);
+                    pull(&mut e, j, i, T0 + 11);
+                }
+            }
+        }
+        e
+    }
+
+    /// Delivers everything `from` has that `to` lacks, then acks `from`'s view at `to`.
+    fn pull(e: &mut [Engine], from: usize, to: usize, now: u64) {
+        let recs = e[from].records_missing_from(e[to].version_vector());
+        e[to].receive(&recs, now);
+        let (id, vv) = (*e[from].device_id(), e[from].version_vector().clone());
+        e[to].record_ack(id, &vv);
+    }
+
+    #[test]
+    fn removed_devices_in_cutoff_removal_arriving_late_does_not_diverge() {
+        // e = [A, B, X, Y]
+        let mut e = quad();
+        let t = T0 + 100;
+        let rx = login(&mut e[2], 1, "x-op", t); // X's item op (X, seq 1)
+        // Y removes X with cutoff 0, so X's op is void. Only A hears of it.
+        let ry = e[3].remove_device(IDS[2], false, &admin(), t + 1).unwrap();
+        e[0].receive(&[ry], t + 2);
+        assert!(e[0].registry().cut(&IDS[2]).is_some());
+        // A removes Y; the cutoff covers Y's remove. B hears only A's remove.
+        let ra = e[0].remove_device([4; 16], false, &admin(), t + 3).unwrap();
+        e[1].receive(&[ra], t + 4);
+        assert!(e[1].registry().is_removed(&[4; 16]));
+        assert_eq!(e[1].version_vector().get(&[4; 16]), 0);
+        // B gets X's op and everyone acks it, including past Y's cutoff on X.
+        e[1].receive(std::slice::from_ref(&rx), t + 5);
+        e[0].receive(std::slice::from_ref(&rx), t + 5);
+        let (vx, va) = (e[2].version_vector().clone(), e[0].version_vector().clone());
+        e[1].record_ack(IDS[2], &vx);
+        e[1].record_ack(IDS[0], &va);
+        e[0].record_ack(IDS[2], &vx);
+        assert_eq!(
+            e[1].compact(),
+            0,
+            "B does not yet hold Y's removal of X, so it must not fold X's op"
+        );
+        // Full sync: A, B and X agree.
+        for _ in 0..3 {
+            for i in 0..4 {
+                for j in 0..4 {
+                    if i != j {
+                        pull(&mut e, i, j, t + 10);
+                    }
+                }
+            }
+        }
+        assert_eq!(*e[0].state_bytes(), *e[1].state_bytes());
+        assert_eq!(*e[0].state_bytes(), *e[2].state_bytes());
+    }
+
+    #[test]
+    fn concurrent_mutual_removal_then_compaction_converges() {
+        // e = [A, B, C, E]
+        let mut e = quad();
+        let t = T0 + 100;
+        // A removes E while E removes A; neither has seen the other.
+        let ra = e[0].remove_device([4; 16], false, &admin(), t).unwrap();
+        let re = e[3].remove_device(IDS[0], false, &admin(), t).unwrap();
+        // B and C get A's remove first, and A's later item op.
+        let rput = login(&mut e[0], 1, "a-later", t + 1);
+        for i in [1, 2] {
+            e[i].receive(&[ra.clone(), rput.clone()], t + 2);
+        }
+        let va = e[0].version_vector().clone();
+        for i in [1, 2] {
+            e[i].record_ack(IDS[0], &va);
+        }
+        pull(&mut e, 1, 2, t + 3);
+        pull(&mut e, 2, 1, t + 3);
+        assert_eq!(e[1].compact(), 1, "A's op is stable for B and C");
+        // E's remove now arrives everywhere.
+        for d in e.iter_mut().take(3) {
+            d.receive(std::slice::from_ref(&re), t + 4);
+        }
+        for _ in 0..3 {
+            for i in 0..4 {
+                for j in 0..4 {
+                    if i != j {
+                        pull(&mut e, i, j, t + 5);
+                    }
+                }
+            }
+        }
+        assert_eq!(*e[1].state_bytes(), *e[2].state_bytes());
+        for i in [1, 2] {
+            assert!(e[i].registry().is_removed(&IDS[0]));
+            assert!(e[i].registry().is_removed(&[4; 16]));
+            assert!(e[i].registry().cut(&IDS[0]).is_none());
+            assert_eq!(e[i].visible_items().len(), 1, "A's item op still counts");
+        }
     }
 
     #[test]
@@ -1990,33 +2195,32 @@ mod tests {
     #[test]
     fn device_ops_sort_after_those_they_depend_on_despite_a_fast_clock() {
         let day = 24 * 3600 * 1000;
-        let mut g =
-            Engine::create_vault_with_id(V, IDS[0], keys(1), vk(9), 1, T0 + 2 * day).unwrap();
-        g.add_device(record_for(&keys(2), IDS[1]), T0 + 2 * day + 1)
-            .unwrap();
-        let mut b =
-            Engine::join(V, IDS[0], keys(1).dpk(), keys(2), vk(9), 1, &g.export(), T0).unwrap();
-        // B's clock is 2 days behind G's, and absorption of G's HLCs is capped at +24 h.
-        b.add_device(record_for(&keys(3), IDS[2]), T0 + 5).unwrap();
-        let c = Engine::join(
+        let mut g = Engine::create_vault_with_id(
             V,
             IDS[0],
-            keys(1).dpk(),
-            keys(3),
+            keys(1),
             vk(9),
             1,
-            &b.export(),
-            T0 + 6,
+            Some(admin().public()),
+            T0 + 2 * day,
         )
-        .expect("C joins from B's export");
+        .unwrap();
+        g.add_device(record_for(&keys(2), IDS[1]), &admin(), T0 + 2 * day + 1)
+            .unwrap();
+        let mut b = Engine::join(V, anchor(), keys(2), vk(9), 1, &g.export(), T0).unwrap();
+        // B's clock is 2 days behind G's, and absorption of G's HLCs is capped at +24 h.
+        b.add_device(record_for(&keys(3), IDS[2]), &admin(), T0 + 5)
+            .unwrap();
+        let c = Engine::join(V, anchor(), keys(3), vk(9), 1, &b.export(), T0 + 6)
+            .expect("C joins from B's export");
         let mut e = [g, b, c];
         login(&mut e[1], 1, "b item", T0 + 7);
-        e[1].remove_device(IDS[2], false, T0 + 8).unwrap();
+        e[1].remove_device(IDS[2], false, &admin(), T0 + 8).unwrap();
         sync_all(&mut e, T0 + 9);
         for x in &e {
             assert!(x.registry().is_active(&IDS[1]));
             assert!(!x.registry().is_active(&IDS[2]));
-            assert_eq!(x.registry().cutoff(&IDS[2]), Some(0));
+            assert_eq!(x.registry().cut(&IDS[2]), Some(0));
         }
         assert_eq!(e[0].state_bytes(), e[1].state_bytes());
         assert_eq!(e[0].version_vector(), e[1].version_vector());
@@ -2094,5 +2298,135 @@ mod tests {
         assert_eq!(g.write_vk().expose(), &[9; 32]);
         assert_eq!(g.epoch(), 1);
         assert_eq!(g.sync_state().ring.as_ref(), Some(g.key_ring()));
+    }
+
+    /// A record by `author`, hand-made under the old (genesis-epoch) key, optionally carrying an
+    /// admin signature made with `admin`.
+    fn forged(
+        author: &DeviceKeys,
+        device: DeviceId,
+        seq: u64,
+        ms: u64,
+        body: OpBody,
+        admin: Option<&AdminKey>,
+    ) -> Vec<u8> {
+        let mut op = Op {
+            vault_id: V,
+            epoch: 1,
+            device_id: device,
+            seq,
+            hlc: Hlc::from_ms(ms),
+            body,
+        };
+        if let Some(a) = admin {
+            let sig = Some(a.sign(&op.admin_message().unwrap()));
+            if let OpBody::DeviceAdd { admin_sig, .. } | OpBody::DeviceRemove { admin_sig, .. } =
+                &mut op.body
+            {
+                *admin_sig = sig;
+            }
+        }
+        seal_record(&Olk::derive(&vk(9), &V, 1), author, &op).unwrap()
+    }
+
+    const X: DeviceId = [4; 16];
+
+    /// G removes E (the third device) and rotates; B syncs with G only. Returns the engines.
+    fn removed_e_scenario() -> [Engine; 3] {
+        let mut e = trio();
+        sync_all(&mut e, T0 + 5);
+        e[0].remove_device(IDS[2], false, &admin(), T0 + 30)
+            .unwrap();
+        e[0].rotate(T0 + 31).unwrap();
+        let (g, rest) = e.split_at_mut(1);
+        sync(&mut g[0], &mut rest[0], T0 + 40);
+        assert_eq!(e[1].write_key(), e[0].write_key());
+        assert_eq!(e[1].write_key().0, 2, "B writes under G's rotation key");
+        e
+    }
+
+    #[test]
+    fn removed_device_backdated_counter_removal_loses() {
+        let mut e = removed_e_scenario();
+        let rot = e[0].write_key();
+        let seq = e[1].version_vector().get(&IDS[2]) + 1;
+        let e_keys = keys(3);
+        let random = AdminKey::from_bytes([99; 32]);
+        let remove_g = || OpBody::DeviceRemove {
+            device_id: IDS[0],
+            cutoff: 0,
+            lost: false,
+            admin_sig: None,
+        };
+        // Back-dated below G's remove (T0 + 30), signed by E's DSK, sealed under the old key.
+        let recs = vec![
+            forged(&e_keys, IDS[2], seq, T0 + 20, remove_g(), None),
+            forged(&e_keys, IDS[2], seq + 1, T0 + 21, remove_g(), Some(&random)),
+            forged(
+                &e_keys,
+                IDS[2],
+                seq + 2,
+                T0 + 22,
+                OpBody::DeviceAdd {
+                    record: record_for(&keys(4), X),
+                    admin_sig: None,
+                },
+                Some(&random),
+            ),
+        ];
+        let rep = e[1].receive(&recs, T0 + 50);
+        assert_eq!(rep.accepted, 3, "verified and kept, like any op");
+        let b = &e[1];
+        assert!(b.registry().is_active(&IDS[0]));
+        assert!(!b.registry().is_removed(&IDS[0]));
+        assert!(b.registry().is_removed(&IDS[2]) && !b.registry().is_active(&IDS[2]));
+        assert!(!b.registry().is_trusted(&X) && !b.registry().is_known(&X));
+        assert_eq!(b.write_key(), rot, "B keeps G's rotation key");
+        assert!(b.key_view().candidates[&rot].valid);
+        // E, who never saw the removal, cannot open the new epoch.
+        let all = e[0].records_missing_from(&VersionVector::new());
+        e[2].receive(&all, T0 + 60);
+        assert!(!e[2].key_ring().contains(&rot));
+    }
+
+    #[test]
+    fn password_holder_counter_removal_only_deactivates() {
+        let mut e = removed_e_scenario();
+        // G keeps editing; B has it all.
+        login(&mut e[0], 1, "g1", T0 + 41);
+        login(&mut e[0], 2, "g2", T0 + 42);
+        let (g, rest) = e.split_at_mut(1);
+        sync(&mut g[0], &mut rest[0], T0 + 43);
+        assert_eq!(e[1].visible_items().len(), 2);
+        let before = e[1].state_bytes().to_vec();
+        // E (who never saw its removal) holds the admin key and acts below G's remove (T0 + 30):
+        // a rotation delivered to B, a removal of G, and an add of X.
+        let seq0 = e[1].version_vector().get(&IDS[2]);
+        e[2].rotate(T0 + 20).unwrap();
+        let e_key = e[2].write_key();
+        assert_eq!(e_key.0, 2);
+        e[2].remove_device(IDS[0], false, &admin(), T0 + 21)
+            .unwrap();
+        e[2].add_device(record_for(&keys(4), X), &admin(), T0 + 22)
+            .unwrap();
+        let recs = e[2].records_missing_from(e[1].version_vector());
+        assert_eq!(recs.len(), 3);
+        assert_eq!(seq0, 0);
+        e[1].receive(&recs, T0 + 50);
+        let b = &e[1];
+        let reg = b.registry();
+        // E stays removed and inactive; G is removed too, but the remove is late: no cut.
+        assert!(reg.is_removed(&IDS[2]) && !reg.is_active(&IDS[2]));
+        assert!(reg.is_removed(&IDS[0]) && !reg.is_active(&IDS[0]));
+        assert_eq!(reg.cut(&IDS[0]), None);
+        assert!(reg.cut_all(&IDS[0]).is_some());
+        // All of G's item ops still count.
+        assert_eq!(b.visible_items().len(), 2);
+        assert_eq!(b.state_bytes().to_vec(), before);
+        // E's key ops are invalid, and X is not trusted.
+        let view = b.key_view();
+        assert!(view.candidates.get(&e_key).is_none_or(|c| !c.valid));
+        assert_ne!(b.write_key(), e_key);
+        assert!(!reg.is_trusted(&X) && !reg.is_active(&X));
     }
 }

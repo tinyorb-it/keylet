@@ -145,7 +145,7 @@ import TuckKit
         #expect(await model.recover(kit: kit, newPassword: "a different long passphrase") == nil)
         #expect(model.phase == .locked)   // held on the recovery screen
         #expect(model.isRecentlyAuthenticated)
-        let fresh = try #require(await model.beginRecoveryRotation())
+        let fresh = try #require(await model.beginRecoveryRotation(password: nil))   // post-recovery: no password
         #expect(fresh != kit)
         #expect(await model.commitRecoveryRotation())
         await model.completeRecovery()
@@ -207,6 +207,20 @@ import TuckKit
         #expect(await model.recover(kit: new, newPassword: "a different long passphrase") == nil)
     }
 
+    @Test func postRecoveryOfferNeedsNoPassword() async throws {
+        let (model, _, dir) = try makeModel()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        let kit = try #require(await model.beginVault(password: password))
+        await model.completeOnboarding()
+        model.lock()
+        #expect(await model.recover(kit: kit, newPassword: "a different long passphrase") == nil)
+        let flow = RecoveryKitRotation(model: model, replacing: true, requirePassword: false, warn: false)
+        #expect(flow.stage == .working)
+        await flow.start()
+        guard case .kit = flow.stage else { Issue.record("expected a kit"); return }
+    }
+
     @Test func cancellingTheFlowKeepsTheOldKit() async throws {
         let (model, _, dir) = try makeModel()
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -214,8 +228,10 @@ import TuckKit
         let old = try #require(await model.beginVault(password: password))
         await model.completeOnboarding()
 
-        // Recently authenticated, so the flow goes straight to the warning.
+        // A Kit rotation always asks for the password, even when recently authenticated.
         let flow = RecoveryKitRotation(model: model, replacing: true)
+        #expect(flow.stage == .password)
+        await flow.submitPassword(password)
         #expect(flow.stage == .warning)
         await flow.confirmWarning()
         guard case .kit = flow.stage else { Issue.record("expected a kit"); return }
@@ -235,6 +251,7 @@ import TuckKit
         await model.completeOnboarding()
 
         let flow = RecoveryKitRotation(model: model, replacing: true)
+        await flow.submitPassword(password)
         await flow.confirmWarning()
         model.lock()
         await flow.confirmSaved()   // the vault is locked: nothing is stored
@@ -251,8 +268,8 @@ import TuckKit
         _ = await model.beginVault(password: password)
         await model.completeOnboarding()
         let flow = RecoveryKitRotation(model: model, replacing: false)
-        #expect(flow.stage == .working)
-        await flow.start()
+        #expect(flow.stage == .password)
+        await flow.submitPassword(password)   // no warning: goes straight to making the kit
         guard case .kit = flow.stage else { Issue.record("expected a kit"); return }
         await flow.confirmSaved()
         #expect(flow.stage == .done)

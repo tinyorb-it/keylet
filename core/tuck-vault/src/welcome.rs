@@ -3,8 +3,8 @@
 use crate::Error;
 use tuck_cbor::Value;
 use tuck_crypto::{
-    DeviceId, KdfClass, KdfParams, VaultId, VaultKey, XWING_PK_LEN, XWingPublicKey, derive_mkey,
-    pw_verify_matches,
+    AdminKey, DeviceId, KdfClass, KdfParams, VaultId, VaultKey, XWING_PK_LEN, XWingPublicKey,
+    derive_mkey, pw_verify_matches,
 };
 use zeroize::{Zeroize, Zeroizing};
 
@@ -53,6 +53,9 @@ pub struct Welcome {
     pub pw_verify: PwVerify,
     /// The export reference.
     pub export: ExportRef,
+    /// The admin signing key `ASK` (key 9), absent if the vault has no admin key. The joiner
+    /// derives the vault's `APK` from it. Zeroizes on drop.
+    pub(crate) admin: Option<AdminKey>,
 }
 
 impl core::fmt::Debug for Welcome {
@@ -89,6 +92,7 @@ impl Welcome {
         rpk: Option<Vec<u8>>,
         pw_verify: PwVerify,
         export: ExportRef,
+        admin: Option<AdminKey>,
     ) -> Self {
         Self {
             vault_id,
@@ -99,7 +103,13 @@ impl Welcome {
             rpk,
             pw_verify,
             export,
+            admin,
         }
+    }
+
+    /// Whether the Welcome carries the admin signing key (key 9).
+    pub fn has_admin_key(&self) -> bool {
+        self.admin.is_some()
     }
 
     /// Deterministic CBOR (ADR 0003 §11).
@@ -135,6 +145,9 @@ impl Welcome {
                 kv(2, bytes(&e.sha256)),
             ]),
         ));
+        if let Some(a) = &self.admin {
+            entries.push(kv(9, bytes(a.expose())));
+        }
         let mut v = Value::Map(entries);
         let out = Zeroizing::new(tuck_cbor::encode(&v));
         v.zeroize();
@@ -142,7 +155,7 @@ impl Welcome {
     }
 
     /// Strict decode: canonical CBOR, every required key with its exact size, nothing unknown
-    /// inside the nested maps. Integer top-level keys ≥ 9 are reserved for later additions and
+    /// inside the nested maps. Key 9 is the admin signing key. Integer top-level keys ≥ 10 are reserved for later additions and
     /// ignored; any other unknown top-level key is rejected.
     pub fn decode(buf: &[u8]) -> Result<Self, Error> {
         let mut v = tuck_cbor::decode(buf).map_err(|_| Error::InvalidWelcome)?;
@@ -213,6 +226,15 @@ impl Welcome {
         if export.snapshot_id == [0; 16] || export.len == 0 || export.len > MAX_EXPORT_LEN {
             return Err(Error::InvalidWelcome);
         }
+        let admin = match get(9) {
+            None => None,
+            Some(Value::Bytes(b)) if b.len() == 32 => {
+                let mut seed = Zeroizing::new([0u8; 32]);
+                seed.copy_from_slice(b);
+                Some(AdminKey::from_bytes(*seed))
+            }
+            Some(_) => return Err(Error::InvalidWelcome),
+        };
         Ok(Self {
             vault_id,
             epoch,
@@ -222,6 +244,7 @@ impl Welcome {
             rpk,
             pw_verify,
             export,
+            admin,
         })
     }
 

@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::Disk;
+use common::{Disk, admin};
 use std::collections::BTreeMap;
 use tuck_cbor::Value;
 use tuck_crypto::{DeviceId, DeviceKeys, ItemId, VaultId, VaultKey};
@@ -65,12 +65,13 @@ fn sync(a: &mut Engine, b: &mut Engine, now: u64) {
 }
 
 fn pair() -> (Engine, Engine) {
-    let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, T0).unwrap();
-    g.add_device(record_for(2), T0 + 1).unwrap();
+    let mut g =
+        Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, Some(admin().public()), T0)
+            .unwrap();
+    g.add_device(record_for(2), &admin(), T0 + 1).unwrap();
     let b = Engine::join(
         V,
-        IDS[0],
-        keys(1).dpk(),
+        common::anchor(IDS[0], keys(1).dpk()),
         keys(2),
         vk(),
         1,
@@ -312,11 +313,11 @@ fn restore_with_another_devices_keys_is_read_only() {
     );
     assert_eq!(r.purge(item(1), T0 + 71), Err(Error::KeyMismatch));
     assert_eq!(
-        r.add_device(record_for(3), T0 + 71),
+        r.add_device(record_for(3), &admin(), T0 + 71),
         Err(Error::KeyMismatch)
     );
     assert_eq!(
-        r.remove_device(IDS[1], false, T0 + 71),
+        r.remove_device(IDS[1], false, &admin(), T0 + 71),
         Err(Error::KeyMismatch)
     );
 }
@@ -346,6 +347,14 @@ fn restore_rejects_inconsistent_storage() {
     assert!(bad.log.remove(&(IDS[0], 2)).is_some());
     assert_eq!(restore(&bad).err(), Some(Error::Malformed("stored record")));
 
+    // The wrong admin key: B's admin-signed add has no effect, so B's records can't verify.
+    let mut r = s.g_disk.restore_input(&s.g);
+    r.anchor.admin_pk = Some(tuck_crypto::AdminKey::from_bytes([8; 32]).public());
+    assert_eq!(
+        Engine::restore(r, keys(1), vk(), T0 + 70).err(),
+        Some(Error::Malformed("stored record"))
+    );
+
     // A duplicate base item.
     let mut r = s.g_disk.restore_input(&s.g);
     let first = r.base[0].clone();
@@ -359,7 +368,7 @@ fn restore_rejects_inconsistent_storage() {
 // ---- delta ---------------------------------------------------------------------------------
 
 fn solo() -> Engine {
-    Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, T0).unwrap()
+    Engine::create_vault_with_id(V, IDS[0], keys(1), vk(), 1, Some(admin().public()), T0).unwrap()
 }
 
 #[test]

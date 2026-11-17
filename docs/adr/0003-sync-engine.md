@@ -1,7 +1,7 @@
 # ADR 0003 — Sync engine, device keys and pairing core (Phase 3 design pass)
 
 - **Status:** Accepted (design pass, 2026-11-17). Refines CRYPTO.md §3, §6 and §8; CRYPTO.md points here.
-- **Scope now:** `tuck-crypto` device keys, `tuck-cbor`, `tuck-sync` (PLAN 3.1) and the `tuck-pair` core (CPace + the §8.4 state machine). **Waits for the owner's iPhone / team ID:** BLE, iroh, on-device pairing, keychain storage of device keys (spikes 0.5a–d). **Built since:** the vault wiring and persistence (§8, §10). **Built since:** the export/Welcome wire form (§11). **Next:** VK rotation (§12, Accepted 2026-11-17), then the mailbox (§9.3).
+- **Scope now:** `tuck-crypto` device keys, `tuck-cbor`, `tuck-sync` (PLAN 3.1) and the `tuck-pair` core (CPace + the §8.4 state machine). **Waits for the owner's iPhone / team ID:** BLE, iroh, on-device pairing, keychain storage of device keys (spikes 0.5a–d). **Built since:** the vault wiring and persistence (§8, §10). **Built since:** the export/Welcome wire form (§11). **Built since:** VK rotation (§12). **Revised 2026-11-17:** device removal and causal stability (§5, §6: the admin key and order-free removal). **Next:** the mailbox (§9.3).
 
 ## 1. Device keys
 
@@ -28,8 +28,8 @@
 |---|---|---|
 | 0x01 | item_put | `{0: item_id, 1: {field_id: value}}` — field writes; `null` clears a field |
 | 0x04 | item_purge | `{0: item_id}` |
-| 0x10 | device_add | `{0: device_id, 1: DPK, 2: DKPK, 3: NPK, 4: kdf (opaque map), 5: meta (bstr, Envelope 0x06)}` |
-| 0x11 / 0x12 | device_remove / device_lost | `{0: device_id, 1: cutoff_seq}` |
+| 0x10 | device_add | `{0: device_id, 1: DPK, 2: DKPK, 3: NPK, 4: kdf (opaque map), 5: meta (bstr, Envelope 0x06), 6: admin_sig (§5)}` |
+| 0x11 / 0x12 | device_remove / device_lost | `{0: device_id, 1: cutoff_seq, 2: admin_sig (§5)}` |
 | 0x14 | vk_rotate | `{0: epoch', 1: commit, 2: [[device_id, delivery], …]}` (§12) |
 | 0x16 | vk_grant | `{0: device_id, 1: [[epoch, commit], …], 2: delivery}` (§12) |
 
@@ -70,31 +70,96 @@ An item is `item_id → {field_id → Register}` plus a `purged` flag. A **write
 
 **At-rest/snapshot encoding of an item:** CBOR array `[2, item_id, purged, {field_id: [[hlc, device_id, value], …]}]`, winner first, then history newest first. The Milestone A flat payload is a CBOR **map**, so the two never get confused.
 
-## 5. Devices, validity and removal
+## 5. Devices, validity and removal (revised 2026-11-17: the admin key and order-free removal) — Accepted
 
-- **Trust anchor:** the genesis device `G` and its DPK, kept in the vault header (and sent in the pairing Welcome). `G`'s seq 1 is `device_add(G)`.
-- **Registry** = replay of every device op in the canonical order `(hlc, device_id, seq)`. An op is valid at its turn if its author is known by then and its seq ≤ the author's cutoff so far. `device_add(X)` makes X known (the first valid add of X fixes its DPK). `device_remove/lost(X, c)` sets `cutoff(X) = max(cutoff(X), c)`. **Remove beats add:** an add of X after a valid remove of X is ignored.
-- **Device-op HLCs:** a locally authored device op gets `hlc = max(tick(now), highest device-op HLC held + 1)`, so it always sorts after every device op its author has seen, including the add that admitted it, even when the author's clock is capped (§3). Only device ops get this bump. The clock itself isn't raised.
-- `cutoff_seq` = the remover's version-vector entry for X: "I accept X's ops up to here". The engine creates a remove only for a device that is active in its own view. Concurrent removes take the **max**, so ops some remover had already accepted are kept.
-- **Item op validity:** the author is known in the final registry, the signature verifies, and seq ≤ the final cutoff.
-- **Retraction:** when a newly arrived device op changes the registry, the engine rebuilds item state = base ⊔ every valid op still in the log. Rare: only removals do this.
-- **Known edge (Low, accepted):** device ops are checked against the cutoff so far in that order, item ops against the final cutoff. With two concurrent removes `c1 < s ≤ c2`, X's item op `s` stays but X's device op `s` can be dropped. It is still deterministic.
-- **Removal does not cascade:** devices that X added stay until removed themselves. On removal, the UI lists the devices X added so the user can remove them too.
-- **Trust limit (documented, not defended):** members are trusted. Two conflicting `device_add(X)` ops (only a malicious member could make them) can leave replicas counting X's ops differently. That is the same caveat as equivocation. A thief holding an unlocked device can do anything a member can before it is removed, including backdating HLCs to win the order of device ops. The defence is the visible device list, removal and VK rotation (§6.6, built in 3.2).
-- **Open problem (High, found 2026-11-17 while building §12; must be decided before release).** Replay order is author-chosen HLC, and a remove is checked only against cutoffs earlier in that order. So a device *already removed*, which still holds its DSK and an old VK, can author a `device_remove` of its remover with an HLC just above its own last op: below the remover's HLC, and allowed because the remover absorbed E's ops. That remove sorts first and wins. The removed device is active again, the owner's device is cut off at a cutoff the attacker picks, and that device's later ops (its rotation included) are retracted. No order rule based on HLC fixes this, because "concurrent" is always claimable. Options to weigh:
-  - (1) Removals must also carry a signature by a key derived from the master password. A thief with an unlocked app holds VK and LUK, not MKey. This adds a password-key op and an offline-guessing target equal to `wrap_pw`.
-  - (2) Concurrent mutual removals remove both devices, and a removal's cutoff never retracts its target's device ops. This trades the takeover for a denial of service of one device.
-  - (3) A seniority tiebreak. A stolen senior device then wins.
-  - The same root causes a correctness bug (Medium). Compaction judges causal stability on a partial registry, so a later, earlier-ordered removal can flip which devices count as active. Active devices then diverge after compacting. The rotation proptest gossips before it compacts for this reason.
+This revision closes the 2026-11-17 open problem (High): a removed device could back-date a counter-removal and undo its own removal. It also fixes the compaction bug (Medium) with the same root cause. Option (1) of the three weighed was chosen and refined. Option (2), "concurrent mutual removals remove both", survives inside it as the rule for late removes. Option (3), seniority, was rejected because a stolen senior device would win.
+
+- **Trust anchor:** the genesis device `G`, its DPK and the vault's **admin public key `APK`**, kept in the vault header and sent in the pairing Welcome. `G`'s seq 1 is `device_add(G)`.
+
+**The admin key.** The device list changes only with the master password or the Recovery Kit.
+- `ASK` is an Ed25519 seed, `rand(32)`, made once when the vault is created (or migrated, §8). `APK` is its public key.
+- Each device keeps two wraps of `ASK` in its header, and never holds ASK in the clear while the vault is just unlocked:
+  - `admin_wrap = Envelope(0x0A, AWK, ASK)`, with `AWK = HKDF(MKey, salt = vault_id, info = "tuck/v1/admin-wrap" ‖ device_id, 32)` and aad `"tuck/v1/admin-wrap" ‖ vault_id ‖ device_id`. MKey is the same Argon2id output that gives LUK (CRYPTO §5.1).
+  - `admin_rk_wrap = Sealed(0x15, to RPK, ASK, ctx "tuck/v1/rk-admin" ‖ vault_id ‖ device_id)`.
+- An admin action (sponsoring a joiner, removing a device) asks for the master password, opens `admin_wrap`, signs, and drops ASK.
+- *Why a random secret behind the password, not a key derived from it:*
+  - APK never changes when the password changes or is recovered, so no key chain has to be ordered. Ordering a chain would reopen the back-dating problem.
+  - No password-derived value leaves the device, so CRYPTO §5.1 still holds. ASK crosses devices only inside the Welcome, like VK.
+  - The offline-guessing exposure is exactly `wrap_pw`'s: the same MKey, the same per-device parameters, the same file. No new verifier is published.
+- *Does an unlocked app ever hold MKey?* No. Unlock derives MKey, keeps LUK and drops MKey. LUK can't open `admin_wrap` because of its different HKDF label. So a thief holding an unlocked device can't add or remove devices without the password, even with DSK or a memory dump. MKey exists only for the moment of an unlock or an admin action, like the password itself.
+- **Password change.** Today it is local: the old MKey opens `admin_wrap` and the new MKey re-wraps it. With CRYPTO §5.3, the change op will carry each device's new `admin_wrap` next to its new `wrap_pw`, since A runs B's Argon2 for that anyway. APK stays the same.
+- **Recovery Kit.**
+  - Recovery opens `admin_rk_wrap` with RSK and re-wraps ASK under the new password.
+  - A new Kit re-seals ASK to RPK2 at commit, so starting one needs the master password. The exception is right after a recovery: the vault keeps the recovered ASK until that offer is answered or the vault locks.
+  - A vault whose Kit predates the admin key gets `admin_rk_wrap` at the next password unlock, since sealing needs only RPK.
+- **Accepted limit:** ASK can't be revoked short of a new vault. Someone who learns the master password and holds one of the vault's devices, even a removed one, can keep removing devices: a denial of service. They can't make a removed device active again, add a trusted device, author a valid key op (so they can't read a new epoch), or cut anyone's edits. Changing the password doesn't end this, because "before the change" can always be claimed.
+
+**Admin-signed device ops.** `device_add` gains body key 6, and `device_remove`/`device_lost` gain body key 2:
+`admin_sig = Ed25519(ASK, "tuck/v1/admin-sig" ‖ vault_id ‖ author_id ‖ u64(seq) ‖ u32(epoch) ‖ u64(hlc) ‖ u8(kind) ‖ SHA-256(body without the signature key))`, verified with `verify_strict` under APK.
+- *Why bind author, seq, epoch and hlc:* a signature can't be lifted into another op, and a device holding DSK but not ASK can't re-issue its own admin-signed op at the same seq with another clock (equivocation that would reorder adds).
+- Only the genesis's own `device_add` at seq 1 needs no admin signature, because the anchor covers it.
+- A device op without a valid admin signature is verified, kept and forwarded like any op, but changes nothing.
+- A vault with no APK yet (a development vault, §8) can't add or remove devices.
+
+**Registry.** It is order-free, and it replaces the HLC-ordered replay. The inputs are the anchor and every device op, each with the DPK its record was verified against.
+1. **Removals.** Every admin-signed remove counts, whoever authored it and whenever. The admin signature is the authority, not the author's standing.
+   - `removed(X)` holds if any remove targets X. `lost(X)` holds if any of those is a `device_lost`.
+   - `cut_all(X)` is the **minimum** cutoff over all of them.
+2. **Trusted** (one pass over admin-signed adds, in `(hlc, device_id, seq)` order):
+   - An add counts if its author is trusted with the DPK its record was verified against, its seq ≤ `cut_all(author)` (no limit if the author isn't removed), and the target's DPK isn't set yet.
+   - The genesis is trusted from the anchor. The first add that counts fixes the DPK.
+3. **In and late removes.** A remove is *in* if its author is trusted and its seq ≤ `cut_all(author)`. Otherwise it is *late*.
+   - `cut(X)` is the minimum cutoff over the in-removes of X (no limit if there are none).
+4. **Known** (the same pass, with `cut` in place of `cut_all`): which devices' records verify, and with which DPK. A device is trusted only if both passes fixed the same DPK.
+5. **Active** means trusted and not removed. Only active devices author ops and get keys.
+6. **Validity:**
+   - An **item op** counts if its author is known and its seq ≤ `cut(author)`.
+   - A **key op** (§12) counts if its author is trusted and its seq ≤ `cut_all(author)`.
+   - Device ops follow steps 1–4.
+
+Why each rule:
+- *Why order-free:* HLCs and cutoffs are chosen by their author, so any rule that orders removals lets a removed device claim it acted first. Here no order is involved. A removed device without the password can't sign a remove that counts, and every other op it authors past its cutoff is void.
+- *Why the minimum (was the maximum):* a maximum would let anyone with the password extend a removed device's cutoff and make it count again. Concurrent removes of one device now keep only what every remover accepted. So a few last edits of the removed device can disappear on the device that had seen them.
+- *Why two cutoffs:*
+  - `cut_all` (every removal) guards everything that gives power: trust, adds and key ops.
+  - `cut` (in-removes only) decides which edits count.
+  - A late remove is authored by a device past its own cutoff, so concurrently with or after its own removal. It still deactivates its target, but it never retracts anyone's edits. That is what keeps compaction safe (§6).
+- *Concurrent mutual removal* (A removes E while E removes A): both removes are late, so both devices are removed and neither loses its edits. Each one's edits keep counting, because it has no `cut`.
+  - The UI shows such a device as removed with its edits not cut off. Removing it again from another device sets a cut: `remove_device` is allowed for any known device other than this one that has no `cut` yet.
+  - This replaces "the earlier HLC wins".
+- *Threats, checked:*
+  - **A removed device without the password:** it can't sign a remove or an add. Its item ops past `cut` and its key ops past `cut_all` are void, and back-dating gains nothing. This closes the High problem.
+  - **A removed device with the password:**
+    - It can remove devices. Its removes are late: they deactivate and never cut.
+    - Once every device that removed it is removed too, it has no in-remove left, so its edits count again.
+    - It can't become active, add a trusted device, author a valid key op or cut anyone's edits.
+    - Recovery from this is a new vault. Documented and accepted.
+  - **A thief holding an unlocked active device without the password:** it can edit and rotate until it is removed, as before. It can no longer add or remove devices, even with the raw DSK.
+- **Retraction:** when a newly arrived device op changes the registry, the engine rebuilds item state = base ⊔ every valid op still in the log.
+- **Device-op HLCs (unchanged):** a locally authored device op gets `hlc = max(tick(now), highest device-op HLC held + 1)`. That keeps a device's adds after the add that admitted it, which the single pass needs.
+- `cutoff_seq` is the remover's version-vector entry for X: "I accept X's ops up to here". The engine removes only a known device other than itself with no `cut` yet.
+- **Removal does not cascade:** devices that X added stay until they are removed themselves. On removal, the UI lists the devices X added so the user can remove them too.
+- **Trust limit:** members are trusted. Two conflicting `device_add(X)` ops, which only someone holding ASK could make, can leave replicas counting X's ops differently. So can an ASK holder equivocating an admin-signed op (two records for one `(device, seq)`): replicas keep the first they saw and may disagree on whether a remove is in or late. That is the same caveat as equivocation. A device added between its adder's `cut_all` and `cut` (again only with ASK) is known but not trusted: its records verify, but it never authors, gets keys or counts for stability, and its removes are always late.
+- **Superseded:**
+  - "Remove beats add" became "removal is permanent", and adds never undo it.
+  - The "known edge (Low)" no longer applies.
+  - The "open problem (High)" is closed by the rules above.
 
 ## 6. Version vectors, receipt and compaction
 
 - `VV = {device_id → highest contiguous seq received and signature-verified}`. Ops ahead of a gap, or from a device not yet known, wait in **pending** and are **not** counted in the VV, so peers keep resending them until they are verified. A signature failure drops the record (and it's never counted).
 - Every device stores and forwards every record it holds (gossip). Sync between two engines: exchange VVs → each sends the records the other lacks → each acknowledges with its new VV.
 - Same `(device_id, seq)` with different bytes = equivocation: keep the first, flag the device. Backups never restore a `device_id` or seq; a restored device re-pairs as a new device.
-- **Causal stability:** an op `(D, s)` is stable when, for every active device E, the latest VV that E acknowledged has `VV_E[D] ≥ s`, and we hold E's own ops up to `VV_E[E]`. Any remove made after such an ack has a cutoff ≥ s, so a stable op can never be retracted.
-- **Compaction** folds stable item ops into the base snapshot and drops their records. Device ops are never compacted (they are few, and the registry replay needs all of them). A joining device bootstraps from its sponsor's export: base + device ops + unstable records.
-- A removed device is outside causal stability, so after compaction it may stop converging. That is intended: peers refuse it and VK rotation cuts it off (§6.6).
+- **Causal stability (revised 2026-11-17, Accepted).** An item op `(D, s)` is stable when, for every trusted device Y other than this one, either:
+  - Y acknowledged `VV_Y[D] ≥ s` and we hold Y's own ops up to `VV_Y[Y]` (as before), or
+  - Y is removed and we hold Y's ops up to `cut_all(Y)`.
+- *Why it holds:*
+  - An edit is retracted only by a new in-remove (§5).
+  - An in-remove that Y authors after its ack has a cutoff ≥ its ack, because VVs only grow. One authored before the ack is already held. An in-remove by a removed Y has seq ≤ `cut_all(Y)`, so it is held too.
+  - Late removes never retract. New removals only turn more removes late, which raises `cut`.
+  - So a concurrent removal that arrives after a compaction can't retract a folded op. Compaction never waits for a removed device itself, which matters because a stolen phone never acks. *Was:* stability counted only active devices, so a late counter-removal could flip the registry after compacting and make active devices diverge.
+- **Compaction** folds stable item ops into the base snapshot and drops their records. Device ops are never compacted (they are few, and the registry needs all of them). A joining device bootstraps from its sponsor's export: base + device ops + unstable records.
+- A removed device may stop converging after compaction. That is intended: its later ops are void and VK rotation cuts it off (§12).
 
 ## 7. Done-check for PLAN 3.1 (property tests)
 
@@ -113,6 +178,8 @@ Milestone A vaults are development-only, but the migration is cheap. The store m
 3. The device is alone, so every op is stable at once and compaction folds them into the base. Every item row is rewritten in the §4 array form under a fresh IK. Only the `device_add` record stays in `ops`.
 
 If anything fails, the transaction rolls back and the vault stays as it was; the next unlock tries again.
+
+**Admin key (added 2026-11-17, store schema v4).** `meta` gains `admin_pk` (plaintext), `admin_wrap` and `admin_rk_wrap` (§5). A vault with `admin_pk` unset (v3 vaults made before the admin key) gets one at its next unlock or recover, in the same transaction as any data migration, but only if the registry knows no device other than this one (the genesis). Otherwise its device list stays fixed. Such vaults exist only in development.
 
 ## 9. Pairing core (CRYPTO §8, refined)
 
@@ -150,25 +217,25 @@ If anything fails, the transaction rolls back and the vault stays as it was; the
 ## 11. Export (snapshot wire form) and the Welcome (CRYPTO §6.5, §8.5–8.6 refined, 2026-11-17)
 
 **Sealed export** (`Engine::seal_export`): what a sponsor hands a joiner; later also the snapshot inside a backup (§7.3).
-- `body` = CBOR `{0: v=1, 1: vault_id, 2: epoch, 3: author device_id, 4: snapshot_id (random, never 0¹⁶), 5: created_hlc, 6: genesis_id, 7: genesis_dpk, 8: base VV, 9: [base items, §4 array form, ascending item_id], 10: [records (bstr): log in (device, seq) order, then pending], 11: key ring (§12)}`.
+- `body` = CBOR `{0: v=1, 1: vault_id, 2: epoch, 3: author device_id, 4: snapshot_id (random, never 0¹⁶), 5: created_hlc, 6: genesis_id, 7: genesis_dpk, 8: base VV, 9: [base items, §4 array form, ascending item_id], 10: [records (bstr): log in (device, seq) order, then pending], 11: key ring (§12), 12: APK (absent if the vault has none, §5)}`.
 - `signed = body ‖ Ed25519(DSK_author, "tuck/v1/snap-sig" ‖ SHA-256(body))`.
 - `wire = author_device_id[16] ‖ snapshot_id[16] ‖ Envelope(0x04, OLK_epoch, pad(signed, 256), aad = "tuck/v1/snap" ‖ vault_id ‖ author_device_id ‖ snapshot_id)`.
 - **Open** (`Engine::join_sealed`): the outer ids → AEAD → unpad → split off the last 64 bytes → strict decode (canonical; `v`, vault, epoch, author and snapshot id must equal the outer values, the genesis must equal the anchor the caller got from the Welcome) → join as today → the author must be active in the joined registry and the signature must pass `verify_strict` with its DPK. Any failure discards the engine.
 - *Why sign:* OLK is shared by every member, so the envelope only proves "some member made this". After compaction the base items are no longer individually signed; the signature binds them to the author.
 
-**Welcome** (sponsor → joiner, frame 1 of the pairing channel, §9): CBOR `{0: v=1, 1: vault_id, 2: epoch, 3: VK, 4: genesis_id, 5: genesis_dpk, 6: RPK (absent if the vault has none), 7: pw_verify {0: salt_pw_S, 1: m_kib, 2: t, 3: p, 4: tag}, 8: export {0: snapshot_id, 1: length, 2: SHA-256(wire)}}`. Integer keys ≥ 9 are reserved (sync mode, server URL, sponsor addresses: 3.3/3.4) and ignored; any other unknown top-level key is rejected. Two caps are checked at decode, because the joiner acts on them before it trusts anything: Argon2 memory ≤ the Desktop class (256 MiB), since the joiner runs Argon2 with the sponsor's parameters before it knows the password is right, and export length ≤ 256 MiB (`MAX_EXPORT_LEN`), so a transport can size the download from `len`.
+**Welcome** (sponsor → joiner, frame 1 of the pairing channel, §9): CBOR `{0: v=1, 1: vault_id, 2: epoch, 3: VK, 4: genesis_id, 5: genesis_dpk, 6: RPK (absent if the vault has none), 7: pw_verify {0: salt_pw_S, 1: m_kib, 2: t, 3: p, 4: tag}, 8: export {0: snapshot_id, 1: length, 2: SHA-256(wire)}, 9: ASK (32 bytes; absent if the vault has no admin key, §5)}`. The joiner derives APK from ASK; it is the third anchor value and must equal export key 12. Integer keys ≥ 10 are reserved (sync mode, server URL, sponsor addresses: 3.3/3.4) and ignored; any other unknown top-level key is rejected. Two caps are checked at decode, because the joiner acts on them before it trusts anything: Argon2 memory ≤ the Desktop class (256 MiB), since the joiner runs Argon2 with the sponsor's parameters before it knows the password is right, and export length ≤ 256 MiB (`MAX_EXPORT_LEN`), so a transport can size the download from `len`.
 - `tag = HMAC-SHA256(HKDF-SHA256(ikm = MKey_S, salt = ∅, info = "tuck/v1/pw-verify", 32), vault_id)`.
 - It replaces CRYPTO §8.5's `device_list`: the device ops travel in the export and are checked against the genesis anchor in the Welcome. The export is pinned by length and hash, so the bulk transfer can use any transport. About 1.5 KB with an RPK, so it fits BLE.
 - It carries VK: zeroized on drop, `Debug` redacted.
 
 **Sponsor** (`UnlockedVault::sponsor(password, joiner_record)`, after both users confirmed the emoji):
-1. Re-check the master password (Argon2 with this device's parameters). *Why:* a thief holding an unlocked device must not be able to add their own device; the same MKey gives the `tag`.
+1. Re-check the master password (Argon2 with this device's parameters). *Why:* a thief holding an unlocked device must not be able to add their own device; the same MKey gives the `tag` and opens `admin_wrap`, whose ASK signs the add (§5) and travels in the Welcome.
 2. `add_device(joiner)` and commit, so the add survives a crash before the Welcome goes out.
 3. Seal the export; build the Welcome. VK leaves the device only inside the Welcome.
 
 **Joiner:**
 1. `Welcome::check_password(pw)`: Argon2 with the sponsor's parameters (they must pass `KdfParams::validate`, ceiling included), so a typo shows before the bulk transfer.
-2. `Vault::join(path, &welcome, pw, class, keys, export_wire)`: length and SHA-256 must match the Welcome; `join_sealed`; the device id is the one the sponsor added for this device's DPK; a fresh `salt_pw` and this device's class parameters give `wrap_pw`; `recovery_wrap` is sealed to RPK and bound to this device (§7.1); one transaction creates the store with the genesis in its header and writes the whole delta (as `create`). Nothing is left on disk on failure, and an existing non-empty file is never touched.
+2. `Vault::join(path, &welcome, pw, class, keys, export_wire)`: length and SHA-256 must match the Welcome; `join_sealed`; the device id is the one the sponsor added for this device's DPK; a fresh `salt_pw` and this device's class parameters give `wrap_pw`; `recovery_wrap` is sealed to RPK and bound to this device (§7.1); ASK from the Welcome must give the export's APK, and is kept as `admin_wrap` under this device's MKey and `admin_rk_wrap` to RPK (§5); one transaction creates the store with the genesis in its header and writes the whole delta (as `create`). Nothing is left on disk on failure, and an existing non-empty file is never touched.
 
 **Vault sync hooks** (for the transports, 3.3): `version_vector()`, `records_missing_from(peer_vv)`, `receive(records)` (commits and refreshes the view), `record_ack(device, vv)` (commits).
 
@@ -198,8 +265,8 @@ Refinements made while building it: key ops are sealed under the genesis key, de
 - An active member can still add valid keys, one accepted `vk_rotate` each. That is the same order of harm as flooding the log, which members can already do.
 
 **Derived from the log** (identical on devices holding the same log):
-- *Candidates*: the genesis key, plus `(epoch', commit)` of every verified `vk_rotate` sealed at the creation epoch. Two ops naming the same KeyId are one candidate: holders merge, and it is valid if either op is. *Valid*: the genesis key always. A rotation is valid when the final registry accepts its author at that seq (like item ops), `epoch'` is above the creation epoch, and, above creation + 1, the log holds a valid candidate at `epoch' − 1`. Epochs stay dense, so no member can jump the epoch toward `u32::MAX`.
-- *Holders(K)*: for the genesis key, every device the registry knows (every member holds it, so it is never granted); for a rotation, its author and recipients; plus every recipient of a verified `vk_grant` listing K. Counted only from ops the registry accepts at that seq, so a removed device can neither fake a taint by copying a live commit nor stop grants by listing recipients.
+- *Candidates*: the genesis key, plus `(epoch', commit)` of every verified `vk_rotate` sealed at the creation epoch. Two ops naming the same KeyId are one candidate: holders merge, and it is valid if either op is. *Valid*: the genesis key always. A rotation is valid when its author is trusted and its seq ≤ `cut_all(author)` (§5, the strict cutoff; *why:* under the lenient item cutoff, a removed device holding the password could make its own rotation valid and read the next epoch), `epoch'` is above the creation epoch, and, above creation + 1, the log holds a valid candidate at `epoch' − 1`. Epochs stay dense, so no member can jump the epoch toward `u32::MAX`.
+- *Holders(K)*: for the genesis key, every device the registry knows (every member holds it, so it is never granted); for a rotation, its author and recipients; plus every recipient of a verified `vk_grant` listing K. Counted only from key ops valid by the same strict rule, so a removed device can neither fake a taint by copying a live commit nor stop grants by listing recipients.
 - *Live*: valid and at least one holder is active. `E_max` = the highest epoch with a live candidate.
 - *Tainted*: some live candidate at `E_max` has a holder that is known but not active.
 

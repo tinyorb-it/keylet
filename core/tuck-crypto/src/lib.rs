@@ -8,6 +8,7 @@
 
 #![forbid(unsafe_code)]
 
+mod admin;
 mod delivery;
 mod device;
 mod envelope;
@@ -20,6 +21,7 @@ mod sealed;
 #[cfg(any(test, feature = "test-vectors"))]
 pub mod vectors;
 
+pub use admin::{AdminKey, Awk, aad_rk_admin, derive_awk, unwrap_admin, verify_admin, wrap_admin};
 pub use delivery::{MAX_DELIVERY_KEYS, open_vk_delivery, seal_vk_delivery, vk_commit};
 pub use device::{DEVICE_SECRET_LEN, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, verify_strict};
 #[cfg(any(test, feature = "test-vectors"))]

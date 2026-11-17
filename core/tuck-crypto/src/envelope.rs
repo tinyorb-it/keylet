@@ -34,6 +34,8 @@ pub enum Kind {
     Export = 0x07,
     /// Attachment chunk.
     Attachment = 0x08,
+    /// Admin-key wrap, key `AWK`.
+    AdminWrap = 0x0A,
 }
 
 impl Kind {
@@ -47,6 +49,7 @@ impl Kind {
             0x06 => Self::DeviceMeta,
             0x07 => Self::Export,
             0x08 => Self::Attachment,
+            0x0A => Self::AdminWrap,
             other => return Err(Error::UnknownKind(other)),
         })
     }
@@ -78,6 +81,10 @@ pub mod aad {
     /// Kind 0x05: `"tuck/v1/lw-pw" ‖ vault_id ‖ device_id`.
     pub fn local_pw_wrap(vault_id: &VaultId, device_id: &DeviceId) -> Vec<u8> {
         cat(&[b"tuck/v1/lw-pw", vault_id, device_id])
+    }
+    /// Kind 0x0A: `"tuck/v1/admin-wrap" ‖ vault_id ‖ device_id`.
+    pub fn admin_wrap(vault_id: &VaultId, device_id: &DeviceId) -> Vec<u8> {
+        cat(&[b"tuck/v1/admin-wrap", vault_id, device_id])
     }
     /// Kind 0x06: `"tuck/v1/meta" ‖ vault_id ‖ device_id`.
     pub fn device_meta(vault_id: &VaultId, device_id: &DeviceId) -> Vec<u8> {

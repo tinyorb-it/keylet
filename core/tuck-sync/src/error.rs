@@ -35,6 +35,15 @@ pub enum Error {
     /// A device can't remove itself.
     #[error("a device cannot remove itself")]
     SelfRemoval,
+    /// The vault has no admin key yet, so devices can't be added or removed.
+    #[error("the vault has no admin key")]
+    NoAdminKey,
+    /// The admin key given is not the vault's admin key.
+    #[error("wrong admin key")]
+    WrongAdminKey,
+    /// The vault already has an admin key; it can be set only once.
+    #[error("the vault already has an admin key")]
+    AdminKeyAlreadySet,
     /// The export does not contain this device's own `device_add`.
     #[error("the export does not add this device")]
     NotAdded,

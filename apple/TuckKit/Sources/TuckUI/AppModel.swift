@@ -209,12 +209,13 @@ public final class AppModel {
     }
 
     /// Starts a new Recovery Kit and returns its text, for view state only. The current kit keeps
-    /// working until `commitRecoveryRotation()`.
-    public func beginRecoveryRotation() async -> String? {
+    /// working until `commitRecoveryRotation()`. `password` is the master password (nil only right
+    /// after a recovery).
+    public func beginRecoveryRotation(password: String?) async -> String? {
         errorMessage = nil
         await pendingLock?.value
         do {
-            return try await service.beginRecoveryRotation()
+            return try await service.beginRecoveryRotation(password: password)
         } catch {
             handle(error)
             return nil

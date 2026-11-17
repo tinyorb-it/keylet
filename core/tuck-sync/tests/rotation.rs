@@ -3,7 +3,7 @@
 
 mod common;
 
-use common::Disk;
+use common::{Disk, admin};
 use proptest::prelude::*;
 use tuck_cbor::Value;
 use tuck_crypto::{
@@ -45,14 +45,26 @@ fn write_vk(e: &Engine) -> VaultKey {
 }
 
 fn join(n: u8, ex: &tuck_sync::Export, now: u64) -> Engine {
-    Engine::join(V, IDS[0], keys(1).dpk(), keys(n), vk0(), 0, ex, now).unwrap()
+    Engine::join(
+        V,
+        common::anchor(IDS[0], keys(1).dpk()),
+        keys(n),
+        vk0(),
+        0,
+        ex,
+        now,
+    )
+    .unwrap()
 }
 
 /// G (index 0) creates the vault at epoch 0 and adds devices 2..=n, who join from its export.
 fn group(n: u8) -> Vec<Engine> {
-    let mut g = Engine::create_vault_with_id(V, IDS[0], keys(1), vk0(), 0, T0).unwrap();
+    let mut g =
+        Engine::create_vault_with_id(V, IDS[0], keys(1), vk0(), 0, Some(admin().public()), T0)
+            .unwrap();
     for i in 2..=n {
-        g.add_device(record_for(i), T0 + u64::from(i)).unwrap();
+        g.add_device(record_for(i), &admin(), T0 + u64::from(i))
+            .unwrap();
     }
     let ex = g.export();
     let mut out = vec![g];
@@ -147,7 +159,8 @@ fn assert_converged(e: &[Engine]) {
 fn removal_and_rotation_cut_the_removed_device_off() {
     let mut e = group(3);
     sync_all(&mut e, T0 + 20);
-    e[0].remove_device(IDS[2], false, T0 + 30).unwrap();
+    e[0].remove_device(IDS[2], false, &admin(), T0 + 30)
+        .unwrap();
     let rot = e[0].rotate(T0 + 31).unwrap();
     assert_eq!(
         epoch_of(&rot),
@@ -258,10 +271,12 @@ fn concurrent_removals_with_rotations_end_clean() {
     sync_all(&mut e, T0 + 20);
     let mut rotations = 0;
     // Partition: G removes C, B removes D, each rotating, neither seeing the other.
-    e[0].remove_device(IDS[2], false, T0 + 30).unwrap();
+    e[0].remove_device(IDS[2], false, &admin(), T0 + 30)
+        .unwrap();
     e[0].rotate(T0 + 31).unwrap();
     rotations += 1;
-    e[1].remove_device(IDS[3], false, T0 + 32).unwrap();
+    e[1].remove_device(IDS[3], false, &admin(), T0 + 32)
+        .unwrap();
     e[1].rotate(T0 + 33).unwrap();
     rotations += 1;
     assert_eq!(e[0].epoch(), 1);
@@ -297,10 +312,11 @@ fn concurrent_removals_with_rotations_end_clean() {
 fn joiner_after_a_rotation_gets_every_key() {
     let mut e = group(2);
     sync_all(&mut e, T0 + 20);
-    e[0].remove_device(IDS[1], false, T0 + 30).unwrap();
+    e[0].remove_device(IDS[1], false, &admin(), T0 + 30)
+        .unwrap();
     e[0].rotate(T0 + 31).unwrap();
     put(&mut e[0], 1, "old", T0 + 32);
-    e[0].add_device(record_for(4), T0 + 33).unwrap();
+    e[0].add_device(record_for(4), &admin(), T0 + 33).unwrap();
     let acts = e[0].maintain_keys(T0 + 34).unwrap();
     assert_eq!(acts.grants, 1, "one grant to the joiner");
     assert!(!acts.rotated);
@@ -310,8 +326,7 @@ fn joiner_after_a_rotation_gets_every_key() {
     let sealed = g.seal_export().unwrap();
     let d = Engine::join_sealed(
         V,
-        IDS[0],
-        keys(1).dpk(),
+        common::anchor(IDS[0], keys(1).dpk()),
         keys(4),
         write_vk(g),
         g.epoch(),
@@ -342,7 +357,7 @@ fn add_concurrent_with_a_rotation() {
     let mut e = group(2); // G B
     sync_all(&mut e, T0 + 20);
     // Partition: G adds D; B rotates (B doesn't know D).
-    e[0].add_device(record_for(4), T0 + 30).unwrap();
+    e[0].add_device(record_for(4), &admin(), T0 + 30).unwrap();
     let ex = e[0].export();
     e[1].rotate(T0 + 31).unwrap();
     let d = join(4, &ex, T0 + 32);
@@ -369,7 +384,8 @@ fn add_concurrent_with_a_rotation() {
 fn a_rotation_after_the_cutoff_is_never_a_write_key() {
     let mut e = group(2);
     sync_all(&mut e, T0 + 20);
-    e[0].remove_device(IDS[1], false, T0 + 30).unwrap();
+    e[0].remove_device(IDS[1], false, &admin(), T0 + 30)
+        .unwrap();
     e[0].rotate(T0 + 31).unwrap();
     let kg = e[0].write_key();
     // B doesn't know it was removed and rotates, with a later clock so it would win by HLC.
@@ -393,7 +409,8 @@ fn a_cut_off_rotation_key_reaches_peers_through_grants() {
     let mut e = group(3); // G B H
     sync_all(&mut e, T0 + 20);
     // G removes B and rotates to Kg; H doesn't see this yet.
-    e[0].remove_device(IDS[1], false, T0 + 30).unwrap();
+    e[0].remove_device(IDS[1], false, &admin(), T0 + 30)
+        .unwrap();
     e[0].rotate(T0 + 31).unwrap();
     let kg = e[0].write_key();
     // B, unaware, rotates to Kb and delivers it to G and H.
@@ -525,8 +542,10 @@ fn junk_rotations(author: &Engine, n_author: u8, to: usize, n: u32) -> Vec<Vec<u
 fn junk_from_one_device_does_not_block_another_devices_unsure_key() {
     let mut e = group(4); // G B E X
     sync_all(&mut e, T0 + 20);
-    e[0].remove_device(IDS[2], false, T0 + 30).unwrap();
-    e[0].remove_device(IDS[3], false, T0 + 31).unwrap();
+    e[0].remove_device(IDS[2], false, &admin(), T0 + 30)
+        .unwrap();
+    e[0].remove_device(IDS[3], false, &admin(), T0 + 31)
+        .unwrap();
     {
         let (g, b) = two(&mut e, 0, 1);
         sync(g, b, T0 + 32);
@@ -550,7 +569,8 @@ fn junk_from_one_device_does_not_block_another_devices_unsure_key() {
 fn junk_rotations_cannot_block_a_real_rotation() {
     let mut e = group(3); // G B C
     sync_all(&mut e, T0 + 20);
-    e[0].remove_device(IDS[2], false, T0 + 30).unwrap();
+    e[0].remove_device(IDS[2], false, &admin(), T0 + 30)
+        .unwrap();
     {
         let (g, b) = two(&mut e, 0, 1);
         sync(g, b, T0 + 31);
@@ -636,7 +656,8 @@ fn a_grant_before_its_rotation_is_taken_later() {
 fn removed_device_cannot_fake_taint_or_holders() {
     let mut e = group(3); // G B C
     sync_all(&mut e, T0 + 20);
-    e[0].remove_device(IDS[2], false, T0 + 30).unwrap();
+    e[0].remove_device(IDS[2], false, &admin(), T0 + 30)
+        .unwrap();
     e[0].rotate(T0 + 31).unwrap();
     {
         let (g, b) = two(&mut e, 0, 1);
@@ -682,7 +703,7 @@ fn device_add_with_bad_dkpk_is_refused() {
         "pick bytes that fail the modulus check"
     );
     assert!(matches!(
-        e[0].add_device(r, T0 + 5),
+        e[0].add_device(r, &admin(), T0 + 5),
         Err(Error::Malformed("dkpk"))
     ));
 }
@@ -742,7 +763,8 @@ fn a_device_cannot_remove_itself() {
     let mut e = group(2);
     let me = *e[0].device_id();
     assert_eq!(
-        e[0].remove_device(me, false, T0 + 30).unwrap_err(),
+        e[0].remove_device(me, false, &admin(), T0 + 30)
+            .unwrap_err(),
         Error::SelfRemoval
     );
     assert!(e[0].registry().is_active(&me));
@@ -754,7 +776,7 @@ fn a_device_cannot_remove_itself() {
 fn concurrent_joiner_unblocks_from_one_stream() {
     let mut e = group(2); // G B
     sync_all(&mut e, T0 + 20);
-    e[0].add_device(record_for(4), T0 + 30).unwrap();
+    e[0].add_device(record_for(4), &admin(), T0 + 30).unwrap();
     let ex = e[0].export();
     let d = join(4, &ex, T0 + 31);
     // Partitioned from G, B rotates and writes at epoch 1, not knowing D.
@@ -869,7 +891,8 @@ fn key_op_sealed_under_a_later_key_has_no_effect() {
 fn removal_at_the_genesis_epoch_taints_and_maintenance_rotates() {
     let mut e = group(3);
     sync_all(&mut e, T0 + 20);
-    e[0].remove_device(IDS[2], false, T0 + 30).unwrap();
+    e[0].remove_device(IDS[2], false, &admin(), T0 + 30)
+        .unwrap();
     {
         let (g, b) = two(&mut e, 0, 1);
         sync(g, b, T0 + 40);
@@ -962,7 +985,7 @@ fn check(acts: &[Act]) -> Result<(), TestCaseError> {
             Act::Sync { from, to } => push_idx(&mut e, usize::from(from), usize::from(to), now),
             Act::RemoveRotate { by, target } => {
                 let d = &mut e[usize::from(by)];
-                if d.remove_device(IDS[usize::from(target)], false, now)
+                if d.remove_device(IDS[usize::from(target)], false, &admin(), now)
                     .is_ok()
                 {
                     let _ = d.rotate(now);
@@ -975,34 +998,31 @@ fn check(acts: &[Act]) -> Result<(), TestCaseError> {
                 let _ = e[usize::from(dev)].maintain_keys(now);
             }
             Act::Compact { dev } => {
-                // Compaction is only safe once every device op has reached every active
-                // device (ADR 0003 §6: a device removed concurrently with a compaction may
-                // diverge by design), so gossip and maintain first.
-                now += 1000;
-                settle(&mut e, now);
                 e[usize::from(dev)].compact();
             }
         }
     }
     let (rounds, _) = settle(&mut e, now + 1000);
     prop_assert!(rounds <= 20);
+    // Concurrent admin-signed removals can remove every device (ADR 0003 §5); then there is
+    // nothing more to agree on than that gossip settled.
     let active = e[0].registry().active();
-    let wk = e[0].write_key();
-    let mut live = Vec::new();
+    let live: Vec<usize> = (0..e.len()).filter(|&i| active.contains(&IDS[i])).collect();
+    let Some(&first) = live.first() else {
+        return Ok(());
+    };
+    let wk = e[first].write_key();
     for (i, d) in e.iter().enumerate() {
-        if active.contains(&IDS[i]) {
-            live.push(i);
-        } else {
+        if !live.contains(&i) {
             prop_assert!(
                 !d.key_ring().contains(&wk),
                 "removed device {i} holds the final key"
             );
         }
     }
-    prop_assert!(live.contains(&0));
     for &i in &live {
-        prop_assert_eq!(&*e[i].state_bytes(), &*e[0].state_bytes());
-        prop_assert_eq!(e[i].version_vector(), e[0].version_vector());
+        prop_assert_eq!(&*e[i].state_bytes(), &*e[first].state_bytes());
+        prop_assert_eq!(e[i].version_vector(), e[first].version_vector());
         prop_assert_eq!(e[i].write_key(), wk);
         let view = e[i].key_view();
         prop_assert!(!view.tainted);

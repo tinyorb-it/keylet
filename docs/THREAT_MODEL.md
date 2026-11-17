@@ -84,6 +84,7 @@ Web pages the user visits (autofill + passkeys)                               bo
 | Malware reads the clipboard | Concealed pasteboard type, auto-clear after 30 s (configurable), clipboard-history exclusion on Windows, autofill preferred over copy | Malware running at the moment of copy wins |
 | Malware talks to the native-messaging socket | Owner-only socket, extension pairing with a SAS, per-session keys, only the chosen credential crosses (CRYPTO §10) | Malware as the same user can watch the screen and type into the extension. **Same-user malware is out of scope** (§6) |
 | Malware scrapes app memory | Hardened runtime (macOS), no debug entitlements in release builds, VK dropped on lock | Out of scope against root/admin |
+| Thief with an unlocked device adds or removes devices | Both need the master password: the admin key is never held while merely unlocked (ADR 0003 §5) | It can still edit and rotate until removed |
 
 ### 5.3 Pairing (A7, A1)
 | Threat | Mitigation | Residual risk |
@@ -125,6 +126,7 @@ Web pages the user visits (autofill + passkeys)                               bo
 |---|---|---|
 | Removed device keeps syncing | VK rotation → new mailbox ID/token; peers refuse its keys (CRYPTO §6.6) | |
 | Removed device decrypts future data | New epoch keys (OLK/KWK); "lost" also re-keys every item | It keeps everything it had before removal (unavoidable). The UI suggests changing the most important passwords |
+| Removed device undoes its removal or removes yours (back-dating its ops) | Device adds and removals need the admin key, which only the master password or the Recovery Kit opens; removal rules don't depend on any order; its ops past its cutoff are void (ADR 0003 §5) | If the holder also knows the master password: it can keep removing devices (denial of service) and, once every device that removed it is removed too, its edits count again. It can never become active, add a trusted device or read a new epoch. Recovery is a new vault |
 
 ### 5.8 Supply chain (A8)
 | Threat | Mitigation | Residual risk |

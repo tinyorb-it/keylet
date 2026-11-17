@@ -40,6 +40,10 @@ pub enum Error {
     /// `commit_recovery_rotation` was called with no pending Recovery Key.
     #[error("no recovery rotation in progress")]
     NoPendingRecovery,
+    /// Starting a Recovery Key rotation needs the master password: this vault has an admin key
+    /// and no recovery just proved it.
+    #[error("the master password is required")]
+    PasswordRequired,
     /// Stored data failed authentication or could not be parsed.
     #[error("vault data is corrupt")]
     Corrupt,

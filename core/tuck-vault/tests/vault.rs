@@ -486,7 +486,7 @@ fn recover_rejects_wrong_or_malformed_kits() {
 fn rotation_begin_keeps_old_kit_until_commit() {
     let (_d, path, mut v, old_kit) = created();
     let id = v.add(login("A", "u", &[])).unwrap();
-    let new_kit = v.begin_recovery_rotation().unwrap().to_string();
+    let new_kit = v.begin_recovery_rotation(Some(PW)).unwrap().to_string();
     assert_ne!(old_kit, new_kit);
     // Nothing is written yet: a second handle on the file still opens with the old kit only.
     let m = Store::open(&path).unwrap().meta().unwrap();
@@ -517,7 +517,7 @@ fn rotation_begin_keeps_old_kit_until_commit() {
 #[test]
 fn rotation_cancel_keeps_the_old_kit() {
     let (_d, _path, mut v, old_kit) = created();
-    v.begin_recovery_rotation().unwrap();
+    v.begin_recovery_rotation(Some(PW)).unwrap();
     v.cancel_recovery_rotation();
     assert!(matches!(
         v.commit_recovery_rotation(),
@@ -530,8 +530,8 @@ fn rotation_cancel_keeps_the_old_kit() {
 #[test]
 fn rotation_begin_twice_replaces_the_pending_kit() {
     let (_d, _p, mut v, old_kit) = created();
-    let first = v.begin_recovery_rotation().unwrap().to_string();
-    let second = v.begin_recovery_rotation().unwrap().to_string();
+    let first = v.begin_recovery_rotation(Some(PW)).unwrap().to_string();
+    let second = v.begin_recovery_rotation(Some(PW)).unwrap().to_string();
     assert_ne!(first, second);
     v.commit_recovery_rotation().unwrap();
     let locked = v.lock();
@@ -549,7 +549,7 @@ fn rotation_begin_twice_replaces_the_pending_kit() {
 #[test]
 fn lock_drops_a_pending_rotation() {
     let (_d, path, mut v, old_kit) = created();
-    let pending = v.begin_recovery_rotation().unwrap().to_string();
+    let pending = v.begin_recovery_rotation(Some(PW)).unwrap().to_string();
     let locked = v.lock();
     let mut v = locked.unlock(PW, keys()).unwrap();
     assert!(matches!(
@@ -605,7 +605,7 @@ fn vault_without_recovery_can_gain_one() {
     ));
     let mut v = locked.unlock(PW, keys()).unwrap();
     assert!(!v.has_recovery());
-    let kit = v.begin_recovery_rotation().unwrap().to_string();
+    let kit = v.begin_recovery_rotation(Some(PW)).unwrap().to_string();
     assert!(!v.has_recovery());
     v.commit_recovery_rotation().unwrap();
     assert!(v.has_recovery());
@@ -656,7 +656,7 @@ fn recovery_wrap_is_bound_to_vault_and_device() {
 fn database_bytes_never_contain_the_kit_or_rk() {
     let (d, _path, mut v, kit) = created();
     v.add(login("A", "u", &[])).unwrap();
-    let kit2 = v.begin_recovery_rotation().unwrap().to_string();
+    let kit2 = v.begin_recovery_rotation(Some(PW)).unwrap().to_string();
     let rk = tuck_crypto::RecoveryKey::parse(&kit).unwrap();
     let rk2 = tuck_crypto::RecoveryKey::parse(&kit2).unwrap();
     // Checked while the database is open (WAL present) and again after a lock/close.

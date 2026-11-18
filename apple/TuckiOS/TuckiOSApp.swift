@@ -14,7 +14,10 @@ struct TuckiOSApp: App {
         } catch {
             fatalError("Tuck couldn't prepare its vault location: \(error.localizedDescription)")
         }
-        let model = AppModel(service: service, clipboard: SystemClipboard())
+        let defaults = LaunchOptions.current.settingsDefaults()
+        let model = AppModel(
+            service: service, settings: TuckSettings(defaults: defaults), clipboard: SystemClipboard(),
+            syncSettings: SyncSettings(defaults: defaults))
         _model = State(initialValue: model)
         _lockObserver = State(initialValue: ProtectedDataLockObserver(model: model))
         Task {

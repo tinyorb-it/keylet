@@ -198,7 +198,13 @@ private struct SpokenField: ViewModifier {
     let value: Text?
     func body(content: Content) -> some View {
         if let value {
-            content.accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(value)
+            let spoken = content.accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(value)
+            #if os(macOS)
+            // Without a trait the Mac exposes this element with no role, which the accessibility audit rejects.
+            spoken.accessibilityAddTraits(.isStaticText)
+            #else
+            spoken
+            #endif
         } else {
             content
         }

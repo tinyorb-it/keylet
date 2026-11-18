@@ -27,9 +27,12 @@ final class TuckMacUITests: TuckMacTestCase {
         try click(row, "Birch Notes row")
         XCTAssertTrue(exists(vaultWindow.staticTexts["Birch Notes"].firstMatch, 10), "detail title")
         XCTAssertTrue(exists(vaultWindow.buttons["Show password"].firstMatch, 10), "detail password row")
-        let username = row.label.components(separatedBy: ", ").dropFirst().first ?? ""
-        XCTAssertFalse(username.isEmpty, "row label carries the username: \(row.label)")
-        XCTAssertTrue(vaultWindow.staticTexts[username].firstMatch.waitForExistence(timeout: 10), "detail username \(username)")
+        let username = rowText(row).components(separatedBy: ", ").dropFirst().first ?? ""
+        XCTAssertFalse(username.isEmpty, "row label carries the username: \(rowText(row))")
+        // The detail pane exposes the username as one "Username" static text inside its scroll view (the list row is outside it).
+        let field = vaultWindow.scrollViews.staticTexts["Username"].firstMatch
+        XCTAssertTrue(exists(field, 10), "detail username field")
+        XCTAssertTrue((field.value as? String ?? "").contains(username), "detail username value \(username): \(String(describing: field.value))")
     }
 
     func testSearchFiltersList() throws {
@@ -62,8 +65,8 @@ final class TuckMacUITests: TuckMacTestCase {
         try menu("Vault", "Lock Tuck")
         XCTAssertTrue(exists(app.staticTexts["Tuck is locked"]), "unlock screen")
         try unlock(with: "definitely wrong password")
-        let err = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'unlock this vault'")).firstMatch
-        XCTAssertTrue(exists(err, 15), "error text\n\(app.debugDescription)")
+        let err = staticText(containing: "unlock this vault")
+        XCTAssertTrue(exists(err, 15), "error text\n\(windowsTree)")
         try retype(Self.demoPassword, into: app.secureTextFields["Master password"], "Master password")
         try clickUnlockWhenEnabled()
         waitForVault()
@@ -92,14 +95,15 @@ final class TuckMacUITests: TuckMacTestCase {
         try click(submit, "Change Password submit")
         let summary = sheet.staticTexts["changePassword.summary"]
         XCTAssertTrue(exists(summary, 60), "summary")
-        XCTAssertTrue(summary.label.contains("Password changed."), summary.label)
+        let summaryText = "\(summary.label) \(summary.value as? String ?? "")"
+        XCTAssertTrue(summaryText.contains("Password changed."), summaryText)
         try click(sheet.buttons["Done"], "Done")
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 15), "sheet dismissed")
 
         try menu("Vault", "Lock Tuck")
         XCTAssertTrue(exists(app.staticTexts["Tuck is locked"]), "unlock screen")
         try unlock(with: Self.demoPassword)
-        let rejected = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'unlock this vault'")).firstMatch
+        let rejected = staticText(containing: "unlock this vault")
         XCTAssertTrue(exists(rejected, 15), "old password rejected")
         try retype(newPassword, into: app.secureTextFields["Master password"], "Master password")
         try clickUnlockWhenEnabled()
@@ -109,7 +113,7 @@ final class TuckMacUITests: TuckMacTestCase {
     func testPocketShowsHero() throws {
         launch(seed: true, extra: ["--pocket-open"])
         // Presence checks only: the Pocket is a panel, so nothing in it is clicked or typed into.
-        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "hero code button\n\(app.debugDescription)")
+        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "hero code button\n\(windowsTree)")
         XCTAssertTrue(app.descendants(matching: .any)["2-step"].firstMatch.exists, "2-step chip")
         XCTAssertTrue(app.searchFields["Search"].firstMatch.exists || app.textFields["Search"].firstMatch.exists, "Pocket search")
     }

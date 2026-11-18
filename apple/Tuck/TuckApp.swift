@@ -19,7 +19,10 @@ final class TuckAppContext {
         } catch {
             fatalError("Tuck couldn't prepare its vault location: \(error.localizedDescription)")
         }
-        let model = AppModel(service: service, clipboard: SystemClipboard())
+        let defaults = LaunchOptions.current.settingsDefaults()
+        let model = AppModel(
+            service: service, settings: TuckSettings(defaults: defaults), clipboard: SystemClipboard(),
+            syncSettings: SyncSettings(defaults: defaults))
         self.model = model
         lockObserver = SystemLockObserver(model: model)
         Task {
@@ -43,6 +46,19 @@ final class TuckAppDelegate: NSObject, NSApplicationDelegate {
         #endif
         let context = TuckAppContext.shared
         context.pocket = PocketController(model: context.model)
+        // SwiftUI skips the vault window's `.presented` launch behaviour when state restoration comes back empty
+        // (e.g. -ApplePersistenceIgnoreState). A reopen event to this process brings it, as a Dock click would.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { Self.presentVaultWindowIfMissing() }
+    }
+
+    private static func presentVaultWindowIfMissing() {
+        let shown = NSApp.windows.contains { $0.identifier?.rawValue.contains(WindowID.vault) == true && $0.isVisible }
+        guard !shown else { return }
+        let me = NSAppleEventDescriptor(processIdentifier: ProcessInfo.processInfo.processIdentifier)
+        let reopen = NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+            targetDescriptor: me, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        _ = try? reopen.sendEvent(options: [.noReply], timeout: 1)
     }
 }
 

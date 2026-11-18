@@ -23,6 +23,8 @@ final class PocketPanel: NSPanel {
         isMovable = false
         animationBehavior = .none
         titleVisibility = .hidden
+        title = "Tuck Pocket"  // borderless, so never drawn; gives the panel an accessible name
+        setAccessibilityLabel("Tuck Pocket")
     }
 
     override var canBecomeKey: Bool { true }

@@ -431,7 +431,7 @@ Each step lists its tier (per `lean-run`: **haiku** = scout/read, **sonnet** = b
 - [ ] **4.2 iOS AutoFill extension** — passwords, passkeys, one-time codes. *sonnet* · Done: §8 extension budget met. Works in Safari + apps.
 - [ ] **4.3 Credential Exchange (CXP)** import/export on iOS. *sonnet* · Done: passkeys move from Apple Passwords into Tuck and back.
 - [ ] **4.4 Accessibility pass** — Dynamic Type AX5, VoiceOver, Reduce Motion/Transparency. *sonnet* · Done: Accessibility Inspector audit is clean.
-  - *Progress 2026-11-18:* iOS: 12 `performAccessibilityAudit` screens (incl. AX5) clean with narrow, reasoned filters; VoiceOver pass done (one element per field, spoken codes, headers; `VoiceOverTests`); Reduce Motion/Transparency gated in code (no Simulator setting changes). Mac: `TuckMacUITests` (7 flows + 7 audits) builds but has not run — Automation Mode needs the owner to authenticate once.
+  - *Progress 2026-11-18:* iOS: 12 `performAccessibilityAudit` screens (incl. AX5) clean with narrow, reasoned filters; VoiceOver pass done (one element per field, spoken codes, headers; `VoiceOverTests`); Reduce Motion/Transparency gated in code (no Simulator setting changes). Mac: `TuckMacUITests` 7 flows + 7 audits all pass (isolated defaults via `--defaults-suite`); one element-less parent/child audit issue still UNVERIFIED.
 
 ### Phase 5 — Chromium extension (≈ 5 weeks) → **v0.1 public beta (MVP)**
 - [ ] **5.1 Extension shell** — MV3, Svelte 5 Pocket popup from `web/ui`, native messaging to the Tuck app (no vault in the browser), matching code on first connection. *sonnet + `design-taste-frontend`* · Done: popup budgets met. With the app closed, the extension shows "Open Tuck to unlock".

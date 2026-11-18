@@ -1,6 +1,6 @@
 import Foundation
 
-/// Command-line options (--vault-path, --sync-server, --pair-dir, --pair-role, --add-login, --seed-demo, --show-recovery-kit, --pocket-open, --appearance light|dark), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
+/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-demo, --show-recovery-kit, --pocket-open, --appearance light|dark), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
 struct LaunchOptions {
     var vaultURL: URL?
     var seedDemo = false
@@ -17,6 +17,16 @@ struct LaunchOptions {
     var addLogin: String?
     /// Forces `NSApp.appearance` (macOS).
     var appearance: Appearance?
+    /// `--defaults-suite NAME`: keep settings in this defaults domain, wiped at launch, so UI tests never read or
+    /// write the app's real settings (sync server, auto-lock).
+    var defaultsSuite: String?
+
+    /// The settings defaults for this launch: the `--defaults-suite` domain, emptied first, or the standard defaults.
+    func settingsDefaults() -> UserDefaults {
+        guard let name = defaultsSuite, let suite = UserDefaults(suiteName: name) else { return .standard }
+        suite.removePersistentDomain(forName: name)
+        return suite
+    }
 
     enum Appearance: String { case light, dark }
     enum PairRole: String { case sponsor, joiner }
@@ -42,6 +52,8 @@ struct LaunchOptions {
                 if i + 1 < args.count { options.addLogin = args[i + 1]; i += 1 }
             case "--pair-role":
                 if i + 1 < args.count { options.pairRole = PairRole(rawValue: args[i + 1]); i += 1 }
+            case "--defaults-suite":
+                if i + 1 < args.count { options.defaultsSuite = args[i + 1]; i += 1 }
             case "--appearance":
                 if i + 1 < args.count { options.appearance = Appearance(rawValue: args[i + 1]); i += 1 }
             default: break

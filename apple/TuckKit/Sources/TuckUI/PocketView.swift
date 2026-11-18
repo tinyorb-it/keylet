@@ -541,6 +541,9 @@ struct HeroView: View {
                     .background(TuckFill(), in: Capsule())
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel("2-step")
+                    #if os(macOS)
+                    .accessibilityAddTraits(.isStaticText)  // the Mac exposes it with no role otherwise
+                    #endif
             }
 
             Button {

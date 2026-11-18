@@ -30,7 +30,8 @@ class TuckMacTestCase: XCTestCase {
         app = XCUIApplication()
         var args = ["--vault-path", vaultDir.appendingPathComponent("v.tuckdb").path]
         if seed { args.append("--seed-demo") }
-        app.launchArguments = args + extra + ["-ApplePersistenceIgnoreState", "YES"]
+        // Own settings domain, emptied at launch: tests never read or write the Debug app's real settings (sync server...).
+        app.launchArguments = args + extra + ["--defaults-suite", "app.tuck.uitests", "-ApplePersistenceIgnoreState", "YES"]
         app.launch()
     }
 
@@ -76,9 +77,7 @@ class TuckMacTestCase: XCTestCase {
     func retype(_ text: String, into element: XCUIElement, _ what: String) throws {
         try click(element, what)
         try requireForeground()
-        if let held = element.value as? String, !held.isEmpty {
-            element.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: held.count))
-        }
+        element.typeKey("a", modifierFlags: .command)
         element.typeText(text)
     }
 
@@ -91,7 +90,14 @@ class TuckMacTestCase: XCTestCase {
         try click(entry, "menu item \(item)")
     }
 
-    var vaultWindow: XCUIElement { app.windows["Tuck"] }
+    var vaultWindow: XCUIElement { app.windows["vault"] }
+
+    /// Tuck's own windows for failure messages. Never `app.debugDescription`: on macOS it includes the system
+    /// Apple menu, whose Recent Items list the owner's apps and documents.
+    var windowsTree: String {
+        let windows = app.windows.allElementsBoundByIndex
+        return "windows: \(windows.count)\n" + windows.map(\.debugDescription).joined(separator: "\n")
+    }
 
     func unlock(with password: String) throws {
         try type(password, into: app.secureTextFields["Master password"], "Master password field")
@@ -106,10 +112,21 @@ class TuckMacTestCase: XCTestCase {
     }
 
     func listRow(_ title: String) -> XCUIElement {
-        vaultWindow.cells.containing(NSPredicate(format: "label CONTAINS %@", title)).firstMatch
+        vaultWindow.cells.containing(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", title, title)).firstMatch
+    }
+
+    /// The row's spoken text ("Title, username..."); on macOS it lives in the cell's static text value.
+    func rowText(_ row: XCUIElement) -> String {
+        let text = row.staticTexts.firstMatch
+        return (text.value as? String) ?? text.label
+    }
+
+    /// On macOS many static texts carry their text in `value`, not `label`.
+    func staticText(containing text: String) -> XCUIElement {
+        app.staticTexts.containing(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", text, text)).firstMatch
     }
 
     func waitForVault() {
-        XCTAssertTrue(exists(app.buttons["New Login"].firstMatch, 30), "vault window toolbar\n\(app.debugDescription)")
+        XCTAssertTrue(exists(app.buttons["New Login"].firstMatch, 30), "vault window toolbar\n\(windowsTree)")
     }
 }

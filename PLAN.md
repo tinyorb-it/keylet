@@ -423,6 +423,7 @@ Each step lists its tier (per `lean-run`: **haiku** = scout/read, **sonnet** = b
 - [ ] **3.4 Tuck Sync server** — drop box (delete after every device acknowledges, or after 90 days), device-key signatures, the 30 s "home network first" grace period, content-free APNs/FCM pings, rate limits, proof-of-work. *opus designs / sonnet builds* · Done: a Mac and an iPhone that are never online together still converge, and the server holds 0 bytes once both have acknowledged.
 - [ ] **3.5 Devices tab** — the Blip-like constellation, status, pair flow animation. *sonnet + `choreograph`* · Done: passes the `apple-design` review.
 - [ ] **3.6 Server deploy** — 1 region, monitoring, self-host Dockerfile + guide. *sonnet* · Done: health check is public. Self-hosting tested with a changed server address.
+  - *Progress 2026-11-18:* self-host half done: `server/Dockerfile` (distroless, non-root, 54 MB) + `docs/SELF_HOSTING.md`; tested on a changed address (127.0.0.1:18787). Hosted region + monitoring wait on the owner.
 
 ### Phase 4 — iPhone + iPad (≈ 4 weeks)
 - [ ] **4.1 iOS app** — shared SwiftUI, tab bar (Vault · Codes · Generate · Devices), camera QR, Face ID, sync when the app or AutoFill opens. *sonnet* · Done: the same flows as macOS pass UI tests.
@@ -430,6 +431,7 @@ Each step lists its tier (per `lean-run`: **haiku** = scout/read, **sonnet** = b
 - [ ] **4.2 iOS AutoFill extension** — passwords, passkeys, one-time codes. *sonnet* · Done: §8 extension budget met. Works in Safari + apps.
 - [ ] **4.3 Credential Exchange (CXP)** import/export on iOS. *sonnet* · Done: passkeys move from Apple Passwords into Tuck and back.
 - [ ] **4.4 Accessibility pass** — Dynamic Type AX5, VoiceOver, Reduce Motion/Transparency. *sonnet* · Done: Accessibility Inspector audit is clean.
+  - *Progress 2026-11-18:* iOS: 12 `performAccessibilityAudit` screens (incl. AX5) clean with narrow, reasoned filters; VoiceOver pass done (one element per field, spoken codes, headers; `VoiceOverTests`); Reduce Motion/Transparency gated in code (no Simulator setting changes). Mac: `TuckMacUITests` (7 flows + 7 audits) builds but has not run — Automation Mode needs the owner to authenticate once.
 
 ### Phase 5 — Chromium extension (≈ 5 weeks) → **v0.1 public beta (MVP)**
 - [ ] **5.1 Extension shell** — MV3, Svelte 5 Pocket popup from `web/ui`, native messaging to the Tuck app (no vault in the browser), matching code on first connection. *sonnet + `design-taste-frontend`* · Done: popup budgets met. With the app closed, the extension shows "Open Tuck to unlock".

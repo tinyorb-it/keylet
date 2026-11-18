@@ -76,8 +76,9 @@ final class AccessibilityAuditTests: XCTestCase {
                 if type == .dynamicType, kind == .staticText, label.count == 1 { return true }
                 // Unlabelled icon glyphs on Fill rows and the hero's radial gradient; ink-2 on fill is verified by check-contrast.mjs.
                 if type == .contrast, label.isEmpty, kind == .image { return true }
-                // List text scrolled under the floating tab bar: the audit samples the system glass as its background.
-                // Scrolling brings the row clear of the bar (at default size the vault list's next row sits under it).
+                // Anything whose midpoint is under the tab bar's top edge on a tab screen is either the bar itself (system chrome,
+                // see the tab filter above) or list text scrolled behind the floating glass, which the audit samples as its
+                // background. Scrolling brings the row clear of the bar (at default size the vault list's next row sits under it).
                 if type == .contrast, let element, element.frame.midY > tabBarTop { return true }
                 // At the sizes tested the hero's label text fits (checked on screenshots); the audit measures the Label's parent frame.
                 if type == .textClipped, screen.hasPrefix("vault"), ["Copy password", "2-step"].contains(label) { return true }

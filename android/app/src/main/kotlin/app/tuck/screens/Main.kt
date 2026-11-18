@@ -37,6 +37,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import androidx.navigation.navArgument
 import app.tuck.AppModel
+import app.tuck.BiometricController
 import app.tuck.R
 
 private object Routes {
@@ -67,8 +68,9 @@ private val tabs = listOf(
  * whole back stack and the next unlock starts on the Vault tab.
  */
 @Composable
-fun MainNav(model: AppModel, strengthScore: (String) -> Int) {
+fun MainNav(model: AppModel, strengthScore: (String) -> Int, biometric: BiometricController? = null) {
     val nav = rememberNavController()
+    if (biometric != null) ReEnableBiometricDialog(biometric)
     NavHost(nav, startDestination = Routes.VAULT) {
         composable(Routes.VAULT) {
             val canEdit by model.canEdit.collectAsStateWithLifecycle()
@@ -91,6 +93,7 @@ fun MainNav(model: AppModel, strengthScore: (String) -> Int) {
             TabScaffold(model, nav, Routes.SETTINGS) {
                 SettingsTab(
                     model,
+                    biometric = biometric,
                     onChangePassword = { nav.navigate(Routes.CHANGE_PASSWORD) },
                     onRecoveryKit = { nav.navigate(Routes.RECOVERY_KIT) },
                     onTrash = { nav.navigate(Routes.TRASH) },

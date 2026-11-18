@@ -48,6 +48,7 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.tuck.AppModel
+import app.tuck.BiometricController
 import app.tuck.BuildConfig
 import app.tuck.R
 import app.tuck.policy.AutoLockChoices
@@ -85,7 +86,7 @@ internal fun SubScreen(title: String, onBack: () -> Unit, content: @Composable C
 }
 
 @Composable
-private fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
+internal fun Section(title: String, content: @Composable ColumnScope.() -> Unit) {
     Column(
         Modifier
             .fillMaxWidth()
@@ -127,6 +128,7 @@ private fun ChoiceGroup(label: String, choices: List<Int>, labelOf: @Composable 
 @Composable
 fun SettingsTab(
     model: AppModel,
+    biometric: BiometricController? = null,
     onChangePassword: () -> Unit,
     onRecoveryKit: () -> Unit,
     onTrash: () -> Unit,
@@ -162,6 +164,8 @@ fun SettingsTab(
                 Text(stringResource(R.string.settings_change_password))
             }
         }
+
+        if (biometric != null) BiometricSection(model, biometric)
 
         Section(stringResource(R.string.settings_kit_title)) {
             if (hasRecovery) BodyText(stringResource(R.string.settings_kit_have))

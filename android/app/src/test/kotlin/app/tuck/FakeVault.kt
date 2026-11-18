@@ -15,6 +15,9 @@ class FakeVault(var exists: Boolean = true, val password: String = "pw") : Vault
     var unlockAttempts = 0
     var throttleMs: Long? = null
     var secretOk = true
+    var luk = byteArrayOf(1, 2, 3)
+    var lastSecret: ByteArray? = null
+    var lastSecretCopy: ByteArray? = null
     var secretError: Exception? = null
     var lockCalls = 0
     var editable = true
@@ -33,11 +36,13 @@ class FakeVault(var exists: Boolean = true, val password: String = "pw") : Vault
         unlocked = true
     }
     override suspend fun unlockWithSecret(secret: ByteArray) {
+        lastSecret = secret; lastSecretCopy = secret.copyOf()
         secretError?.let { throw it }
         if (!secretOk) throw TuckException.WrongPassword()
         unlocked = true
     }
-    override suspend fun unlockSecret() = byteArrayOf(1, 2, 3)
+    override suspend fun unlockSecret() = luk.copyOf()
+    override suspend fun vaultId() = "0123456789abcdef0123456789abcdef"
     override suspend fun lock() { lockCalls++; unlocked = false }
     override suspend fun canEdit() = editable
     override suspend fun hasRecovery() = true

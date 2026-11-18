@@ -9,7 +9,7 @@
   - `setInvalidatedByBiometricEnrollment(true)` and `setUnlockedDeviceRequired(true)`.
   - StrongBox when `FEATURE_STRONGBOX_KEYSTORE` is present, falling back to the TEE on `StrongBoxUnavailableException`.
   - The key is used only through `BiometricPrompt.CryptoObject(cipher)`.
-- **Blob** `noBackupFilesDir/bio-v1.bin` = `0x01 ‖ iv[12] ‖ GCM(LUK)[48]`, with AAD `"tuck/v1/android-bio" ‖ vault_id`.
+- **Blob** `noBackupFilesDir/vault/bio-v1.bin` = `0x01 ‖ iv[12] ‖ GCM(LUK)[48]`, with AAD `"tuck/v1/android-bio" ‖ vault_id`.
 - **Core API** (tuck-ffi): `TuckVault.unlockSecret()` (unlocked only) and `TuckVault.unlockWithSecret(secret, deviceKeys)`. A stale secret gives `WrongPassword`. A vault that still needs migration gives `PasswordRequired`, because migration needs MKey.
 - **Turning it on:** Settings → the master password is re-checked (`verifyPassword`) → a prompt to encrypt → the blob is written. The LUK `ByteArray` is zero-filled right after use, on both wrap and unwrap.
 - **Falls back to the password once,** and deletes the key and blob, when:

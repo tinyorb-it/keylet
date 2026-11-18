@@ -12,6 +12,7 @@ class TuckSettings(private val store: PrefStore) {
     private val _clipboardClearSeconds =
         MutableStateFlow(ClipboardClearChoices.normalize(store.getInt(CLIPBOARD_CLEAR)))
     private val _syncServer = MutableStateFlow(readSyncServer())
+    private val _biometricEnabled = MutableStateFlow(store.getInt(BIOMETRIC_ENABLED) == 1)
 
     /** Minutes of inactivity before the vault locks. */
     val autoLockMinutesFlow: StateFlow<Int> get() = _autoLockMinutes
@@ -38,6 +39,20 @@ class TuckSettings(private val store: PrefStore) {
         get() = store.getString(LAST_USED)
         set(v) { if (v == null) store.remove(LAST_USED) else store.putString(LAST_USED, v) }
 
+    /** Whether fingerprint unlock is switched on (ADR 0004 section 1). */
+    val biometricEnabledFlow: StateFlow<Boolean> get() = _biometricEnabled
+    var biometricEnabled: Boolean
+        get() = _biometricEnabled.value
+        set(v) {
+            store.putInt(BIOMETRIC_ENABLED, if (v) 1 else 0)
+            _biometricEnabled.value = v
+        }
+
+    /** Wall-clock time of the last password unlock, recover, create or change; null if unknown. */
+    var lastPasswordUnlockAtMs: Long?
+        get() = store.getLong(LAST_PASSWORD_UNLOCK)
+        set(v) { if (v == null) store.remove(LAST_PASSWORD_UNLOCK) else store.putLong(LAST_PASSWORD_UNLOCK, v) }
+
     /** The sync server address; only an address [SyncServerPolicy] allows is ever stored. */
     val syncServerFlow: StateFlow<String?> get() = _syncServer
     val syncServer: String? get() = _syncServer.value
@@ -63,5 +78,7 @@ class TuckSettings(private val store: PrefStore) {
         const val CLIPBOARD_CLEAR = "tuck.clipboardClearSeconds"
         const val LAST_USED = "tuck.lastUsedItemID"
         const val SYNC_SERVER = "tuck.syncServer"
+        const val BIOMETRIC_ENABLED = "tuck.biometricEnabled"
+        const val LAST_PASSWORD_UNLOCK = "tuck.lastPasswordUnlockAtMs"
     }
 }

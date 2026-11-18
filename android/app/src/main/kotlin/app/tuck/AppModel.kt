@@ -117,6 +117,7 @@ class AppModel(
         _errorMessage.value = null
         try {
             val kit = vault.create(password)
+            settings.lastPasswordUnlockAtMs = nowMs()
             sessionHeld = true
             _hasRecovery.value = true
             recentAuth.start()
@@ -146,6 +147,7 @@ class AppModel(
         try {
             pendingLock?.join()
             vault.recover(kit, newPassword)
+            settings.lastPasswordUnlockAtMs = nowMs()
             backoff.recordSuccess()
             _lockedOutUntil.value = null
             sessionHeld = true
@@ -192,6 +194,7 @@ class AppModel(
         try {
             pendingLock?.join()
             vault.unlock(password)
+            settings.lastPasswordUnlockAtMs = nowMs()
             backoff.recordSuccess()
             _lockedOutUntil.value = null
             recentAuth.start()
@@ -239,6 +242,18 @@ class AppModel(
         } finally {
             secret.fill(0)
         }
+    }
+
+    /** Called after Change Password succeeds on this device; the biometric controller drops its stale wrap. */
+    var onPasswordChanged: (() -> Unit)? = null
+
+    /** The vault id for the biometric blob's AAD, or null if the vault can't be opened. */
+    suspend fun vaultId(): String? = try {
+        vault.vaultId()
+    } catch (e: CancellationException) {
+        throw e
+    } catch (e: Exception) {
+        null
     }
 
     /** The unlocked vault's secret for wrapping with the biometric key; the caller zero-fills it. */
@@ -310,9 +325,11 @@ class AppModel(
         _isWorking.value = true
         try {
             val report = vault.changePassword(old, new)
+            settings.lastPasswordUnlockAtMs = nowMs()
             backoff.recordSuccess()
             _lockedOutUntil.value = null
             recentAuth.start()
+            onPasswordChanged?.invoke()
             return report
         } catch (e: CancellationException) {
             throw e

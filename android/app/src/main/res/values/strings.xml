@@ -65,6 +65,26 @@
         <item quantity="one">Try again in %1$d s</item>
         <item quantity="other">Try again in %1$d s</item>
     </plurals>
+    <string name="bio_unlock_button">Unlock with fingerprint</string>
+    <string name="bio_prompt_title">Unlock Tuck</string>
+    <string name="bio_use_password">Use password</string>
+    <string name="bio_notice_password_changed">The master password changed, so fingerprint unlock was turned off. Enter your master password.</string>
+    <string name="bio_notice_enrollment">A fingerprint was added or removed, so fingerprint unlock was turned off. Enter your master password.</string>
+    <string name="bio_notice_reset">Fingerprint unlock was turned off. Enter your master password.</string>
+    <string name="bio_notice_lockout">Too many fingerprint attempts. Enter your master password.</string>
+    <string name="bio_notice_due">For safety, Tuck asks for your master password at least every 14 days.</string>
+    <string name="bio_settings_title">Fingerprint</string>
+    <string name="bio_settings_switch">Unlock with fingerprint</string>
+    <string name="bio_settings_body">Skip typing the master password on this device. Adding or removing a fingerprint turns this off, and the master password is still needed at least every 14 days.</string>
+    <string name="bio_settings_none_enrolled">Add a fingerprint in the phone\'s settings to unlock Tuck with it.</string>
+    <string name="bio_enable_title">Turn on fingerprint unlock</string>
+    <string name="bio_enable_body">Enter your master password to confirm, then touch the fingerprint sensor.</string>
+    <string name="bio_enable_confirm">Turn on</string>
+    <string name="bio_enable_failed">Fingerprint unlock could not be turned on.</string>
+    <string name="bio_reenable_title">Turn fingerprint unlock back on?</string>
+    <string name="bio_reenable_body">Your master password changed, so the saved fingerprint unlock was removed. You can turn it on again now with one touch.</string>
+    <string name="bio_reenable_confirm">Turn on again</string>
+    <string name="bio_reenable_dismiss">Not now</string>
     <string name="unlock_forgot">Forgot your password?</string>
     <string name="unlock_no_kit">This vault doesn\'t have a Recovery Kit, so a forgotten master password can\'t be recovered. Tuck can\'t reset it for you.</string>
 

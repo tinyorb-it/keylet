@@ -23,7 +23,7 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006
 ## Round 2: app shell (PLAN 6.1) ✅
 Compose with Material 3, themed from `TuckTokens.kt` (tonal, no glass). Screens: onboarding with the Recovery Kit, unlock (back-off plus core throttle), list and search, detail, add/edit login, Codes (TOTP polled only while visible), generator, settings (auto-lock, clipboard clear, Change Password, Recovery Kit rotation, sync server field), lock. Plus sensitive clipboard with auto-clear, `FLAG_SECURE`, background auto-lock and the manifest per ADR 0004.
 
-## Round 3: biometric unlock (ADR 0004 §1), tested with emulator fingerprints
+## Round 3: biometric unlock (ADR 0004 §1), tested with emulator fingerprints ✅
 
 ## Round 4: tests
 Compose UI tests for the main flows. ATF checks on the main screens. A font-scale 2.0 pass set through the test configuration, never through emulator settings.

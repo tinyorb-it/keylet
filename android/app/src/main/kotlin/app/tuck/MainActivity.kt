@@ -25,7 +25,7 @@ class MainActivity : ComponentActivity() {
             if (options.seedDemo) DebugSeed.run(model)
         }
         setContent {
-            TuckRoot(model, (application as TuckApp).strengthScore)
+            TuckRoot(model, (application as TuckApp).strengthScore, (application as TuckApp).biometric)
         }
     }
 

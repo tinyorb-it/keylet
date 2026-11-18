@@ -105,6 +105,8 @@ class VaultRepository(
 
     override suspend fun unlockSecret(): ByteArray = guarded { needVault().unlockSecret() }
 
+    override suspend fun vaultId(): String = guarded { openVault().vaultId() }
+
     /** Locks the vault and zeroizes its keys and decrypted items. Always safe to call. */
     override suspend fun lock() = guarded { runCatching { vault?.lock() }; Unit }
 

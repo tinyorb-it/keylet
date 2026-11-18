@@ -4,7 +4,11 @@ import android.app.Application
 import android.content.ClipboardManager
 import android.os.SystemClock
 import app.tuck.core.ffi.estimateStrength
+import app.tuck.data.BiometricKeys
+import app.tuck.data.FileBiometricBlobStore
 import app.tuck.data.KeystoreDeviceKeyStore
+import app.tuck.platform.AndroidBiometricAuthenticator
+import app.tuck.policy.BiometricPolicy
 import app.tuck.data.SharedPrefsBackoffStore
 import app.tuck.data.SharedPrefsStore
 import app.tuck.data.TuckSettings
@@ -23,6 +27,10 @@ class TuckApp : Application() {
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var model: AppModel? = null
+
+    /** The fingerprint-unlock controller; built together with [model]. */
+    var biometric: BiometricController? = null
+        private set
 
     /** Password strength score for the master-password policy (Rust estimator). */
     val strengthScore: (String) -> Int = { estimateStrength(it).score.toInt() }
@@ -47,6 +55,13 @@ class TuckApp : Application() {
             vault = repo, settings = settings, clipboard = clipboard,
             backoff = UnlockBackoff(SharedPrefsBackoffStore(store)), scope = appScope,
             monotonicMs = { SystemClock.elapsedRealtime() },
+        )
+        biometric = BiometricController(
+            model = m, settings = settings, keys = BiometricKeys(this),
+            blobs = FileBiometricBlobStore(vaultFile.parentFile!!),
+            authenticator = AndroidBiometricAuthenticator(this),
+            policy = BiometricPolicy { System.currentTimeMillis() }, scope = appScope,
+            promptTitle = getString(R.string.bio_prompt_title), negativeLabel = getString(R.string.bio_use_password),
         )
         AutoLock(m, settings, appScope).start()
         model = m

@@ -14,6 +14,8 @@ interface VaultGateway {
     suspend fun unlock(password: String)
     suspend fun unlockWithSecret(secret: ByteArray)
     suspend fun unlockSecret(): ByteArray
+    /** The vault id (32 hex characters); works while locked. */
+    suspend fun vaultId(): String
     suspend fun lock()
     suspend fun canEdit(): Boolean
     suspend fun hasRecovery(): Boolean

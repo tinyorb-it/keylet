@@ -691,6 +691,40 @@ impl TuckVault {
         Ok(())
     }
 
+    /// This device's unlock secret (32 bytes), for the platform to wrap under a biometric-bound
+    /// key (ADR 0004 §1). `Locked` while locked. Treat it like a key: never store it in the
+    /// clear. A password change makes the old secret stale.
+    pub fn unlock_secret(&self) -> Result<Vec<u8>, TuckError> {
+        self.with_unlocked(|v| Ok(v.unlock_secret().to_vec()))
+    }
+
+    /// Unlock with the secret from `unlock_secret`, skipping the password. A no-op if already
+    /// unlocked. A length other than 32 gives `InvalidInput`. A stale secret (the password was
+    /// changed since) gives `WrongPassword`. A vault that still needs migration gives
+    /// `PasswordRequired`: unlock with the password once. The secret is wiped after use.
+    pub fn unlock_with_secret(
+        &self,
+        secret: Vec<u8>,
+        device_keys: Vec<u8>,
+    ) -> Result<(), TuckError> {
+        let secret = zeroize::Zeroizing::new(secret);
+        let bytes: [u8; 32] =
+            secret
+                .as_slice()
+                .try_into()
+                .map_err(|_| TuckError::InvalidInput {
+                    message: "unlock secret must be 32 bytes".into(),
+                })?;
+        let bytes = zeroize::Zeroizing::new(bytes);
+        let keys = self::device_keys(device_keys)?;
+        let mut g = self.guard()?;
+        if let State::Locked(l) = &*g {
+            let u = l.unlock_with_luk(tuck_vault::Luk::from_bytes(*bytes), keys)?;
+            *g = State::Unlocked(Box::new(u));
+        }
+        Ok(())
+    }
+
     /// Forgot the master password: unlock with the Recovery Kit text and set `new_password` for
     /// this device. Only valid while locked (`InvalidInput` otherwise). Errors:
     /// `InvalidRecoveryKey` (malformed, see `check_recovery_kit`), `WrongRecoveryKey`,
@@ -1295,6 +1329,41 @@ mod tests {
         let mut bad = input("Bad");
         bad.totp = Some("!!!".into());
         assert!(matches!(v.add(bad), Err(TuckError::InvalidInput { .. })));
+    }
+
+    #[test]
+    fn unlock_secret_round_trip_and_errors() {
+        let (_d, _p, v) = new_vault();
+        let id = v.add(input("A")).unwrap();
+        let secret = v.unlock_secret().unwrap();
+        assert_eq!(secret.len(), 32);
+        v.lock().unwrap();
+        assert!(matches!(v.unlock_secret(), Err(TuckError::Locked)));
+        assert!(matches!(
+            v.unlock_with_secret(vec![1u8; 32], keys()),
+            Err(TuckError::WrongPassword)
+        ));
+        assert!(matches!(
+            v.unlock_with_secret(vec![1u8; 31], keys()),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            v.unlock_with_secret(Vec::new(), keys()),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        v.unlock_with_secret(secret.clone(), keys()).unwrap();
+        v.unlock_with_secret(secret.clone(), keys()).unwrap();
+        assert_eq!(v.get(id).unwrap().title, "A");
+
+        v.change_password("correct horse".into(), "battery staple".into())
+            .unwrap();
+        let fresh = v.unlock_secret().unwrap();
+        v.lock().unwrap();
+        assert!(matches!(
+            v.unlock_with_secret(secret, keys()),
+            Err(TuckError::WrongPassword)
+        ));
+        v.unlock_with_secret(fresh, keys()).unwrap();
     }
 
     #[test]

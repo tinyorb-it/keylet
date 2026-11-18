@@ -294,3 +294,22 @@ fn other_keys_open_read_only() {
     let ops = Store::open(&path).unwrap().ops().unwrap();
     assert_eq!(ops.len(), 1);
 }
+
+#[test]
+fn unlock_with_luk_on_milestone_a_vault_needs_the_password() {
+    let (_d, path) = fixture_copy();
+    let meta = Store::open(&path).unwrap().meta().unwrap();
+    let params = tuck_crypto::KdfParams {
+        m_kib: meta.kdf_m,
+        t: meta.kdf_t,
+        p: meta.kdf_p,
+    };
+    let mkey = tuck_crypto::derive_mkey(PASSWORD, &meta.salt_pw, params).unwrap();
+    let luk = tuck_crypto::derive_luk(&mkey, &meta.vault_id, &meta.device_id);
+    let r = LockedVault::open(&path)
+        .unwrap()
+        .unlock_with_luk(luk, keys());
+    assert!(matches!(r, Err(Error::PasswordRequired)));
+    // Nothing was migrated: the password path still works.
+    assert_items_intact(&unlock(&path));
+}

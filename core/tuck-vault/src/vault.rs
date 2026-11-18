@@ -584,10 +584,29 @@ impl LockedVault {
             return Err(Error::Corrupt);
         }
         let (mut v, _new_admin) =
-            UnlockedVault::load(store, meta, vk, luk, &mkey, self.path.clone(), keys)?;
+            UnlockedVault::load(store, meta, vk, luk, Some(&mkey), self.path.clone(), keys)?;
         v.reseal_admin_rk(&mkey);
         drop(mkey);
         // Best effort: a failed save here must not fail the unlock; the next commit retries.
+        let _ = v.settle();
+        Ok(v)
+    }
+
+    /// Unlocks with this device's Local Unlock Key (ADR 0004 §1), as handed out by
+    /// [`UnlockedVault::unlock_secret`]; skips Argon2. A stale or wrong LUK (for example after a
+    /// password change) gives [`Error::WrongPassword`]. A Milestone A vault that still needs its
+    /// admin key made (which takes the master key) gives [`Error::PasswordRequired`]: unlock
+    /// with the password once.
+    pub fn unlock_with_luk(&self, luk: Luk, keys: DeviceKeys) -> Result<UnlockedVault, Error> {
+        let store = Store::open(&self.path)?;
+        let meta = store.meta()?;
+        let (vk, epoch) = unwrap_vk(&luk, &meta.wrap_pw, &meta.vault_id, &meta.device_id)?;
+        if epoch != meta.epoch {
+            return Err(Error::Corrupt);
+        }
+        let (mut v, _new_admin) =
+            UnlockedVault::load(store, meta, vk, luk, None, self.path.clone(), keys)?;
+        // Best effort, as in `unlock`; `reseal_admin_rk` needs the master key and is skipped.
         let _ = v.settle();
         Ok(v)
     }
@@ -666,8 +685,15 @@ impl LockedVault {
             ..meta
         };
         // Decrypt every item first: the header is only rewritten once VK is proven good.
-        let (mut v, new_admin) =
-            UnlockedVault::load(store, new_meta, vk, luk, &mkey, self.path.clone(), keys)?;
+        let (mut v, new_admin) = UnlockedVault::load(
+            store,
+            new_meta,
+            vk,
+            luk,
+            Some(&mkey),
+            self.path.clone(),
+            keys,
+        )?;
         drop(mkey);
         v.recovered_admin = recovered_admin.or(new_admin);
         // `load` may have migrated: keep the genesis it recorded.
@@ -972,14 +998,15 @@ impl UnlockedVault {
     /// engine from what was persisted. A vault without an admin key gets one here when it is
     /// being migrated or its registry knows no device but this one; the key and its wraps are
     /// written in the same transaction as the migration. Returns the new admin key, if one was
-    /// made (the caller drops it or keeps it for a follow-up). `mkey` is only borrowed.
+    /// made (the caller drops it or keeps it for a follow-up). `mkey` is only borrowed; without it
+    /// (a LUK unlock) a load that must make an admin key gives [`Error::PasswordRequired`].
     #[allow(clippy::too_many_arguments)]
     fn load(
         mut store: Store,
         mut meta: Meta,
         vk: VaultKey,
         luk: Luk,
-        mkey: &MKey,
+        mkey: Option<&MKey>,
         path: PathBuf,
         keys: DeviceKeys,
     ) -> Result<(Self, Option<AdminKey>), Error> {
@@ -990,6 +1017,7 @@ impl UnlockedVault {
             None => {
                 let dpk = keys.dpk();
                 if meta.admin_pk.is_none() {
+                    let mkey = mkey.ok_or(Error::PasswordRequired)?;
                     let admin = AdminKey::generate()?;
                     let (w, r) = admin_wraps(
                         &admin,
@@ -1017,6 +1045,7 @@ impl UnlockedVault {
                     .known()
                     .all(|(id, _)| *id == meta.device_id);
                 if meta.admin_pk.is_none() && only_self {
+                    let mkey = mkey.ok_or(Error::PasswordRequired)?;
                     let admin = AdminKey::generate()?;
                     let (w, r) = admin_wraps(
                         &admin,
@@ -1038,6 +1067,13 @@ impl UnlockedVault {
             }
         };
         Ok((Self::new(store, meta, vk, luk, path, engine), new_admin))
+    }
+
+    /// This device's Local Unlock Key (ADR 0004 §1), for the platform to wrap under a
+    /// biometric-bound key. Hand it back through [`LockedVault::unlock_with_luk`]. It stops
+    /// opening the vault when the password changes.
+    pub fn unlock_secret(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(*self.luk.as_bytes())
     }
 
     /// Best effort, after a password unlock: a vault whose Recovery Kit predates the admin key

@@ -25,7 +25,7 @@ pub use vault::{
 };
 pub use welcome::{ExportRef, MAX_EXPORT_LEN, PwVerify, Welcome};
 
-pub use tuck_crypto::{DeviceKeys, KdfClass, KdfParams};
+pub use tuck_crypto::{DeviceKeys, KdfClass, KdfParams, Luk};
 
 /// Vault errors. Never contain key material or plaintext.
 #[derive(Debug, thiserror::Error)]

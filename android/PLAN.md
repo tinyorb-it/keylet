@@ -1,0 +1,32 @@
+# Android working plan (branch `android`)
+
+**Goal:** the Android app at parity with the Apple app (PLAN 1.6 Kotlin half, 6.1, 6.2), tested on the "Tuck Tests" emulator. Security calls are in `docs/adr/0004-android-platform-security.md`.
+
+**Environment (every command):**
+```
+export JAVA_HOME=/opt/homebrew/opt/openjdk@17
+export ANDROID_HOME=/opt/homebrew/share/android-commandlinetools   # read-only: never install into it
+export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006
+```
+- SDK: platform android-37.0, build-tools 36/37, emulator 37.2, system image `system-images;android-35;google_apis;arm64-v8a`.
+- Gradle 9.4.1 and AGP 9.2.1 are cached in `~/.gradle`.
+- AVD id `Tuck_Tests`, display name "Tuck Tests". Never touch the AVD `mono`.
+
+## Round 1: Kotlin core (PLAN 1.6)
+- [x] **1a Core: biometric secret API** (ADR 0004 §1). In `tuck-vault`, `UnlockedVault::unlock_secret()` returns the LUK. `LockedVault::unlock_with_luk()` unwraps `wrap_pw` with it and fails with `PasswordRequired` when a migration needs MKey. FFI `unlock_secret` / `unlock_with_secret`, with Rust tests. Then run the Rust checks and the Apple chain.
+- [x] **1b `android/scripts/build-core.sh`** builds two things, then generates the Kotlin bindings (package `app.tuck.core.ffi`) into `tuck-core`:
+  - arm64-v8a `.so` with cargo-ndk, 16 KB pages
+  - host `libtuck_ffi.dylib`
+- [x] **1c Gradle project** with modules `tuck-core`, `core-ui` and `app`, using the wrapper. The JVM test creates a vault, unlocks it and reads an item.
+- [x] **1d** The AVD "Tuck Tests", plus a `tuck-core` instrumented test of the same flow on it.
+
+## Round 2: app shell (PLAN 6.1)
+Compose with Material 3, themed from `TuckTokens.kt` (tonal, no glass). Screens: onboarding with the Recovery Kit, unlock (back-off plus core throttle), list and search, detail, add/edit login, Codes (TOTP polled only while visible), generator, settings (auto-lock, clipboard clear, Change Password, Recovery Kit rotation, sync server field), lock. Plus sensitive clipboard with auto-clear, `FLAG_SECURE`, background auto-lock and the manifest per ADR 0004.
+
+## Round 3: biometric unlock (ADR 0004 §1), tested with emulator fingerprints
+
+## Round 4: tests
+Compose UI tests for the main flows. ATF checks on the main screens. A font-scale 2.0 pass set through the test configuration, never through emulator settings.
+
+## Round 5: PLAN 6.2
+Credential Manager provider (passwords and passkeys) and AutofillService.

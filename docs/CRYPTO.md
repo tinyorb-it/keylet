@@ -135,7 +135,7 @@ The app benchmarks at setup and may raise `t` (never lower it below the table). 
 | Wrap | How | Notes |
 |---|---|---|
 | Biometric (Apple) | Secure Enclave P-256 key with `kSecAccessControlBiometryCurrentSet` + `.privateKeyUsage`. Seal with `SecKeyCreateEncryptedData(.eciesEncryptionCofactorX963SHA256AESGCM, VK ‖ epoch)` | Re-enrolling biometrics invalidates it, so the password is needed once |
-| Biometric (Android) | Keystore AES-256-GCM key, `setUserAuthenticationRequired(true)`, `setInvalidatedByBiometricEnrollment(true)`, StrongBox when available, used through `BiometricPrompt.CryptoObject` | |
+| Biometric (Android) | Keystore AES-256-GCM key, `setUserAuthenticationRequired(true)`, `setInvalidatedByBiometricEnrollment(true)`, StrongBox when available, used through `BiometricPrompt.CryptoObject` | Wraps this device's LUK rather than VK ‖ epoch, so a password change needs the password once (ADR 0004 §1) |
 | Windows Hello | `KeyCredentialManager` key (RSA, PKCS#1 v1.5, so signatures are deterministic) signs a fixed challenge `H("tuck/v1/hello" ‖ vault_id ‖ device_id)`. `HKDF(H(sig), salt = vault_id, info = "tuck/v1/hello" ‖ device_id, 32)` wraps VK as an Envelope, plus a DPAPI layer | Same pattern as KeePassXC. If the signature ever changes, the AEAD fails, and Tuck asks for the password once and re-enrols. Never stored in Windows Credential Manager (§14 Q5) |
 | Linux | Secret Service item + polkit prompt | Weakest platform; documented in the threat model |
 | Recovery | `Sealed(kind 0x13)` of `VK ‖ epoch` to `RPK` (§7) | Lets any device rotate VK without knowing RK |

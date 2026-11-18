@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use tuck_crypto::KdfParams;
 use tuck_store::Store;
-use tuck_vault::{DeviceKeys, Error, ItemData, LockedVault, Login, UnlockedVault, Vault};
+use tuck_vault::{DeviceKeys, Error, ItemData, LockedVault, Login, Luk, UnlockedVault, Vault};
 
 const PW: &str = "correct horse battery staple";
 
@@ -103,6 +103,41 @@ fn change_password() {
         Err(Error::WrongPassword)
     ));
     assert!(locked.unlock("new pw", keys()).unwrap().get(&id).is_ok());
+}
+
+#[test]
+fn unlock_with_luk_round_trip_and_wrong_luk() {
+    let (_d, _p, mut v) = new_vault();
+    let id = v.add(login("A", "u", &[])).unwrap();
+    let secret = *v.unlock_secret();
+    let locked = v.lock();
+    let u = locked
+        .unlock_with_luk(Luk::from_bytes(secret), keys())
+        .unwrap();
+    assert!(u.get(&id).is_ok());
+    assert!(u.can_edit());
+    assert!(matches!(
+        locked.unlock_with_luk(Luk::from_bytes([1u8; 32]), keys()),
+        Err(Error::WrongPassword)
+    ));
+}
+
+#[test]
+fn unlock_with_luk_goes_stale_after_password_change() {
+    let (_d, _p, mut v) = new_vault();
+    let id = v.add(login("A", "u", &[])).unwrap();
+    let old = *v.unlock_secret();
+    v.change_password(PW, "new pw").unwrap();
+    let fresh = *v.unlock_secret();
+    let locked = v.lock();
+    assert!(matches!(
+        locked.unlock_with_luk(Luk::from_bytes(old), keys()),
+        Err(Error::WrongPassword)
+    ));
+    let u = locked
+        .unlock_with_luk(Luk::from_bytes(fresh), keys())
+        .unwrap();
+    assert!(u.get(&id).is_ok());
 }
 
 #[test]

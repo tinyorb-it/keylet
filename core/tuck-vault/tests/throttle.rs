@@ -14,7 +14,7 @@ fn keys() -> DeviceKeys {
 fn new_vault() -> (tempfile::TempDir, std::path::PathBuf, UnlockedVault) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault.db");
-    let v = Vault::create_with_params(&path, PW, KdfParams::INSECURE_TEST, keys())
+    let v = Vault::create_with_params(&path, PW, KdfParams::INSECURE_TEST, keys(), None)
         .unwrap()
         .vault;
     (dir, path, v)

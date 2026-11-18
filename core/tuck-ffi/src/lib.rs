@@ -13,8 +13,8 @@ use std::sync::{Arc, Mutex, MutexGuard};
 
 use tuck_vault::tuck_sync::DeviceRecord;
 use tuck_vault::{
-    DeviceKeys, HttpMethod, HttpRequest, HttpResponse, ItemData, LockedVault, Login, SyncRound,
-    UnlockedVault, Vault, Welcome,
+    DeviceKeys, DeviceMeta, DeviceStatus, DeviceSummary, HttpMethod, HttpRequest, HttpResponse,
+    ItemData, LockedVault, Login, SyncRound, UnlockedVault, Vault, Welcome,
 };
 use zeroize::Zeroizing;
 
@@ -215,6 +215,74 @@ pub fn check_recovery_kit(text: String) -> RecoveryKitCheck {
         },
         Err(E::BadChecksum) => RecoveryKitCheck::BadChecksum,
         Err(E::TooLong) => RecoveryKitCheck::TooLong,
+    }
+}
+
+/// What a device says about itself (name, platform, hardware model).
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeviceMetaRecord {
+    pub name: String,
+    pub platform: String,
+    pub model: String,
+}
+
+impl From<DeviceMetaRecord> for DeviceMeta {
+    fn from(m: DeviceMetaRecord) -> Self {
+        Self {
+            name: m.name,
+            platform: m.platform,
+            model: m.model,
+        }
+    }
+}
+
+impl From<DeviceMeta> for DeviceMetaRecord {
+    fn from(m: DeviceMeta) -> Self {
+        Self {
+            name: m.name,
+            platform: m.platform,
+            model: m.model,
+        }
+    }
+}
+
+/// Where a device stands in the vault.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum DeviceStatusRecord {
+    Active,
+    Removed,
+    Lost,
+}
+
+/// One row of the device list.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DeviceSummaryRecord {
+    pub id: Vec<u8>,
+    pub this_device: bool,
+    pub status: DeviceStatusRecord,
+    pub trusted: bool,
+    pub meta: Option<DeviceMetaRecord>,
+    pub clock_drift: bool,
+    pub equivocation: bool,
+    pub up_to_date: bool,
+}
+
+impl From<DeviceSummary> for DeviceSummaryRecord {
+    fn from(d: DeviceSummary) -> Self {
+        Self {
+            id: d.id.to_vec(),
+            this_device: d.this_device,
+            status: match d.status {
+                DeviceStatus::Active => DeviceStatusRecord::Active,
+                DeviceStatus::Removed => DeviceStatusRecord::Removed,
+                DeviceStatus::Lost => DeviceStatusRecord::Lost,
+            },
+            trusted: d.trusted,
+            meta: d.meta.map(Into::into),
+            clock_drift: d.clock_drift,
+            equivocation: d.equivocation,
+            up_to_date: d.up_to_date,
+        }
     }
 }
 
@@ -471,13 +539,18 @@ fn decode_welcome(welcome: &[u8]) -> Result<Welcome, TuckError> {
 
 /// The joiner's public device record, to hand to the sponsor: a fresh random device id plus
 /// the keys' public halves and the Argon2 class this device will join with.
-#[uniffi::export]
-pub fn joiner_record(device_keys: Vec<u8>, class: KdfClass) -> Result<Vec<u8>, TuckError> {
+#[uniffi::export(default(meta = None))]
+pub fn joiner_record(
+    device_keys: Vec<u8>,
+    class: KdfClass,
+    meta: Option<DeviceMetaRecord>,
+) -> Result<Vec<u8>, TuckError> {
     let keys = self::device_keys(device_keys)?;
     let id: [u8; 16] =
         tuck_crypto::random_bytes().map_err(|_| internal("random source unavailable"))?;
     let class: tuck_crypto::KdfClass = class.into();
-    Ok(tuck_vault::device_record(&keys, id, class.params()).encode())
+    let meta: Option<DeviceMeta> = meta.map(Into::into);
+    Ok(tuck_vault::device_record_with_meta(&keys, id, class.params(), meta.as_ref()).encode())
 }
 
 /// The 16-byte vault id inside a Welcome, so the joiner can store its device keys under that
@@ -644,19 +717,27 @@ fn validate_totp(totp: &Option<String>) -> Result<(), TuckError> {
 impl TuckVault {
     /// Create a new vault at `path`. The returned vault is unlocked and has a Recovery Key; call
     /// `take_recovery_kit` right away to get its text, which is shown once and never stored.
-    #[uniffi::constructor]
+    #[uniffi::constructor(default(meta = None))]
     pub fn create(
         path: String,
         password: String,
         kdf_class: KdfClass,
         device_keys: Vec<u8>,
         vault_id: String,
+        meta: Option<DeviceMetaRecord>,
     ) -> Result<Arc<Self>, TuckError> {
         let keys = self::device_keys(device_keys)?;
         let id = parse_id(&vault_id).map_err(|_| TuckError::InvalidInput {
             message: "malformed vault id".into(),
         })?;
-        let c = Vault::create_with_id(Path::new(&path), &password, kdf_class.into(), keys, id)?;
+        let c = Vault::create_with_id(
+            Path::new(&path),
+            &password,
+            kdf_class.into(),
+            keys,
+            id,
+            meta.map(Into::into),
+        )?;
         Ok(Arc::new(Self {
             state: Mutex::new(State::Unlocked(Box::new(c.vault))),
             pending_kit: Mutex::new(Some(c.recovery_kit)),
@@ -807,6 +888,33 @@ impl TuckVault {
 
     pub fn list(&self) -> Result<Vec<ItemSummary>, TuckError> {
         self.with_unlocked(|v| Ok(v.list().into_iter().map(Into::into).collect()))
+    }
+
+    /// Every device the vault knows, this device first.
+    pub fn devices(&self) -> Result<Vec<DeviceSummaryRecord>, TuckError> {
+        self.with_unlocked(|v| Ok(v.devices().into_iter().map(Into::into).collect()))
+    }
+
+    /// Remove a device (`lost` marks it lost) and rotate the vault key. Needs the master
+    /// password. Removing this device is `InvalidInput`; an unknown or already removed device
+    /// is `NotFound`.
+    pub fn remove_device(
+        &self,
+        password: String,
+        device_id: Vec<u8>,
+        lost: bool,
+    ) -> Result<(), TuckError> {
+        let id: [u8; 16] = device_id.try_into().map_err(|_| TuckError::InvalidInput {
+            message: "malformed device id".into(),
+        })?;
+        self.with_unlocked(|v| {
+            v.remove_device(&password, id, lost).map_err(|e| match e {
+                tuck_vault::Error::Sync(tuck_vault::tuck_sync::Error::UnknownDevice) => {
+                    tuck_vault::Error::NotFound
+                }
+                other => other,
+            })
+        })
     }
 
     pub fn search(&self, query: String) -> Result<Vec<ItemSummary>, TuckError> {
@@ -1054,6 +1162,52 @@ mod tests {
         vec![7u8; 96]
     }
 
+    #[test]
+    fn device_list_and_removal() {
+        let (_d, _p, v) = new_vault();
+        let list = v.devices().unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].this_device && list[0].meta.is_none());
+        let me = list[0].id.clone();
+        assert!(matches!(
+            v.remove_device("correct horse".into(), me, false),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            v.remove_device("x".into(), vec![1; 3], false),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            v.remove_device("correct horse".into(), vec![9; 16], false),
+            Err(TuckError::NotFound)
+        ));
+        let meta = DeviceMetaRecord {
+            name: "Sam's Mac".into(),
+            platform: "macOS".into(),
+            model: "Mac14,2".into(),
+        };
+        let record = joiner_record(
+            generate_device_keys().unwrap(),
+            KdfClass::Constrained,
+            Some(meta.clone()),
+        )
+        .unwrap();
+        v.sponsor("correct horse".into(), record).unwrap();
+        let list = v.devices().unwrap();
+        assert_eq!(list.len(), 2);
+        let peer = list.iter().find(|d| !d.this_device).unwrap();
+        assert_eq!(peer.meta.as_ref(), Some(&meta));
+        assert!(matches!(
+            v.remove_device("wrong".into(), peer.id.clone(), true),
+            Err(TuckError::WrongPassword)
+        ));
+        v.remove_device("correct horse".into(), peer.id.clone(), true)
+            .unwrap();
+        let list = v.devices().unwrap();
+        let peer = list.iter().find(|d| !d.this_device).unwrap();
+        assert_eq!(peer.status, DeviceStatusRecord::Lost);
+    }
+
     fn new_vault() -> (tempfile::TempDir, String, Arc<TuckVault>) {
         let (d, p, v, _) = new_vault_with_id();
         (d, p, v)
@@ -1070,6 +1224,7 @@ mod tests {
             KdfClass::Constrained,
             keys(),
             id.clone(),
+            None,
         )
         .unwrap();
         (dir, path, v, id)
@@ -1382,7 +1537,8 @@ mod tests {
                     "pw".into(),
                     KdfClass::Constrained,
                     keys(),
-                    bad.to_string()
+                    bad.to_string(),
+                    None
                 ),
                 Err(TuckError::InvalidInput { .. })
             ));
@@ -1400,7 +1556,8 @@ mod tests {
                 "pw".into(),
                 KdfClass::Constrained,
                 vec![0; 95],
-                new_vault_id().unwrap()
+                new_vault_id().unwrap(),
+                None
             ),
             Err(TuckError::InvalidInput { .. })
         ));
@@ -1437,8 +1594,8 @@ mod tests {
         let (_d, _p, a) = new_vault();
         a.add(input("Shared")).unwrap();
         let b_keys = generate_device_keys().unwrap();
-        let record = joiner_record(b_keys.clone(), KdfClass::Constrained).unwrap();
-        assert!(joiner_record(vec![0; 5], KdfClass::Constrained).is_err());
+        let record = joiner_record(b_keys.clone(), KdfClass::Constrained, None).unwrap();
+        assert!(joiner_record(vec![0; 5], KdfClass::Constrained, None).is_err());
         assert!(matches!(
             a.sponsor("wrong password".into(), record.clone()),
             Err(TuckError::WrongPassword)
@@ -1498,7 +1655,8 @@ mod tests {
     fn a_sync_session_runs_to_the_end() {
         let (_d, _p, v) = new_vault();
         // A paired peer gives the vault a mailbox to upload to.
-        let record = joiner_record(generate_device_keys().unwrap(), KdfClass::Constrained).unwrap();
+        let record =
+            joiner_record(generate_device_keys().unwrap(), KdfClass::Constrained, None).unwrap();
         v.sponsor("correct horse".into(), record).unwrap();
         v.add(input("To upload")).unwrap();
         let s = v.clone().begin_sync("http://sync.test/".into()).unwrap();

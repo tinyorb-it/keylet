@@ -15,6 +15,7 @@ fn ten_thousand_items() {
         "benchmark password",
         KdfClass::Constrained,
         DeviceKeys::from_secret_bytes(&[7u8; 96]),
+        None,
     )
     .unwrap()
     .vault;

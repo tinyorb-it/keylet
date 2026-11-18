@@ -16,7 +16,7 @@ fn params() -> KdfParams {
 fn new_vault() -> (tempfile::TempDir, PathBuf, UnlockedVault) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault.db");
-    let v = Vault::create_with_params(&path, PW, params(), keys())
+    let v = Vault::create_with_params(&path, PW, params(), keys(), None)
         .unwrap()
         .vault;
     (dir, path, v)
@@ -85,7 +85,7 @@ fn wrong_password() {
 #[test]
 fn create_refuses_to_overwrite() {
     let (_d, path, _v) = new_vault();
-    assert!(Vault::create_with_params(&path, PW, params(), keys()).is_err());
+    assert!(Vault::create_with_params(&path, PW, params(), keys(), None).is_err());
 }
 
 #[test]
@@ -400,7 +400,7 @@ fn rejects_weak_stored_kdf_params_in_release_semantics() {
         t: 1,
         p: 1,
     };
-    assert!(Vault::create_with_params(&dir.path().join("a.db"), PW, p, keys()).is_err());
+    assert!(Vault::create_with_params(&dir.path().join("a.db"), PW, p, keys(), None).is_err());
 }
 
 // ---- Recovery Key (CRYPTO §7.1) ----
@@ -408,7 +408,7 @@ fn rejects_weak_stored_kdf_params_in_release_semantics() {
 fn created() -> (tempfile::TempDir, PathBuf, UnlockedVault, String) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault.db");
-    let c = Vault::create_with_params(&path, PW, params(), keys()).unwrap();
+    let c = Vault::create_with_params(&path, PW, params(), keys(), None).unwrap();
     (dir, path, c.vault, c.recovery_kit.to_string())
 }
 
@@ -688,6 +688,7 @@ fn an_item_too_large_to_sync_is_refused_distinctly() {
         "pw pw pw pw",
         tuck_crypto::KdfParams::INSECURE_TEST,
         tuck_vault::DeviceKeys::from_secret_bytes(&[7u8; 96]),
+        None,
     )
     .unwrap()
     .vault;

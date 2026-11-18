@@ -46,7 +46,8 @@ struct Net {
 /// Device `i` (1-based) uses `keys(i)`; A creates, the rest are sponsored by A.
 fn net_with(n: u8, records: impl Fn(u8) -> DeviceRecord) -> Net {
     let dir = tempfile::tempdir().unwrap();
-    let c = Vault::create_with_params(&dir.path().join("d1.db"), PW, params(), keys(1)).unwrap();
+    let c =
+        Vault::create_with_params(&dir.path().join("d1.db"), PW, params(), keys(1), None).unwrap();
     let mut devices = vec![c.vault];
     for i in 2..=n {
         let s = devices[0].sponsor(PW, records(i)).unwrap();
@@ -304,7 +305,8 @@ fn marker_survives_restart() {
 #[test]
 fn join_with_other_params_is_a_mismatch() {
     let dir = tempfile::tempdir().unwrap();
-    let c = Vault::create_with_params(&dir.path().join("a.db"), PW, params(), keys(1)).unwrap();
+    let c =
+        Vault::create_with_params(&dir.path().join("a.db"), PW, params(), keys(1), None).unwrap();
     let mut a = c.vault;
     let other = KdfParams {
         m_kib: 16,
@@ -321,7 +323,8 @@ fn join_with_other_params_is_a_mismatch() {
 #[test]
 fn single_device_reports_sent_with_empty_lists() {
     let dir = tempfile::tempdir().unwrap();
-    let c = Vault::create_with_params(&dir.path().join("a.db"), PW, params(), keys(1)).unwrap();
+    let c =
+        Vault::create_with_params(&dir.path().join("a.db"), PW, params(), keys(1), None).unwrap();
     let mut a = c.vault;
     let report = a.change_password(PW, NEW).unwrap();
     assert!(report.sent);

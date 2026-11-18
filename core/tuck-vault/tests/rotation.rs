@@ -64,7 +64,8 @@ fn join(dir: &Path, name: &str, s: &Sponsored, k: DeviceKeys) -> Result<Unlocked
 
 fn net(n: u8) -> Net {
     let dir = tempfile::tempdir().unwrap();
-    let c = Vault::create_with_params(&dir.path().join("d1.db"), PW, params(), keys(1)).unwrap();
+    let c =
+        Vault::create_with_params(&dir.path().join("d1.db"), PW, params(), keys(1), None).unwrap();
     let mut devices = vec![c.vault];
     for i in 2..=n {
         let s = devices[0].sponsor(PW, record(&keys(i))).unwrap();

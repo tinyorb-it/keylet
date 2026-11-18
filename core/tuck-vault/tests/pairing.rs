@@ -44,7 +44,7 @@ struct Fixture {
 fn fixture() -> Fixture {
     let dir = tempfile::tempdir().unwrap();
     let a_path = dir.path().join("a.db");
-    let c = Vault::create_with_params(&a_path, PW, params(), keys()).unwrap();
+    let c = Vault::create_with_params(&a_path, PW, params(), keys(), None).unwrap();
     Fixture {
         dir,
         a_path,
@@ -238,7 +238,7 @@ fn failed_joins_leave_nothing_behind() {
 
     // An existing vault is not touched.
     let other = f.dir.path().join("o.db");
-    Vault::create_with_params(&other, "other", params(), keys()).unwrap();
+    Vault::create_with_params(&other, "other", params(), keys(), None).unwrap();
     let before = std::fs::read(&other).unwrap();
     let e = Vault::join_with_params(&other, &w, PW, params(), joiner_keys(), &s.export.wire)
         .unwrap_err();

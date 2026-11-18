@@ -9,6 +9,7 @@
 
 pub use tuck_cbor as cbor;
 pub use tuck_sync;
+mod devices;
 mod fields;
 mod index;
 mod model;
@@ -16,12 +17,13 @@ mod sync_round;
 mod vault;
 mod welcome;
 
+pub use devices::{DeviceMeta, DeviceStatus, DeviceSummary};
 pub use index::host_of;
 pub use model::{Item, ItemData, ItemKind, Login};
 pub use sync_round::{HttpMethod, HttpRequest, HttpResponse, SyncReport, SyncRound};
 pub use vault::{
     CreatedVault, ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault,
-    device_record,
+    device_record, device_record_with_meta,
 };
 pub use welcome::{ExportRef, MAX_EXPORT_LEN, PwVerify, Welcome};
 

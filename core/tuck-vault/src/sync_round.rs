@@ -491,7 +491,7 @@ mod tests {
     fn vault_with_peer() -> (tempfile::TempDir, UnlockedVault) {
         let dir = tempfile::tempdir().unwrap();
         let p = KdfParams::INSECURE_TEST;
-        let c = Vault::create_with_params(&dir.path().join("a.db"), PW, p, keys(1)).unwrap();
+        let c = Vault::create_with_params(&dir.path().join("a.db"), PW, p, keys(1), None).unwrap();
         let mut a = c.vault;
         let rec = device_record(&keys(2), random_bytes().unwrap(), p);
         let s = a.sponsor(PW, rec).unwrap();

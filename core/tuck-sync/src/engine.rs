@@ -445,6 +445,33 @@ impl Engine {
         kdf: Value,
         now_ms: u64,
     ) -> Result<Self, Error> {
+        Self::create_vault_with_meta(
+            vault_id,
+            device_id,
+            keys,
+            vk,
+            epoch,
+            admin_pk,
+            kdf,
+            Vec::new(),
+            now_ms,
+        )
+    }
+
+    /// Like [`Engine::create_vault_with_id`] with the genesis device record's `meta` (an opaque,
+    /// already sealed device-metadata envelope; empty for none).
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_vault_with_meta(
+        vault_id: VaultId,
+        device_id: DeviceId,
+        keys: DeviceKeys,
+        vk: VaultKey,
+        epoch: u32,
+        admin_pk: Option<[u8; ED25519_PK_LEN]>,
+        kdf: Value,
+        meta: Vec<u8>,
+        now_ms: u64,
+    ) -> Result<Self, Error> {
         let dpk = keys.dpk();
         let anchor = Anchor {
             genesis_id: device_id,
@@ -458,7 +485,7 @@ impl Engine {
             dkpk: e.keys.dkpk().as_bytes().to_vec(),
             npk: e.keys.npk(),
             kdf,
-            meta: Vec::new(),
+            meta,
         };
         e.author(
             OpBody::DeviceAdd {
@@ -1654,6 +1681,11 @@ impl Engine {
             .filter(|((d, s), _)| *s > peer.get(d))
             .map(|(_, h)| h.record.clone())
             .collect()
+    }
+
+    /// The version vector `device` last acknowledged holding, if any.
+    pub fn ack_of(&self, device: &DeviceId) -> Option<&VersionVector> {
+        self.acks.get(device)
     }
 
     /// Records that `device` acknowledged holding `vv` (merged; acks only grow).

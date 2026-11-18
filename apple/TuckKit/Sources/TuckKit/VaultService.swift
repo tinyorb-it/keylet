@@ -50,7 +50,7 @@ public actor VaultService {
     /// Creates a new vault, leaves it unlocked and returns its Recovery Kit text.
     ///
     /// The kit is shown once and never stored: the caller keeps it in view state only.
-    public func create(password: String) throws -> String {
+    public func create(password: String, meta: DeviceMeta = .current) throws -> String {
         guard !vaultExists else { throw VaultError.vaultAlreadyExists }
         do {
             try VaultLocation.prepareDirectory(url.deletingLastPathComponent())
@@ -67,7 +67,7 @@ public actor VaultService {
             do {
                 created = try TuckVault.create(
                     path: url.path, password: password, kdfClass: kdfClass, deviceKeys: keys,
-                    vaultId: id)
+                    vaultId: id, meta: meta.record)
             } catch {
                 try? deviceKeys.delete(vaultID: id)
                 throw error
@@ -121,10 +121,12 @@ public actor VaultService {
     }
 
     /// Joiner side, step one: fresh device keys and the record to give the sponsor.
-    public static func makeJoinRequest(kdfClass: KdfClass = VaultLocation.defaultKdfClass) throws -> JoinRequest {
+    public static func makeJoinRequest(
+        kdfClass: KdfClass = VaultLocation.defaultKdfClass, meta: DeviceMeta = .current
+    ) throws -> JoinRequest {
         do {
             let keys = try generateDeviceKeys()
-            return JoinRequest(deviceKeys: keys, record: try joinerRecord(deviceKeys: keys, class: kdfClass))
+            return JoinRequest(deviceKeys: keys, record: try joinerRecord(deviceKeys: keys, class: kdfClass, meta: meta.record))
         } catch { throw VaultError(error) }
     }
 
@@ -241,6 +243,19 @@ public actor VaultService {
     @discardableResult
     public func changePassword(old: String, new: String) throws -> PasswordChangeReport {
         try call { try $0.changePassword(old: old, new: new) }
+    }
+
+    // MARK: Devices
+
+    /// Every device the vault knows, this device first.
+    public func devices() throws -> [DeviceSummary] {
+        try call { try $0.devices().map(DeviceSummary.init) }
+    }
+
+    /// Removes a device (`lost` marks it lost) and rotates the vault key. Needs the master
+    /// password. Removing this device throws `VaultError.invalidInput`.
+    public func removeDevice(id: Data, password: String, lost: Bool) throws {
+        try call { try $0.removeDevice(password: password, deviceId: id, lost: lost) }
     }
 
     // MARK: Items

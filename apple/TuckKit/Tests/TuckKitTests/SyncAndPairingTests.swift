@@ -309,3 +309,61 @@ private final class RedirectStubProtocol: URLProtocol, @unchecked Sendable {
         #expect(settings.serverURL == nil)
     }
 }
+
+@Suite struct DeviceListTests {
+    private let phone = DeviceMeta(name: "Sam's iPhone", platform: "iOS", model: "iPhone15,2")
+
+    private func pair() async throws -> (VaultService, VaultService, [URL]) {
+        let dirA = tempDir(), dirB = tempDir()
+        let a = try service(dirA), b = try service(dirB)
+        _ = try await a.create(password: "pw-one")
+        let req = try VaultService.makeJoinRequest(kdfClass: .constrained, meta: phone)
+        let bundle = try await a.sponsor(password: "pw-one", joinerRecord: req.record)
+        try await b.join(req, welcome: bundle.welcome, password: "pw-one", export: bundle.export)
+        return (a, b, [dirA, dirB])
+    }
+
+    @Test func createdVaultListsThisDevice() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = try service(dir)
+        _ = try await a.create(password: "pw-one")
+        let list = try await a.devices()
+        #expect(list.count == 1)
+        #expect(list[0].isThisDevice && list[0].status == .active)
+        #expect(list[0].platform == DeviceMeta.current.platform)
+        #expect(list[0].name == DeviceMeta.current.name.trimmingCharacters(in: .whitespaces))
+    }
+
+    @Test func pairedDevicesListEachOther() async throws {
+        let (a, b, dirs) = try await pair()
+        defer { dirs.forEach { try? FileManager.default.removeItem(at: $0) } }
+        for svc in [a, b] {
+            let list = try await svc.devices()
+            #expect(list.count == 2)
+            #expect(list.contains { $0.name == "Sam's iPhone" && $0.model == "iPhone15,2" })
+        }
+        #expect(try await b.devices().first { $0.isThisDevice }?.name == "Sam's iPhone")
+    }
+
+    @Test func removeDeviceChecksPasswordAndMarksPeer() async throws {
+        let (a, _, dirs) = try await pair()
+        defer { dirs.forEach { try? FileManager.default.removeItem(at: $0) } }
+        let peer = try #require(try await a.devices().first { !$0.isThisDevice })
+        await #expect(throws: VaultError.wrongPassword) {
+            try await a.removeDevice(id: peer.id, password: "nope", lost: false)
+        }
+        try await a.removeDevice(id: peer.id, password: "pw-one", lost: true)
+        let after = try #require(try await a.devices().first { $0.id == peer.id })
+        #expect(after.status == .lost)
+    }
+
+    @Test func removingThisDeviceThrows() async throws {
+        let (a, _, dirs) = try await pair()
+        defer { dirs.forEach { try? FileManager.default.removeItem(at: $0) } }
+        let me = try #require(try await a.devices().first { $0.isThisDevice })
+        await #expect(throws: VaultError.self) {
+            try await a.removeDevice(id: me.id, password: "pw-one", lost: false)
+        }
+    }
+}

@@ -1,4 +1,5 @@
 use crate::Error;
+use crate::devices::{DeviceMeta, DeviceStatus, DeviceSummary, open_meta, seal_meta};
 use crate::fields::{self, id as field};
 use crate::index::{IndexEntry, host_of};
 use crate::model::{self, Item, ItemData, Login};
@@ -77,13 +78,25 @@ fn kdf_params_of(v: &Value) -> Option<KdfParams> {
 /// A device record for `keys` that states the Argon2 `params` this device will join with
 /// (ADR 0003 §13). `meta` is empty. A joiner hands this to its sponsor.
 pub fn device_record(keys: &DeviceKeys, device_id: [u8; 16], params: KdfParams) -> DeviceRecord {
+    device_record_with_meta(keys, device_id, params, None)
+}
+
+/// Like [`device_record`] with the joiner's device metadata in PLAINTEXT CBOR in `meta` (the
+/// joiner has no vault key yet; the request travels over the pairing channel). The sponsor
+/// normalizes and seals it before the record reaches the op log.
+pub fn device_record_with_meta(
+    keys: &DeviceKeys,
+    device_id: [u8; 16],
+    params: KdfParams,
+    meta: Option<&DeviceMeta>,
+) -> DeviceRecord {
     DeviceRecord {
         device_id,
         dpk: keys.dpk(),
         dkpk: keys.dkpk().as_bytes().to_vec(),
         npk: keys.npk(),
         kdf: kdf_value(&params),
-        meta: vec![],
+        meta: meta.map(DeviceMeta::encode).unwrap_or_default(),
     }
 }
 
@@ -275,8 +288,9 @@ impl Vault {
         password: &str,
         class: KdfClass,
         keys: DeviceKeys,
+        meta: Option<DeviceMeta>,
     ) -> Result<CreatedVault, Error> {
-        Self::create_with_params(path, password, class.params(), keys)
+        Self::create_with_params(path, password, class.params(), keys, meta)
     }
 
     /// Like [`Vault::create`] with a vault id the caller chose, so the platform can store the
@@ -287,8 +301,9 @@ impl Vault {
         class: KdfClass,
         keys: DeviceKeys,
         vault_id: [u8; 16],
+        meta: Option<DeviceMeta>,
     ) -> Result<CreatedVault, Error> {
-        Self::create_inner(path, password, class.params(), keys, vault_id)
+        Self::create_inner(path, password, class.params(), keys, vault_id, meta)
     }
 
     /// Like [`Vault::create`] with explicit parameters, which must meet some class floor.
@@ -297,8 +312,9 @@ impl Vault {
         password: &str,
         params: KdfParams,
         keys: DeviceKeys,
+        meta: Option<DeviceMeta>,
     ) -> Result<CreatedVault, Error> {
-        Self::create_inner(path, password, params, keys, random_bytes()?)
+        Self::create_inner(path, password, params, keys, random_bytes()?, meta)
     }
 
     /// Like [`Vault::create_with_params`] with a caller-chosen vault id.
@@ -308,8 +324,9 @@ impl Vault {
         params: KdfParams,
         keys: DeviceKeys,
         vault_id: [u8; 16],
+        meta: Option<DeviceMeta>,
     ) -> Result<CreatedVault, Error> {
-        Self::create_inner(path, password, params, keys, vault_id)
+        Self::create_inner(path, password, params, keys, vault_id, meta)
     }
 
     fn create_inner(
@@ -318,6 +335,7 @@ impl Vault {
         params: KdfParams,
         keys: DeviceKeys,
         vault_id: [u8; 16],
+        device_meta: Option<DeviceMeta>,
     ) -> Result<CreatedVault, Error> {
         check_fresh_path(path)?;
         let device_id: [u8; 16] = random_bytes()?;
@@ -326,7 +344,11 @@ impl Vault {
         let epoch = 0;
         let dpk = keys.dpk();
         let admin = AdminKey::generate()?;
-        let mut engine = Engine::create_vault_with_id(
+        let sealed_meta = match &device_meta {
+            Some(m) => seal_meta(m, &vk, epoch, &vault_id, &device_id)?,
+            None => Vec::new(),
+        };
+        let mut engine = Engine::create_vault_with_meta(
             vault_id,
             device_id,
             keys,
@@ -334,6 +356,7 @@ impl Vault {
             epoch,
             Some(admin.public()),
             kdf_value(&params),
+            sealed_meta,
             engine_ms(),
         )?;
         // One Argon2 run gives both LUK and AWK.
@@ -1435,10 +1458,23 @@ impl UnlockedVault {
     /// returned.
     pub fn sponsor(&mut self, password: &str, joiner: DeviceRecord) -> Result<Sponsored, Error> {
         self.require_edit()?;
+        let mut joiner = joiner;
         let joiner_id = joiner.device_id;
         let mkey = self.check_password(password)?;
         // ASK lives only in this call: it signs the add and travels in the Welcome.
         let admin = open_admin(&self.meta, &mkey)?;
+        // The request carries the joiner's metadata in plaintext (or nothing). The op log only
+        // ever gets empty or sponsor-sealed meta (ADR 0003 §11).
+        joiner.meta = match DeviceMeta::decode(&joiner.meta) {
+            Some(m) => seal_meta(
+                &m,
+                self.engine.write_vk(),
+                self.engine.epoch(),
+                &self.meta.vault_id,
+                &joiner_id,
+            )?,
+            None => Vec::new(),
+        };
         self.engine.add_device(joiner, &admin, engine_ms())?;
         // The commit also runs key maintenance (which grants the joiner every key) and may
         // switch epoch, so the Welcome below reads the CURRENT key and epoch.
@@ -1518,6 +1554,65 @@ impl UnlockedVault {
         self.check_password(password)?;
         self.engine.rotate(engine_ms())?;
         self.commit()
+    }
+
+    /// Every device the registry knows: this device first, then active devices, then removed
+    /// and lost ones; within a group by name (unnamed last), then id. Metadata that fails to
+    /// open is `None`; it never fails the list.
+    pub fn devices(&self) -> Vec<DeviceSummary> {
+        let reg = self.engine.registry();
+        let me = *self.engine.device_id();
+        let vv = self.engine.version_vector();
+        let mut out: Vec<DeviceSummary> = reg
+            .known()
+            .map(|(id, entry)| {
+                let flags = self.engine.flagged_devices().get(id);
+                let status = if reg.lost(id) {
+                    DeviceStatus::Lost
+                } else if reg.is_removed(id) {
+                    DeviceStatus::Removed
+                } else {
+                    DeviceStatus::Active
+                };
+                DeviceSummary {
+                    id: *id,
+                    this_device: *id == me,
+                    status,
+                    trusted: reg.is_trusted(id),
+                    meta: entry.record.as_ref().and_then(|r| {
+                        open_meta(&r.meta, self.engine.key_ring(), &self.meta.vault_id, id)
+                    }),
+                    clock_drift: flags.is_some_and(|f| f.clock_drift),
+                    equivocation: flags.is_some_and(|f| f.equivocation),
+                    up_to_date: *id == me
+                        || self.engine.ack_of(id).is_some_and(|a| a.dominates(vv)),
+                }
+            })
+            .collect();
+        let group = |d: &DeviceSummary| {
+            if d.this_device {
+                0
+            } else if d.status == DeviceStatus::Active {
+                1
+            } else {
+                2
+            }
+        };
+        out.sort_by(|a, b| {
+            let name = |d: &DeviceSummary| d.meta.as_ref().map(|m| m.name.clone());
+            let (na, nb) = (name(a), name(b));
+            group(a)
+                .cmp(&group(b))
+                // `None` (unnamed) sorts last within the group.
+                .then_with(|| match (&na, &nb) {
+                    (Some(x), Some(y)) => x.cmp(y),
+                    (Some(_), None) => core::cmp::Ordering::Less,
+                    (None, Some(_)) => core::cmp::Ordering::Greater,
+                    (None, None) => core::cmp::Ordering::Equal,
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        out
     }
 
     /// What this device has verified (and will forward).

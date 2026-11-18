@@ -15,7 +15,7 @@ fn keys() -> DeviceKeys {
 fn new_vault() -> (tempfile::TempDir, PathBuf, UnlockedVault) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("vault.db");
-    let v = Vault::create_with_params(&path, PW, KdfParams::INSECURE_TEST, keys())
+    let v = Vault::create_with_params(&path, PW, KdfParams::INSECURE_TEST, keys(), None)
         .unwrap()
         .vault;
     (dir, path, v)
@@ -244,7 +244,7 @@ fn create_refuses_non_empty_file_and_reuses_empty_one() {
     let dir = tempfile::tempdir().unwrap();
     let junk = dir.path().join("junk.db");
     std::fs::write(&junk, b"0123456789").unwrap();
-    let e = Vault::create_with_params(&junk, PW, KdfParams::INSECURE_TEST, keys())
+    let e = Vault::create_with_params(&junk, PW, KdfParams::INSECURE_TEST, keys(), None)
         .map(|_| ())
         .unwrap_err();
     assert!(matches!(
@@ -255,7 +255,7 @@ fn create_refuses_non_empty_file_and_reuses_empty_one() {
 
     let empty = dir.path().join("empty.db");
     std::fs::write(&empty, b"").unwrap();
-    let v = Vault::create_with_params(&empty, PW, KdfParams::INSECURE_TEST, keys())
+    let v = Vault::create_with_params(&empty, PW, KdfParams::INSECURE_TEST, keys(), None)
         .unwrap()
         .vault;
     drop(v);

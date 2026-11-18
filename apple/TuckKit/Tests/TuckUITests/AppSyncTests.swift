@@ -57,7 +57,7 @@ private final class StubTransport: HTTPTransport, @unchecked Sendable {
 
     private func makeModel(
         _ transport: StubTransport,
-        suite: UserDefaults = UserDefaults(suiteName: "tuckui-sync-\(UUID().uuidString)")!
+        suite: UserDefaults = TestDefaults.make("tuckui-sync")
     ) throws -> (AppModel, URL) {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "tuckui-sync-\(UUID().uuidString)", directoryHint: .isDirectory)
@@ -121,7 +121,7 @@ private final class StubTransport: HTTPTransport, @unchecked Sendable {
 
     @Test func aDebugServerOverrideIsNotPersisted() async throws {
         let transport = StubTransport()
-        let suite = UserDefaults(suiteName: "tuckui-sync-\(UUID().uuidString)")!
+        let suite = TestDefaults.make("tuckui-sync")
         let (model, dir) = try makeModel(transport, suite: suite)
         defer { try? FileManager.default.removeItem(at: dir) }
         let override = URL(string: "http://127.0.0.1:9999")!

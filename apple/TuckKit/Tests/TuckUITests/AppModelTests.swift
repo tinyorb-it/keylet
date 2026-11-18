@@ -85,11 +85,12 @@ import TuckKit
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "tuckui-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
         let service = try VaultService(url: dir.appending(path: "v.tuckdb"), kdfClass: .constrained)
-        let suite = "tuckui-tests-\(UUID().uuidString)"
         let clipboard = InMemoryClipboard()
+        let defaults = TestDefaults.make("tuckui-tests")
         let model = AppModel(
-            service: service, settings: TuckSettings(defaults: UserDefaults(suiteName: suite)!),
-            clipboard: clipboard, now: { clock.now }, monotonic: { clock.instant })
+            service: service, settings: TuckSettings(defaults: defaults),
+            clipboard: clipboard, now: { clock.now }, monotonic: { clock.instant },
+            syncSettings: SyncSettings(defaults: defaults))
         return (model, clipboard, dir)
     }
 
@@ -460,11 +461,41 @@ import TuckKit
         #expect(clipboard.contents == "something else")
     }
 
+    @Test func theCoreThrottleFeedsTheUIBackoff() async throws {
+        let clock = Clock()
+        let (model, _, dir) = try makeModel(clock: clock)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        await model.createVault(password: password)
+        for _ in 0..<5 {
+            #expect(await model.verifyPassword("wrong wrong wrong wrong") == false)
+            clock.advance(model.remainingLockout() + 1)
+        }
+        #expect(model.remainingLockout() == 0)
+        // The core still refuses for about a second of real time, even with the right password.
+        #expect(await model.verifyPassword(password) == false)
+        #expect(model.remainingLockout() > 0)
+        #expect(model.errorMessage?.contains("Too many") == true)
+    }
+
+    @Test func aWrongPasswordThroughRecoveryRotationCountsAsAFailure() async throws {
+        let clock = Clock()
+        let (model, _, dir) = try makeModel(clock: clock)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        await model.createVault(password: password)
+        for i in 0..<5 {
+            #expect(model.remainingLockout() == 0 || i == 4)
+            _ = await model.beginRecoveryRotation(password: "wrong wrong wrong wrong")
+        }
+        #expect(model.remainingLockout() > 0)
+    }
+
     private func makeKeyedModel(url: URL, keys: InMemoryDeviceKeyStore) throws -> AppModel {
         let service = try VaultService(url: url, kdfClass: .constrained, deviceKeys: keys)
-        let suite = "tuckui-tests-\(UUID().uuidString)"
-        return AppModel(service: service, settings: TuckSettings(defaults: UserDefaults(suiteName: suite)!),
-                        clipboard: InMemoryClipboard())
+        let defaults = TestDefaults.make("tuckui-tests")
+        return AppModel(service: service, settings: TuckSettings(defaults: defaults),
+                        clipboard: InMemoryClipboard(), syncSettings: SyncSettings(defaults: defaults))
     }
 
     @Test func aNormalVaultCanBeEditedAndLockResetsTheFlag() async throws {
@@ -501,5 +532,27 @@ import TuckKit
         #expect(!second.canEdit)
         second.lock()
         #expect(second.canEdit)
+    }
+}
+
+@Suite struct UnlockBackoffThrottleTests {
+    private let t0 = Date(timeIntervalSince1970: 1_000)
+
+    @Test func throttleExtendsButNeverShortens() {
+        var b = UnlockBackoff()
+        b.recordThrottle(retryAfter: 4, at: t0)
+        #expect(b.remaining(at: t0) == 4)
+        b.recordThrottle(retryAfter: 1, at: t0)
+        #expect(b.remaining(at: t0) == 4)
+        b.recordThrottle(retryAfter: 9, at: t0)
+        #expect(b.remaining(at: t0) == 9)
+    }
+
+    @Test func throttleKeepsTheFailureCount() {
+        var b = UnlockBackoff()
+        b.recordFailure(at: t0)
+        b.recordFailure(at: t0)
+        b.recordThrottle(retryAfter: 3, at: t0)
+        #expect(b.failures == 2)
     }
 }

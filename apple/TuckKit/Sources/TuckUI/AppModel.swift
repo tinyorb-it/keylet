@@ -349,7 +349,7 @@ public final class AppModel {
             let base = VaultError.wrongPassword.errorDescription ?? ""
             errorMessage = syncServer == nil ? base : base + " " + Self.syncedUnlockHint
         } catch {
-            errorMessage = message(for: error)
+            if !noteThrottle(error) { errorMessage = message(for: error) }
         }
     }
 
@@ -621,7 +621,21 @@ public final class AppModel {
             return
         }
         if let e = error as? VaultError, e == .readOnly { canEdit = false }
+        if let e = error as? VaultError, e == .wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+        }
+        if noteThrottle(error) { return }
         errorMessage = message(for: error)
+    }
+
+    /// The core's own password throttle: feeds the UI back-off so the countdown shows. Returns true if handled.
+    private func noteThrottle(_ error: any Error) -> Bool {
+        guard case VaultError.tooManyAttempts(let ms)? = error as? VaultError else { return false }
+        backoff.recordThrottle(retryAfter: TimeInterval(ms) / 1000, at: now())
+        lockedOutUntil = backoff.lockedUntil
+        errorMessage = message(for: error)
+        return true
     }
 
     private func message(for error: any Error) -> String {

@@ -68,6 +68,13 @@ nonisolated public struct UnlockBackoff: Equatable, Sendable {
         lockedUntil = d > 0 ? now.addingTimeInterval(d) : nil
     }
 
+    /// The core refused an attempt for `retryAfter`: keep the lock-out at least that long. Never shortens it.
+    public mutating func recordThrottle(retryAfter: TimeInterval, at now: Date) {
+        let until = now.addingTimeInterval(retryAfter)
+        if let lockedUntil, lockedUntil >= until { return }
+        lockedUntil = until
+    }
+
     public mutating func recordSuccess() {
         failures = 0
         lockedUntil = nil

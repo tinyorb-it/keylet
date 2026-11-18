@@ -39,7 +39,7 @@ import TuckKit
         let name = "tuckui-cp-\(UUID().uuidString)"
         let dir = FileManager.default.temporaryDirectory.appending(path: name, directoryHint: .isDirectory)
         let service = try VaultService(url: dir.appending(path: "v.tuckdb"), kdfClass: .constrained)
-        let suite = UserDefaults(suiteName: name)!
+        let suite = TestDefaults.make(name: name)
         let model = AppModel(
             service: service, settings: TuckSettings(defaults: suite), clipboard: InMemoryClipboard(),
             syncSettings: SyncSettings(defaults: suite))

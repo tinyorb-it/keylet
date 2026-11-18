@@ -38,9 +38,20 @@ final class AccessibilityAuditTests: XCTestCase {
     }
 
     /// Audits the current screen with every audit type; known system-chrome false positives are filtered by element and type.
+    /// Contrast runs in its own pass: in a combined run the later checks re-render the list, and contrast issues on rows
+    /// lose their element (XCTest reports a bare `SwiftUI.AccessibilityNode` that can't be attributed or filtered).
     private func audit(_ screen: String) {
+        audit(screen, .contrast)
+        audit(screen, XCUIAccessibilityAuditType.all.subtracting(.contrast))
+    }
+
+    private func audit(_ screen: String, _ types: XCUIAccessibilityAuditType) {
+        // Sheets cover the tab bar, so its frame only matters on the tab screens and views pushed from them.
+        let onSheet = ["settings", "changePassword", "editor"].contains(where: screen.hasPrefix)
+        let tabBar = app.tabBars.firstMatch
+        let tabBarTop = !onSheet && tabBar.exists ? tabBar.frame.minY : .infinity
         do {
-            try app.performAccessibilityAudit { issue in
+            try app.performAccessibilityAudit(for: types) { issue in
                 let type = issue.auditType
                 let element = issue.element
                 let label = element?.label ?? ""
@@ -65,9 +76,9 @@ final class AccessibilityAuditTests: XCTestCase {
                 if type == .dynamicType, kind == .staticText, label.count == 1 { return true }
                 // Unlabelled icon glyphs on Fill rows and the hero's radial gradient; ink-2 on fill is verified by check-contrast.mjs.
                 if type == .contrast, label.isEmpty, kind == .image { return true }
-                // UNVERIFIED: two hidden SwiftUI nodes in the hero (likely the code ring's decoration; only on screen at
-                // default size) that the audit can't attribute to an element. Revisit in the PLAN 4.4 pass.
-                if type == .contrast, element == nil, screen == "vault" { return true }
+                // List text scrolled under the floating tab bar: the audit samples the system glass as its background.
+                // Scrolling brings the row clear of the bar (at default size the vault list's next row sits under it).
+                if type == .contrast, let element, element.frame.midY > tabBarTop { return true }
                 // At the sizes tested the hero's label text fits (checked on screenshots); the audit measures the Label's parent frame.
                 if type == .textClipped, screen.hasPrefix("vault"), ["Copy password", "2-step"].contains(label) { return true }
                 // Text and secure fields report their placeholder frame as clipped; the system draws and sizes the field.

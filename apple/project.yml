@@ -127,6 +127,22 @@ targets:
         SWIFT_STRICT_CONCURRENCY: complete
         ARCHS: arm64
         EXCLUDED_ARCHS: x86_64
+  TuckMacUITests:
+    type: bundle.ui-testing
+    platform: macOS
+    sources:
+      - path: TuckMacUITests
+    dependencies:
+      - target: Tuck
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.tuck.TuckMacUITests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: Tuck
+        SWIFT_STRICT_CONCURRENCY: complete
+        CODE_SIGN_STYLE: Manual
+        CODE_SIGN_IDENTITY: "-"
+        DEVELOPMENT_TEAM: ""
 schemes:
   TuckiOS:
     build:
@@ -144,6 +160,13 @@ schemes:
     build:
       targets:
         Tuck: all
+    test:
+      config: Debug
+      # PRIVACY: automatic screenshots on macOS capture the owner's whole screen.
+      captureScreenshotsAutomatically: false
+      deleteScreenshotsWhenEachTestSucceeds: true
+      targets:
+        - TuckMacUITests
     run:
       config: Debug
     archive:

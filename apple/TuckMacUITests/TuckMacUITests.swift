@@ -1,0 +1,116 @@
+import XCTest
+
+/// Mac UI flows. Every test launches Tuck on its own throwaway vault; see `TuckMacTestCase` for the input-safety rules.
+final class TuckMacUITests: TuckMacTestCase {
+    func testOnboardingCreatesVault() throws {
+        launch(seed: false)
+        try click(app.buttons["Get started"], "Get started")
+        let password = "tuck-ui-test-passphrase-1"
+        try type(password, into: app.secureTextFields["Master password"], "Master password")
+        try click(app.buttons["Continue"], "Continue")
+        try type(password, into: app.secureTextFields["Confirm master password"], "Confirm master password")
+        try click(app.buttons["Create vault"], "Create vault")
+        // Recovery Kit step. "Print or save as PDF" opens a print panel, so it is never touched: skip the kit instead.
+        let later = app.buttons["I'll do this later"]
+        XCTAssertTrue(exists(later, 60), "Recovery Kit step")
+        XCTAssertTrue(app.buttons["Print or save as PDF"].exists)
+        try click(later, "I'll do this later")
+        try click(app.buttons["Skip for now"], "Skip for now")
+        XCTAssertTrue(exists(app.staticTexts["No logins yet"], 30), "empty vault state")
+    }
+
+    func testSeededVaultSelectItemShowsDetail() throws {
+        launch(seed: true)
+        waitForVault()
+        XCTAssertTrue(exists(app.buttons["Lock Tuck"].firstMatch))
+        let row = listRow("Birch Notes")
+        try click(row, "Birch Notes row")
+        XCTAssertTrue(exists(vaultWindow.staticTexts["Birch Notes"].firstMatch, 10), "detail title")
+        XCTAssertTrue(exists(vaultWindow.buttons["Show password"].firstMatch, 10), "detail password row")
+        let username = row.label.components(separatedBy: ", ").dropFirst().first ?? ""
+        XCTAssertFalse(username.isEmpty, "row label carries the username: \(row.label)")
+        XCTAssertTrue(vaultWindow.staticTexts[username].firstMatch.waitForExistence(timeout: 10), "detail username \(username)")
+    }
+
+    func testSearchFiltersList() throws {
+        launch(seed: true)
+        waitForVault()
+        XCTAssertTrue(exists(listRow("Birch Notes")))
+        XCTAssertTrue(exists(listRow("Maple Shop")))
+        try type("Maple", into: app.searchFields.firstMatch, "search field")
+        XCTAssertTrue(listRow("Birch Notes").waitForNonExistence(timeout: 15), "Birch Notes filtered out")
+        XCTAssertTrue(exists(listRow("Maple Shop"), 10), "Maple Shop stays")
+    }
+
+    func testNewLoginAppearsInList() throws {
+        launch(seed: true)
+        waitForVault()
+        try menu("File", "New Login")
+        let sheet = vaultWindow.sheets.firstMatch
+        XCTAssertTrue(exists(sheet), "New Login sheet")
+        try type("Zebra Zone", into: sheet.textFields["Title"], "Title")
+        try type("zed@example.com", into: sheet.textFields["Username"], "Username")
+        try type("Zebra-Pass-12345!", into: sheet.secureTextFields["Password"], "Password")
+        try click(sheet.buttons["Save"], "Save")
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 15), "sheet closed")
+        XCTAssertTrue(exists(listRow("Zebra Zone"), 15), "new login listed")
+    }
+
+    func testLockWrongPasswordThenUnlock() throws {
+        launch(seed: true)
+        waitForVault()
+        try menu("Vault", "Lock Tuck")
+        XCTAssertTrue(exists(app.staticTexts["Tuck is locked"]), "unlock screen")
+        try unlock(with: "definitely wrong password")
+        let err = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'unlock this vault'")).firstMatch
+        XCTAssertTrue(exists(err, 15), "error text\n\(app.debugDescription)")
+        try retype(Self.demoPassword, into: app.secureTextFields["Master password"], "Master password")
+        try clickUnlockWhenEnabled()
+        waitForVault()
+    }
+
+    func testChangePasswordSheetOnVaultWindow() throws {
+        launch(seed: true)
+        waitForVault()
+        try menu("Tuck", "Settings…")
+        let change = app.buttons["settings.changePassword"]
+        try click(change, "Change Password…")
+        // The sheet belongs to the vault window, not to the Settings window.
+        let sheet = vaultWindow.sheets.firstMatch
+        XCTAssertTrue(exists(sheet), "Change Password sheet on the vault window")
+        XCTAssertTrue(sheet.secureTextFields["changePassword.old"].exists, "sheet holds the fields")
+        let settingsWindows = app.windows.allElementsBoundByIndex.filter { $0.buttons["settings.changePassword"].exists }
+        XCTAssertFalse(settingsWindows.isEmpty)
+        XCTAssertTrue(settingsWindows.allSatisfy { $0.sheets.count == 0 && !$0.secureTextFields["changePassword.old"].exists }, "no sheet on the Settings window")
+
+        let newPassword = "a brand new tuck passphrase 42"
+        try type(Self.demoPassword, into: sheet.secureTextFields["changePassword.old"], "old password")
+        try type(newPassword, into: sheet.secureTextFields["changePassword.new"], "new password")
+        try type(newPassword, into: sheet.secureTextFields["changePassword.confirm"], "confirm password")
+        let submit = sheet.buttons["changePassword.submit"]
+        XCTAssertTrue(submit.isEnabled)
+        try click(submit, "Change Password submit")
+        let summary = sheet.staticTexts["changePassword.summary"]
+        XCTAssertTrue(exists(summary, 60), "summary")
+        XCTAssertTrue(summary.label.contains("Password changed."), summary.label)
+        try click(sheet.buttons["Done"], "Done")
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 15), "sheet dismissed")
+
+        try menu("Vault", "Lock Tuck")
+        XCTAssertTrue(exists(app.staticTexts["Tuck is locked"]), "unlock screen")
+        try unlock(with: Self.demoPassword)
+        let rejected = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'unlock this vault'")).firstMatch
+        XCTAssertTrue(exists(rejected, 15), "old password rejected")
+        try retype(newPassword, into: app.secureTextFields["Master password"], "Master password")
+        try clickUnlockWhenEnabled()
+        waitForVault()
+    }
+
+    func testPocketShowsHero() throws {
+        launch(seed: true, extra: ["--pocket-open"])
+        // Presence checks only: the Pocket is a panel, so nothing in it is clicked or typed into.
+        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "hero code button\n\(app.debugDescription)")
+        XCTAssertTrue(app.descendants(matching: .any)["2-step"].firstMatch.exists, "2-step chip")
+        XCTAssertTrue(app.searchFields["Search"].firstMatch.exists || app.textFields["Search"].firstMatch.exists, "Pocket search")
+    }
+}

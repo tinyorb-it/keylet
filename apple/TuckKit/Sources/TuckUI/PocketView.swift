@@ -518,12 +518,13 @@ struct HeroView: View {
             VStack(spacing: 2) {
                 Text(item.title)
                     .tuckType(TuckTokens.Typography.headline)
-                    .lineLimit(1)
+                    .lineLimit(2)
                 if !item.username.isEmpty {
                     Text(item.username)
                         .tuckType(TuckTokens.Typography.body)
                         .foregroundStyle(TuckInk2())
-                        .lineLimit(1)
+                        .lineLimit(2)
+                        .minimumScaleFactor(0.6)
                         .textSelection(.disabled)
                 }
             }
@@ -535,7 +536,7 @@ struct HeroView: View {
                     .tuckType(TuckTokens.Typography.body)
                     .foregroundStyle(TuckInk2())
                     .padding(.horizontal, TuckTokens.Spacing.md)
-                    .frame(height: 24)
+                    .frame(minHeight: 24)
                     .background(TuckFill(), in: Capsule())
             }
 
@@ -545,7 +546,10 @@ struct HeroView: View {
                 Label(copied == .password ? "Copied" : "Copy password",
                       systemImage: copied == .password ? "checkmark" : "doc.on.doc")
                     .frame(maxWidth: .infinity, minHeight: TuckTokens.Layout.buttonXlHeight - 16)
+                    .foregroundStyle(TuckTokens.Colors.liningOn)
+                    #if os(macOS)
                     .overlay(alignment: .trailing) { keycap("⏎").padding(.trailing, TuckTokens.Spacing.sm) }
+                    #endif
             }
             .tuckPrimaryButton()
             .help("Copy password (Return)")

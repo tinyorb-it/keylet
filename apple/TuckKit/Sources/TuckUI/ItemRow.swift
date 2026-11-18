@@ -13,7 +13,7 @@ struct ItemIdentity: View {
                 Text(item.title).tuckType(TuckTokens.Typography.title).lineLimit(2)
                 if !item.username.isEmpty {
                     Text(item.username).tuckType(TuckTokens.Typography.body)
-                        .foregroundStyle(TuckInk2()).lineLimit(1)
+                        .foregroundStyle(TuckInk2()).lineLimit(2).minimumScaleFactor(0.6)
                 }
             }
         }

@@ -1,0 +1,252 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="back">Back</string>
+    <string name="cancel">Cancel</string>
+    <string name="continue_label">Continue</string>
+    <string name="lock">Lock Tuck</string>
+    <string name="password_mismatch">The two passwords don\'t match.</string>
+
+    <string name="tab_vault">Vault</string>
+    <string name="tab_codes">Codes</string>
+    <string name="tab_generate">Generate</string>
+    <string name="tab_settings">Settings</string>
+    <string name="placeholder_coming">%1$s is coming soon.</string>
+
+    <string name="onboarding_welcome_title">Welcome to Tuck</string>
+    <string name="onboarding_welcome_body">Your passwords and codes, kept safe on this device. Nothing is sent anywhere, and nobody else can read them.</string>
+    <string name="onboarding_welcome_honest">There is no reset without your Recovery Kit. If you forget your master password and have no kit, your vault can\'t be opened.</string>
+    <string name="onboarding_get_started">Get started</string>
+    <string name="onboarding_choose_title">Choose a master password</string>
+    <string name="onboarding_choose_body">It\'s the one password you\'ll need to remember. Make it long: a few unrelated words works well. Tuck can\'t reset it for you.</string>
+    <string name="onboarding_password_label">Master password</string>
+    <string name="onboarding_confirm_label">Confirm master password</string>
+    <string name="onboarding_suggest">Suggest a passphrase</string>
+    <string name="onboarding_create">Create vault</string>
+    <string name="onboarding_creating">Setting up your vault…</string>
+
+    <string name="kit_title">Your Recovery Kit</string>
+    <string name="kit_title_new">Your new Recovery Kit</string>
+    <string name="kit_body">If you forget your master password, this kit is the only way back in. Tuck can\'t reset it for you, so keep it somewhere safe and offline.</string>
+    <string name="kit_body_new">Save this kit somewhere safe and offline. Your current kit keeps working until you confirm this one on the next step.</string>
+    <string name="kit_card_label">Recovery Kit</string>
+    <string name="kit_group_spoken">Group %1$d of %2$d: %3$s</string>
+    <string name="kit_stored">I\'ve stored it safely</string>
+    <string name="kit_later">I\'ll do this later</string>
+    <string name="kit_cancel">Cancel</string>
+    <string name="kit_without">Without a kit, a forgotten master password can\'t be recovered. You can make a new one in Settings.</string>
+    <string name="kit_skip_title">Skip the Recovery Kit?</string>
+    <string name="kit_skip_message">Without it, a forgotten master password can\'t be recovered, and Tuck can\'t reset it for you. You can make a new kit any time in Settings.</string>
+    <string name="kit_skip_confirm">Skip for now</string>
+    <string name="kit_skip_cancel">Go back</string>
+    <string name="kit_check_title">Check your copy</string>
+    <string name="kit_check_body">Look at what you saved and type group %1$d of %2$d. That\'s the %3$s set of four characters.</string>
+    <string name="kit_check_replacing">When it matches, your new kit replaces the old one.</string>
+    <string name="kit_group_label">Group %1$d</string>
+    <string name="kit_check_mismatch">That doesn\'t match. Check group %1$d on your copy.</string>
+    <string name="kit_check_match">That matches.</string>
+    <string name="kit_done">Done</string>
+    <string name="kit_show_again">Show the kit again</string>
+    <string-array name="kit_ordinals">
+        <item>first</item>
+        <item>second</item>
+        <item>third</item>
+        <item>fourth</item>
+        <item>fifth</item>
+        <item>sixth</item>
+        <item>seventh</item>
+        <item>eighth</item>
+    </string-array>
+
+    <string name="unlock_title">Tuck is locked</string>
+    <string name="unlock_password_label">Master password</string>
+    <string name="unlock_button">Unlock</string>
+    <string name="unlock_working">Unlocking…</string>
+    <plurals name="unlock_try_again">
+        <item quantity="one">Try again in %1$d s</item>
+        <item quantity="other">Try again in %1$d s</item>
+    </plurals>
+    <string name="unlock_forgot">Forgot your password?</string>
+    <string name="unlock_no_kit">This vault doesn\'t have a Recovery Kit, so a forgotten master password can\'t be recovered. Tuck can\'t reset it for you.</string>
+
+    <string name="recovery_title">Use your Recovery Kit</string>
+    <string name="recovery_body">Type the code from your Recovery Kit. Capitals and dashes don\'t matter, and you can paste it.</string>
+    <string name="recovery_kit_label">Recovery Kit</string>
+    <string name="recovery_valid">That looks right.</string>
+    <string name="recovery_incomplete">%1$d characters, like %2$s</string>
+    <string name="recovery_bad_char">Character %1$d doesn\'t look right</string>
+    <string name="recovery_bad_checksum">One of the characters is wrong</string>
+    <string name="recovery_too_long">That\'s more than %1$d characters</string>
+    <string name="recovery_new_title">Choose a new master password</string>
+    <string name="recovery_new_body">It replaces your old one on this device. Make it long: a few unrelated words works well.</string>
+    <string name="recovery_new_label">New master password</string>
+    <string name="recovery_confirm_label">Confirm new master password</string>
+    <string name="recovery_set">Set password and unlock</string>
+    <string name="recovery_done_title">You\'re back in</string>
+    <string name="recovery_done_body">Your old master password no longer works on this device. Use the new one from now on.</string>
+    <string name="recovery_done_kit">You just used your Recovery Kit, so it\'s a good moment to make a fresh one. The old kit will stop working.</string>
+    <string name="recovery_make_kit">Make a new Recovery Kit</string>
+    <string name="recovery_not_now">Not now</string>
+
+    <string name="vault_search">Search</string>
+    <string name="vault_clear_search">Clear search</string>
+    <string name="vault_new_login">New login</string>
+    <string name="vault_favourite">Favourite</string>
+    <string name="vault_empty_title">Add your first login</string>
+    <string name="vault_empty_body">Save a password and it will be waiting here, one press away.</string>
+    <string name="vault_add_first">Add a login</string>
+    <string name="vault_no_match_title">Nothing like that yet.</string>
+    <string name="vault_no_match_body">No match for “%1$s”. Want to make one?</string>
+
+    <string name="detail_edit">Edit</string>
+    <string name="detail_trash">Move to Trash</string>
+    <string name="detail_trash_title">Move this login to the Trash?</string>
+    <string name="detail_trash_message">You can restore it from the Trash later.</string>
+    <string name="detail_trash_confirm">Move to Trash</string>
+    <string name="detail_show_password">Show password</string>
+    <string name="detail_hide_password">Hide password</string>
+    <string name="detail_username">Username</string>
+    <string name="detail_password">Password</string>
+    <string name="detail_website">Website</string>
+    <string name="detail_notes">Notes</string>
+    <string name="detail_code">One-time code</string>
+    <string name="detail_copy_username">Copy username</string>
+    <string name="detail_copy_password">Copy password</string>
+    <string name="detail_copy_website">Copy website</string>
+    <string name="detail_copy_code">Copy one-time code</string>
+    <plurals name="detail_code_refresh">
+        <item quantity="one">Refreshes in %1$d second</item>
+        <item quantity="other">Refreshes in %1$d seconds</item>
+    </plurals>
+
+    <string name="editor_title_new">New login</string>
+    <string name="editor_title_edit">Edit login</string>
+    <string name="editor_save">Save</string>
+    <string name="editor_saving">Saving…</string>
+    <string name="editor_load_error">That login couldn\'t be opened.</string>
+    <string name="editor_discard_title">Discard your changes?</string>
+    <string name="editor_discard_message">What you changed on this login won\'t be saved.</string>
+    <string name="editor_discard">Discard</string>
+    <string name="editor_keep_editing">Keep editing</string>
+    <string name="editor_title_label">Title</string>
+    <string name="editor_title_hint">e.g. GitHub</string>
+    <string name="editor_username_label">Username</string>
+    <string name="editor_username_hint">Email or username</string>
+    <string name="editor_password_label">Password</string>
+    <string name="editor_generate">Generate</string>
+    <string name="editor_websites">Websites</string>
+    <string name="editor_website_n">Website %1$d</string>
+    <string name="editor_website_hint">example.com</string>
+    <string name="editor_remove_website">Remove website %1$d</string>
+    <string name="editor_add_website">Add another website</string>
+    <string name="editor_otp_label">One-time code</string>
+    <string name="editor_otp_hint">otpauth:// link or secret key</string>
+    <string name="editor_otp_invalid">That doesn\'t look like a one-time code secret or otpauth link.</string>
+    <string name="editor_otp_valid">Valid</string>
+    <string name="editor_otp_summary">%1$s — %2$d digits, every %3$d s</string>
+    <string name="editor_notes_label">Notes</string>
+    <string name="editor_favourite">Favourite</string>
+
+    <string name="codes_empty_title">No codes yet</string>
+    <string name="codes_empty_body">Add a one-time code to a login and it will show up here.</string>
+    <string name="codes_loading">Loading</string>
+    <string name="codes_row_label">%1$s. %2$s</string>
+    <string name="codes_row_code">Code %1$s</string>
+    <string name="codes_row_copied">Copied</string>
+    <string name="codes_row_hint">Copies the code</string>
+    <plurals name="codes_seconds_left">
+        <item quantity="one">%1$d second left</item>
+        <item quantity="other">%1$d seconds left</item>
+    </plurals>
+
+    <string name="gen_type">Type</string>
+    <string name="gen_password">Password</string>
+    <string name="gen_passphrase">Passphrase</string>
+    <string name="gen_result_password">Generated password</string>
+    <string name="gen_result_passphrase">Generated passphrase</string>
+    <string name="gen_another">Generate another</string>
+    <string name="gen_copy">Copy</string>
+    <string name="gen_copy_label">Copy generated password</string>
+    <string name="gen_failed">Couldn\'t generate that.</string>
+    <string name="gen_entropy">About %1$d bits of randomness</string>
+    <string name="gen_length">Length</string>
+    <string name="gen_words">Words</string>
+    <string name="gen_upper">Uppercase letters (A–Z)</string>
+    <string name="gen_lower">Lowercase letters (a–z)</string>
+    <string name="gen_digits">Digits (0–9)</string>
+    <string name="gen_symbols">Symbols</string>
+    <string name="gen_ambiguous">Skip look-alikes</string>
+    <string name="gen_capitalise">Capitalise words</string>
+    <string name="gen_number">Add a number</string>
+    <string name="gen_separator">Separator</string>
+    <string name="gen_sep_hyphen">Hyphen</string>
+    <string name="gen_sep_space">Space</string>
+    <string name="gen_sep_dot">Dot</string>
+
+    <string name="settings_lock_now">Lock now</string>
+    <string name="settings_autolock">Auto-lock after</string>
+    <string name="settings_clipboard">Clear clipboard after</string>
+    <string name="settings_minutes">%1$d min</string>
+    <string name="settings_hour">1 hr</string>
+    <string name="settings_seconds">%1$d s</string>
+    <string name="settings_never">Never</string>
+    <string name="settings_clipboard_note">Copied passwords and codes clear on their own after this time. Tuck marks them as sensitive so they stay out of keyboard suggestions.</string>
+    <string name="settings_password_title">Password</string>
+    <string name="settings_password_body">Change the master password that unlocks this vault.</string>
+    <string name="settings_change_password">Change password</string>
+    <string name="settings_kit_title">Recovery Kit</string>
+    <string name="settings_kit_have">The way back in if you forget your master password.</string>
+    <string name="settings_kit_none">Without one, a forgotten master password can\'t be recovered.</string>
+    <string name="settings_kit_make">Make a new Recovery Kit</string>
+    <string name="settings_kit_setup">Set up a Recovery Kit</string>
+    <string name="settings_sync_title">Sync</string>
+    <string name="settings_sync_label">Tuck Sync server</string>
+    <string name="settings_sync_hint">https://sync.example.com</string>
+    <string name="settings_sync_save">Save server</string>
+    <string name="settings_sync_saved">Saved.</string>
+    <string name="settings_sync_status">Sync status: Off</string>
+    <string name="settings_sync_later">Syncing on Android arrives in a later version. Your vault stays on this device for now.</string>
+    <string name="settings_trash">Trash</string>
+    <string name="settings_trash_count">Trash (%1$d)</string>
+    <string name="settings_trash_body">Logins you moved to the Trash. Restore them, or delete them for good.</string>
+    <string name="settings_about">About</string>
+    <string name="settings_version">Tuck, version %1$s</string>
+    <string name="settings_open">Open</string>
+
+    <string name="trash_title">Trash</string>
+    <string name="trash_empty_title">The Trash is empty</string>
+    <string name="trash_empty_body">Logins you delete wait here until you remove them for good.</string>
+    <string name="trash_restore">Restore</string>
+    <string name="trash_restore_item">Restore %1$s</string>
+    <string name="trash_delete">Delete forever</string>
+    <string name="trash_delete_item">Delete %1$s forever</string>
+    <string name="trash_delete_title">Delete this login forever?</string>
+    <string name="trash_delete_message">This can\'t be undone. The login is removed from this device.</string>
+
+    <string name="chpw_title">Change password</string>
+    <string name="chpw_old">Current password</string>
+    <string name="chpw_new">New password</string>
+    <string name="chpw_confirm">Confirm new password</string>
+    <string name="chpw_same">Choose a different password from the current one.</string>
+    <string name="chpw_before_note">Your other devices switch to the new password after their next unlock. Unlock them once more with your current password.</string>
+    <string name="chpw_read_only_note">This device can\'t send changes, so only its own password changes. Your other devices keep the current one.</string>
+    <string name="chpw_submit">Change password</string>
+    <string name="chpw_working">Changing…</string>
+    <string name="chpw_done_title">Password changed</string>
+
+    <string name="rot_title_replace">Make a new Recovery Kit</string>
+    <string name="rot_title_setup">Set up a Recovery Kit</string>
+    <string name="rot_password_body">Enter your master password to continue.</string>
+    <string name="rot_password_label">Master password</string>
+    <string name="rot_checking">Checking…</string>
+    <string name="rot_warning_title">Make a new Recovery Kit?</string>
+    <string name="rot_warning_body">Your current kit will stop working once you confirm the new one. Until then it keeps working. Make sure you can replace every copy of it, including any printout.</string>
+    <string name="rot_make">Make a new kit</string>
+    <string name="rot_making">Making your kit…</string>
+    <string name="rot_saving">Saving your kit…</string>
+    <string name="rot_done_replace">Your new Recovery Kit is ready. The old one no longer works.</string>
+    <string name="rot_done_setup">Your Recovery Kit is ready.</string>
+    <string name="rot_failed">Something went wrong. Please try again.</string>
+    <string name="rot_commit_failed">Something went wrong. Your current Recovery Kit still works.</string>
+    <string name="close">Close</string>
+    <string name="done">Done</string>
+</resources>

@@ -20,7 +20,7 @@ export ANDROID_NDK_HOME=$ANDROID_HOME/ndk/27.1.12297006
 - [x] **1c Gradle project** with modules `tuck-core`, `core-ui` and `app`, using the wrapper. The JVM test creates a vault, unlocks it and reads an item.
 - [x] **1d** The AVD "Tuck Tests", plus a `tuck-core` instrumented test of the same flow on it.
 
-## Round 2: app shell (PLAN 6.1)
+## Round 2: app shell (PLAN 6.1) ✅
 Compose with Material 3, themed from `TuckTokens.kt` (tonal, no glass). Screens: onboarding with the Recovery Kit, unlock (back-off plus core throttle), list and search, detail, add/edit login, Codes (TOTP polled only while visible), generator, settings (auto-lock, clipboard clear, Change Password, Recovery Kit rotation, sync server field), lock. Plus sensitive clipboard with auto-clear, `FLAG_SECURE`, background auto-lock and the manifest per ADR 0004.
 
 ## Round 3: biometric unlock (ADR 0004 §1), tested with emulator fingerprints

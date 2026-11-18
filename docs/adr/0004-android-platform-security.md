@@ -34,9 +34,10 @@
 
 ## 2. Device keys at rest (CRYPTO §5.4)
 - **Key** `tuck.dk.v1`: Keystore AES-256-GCM with no user authentication, because sync and pairing need it while the vault is locked. StrongBox when available.
-- **Blob** `noBackupFilesDir/device-keys-v1.bin` = `0x01 ‖ iv ‖ GCM(generate_device_keys())`, with AAD `"tuck/v1/android-dk"`.
+- **Blob** `noBackupFilesDir/vault/device-keys-v1.bin` = `0x01 ‖ iv ‖ GCM(generate_device_keys())`, with AAD `"tuck/v1/android-dk"`.
 - **Availability:** the blob lives in credential-encrypted storage, so it can only be read after first unlock. The Keystore key never leaves the device, which gives "after first unlock, this device only".
-- **If the blob can't be opened,** the app makes new keys, and the core opens the vault read-only (as it does on any key mismatch).
+- **With no blob,** the app makes keys and saves them.
+- **With a blob it can't open** (a transient Keystore error, or the key was lost), the blob is never overwritten. The session gets throwaway keys, the core opens the vault read-only, and the next unlock tries again.
 
 ## 3. No backups, no device transfer
 `android:allowBackup="false"`, `android:fullBackupContent="false"`, and `dataExtractionRules` that exclude every domain for both `cloud-backup` and `device-transfer`. The vault, salts and `wrap_pw` live in `noBackupFilesDir`.
@@ -46,7 +47,9 @@
 ## 4. Exported components
 - The launcher activity is the only exported activity.
 - The Credential Manager provider service (`BIND_CREDENTIAL_PROVIDER_SERVICE`) and the AutofillService (`BIND_AUTOFILL_SERVICE`) are exported but guarded by those system-only permissions.
-- No content providers, broadcast receivers or deep links.
+- No exported content providers, no broadcast receivers and no deep links.
+  - The library-added `ProfileInstallReceiver` is removed in the manifest.
+  - `androidx.startup`'s `InitializationProvider` stays, because it is not exported and it starts ProcessLifecycle for auto-lock.
 - Debug launch options (vault path, demo seed, allow screenshots) are read from intent extras **only when `BuildConfig.DEBUG`**.
 - No `INTERNET` permission until sync lands (6.3).
 

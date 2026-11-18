@@ -1,6 +1,6 @@
 # HANDOFF — Tuck (password manager)
 
-**Status (2026-11-18):** work continues on `phase-3` (`main` is one round behind; `milestone-a` at `ff4bef2`). No remote; the owner chose not to push yet. Commits on `phase-3` are pre-authorized at each green round. No Apple developer account yet.
+**Status (2026-11-18):** work continues on `phase-3` (`main` fast-forwarded to it; `milestone-a` at `ff4bef2`). No remote; the owner chose not to push yet. Commits on `phase-3` are pre-authorized at each green round. No Apple developer account yet.
 - **Simulators:** the owner's iPhone 17 (`EC865BE8…`) holds their locked vault, and an old agent-device session (`t3-28722d…`) still holds it, so don't reuse or close that session. Tests and device tools use **"Tuck Tests (iPhone 17)" `0619A60F-599A-4F4F-8050-4A790BC5EFD3`** (iOS 27.2, made for this; empty). Always launch with `--vault-path /private/tmp/tuck<x>.XXXX/...`.
 - **This round:**
   - **Live codes:** `.liveCodes` polls only while visible (iOS: scene active; Mac Pocket: `PocketPresentation.isVisible`). The Mac main window keeps ticking in the background on purpose. `CodeRing` takes a 0.3 s step instead of a 1 s linear animation that never stopped, so agent-device `snapshot -i` on the vault screen uses the fast AX path (~0.4 s; `--settle` on Codes takes 1.5 s).

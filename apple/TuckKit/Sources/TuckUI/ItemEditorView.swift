@@ -73,7 +73,7 @@ public struct ItemEditorView: View {
                             .autocorrectionDisabled().tuckNoAutocapitalization()
                     }
                     VStack(alignment: .leading, spacing: 4) {
-                        label("Notes")
+                        label("Notes").accessibilityHidden(true)
                         TextEditor(text: $notes)
                             .tuckType(TuckTokens.Typography.body)
                             .scrollContentBackground(.hidden)
@@ -132,7 +132,7 @@ public struct ItemEditorView: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            label(title)
+            label(title).accessibilityHidden(true)
             content()
                 .textFieldStyle(.plain)
                 .tuckType(TuckTokens.Typography.input)
@@ -148,7 +148,7 @@ public struct ItemEditorView: View {
 
     private var passwordField: some View {
         VStack(alignment: .leading, spacing: 4) {
-            label("Password")
+            label("Password").accessibilityHidden(true)
             HStack(spacing: 2) {
                 Group {
                     if revealed { TextField("Password", text: $password) } else { SecureField("Password", text: $password) }

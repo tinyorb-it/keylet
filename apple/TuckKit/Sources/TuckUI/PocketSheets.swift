@@ -98,9 +98,11 @@ struct CodesSheet: View {
                         ? AnyShapeStyle(TuckFill(strong: true)) : AnyShapeStyle(TuckFill()),
                         in: RoundedRectangle(cornerRadius: TuckTokens.Radii.row))
             .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(item.username.isEmpty ? item.title : "\(item.title), \(item.username)")
+            .accessibilityValue(ticker.codes[item.id].map(spokenCode) ?? "Loading")
         }
         .buttonStyle(.plain)
-        .accessibilityLabel("\(item.title) code")
         .accessibilityHint("Copies the code")
         .padding(.vertical, 1)
     }
@@ -172,6 +174,8 @@ struct GenerateSheet: View {
                         .minimumScaleFactor(0.8)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
+                        .accessibilityLabel("Generated password")
+                        .accessibilityValue(Text(verbatim: gen.output?.text ?? "").speechSpellsOutCharacters(gen.mode == .password))
                     Button { gen.regenerate() } label: { Image(systemName: "arrow.clockwise") }
                         .buttonStyle(TuckIconButtonStyle())
                         .accessibilityLabel("Generate another")
@@ -218,19 +222,29 @@ struct GenerateSheet: View {
         HStack {
             Text(title).frame(minWidth: 52, alignment: .leading)
             Slider(value: value, in: range, step: 1)
-                .accessibilityLabel(title)
             Text("\(shown)").monospacedDigit().frame(minWidth: 26, alignment: .trailing)
+        }
+        // One adjustable element for the caption, slider and number, so VoiceOver reads "Length, 20" once.
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(title)
+        .accessibilityValue("\(shown)")
+        .accessibilityAdjustableAction { direction in
+            switch direction {
+            case .increment: value.wrappedValue = min(range.upperBound, value.wrappedValue + 1)
+            case .decrement: value.wrappedValue = max(range.lowerBound, value.wrappedValue - 1)
+            @unknown default: break
+            }
         }
     }
 
     private var toggleGrid: some View {
         Grid(alignment: .leading, horizontalSpacing: TuckTokens.Spacing.lg, verticalSpacing: TuckTokens.Spacing.sm) {
             GridRow {
-                Toggle("A–Z", isOn: $gen.uppercase)
-                Toggle("a–z", isOn: $gen.lowercase)
+                Toggle("A–Z", isOn: $gen.uppercase).accessibilityLabel("Uppercase letters")
+                Toggle("a–z", isOn: $gen.lowercase).accessibilityLabel("Lowercase letters")
             }
             GridRow {
-                Toggle("0–9", isOn: $gen.digits)
+                Toggle("0–9", isOn: $gen.digits).accessibilityLabel("Digits")
                 Toggle("Symbols", isOn: $gen.symbols)
             }
             GridRow {
@@ -292,24 +306,24 @@ struct SettingsSheet: View {
 
                 VStack(alignment: .leading, spacing: TuckTokens.Spacing.sm) {
                     Text("Auto-lock after").tuckType(TuckTokens.Typography.label).foregroundStyle(TuckInk2())
+                        .accessibilityHidden(true)
                     Picker("Auto-lock after", selection: $settings.autoLockMinutes) {
                         ForEach(TuckSettings.autoLockChoices, id: \.self) {
                             Text($0 == 60 ? "1 hr" : "\($0) min").tag($0)
                         }
                     }
                     .tuckSettingPicker()
-                    .accessibilityLabel("Auto-lock after")
                 }
 
                 VStack(alignment: .leading, spacing: TuckTokens.Spacing.sm) {
                     Text("Clear clipboard after").tuckType(TuckTokens.Typography.label).foregroundStyle(TuckInk2())
+                        .accessibilityHidden(true)
                     Picker("Clear clipboard after", selection: $settings.clipboardClearSeconds) {
                         ForEach(TuckSettings.clipboardClearChoices, id: \.self) {
                             Text($0 == 0 ? "Never" : "\($0) s").tag($0)
                         }
                     }
                     .tuckSettingPicker()
-                    .accessibilityLabel("Clear clipboard after")
                 }
 
                 passwordRow

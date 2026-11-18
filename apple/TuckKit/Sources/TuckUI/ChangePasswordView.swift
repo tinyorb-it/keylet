@@ -75,6 +75,7 @@ struct ChangePasswordView: View {
     private var form: some View {
         VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
             Text("Change Password").tuckType(TuckTokens.Typography.headline)
+                .accessibilityAddTraits(.isHeader)
 
             field("Current password", text: $old, field: .old, id: "changePassword.old")
             LockoutAware(model: model) { state in

@@ -166,13 +166,13 @@ final class TuckiOSUITests: XCTestCase {
         app.tabBars.buttons["Codes"].tap()
         let acme = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Acme Mail'")).firstMatch
         XCTAssertTrue(exists(acme), app.debugDescription)
-        XCTAssertNotNil(acme.label.range(of: #"\d{3} \d{3}"#, options: .regularExpression), acme.label)
+        XCTAssertNotNil(String(describing: acme.value ?? "").range(of: #"^(\d ){5}\d, \d+ seconds left$"#, options: .regularExpression), String(describing: acme.value ?? ""))
         app.tabBars.buttons["Generate"].tap()
         let again = app.buttons["Generate another"]
         XCTAssertTrue(exists(again))
-        // The generated password is a text element of 16+ characters that isn't a UI label.
-        let generated = app.staticTexts.allElementsBoundByIndex.contains { $0.label.count >= 14 && !$0.label.contains(" ") }
-        XCTAssertTrue(generated, "no generated password; UI:\n\(app.debugDescription)")
+        // The generated password is the value of the "Generated password" element.
+        let generated = String(describing: app.staticTexts["Generated password"].value ?? "")
+        XCTAssertGreaterThanOrEqual(generated.count, 14, "no generated password; UI:\n\(app.debugDescription)")
     }
 
     func testLockThenUnlock() throws {

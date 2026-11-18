@@ -63,13 +63,11 @@ private struct CodeRow: View {
             }
             .frame(minHeight: TuckTokens.HitTargets.mobile)
             .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(item.username.isEmpty ? item.title : "\(item.title), \(item.username)")
+            .accessibilityValue(code.map(spokenCode) ?? "Loading")
         }
         .buttonStyle(.plain)
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("\(item.title) code")
-        .accessibilityValue(code.map {
-            "\($0.code.map(String.init).joined(separator: " ")), \($0.secondsRemaining) seconds left"
-        } ?? "Loading")
         .accessibilityHint("Copies the code")
     }
 }

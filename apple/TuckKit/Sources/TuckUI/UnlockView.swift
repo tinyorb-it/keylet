@@ -32,6 +32,7 @@ public struct UnlockView: View {
                 .accessibilityHidden(true)
             Text("Tuck is locked")
                 .tuckType(TuckTokens.Typography.headline)
+                .accessibilityAddTraits(.isHeader)
 
             SecureField("Master password", text: $password)
                 .textFieldStyle(.plain)

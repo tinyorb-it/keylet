@@ -129,12 +129,15 @@ struct ItemDetailView: View {
 
     #endif
 
-    private func rowChrome<V: View>(_ title: String, @ViewBuilder _ value: () -> V, trailing: () -> some View) -> some View {
+    /// With `spoken`, caption and value read as one element ("Username", value); without it the value keeps its own element.
+    private func rowChrome<V: View>(_ title: String, spoken: Text? = nil, @ViewBuilder _ value: () -> V, trailing: () -> some View) -> some View {
         HStack(spacing: TuckTokens.Spacing.md) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).tuckType(TuckTokens.Typography.label).foregroundStyle(TuckInk2())
+                    .accessibilityHidden(true)
                 value()
             }
+            .modifier(SpokenField(title: title, value: spoken))
             Spacer(minLength: 0)
             trailing()
         }
@@ -152,7 +155,7 @@ struct ItemDetailView: View {
     }
 
     private func fieldRow(_ title: String, _ value: String) -> some View {
-        rowChrome(title) {
+        rowChrome(title, spoken: Text(verbatim: value)) {
             Text(value).tuckType(TuckTokens.Typography.body).textSelection(.enabled)
         } trailing: {
             copyButton(title, value)
@@ -163,7 +166,7 @@ struct ItemDetailView: View {
     private static let mask = String(repeating: "•", count: 12)
 
     private func secretRow(_ password: String) -> some View {
-        rowChrome("Password") {
+        rowChrome("Password", spoken: revealed ? Text(verbatim: password).speechSpellsOutCharacters() : Text("Hidden")) {
             Text(revealed ? secretAttributed(password) : AttributedString(Self.mask))
                 .tuckType(TuckTokens.Typography.secret)
                 .textSelection(.enabled)
@@ -186,6 +189,18 @@ struct ItemDetailView: View {
                 .buttonStyle(TuckIconButtonStyle())
                 .accessibilityLabel("Copy one-time code")
                 .help("Copy one-time code")
+        }
+    }
+}
+
+private struct SpokenField: ViewModifier {
+    let title: String
+    let value: Text?
+    func body(content: Content) -> some View {
+        if let value {
+            content.accessibilityElement(children: .ignore).accessibilityLabel(title).accessibilityValue(value)
+        } else {
+            content
         }
     }
 }

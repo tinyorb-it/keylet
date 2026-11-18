@@ -493,6 +493,11 @@ func groupedCode(_ code: String) -> String {
     return code.prefix(3) + " " + code.suffix(3)
 }
 
+/// Digits read one by one, then the time left: "1 2 2 7 1 0, 28 seconds left".
+func spokenCode(_ code: TotpCode) -> String {
+    "\(code.code.map(String.init).joined(separator: " ")), \(code.secondsRemaining) seconds left"
+}
+
 struct LiveCodeLabel: View {
     let code: TotpCode?
     var style = TuckTokens.Typography.code
@@ -509,7 +514,7 @@ struct LiveCodeLabel: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("One-time code")
-        .accessibilityValue(code.map { "\($0.code.map(String.init).joined(separator: " ")), \($0.secondsRemaining) seconds left" } ?? "Loading")
+        .accessibilityValue(code.map(spokenCode) ?? "Loading")
     }
 }
 

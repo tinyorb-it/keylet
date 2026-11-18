@@ -530,6 +530,7 @@ struct HeroView: View {
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(reason.accessibilityPrefix + item.title)
+            .accessibilityAddTraits(.isHeader)
             .accessibilityValue(item.username)
             if item.hasTotp {
                 Label("2-step", systemImage: "shield")
@@ -538,6 +539,8 @@ struct HeroView: View {
                     .padding(.horizontal, TuckTokens.Spacing.md)
                     .frame(minHeight: 24)
                     .background(TuckFill(), in: Capsule())
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel("2-step")
             }
 
             Button {

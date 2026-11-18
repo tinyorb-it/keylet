@@ -66,6 +66,7 @@ public struct OnboardingView: View {
                 .accessibilityHidden(true)
             Text("Welcome to Tuck")
                 .tuckType(TuckTokens.Typography.display)
+                .accessibilityAddTraits(.isHeader)
             Text("Your passwords and codes, kept safe on this \(DeviceInfo.kind.replacingOccurrences(of: "This ", with: "")). Nothing is sent anywhere, and nobody else can read them.")
                 .tuckType(TuckTokens.Typography.body)
                 .foregroundStyle(TuckInk2())

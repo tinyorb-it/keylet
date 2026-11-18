@@ -117,6 +117,7 @@ private struct VaultBrowser: View {
                 }
             }
         }
+        .syncSubtitle(model)
         .sheet(item: $model.editorRequest) { request in
             VStack(alignment: .leading, spacing: 0) {
                 Text(request == .new ? "New login" : "Edit login")
@@ -130,6 +131,10 @@ private struct VaultBrowser: View {
         }
         .sheet(item: $model.recoveryKitRequest) { request in
             RecoveryKitSheet(model: model, request: request) { model.recoveryKitRequest = nil }
+                .frame(width: 460, height: min(620, sheetHeight + 40))
+        }
+        .sheet(isPresented: $model.changePasswordRequested) {
+            ChangePasswordView(model: model) { model.changePasswordRequested = false }
                 .frame(width: 460, height: min(620, sheetHeight + 40))
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { windowHeight = $0 }

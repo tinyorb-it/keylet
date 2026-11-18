@@ -46,6 +46,22 @@ import Testing
         #expect(try await service.items().isEmpty)
     }
 
+    @Test func changePasswordReportsAndSwitchesPassword() async throws {
+        let (service, dir) = try makeService()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try await service.create(password: "old password")
+        let report = try await service.changePassword(old: "old password", new: "new password")
+        #expect(report.sent)
+        #expect(report.delivered == 0)
+        #expect(report.skipped == 0)
+        await service.lock()
+        await #expect(throws: VaultError.wrongPassword) {
+            try await service.unlock(password: "old password")
+        }
+        try await service.unlock(password: "new password")
+        #expect(await service.isUnlocked)
+    }
+
     @Test func wrongPasswordIsReported() async throws {
         let (service, dir) = try makeService()
         defer { try? FileManager.default.removeItem(at: dir) }

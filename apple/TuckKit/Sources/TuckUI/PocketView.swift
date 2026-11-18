@@ -100,6 +100,7 @@ public struct PocketView: View {
         .background { panelBackground }
         .scaleEffect(presentation.isShown ? 1 : 0.96, anchor: .top)
         .tuckNeutralControls()
+        .environment(\.liveCodesVisible, presentation.isVisible)
         .onPreferenceChange(PocketFitKey.self) { fit in presentation.report(fit) }
     }
 
@@ -444,10 +445,7 @@ private struct PocketMain: View {
                 .background(Circle().fill(TuckTokens.Fills.avatarRing))
                 .overlay(Circle().stroke(TuckHairline(), lineWidth: 1))
                 .accessibilityHidden(true)
-            Text("This \(DeviceInfo.kind.replacingOccurrences(of: "This ", with: "")) only")
-                .tuckType(TuckTokens.Typography.body)
-                .foregroundStyle(TuckInk2())
-                .lineLimit(1)
+            SyncStatusLine(model: model, offText: "This \(DeviceInfo.kind.replacingOccurrences(of: "This ", with: "")) only")
             Spacer(minLength: TuckTokens.Spacing.sm)
             footerButton(.codes, symbol: "clock", label: "Codes")
             footerButton(.generate, symbol: "dice", label: "Generate")
@@ -584,10 +582,7 @@ struct HeroView: View {
                 center: .top, startRadius: 0, endRadius: 260)
             .allowsHitTesting(false)
         }
-        .task(id: item.id) {
-            ticker = CodeTicker()
-            if item.hasTotp { await ticker.run(ids: [item.id], model: model) }
-        }
+        .liveCodes(ticker, ids: item.hasTotp ? [item.id] : [], model: model)
     }
 }
 

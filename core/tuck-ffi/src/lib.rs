@@ -413,6 +413,16 @@ impl core::fmt::Debug for HttpResponseRecord {
     }
 }
 
+/// What a master-password change did to the other devices. Counts only; no device ids cross the
+/// FFI. `sent` is true when the change went out as a password-change op (both counts may be 0
+/// on a single-device vault) and false when only this device changed.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PasswordChangeReport {
+    pub delivered: u32,
+    pub skipped: u32,
+    pub sent: bool,
+}
+
 /// What a sync round has done so far.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct SyncReportRecord {
@@ -781,8 +791,18 @@ impl TuckVault {
         matches!(self.state.lock().as_deref(), Ok(State::Unlocked(_)))
     }
 
-    pub fn change_password(&self, old: String, new: String) -> Result<(), TuckError> {
-        self.with_unlocked(|v| v.change_password(&old, &new).map(|_| ()))
+    pub fn change_password(
+        &self,
+        old: String,
+        new: String,
+    ) -> Result<PasswordChangeReport, TuckError> {
+        self.with_unlocked(|v| {
+            v.change_password(&old, &new).map(|r| PasswordChangeReport {
+                delivered: u32::try_from(r.delivered.len()).unwrap_or(u32::MAX),
+                skipped: u32::try_from(r.skipped.len()).unwrap_or(u32::MAX),
+                sent: r.sent,
+            })
+        })
     }
 
     pub fn list(&self) -> Result<Vec<ItemSummary>, TuckError> {
@@ -1280,8 +1300,17 @@ mod tests {
     #[test]
     fn change_password_and_helpers() {
         let (_d, _p, v) = new_vault();
-        v.change_password("correct horse".into(), "battery staple".into())
+        let r = v
+            .change_password("correct horse".into(), "battery staple".into())
             .unwrap();
+        assert_eq!(
+            r,
+            PasswordChangeReport {
+                delivered: 0,
+                skipped: 0,
+                sent: true
+            }
+        );
         v.lock().unwrap();
         assert!(v.unlock("correct horse".into(), keys()).is_err());
         v.unlock("battery staple".into(), keys()).unwrap();

@@ -50,10 +50,7 @@ struct ItemDetailView: View {
             revealed = false
             record = await model.login(id: item.id)
         }
-        .task(id: item.id) {
-            ticker = CodeTicker()
-            if item.hasTotp && !item.trashed { await ticker.run(ids: [item.id], model: model) }
-        }
+        .liveCodes(ticker, ids: item.hasTotp && !item.trashed ? [item.id] : [], model: model)
         .onChange(of: scenePhase) { if scenePhase != .active { revealed = false } }
         #if os(macOS)
         .toolbar { toolbarActions }

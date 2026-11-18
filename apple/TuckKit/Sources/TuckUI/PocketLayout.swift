@@ -118,11 +118,17 @@ public final class PocketPresentation {
     public private(set) var showTick = 0
     /// Drives the click-open scale-in.
     public var isShown = true
+    /// True from `willShow()` until `didHide()`; live codes poll only while it holds.
+    public private(set) var isVisible = false
     @ObservationIgnored public var fitHandler: ((PocketFit) -> Void)?
 
     public init() {}
 
-    public func willShow() { showTick += 1 }
+    public func willShow() {
+        showTick += 1
+        isVisible = true
+    }
+    public func didHide() { isVisible = false }
     func report(_ fit: PocketFit) { fitHandler?(fit) }
 }
 

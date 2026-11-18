@@ -139,3 +139,27 @@ import TuckKit
         #expect(PocketFit() == PocketFit(kind: .home(bodyHeight: nil), trigger: .keyboard))
     }
 }
+
+@MainActor
+@Suite struct LiveCodesTests {
+    @Test func iosPausesWhenNotActive() {
+        #expect(LiveCodes.shouldRun(visible: true, scenePhase: .active, pausesWhenInactive: true))
+        #expect(!LiveCodes.shouldRun(visible: true, scenePhase: .inactive, pausesWhenInactive: true))
+        #expect(!LiveCodes.shouldRun(visible: true, scenePhase: .background, pausesWhenInactive: true))
+        #expect(!LiveCodes.shouldRun(visible: false, scenePhase: .active, pausesWhenInactive: true))
+    }
+
+    @Test func macKeepsTickingWhileInactive() {
+        #expect(LiveCodes.shouldRun(visible: true, scenePhase: .inactive, pausesWhenInactive: false))
+        #expect(!LiveCodes.shouldRun(visible: false, scenePhase: .inactive, pausesWhenInactive: false))
+    }
+
+    @Test func presentationTracksVisibility() {
+        let p = PocketPresentation()
+        #expect(!p.isVisible)
+        p.willShow()
+        #expect(p.isVisible)
+        p.didHide()
+        #expect(!p.isVisible)
+    }
+}

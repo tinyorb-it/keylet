@@ -394,6 +394,7 @@ struct StrengthMeter: View {
 
 // MARK: - Live codes
 
+/// A short step each second, so the ring rests between ticks.
 struct CodeRing: View {
     let remaining: Int
     let period: Int
@@ -408,7 +409,7 @@ struct CodeRing: View {
                 .trim(from: 0, to: fraction)
                 .stroke(TuckTokens.Colors.lining, style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .rotationEffect(.degrees(-90))
-                .animation(reduceMotion ? nil : .linear(duration: 1), value: remaining)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: remaining)
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
@@ -428,6 +429,62 @@ final class CodeTicker {
             let ms = Int(Date.now.timeIntervalSince1970 * 1000) % 1000
             try? await Task.sleep(for: .milliseconds(max(50, 1000 - ms)))
         }
+    }
+}
+
+private struct LiveCodesVisibleKey: EnvironmentKey {
+    static let defaultValue = true
+}
+
+extension EnvironmentValues {
+    /// False while the codes can't be seen (the Mac Pocket sets it from its panel).
+    var liveCodesVisible: Bool {
+        get { self[LiveCodesVisibleKey.self] }
+        set { self[LiveCodesVisibleKey.self] = newValue }
+    }
+}
+
+enum LiveCodes {
+    static func shouldRun(visible: Bool, scenePhase: ScenePhase, pausesWhenInactive: Bool) -> Bool {
+        visible && (!pausesWhenInactive || scenePhase == .active)
+    }
+
+    /// iOS stops polling when the app isn't active; Mac codes keep ticking while another app is frontmost.
+    static var pausesWhenInactive: Bool {
+        #if os(iOS)
+        true
+        #else
+        false
+        #endif
+    }
+}
+
+private struct LiveCodesModifier: ViewModifier {
+    let ticker: CodeTicker
+    let ids: [String]
+    let model: AppModel
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.liveCodesVisible) private var visible
+
+    private struct Key: Hashable {
+        let ids: [String]
+        let running: Bool
+    }
+
+    func body(content: Content) -> some View {
+        let running = LiveCodes.shouldRun(visible: visible, scenePhase: scenePhase,
+                                          pausesWhenInactive: LiveCodes.pausesWhenInactive)
+        content.task(id: Key(ids: ids, running: running)) {
+            guard running, !ids.isEmpty else { return }
+            await ticker.run(ids: ids, model: model)
+        }
+    }
+}
+
+extension View {
+    /// Polls `ticker` for `ids` only while the codes can be seen.
+    func liveCodes(_ ticker: CodeTicker, ids: [String], model: AppModel) -> some View {
+        modifier(LiveCodesModifier(ticker: ticker, ids: ids, model: model))
     }
 }
 

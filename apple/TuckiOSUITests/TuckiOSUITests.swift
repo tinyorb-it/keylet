@@ -1,0 +1,227 @@
+import XCTest
+
+/// iOS UI flows on the Simulator. Every test launches the app on its own throwaway vault under /private/tmp.
+@MainActor
+final class TuckiOSUITests: XCTestCase {
+    private static let demoPassword = "correct horse battery staple"
+    private var vaultDir: URL!
+    private var app: XCUIApplication!
+
+    override func setUpWithError() throws {
+        continueAfterFailure = false
+        vaultDir = URL(fileURLWithPath: "/private/tmp/tuckuit.\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: vaultDir, withIntermediateDirectories: true)
+    }
+
+    override func tearDownWithError() throws {
+        app?.terminate()
+        try? FileManager.default.removeItem(at: vaultDir)
+    }
+
+    private func launch(seed: Bool, extra: [String] = []) {
+        app = XCUIApplication()
+        var args = ["--vault-path", vaultDir.appendingPathComponent("v.tuckdb").path]
+        if seed { args.append("--seed-demo") }
+        app.launchArguments = args + extra
+        app.launch()
+    }
+
+    private func exists(_ element: XCUIElement, _ timeout: TimeInterval = 20) -> Bool {
+        element.waitForExistence(timeout: timeout)
+    }
+
+    private func openSettings() {
+        let gear = app.buttons["Settings"].firstMatch
+        XCTAssertTrue(exists(gear), "Settings button")
+        gear.tap()
+        XCTAssertTrue(exists(app.buttons["Lock now"]), "Settings sheet")
+    }
+
+    /// Settings > Lock now, then the unlock screen.
+    private func lockViaSettings() {
+        openSettings()
+        app.buttons["Lock now"].tap()
+        XCTAssertTrue(exists(app.staticTexts["Tuck is locked"]), "unlock screen")
+    }
+
+    private func typeIntoSecure(_ field: XCUIElement, _ text: String) {
+        XCTAssertTrue(exists(field), "field \(field)")
+        field.tap()
+        field.typeText(text)
+    }
+
+    /// Replaces whatever a secure field already holds (a failed unlock leaves the wrong guess in it).
+    private func retype(_ field: XCUIElement, _ text: String) {
+        field.tap()
+        if let held = field.value as? String, held.contains("\u{2022}") {
+            field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: held.count))
+        }
+        field.typeText(text)
+    }
+
+    private func unlock(with password: String) {
+        let field = app.secureTextFields["Master password"]
+        typeIntoSecure(field, password)
+        app.buttons["Unlock"].tap()
+    }
+
+    func testOnboardingCreatesVault() throws {
+        launch(seed: false)
+        let start = app.buttons["Get started"]
+        XCTAssertTrue(exists(start))
+        start.tap()
+        typeIntoSecure(app.secureTextFields["Master password"], "tuck-ui-test-passphrase-1")
+        let cont = app.buttons["Continue"]
+        XCTAssertTrue(cont.isEnabled)
+        cont.tap()
+        typeIntoSecure(app.secureTextFields["Confirm master password"], "tuck-ui-test-passphrase-1")
+        app.buttons["Create vault"].tap()
+        // Recovery Kit step: read the groups off the card, then type back the one it asks for.
+        let saved = app.buttons["I've saved it"]
+        XCTAssertTrue(exists(saved, 60), "Recovery Kit step")
+        let groupLabels = app.descendants(matching: .any)
+            .matching(NSPredicate(format: "label MATCHES %@", #"Group \d+ of \d+: .*"#))
+            .allElementsBoundByIndex.map { $0.label }
+        XCTAssertFalse(groupLabels.isEmpty, "kit groups")
+        saved.tap()
+        let entry = app.textFields.matching(NSPredicate(format: "label MATCHES %@", #"Group \d+ of your Recovery Kit"#)).firstMatch
+        XCTAssertTrue(exists(entry))
+        let number = Int(entry.label.split(separator: " ")[1])!
+        let wanted = groupLabels.first { $0.hasPrefix("Group \(number) of ") }!
+        let chars = wanted.split(separator: ":", maxSplits: 1)[1].split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.joined()
+        entry.tap()
+        entry.typeText(chars)
+        let done = app.buttons["Done"]
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: done)], timeout: 10)
+        done.tap()
+        XCTAssertTrue(exists(app.staticTexts["No logins yet"], 30), "empty vault state")
+    }
+
+    func testSeededVaultShowsHero() throws {
+        launch(seed: true)
+        XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
+        let code = app.buttons["Copy one-time code"].firstMatch
+        XCTAssertTrue(exists(code))
+        // The 6-digit code is the hero's code label; read it from whichever element carries it.
+        let pattern = #"\d{3} \d{3}"#
+        let texts = app.staticTexts.allElementsBoundByIndex.map(\.label)
+        let all = texts + [code.label, String(describing: code.value ?? "")]
+        XCTAssertTrue(all.contains { $0.range(of: pattern, options: .regularExpression) != nil }
+                      || app.descendants(matching: .any).matching(NSPredicate(format: "label MATCHES %@ OR value MATCHES %@", #"\d{3} \d{3}.*"#, #"\d \d \d \d \d \d.*"#)).count > 0,
+                      "no 6-digit code found; UI:\n\(app.debugDescription)")
+    }
+
+    func testCopyPassword() throws {
+        launch(seed: true)
+        let copy = app.buttons["Copy password"].firstMatch
+        XCTAssertTrue(exists(copy))
+        // "Copied" shows for under two seconds, so check right after each tap and retry if it was missed.
+        var sawCopied = false
+        for _ in 0..<4 where !sawCopied {
+            copy.tap()
+            sawCopied = app.buttons["Copied"].exists
+            if !sawCopied { _ = exists(copy, 5) }
+        }
+        XCTAssertTrue(sawCopied)
+    }
+
+    func testAddLoginAndSearch() throws {
+        launch(seed: true)
+        XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
+        app.buttons["New login"].firstMatch.tap()
+        let title = app.textFields["Title"]
+        XCTAssertTrue(exists(title))
+        title.tap(); title.typeText("Zebra Zone")
+        let user = app.textFields["Username"]
+        user.tap(); user.typeText("zed@example.com")
+        let pw = app.secureTextFields["Password"]
+        pw.tap(); pw.typeText("Zebra-Pass-12345!")
+        app.buttons["Save"].tap()
+        XCTAssertTrue(app.buttons["Save"].waitForNonExistence(timeout: 15), "editor closed")
+        let row = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Zebra Zone'")).firstMatch
+        let search = app.searchFields["Search"]
+        XCTAssertTrue(exists(search))
+        search.tap(); search.typeText("Zebra")
+        // Searching narrows the list to the new login; another login drops out.
+        XCTAssertTrue(app.buttons.containing(NSPredicate(format: "label CONTAINS 'Birch Notes'")).firstMatch.waitForNonExistence(timeout: 15), app.debugDescription)
+        XCTAssertTrue(exists(row, 10), app.debugDescription)
+    }
+
+    func testOpenDetailAndBack() throws {
+        launch(seed: true)
+        XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
+        let row = app.buttons.containing(NSPredicate(format: "label CONTAINS 'Birch Notes'")).firstMatch
+        XCTAssertTrue(exists(row))
+        row.tap()
+        XCTAssertTrue(exists(app.buttons["Show password"].firstMatch), "detail view")
+        let back = app.navigationBars.buttons.firstMatch
+        XCTAssertTrue(back.exists)
+        back.tap()
+        XCTAssertTrue(exists(app.navigationBars["Vault"]))
+    }
+
+    func testCodesAndGenerateTabs() throws {
+        launch(seed: true)
+        XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
+        app.tabBars.buttons["Codes"].tap()
+        let acme = app.buttons.containing(NSPredicate(format: "label BEGINSWITH 'Acme Mail'")).firstMatch
+        XCTAssertTrue(exists(acme), app.debugDescription)
+        XCTAssertNotNil(acme.label.range(of: #"\d{3} \d{3}"#, options: .regularExpression), acme.label)
+        app.tabBars.buttons["Generate"].tap()
+        let again = app.buttons["Generate another"]
+        XCTAssertTrue(exists(again))
+        // The generated password is a text element of 16+ characters that isn't a UI label.
+        let generated = app.staticTexts.allElementsBoundByIndex.contains { $0.label.count >= 14 && !$0.label.contains(" ") }
+        XCTAssertTrue(generated, "no generated password; UI:\n\(app.debugDescription)")
+    }
+
+    func testLockThenUnlock() throws {
+        launch(seed: true)
+        XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
+        lockViaSettings()
+        unlock(with: "definitely wrong password")
+        XCTAssertTrue(app.staticTexts["Tuck is locked"].exists)
+        let err = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'unlock this vault'")).firstMatch
+        XCTAssertTrue(exists(err, 15), "error text; UI:\n\(app.debugDescription)")
+        // A wrong guess may start a back-off; the right password is accepted once it ends.
+        retype(app.secureTextFields["Master password"], Self.demoPassword)
+        let unlockButton = app.buttons["Unlock"]
+        let enabled = NSPredicate(format: "isEnabled == true")
+        wait(for: [XCTNSPredicateExpectation(predicate: enabled, object: unlockButton)], timeout: 30)
+        unlockButton.tap()
+        XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch, 30))
+    }
+
+    func testChangePassword() throws {
+        launch(seed: true)
+        XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
+        openSettings()
+        let change = app.buttons["settings.changePassword"]
+        if !change.exists { app.swipeUp() }
+        XCTAssertTrue(exists(change))
+        change.tap()
+        let newPassword = "a brand new tuck passphrase 42"
+        typeIntoSecure(app.secureTextFields["changePassword.old"], Self.demoPassword)
+        typeIntoSecure(app.secureTextFields["changePassword.new"], newPassword)
+        typeIntoSecure(app.secureTextFields["changePassword.confirm"], newPassword)
+        let submit = app.buttons["changePassword.submit"]
+        XCTAssertTrue(submit.isEnabled)
+        submit.tap()
+        let summary = app.staticTexts["changePassword.summary"]
+        XCTAssertTrue(exists(summary, 60))
+        XCTAssertTrue(summary.label.contains("Password changed."), summary.label)
+        app.buttons["Done"].firstMatch.tap()
+        // Back in Settings (the Change Password sheet closed); lock from there.
+        XCTAssertTrue(exists(app.buttons["Lock now"]))
+        app.buttons["Lock now"].tap()
+        XCTAssertTrue(exists(app.staticTexts["Tuck is locked"]))
+        unlock(with: Self.demoPassword)
+        let wrongShown = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'unlock this vault'")).firstMatch
+        XCTAssertTrue(exists(wrongShown, 15), "old password rejected")
+        retype(app.secureTextFields["Master password"], newPassword)
+        let unlockButton = app.buttons["Unlock"]
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: unlockButton)], timeout: 30)
+        unlockButton.tap()
+        XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch, 30))
+    }
+}

@@ -124,6 +124,7 @@ fn change_reaches_every_device() {
     sync_all(&mut n.devices);
     let ids = sorted(vec![id_of(&n.devices[1]), id_of(&n.devices[2])]);
     let report = n.devices[0].change_password(PW, NEW).unwrap();
+    assert!(report.sent);
     assert_eq!(sorted(report.delivered.clone()), ids);
     assert!(report.skipped.is_empty());
     sync_all(&mut n.devices);
@@ -315,4 +316,29 @@ fn join_with_other_params_is_a_mismatch() {
     let e = join(dir.path(), "b.db", &s, keys(2)).unwrap_err();
     assert!(matches!(e, Error::KdfMismatch), "{e:?}");
     assert!(!dir.path().join("b.db").exists());
+}
+
+#[test]
+fn single_device_reports_sent_with_empty_lists() {
+    let dir = tempfile::tempdir().unwrap();
+    let c = Vault::create_with_params(&dir.path().join("a.db"), PW, params(), keys(1)).unwrap();
+    let mut a = c.vault;
+    let report = a.change_password(PW, NEW).unwrap();
+    assert!(report.sent);
+    assert!(report.delivered.is_empty() && report.skipped.is_empty());
+}
+
+#[test]
+fn removed_device_changes_only_itself() {
+    let mut n = net(3);
+    sync_all(&mut n.devices);
+    let mut c = n.devices.pop().unwrap();
+    let _b = n.devices.pop().unwrap();
+    let mut a = n.devices.pop().unwrap();
+    a.remove_device(PW, id_of(&c), false).unwrap();
+    let recs = a.records_missing_from(c.version_vector());
+    c.receive(&recs).unwrap();
+    let report = c.change_password(PW, NEW).unwrap();
+    assert!(!report.sent);
+    assert!(report.delivered.is_empty() && report.skipped.is_empty());
 }

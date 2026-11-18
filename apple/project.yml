@@ -112,11 +112,30 @@ targets:
         # The Rust core ships arm64 slices only (no Intel simulator); see scripts/build-core.sh.
         ARCHS: arm64
         EXCLUDED_ARCHS: x86_64
+  TuckiOSUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources:
+      - path: TuckiOSUITests
+    dependencies:
+      - target: TuckiOS
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.tuck.TuckiOSUITests
+        GENERATE_INFOPLIST_FILE: YES
+        TEST_TARGET_NAME: TuckiOS
+        SWIFT_STRICT_CONCURRENCY: complete
+        ARCHS: arm64
+        EXCLUDED_ARCHS: x86_64
 schemes:
   TuckiOS:
     build:
       targets:
         TuckiOS: all
+    test:
+      config: Debug
+      targets:
+        - TuckiOSUITests
     run:
       config: Debug
     archive:

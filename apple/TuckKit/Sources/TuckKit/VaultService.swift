@@ -237,7 +237,9 @@ public actor VaultService {
         try? vault?.lock()
     }
 
-    public func changePassword(old: String, new: String) throws {
+    /// Changes the master password; the report says whether the other devices were sent it.
+    @discardableResult
+    public func changePassword(old: String, new: String) throws -> PasswordChangeReport {
         try call { try $0.changePassword(old: old, new: new) }
     }
 

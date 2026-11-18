@@ -30,7 +30,7 @@ struct IOSCodesTab: View {
             }
             .navigationTitle("Codes")
             .settingsToolbarItem(show: $showSettings)
-            .task(id: withCodes.map(\.id)) { await ticker.run(ids: withCodes.map(\.id), model: model) }
+            .liveCodes(ticker, ids: withCodes.map(\.id), model: model)
         }
     }
 }

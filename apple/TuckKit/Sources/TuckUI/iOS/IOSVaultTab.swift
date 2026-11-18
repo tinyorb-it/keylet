@@ -51,6 +51,7 @@ struct IOSVaultTab: View {
             .background(TuckTokens.Colors.paper)
             .overlay { emptyState }
             .navigationTitle("Vault")
+            .syncSubtitle(model)
             .searchable(text: $query, prompt: "Search")
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)

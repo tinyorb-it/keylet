@@ -68,7 +68,7 @@ struct CodesSheet: View {
                 }
             }
         }
-        .task(id: withCodes.map(\.id)) { await ticker.run(ids: withCodes.map(\.id), model: model) }
+        .liveCodes(ticker, ids: withCodes.map(\.id), model: model)
     }
 
     private func codeRow(_ item: ItemSummary) -> some View {
@@ -278,6 +278,7 @@ struct SettingsSheet: View {
     @Environment(\.openVaultWindow) private var openVaultWindow
     #if os(iOS)
     @State private var kitRequest: RecoveryKitRequest?
+    @State private var changingPassword = false
     #endif
 
     var body: some View {
@@ -311,6 +312,8 @@ struct SettingsSheet: View {
                     .accessibilityLabel("Clear clipboard after")
                 }
 
+                passwordRow
+
                 recoveryKitRow
 
                 SyncSection(model: model)
@@ -332,11 +335,44 @@ struct SettingsSheet: View {
         }
         .task { await model.refreshRecovery() }
         #if os(iOS)
+        .sheet(isPresented: $changingPassword) {
+            ChangePasswordView(model: model) { changingPassword = false }
+                .tint(TuckTokens.Colors.lining)
+                .privacyCover()
+        }
         .sheet(item: $kitRequest) { request in
             RecoveryKitSheet(model: model, request: request) { kitRequest = nil }
                 .tint(TuckTokens.Colors.lining)
                 .privacyCover()
         }
+        #endif
+    }
+
+    private var passwordRow: some View {
+        VStack(alignment: .leading, spacing: TuckTokens.Spacing.sm) {
+            Text("Password").tuckType(TuckTokens.Typography.label).foregroundStyle(TuckInk2())
+            Text("Change the master password that unlocks this vault.")
+                .tuckType(TuckTokens.Typography.body).foregroundStyle(TuckInk2())
+                .fixedSize(horizontal: false, vertical: true)
+            Button { openChangePassword() } label: {
+                Label("Change Password…", systemImage: "key")
+            }
+            .buttonStyle(TuckButtonStyle())
+            .disabled(model.phase != .unlocked)
+            .accessibilityIdentifier("settings.changePassword")
+        }
+        .padding(TuckTokens.Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.card))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func openChangePassword() {
+        #if os(macOS)
+        model.changePasswordRequested = true
+        openVaultWindow()
+        #else
+        changingPassword = true
         #endif
     }
 
@@ -405,10 +441,12 @@ private struct SyncSection: View {
                 Text(problem).tuckType(TuckTokens.Typography.body).foregroundStyle(TuckTokens.Colors.warn)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            Text(statusText)
-                .tuckType(TuckTokens.Typography.body).foregroundStyle(TuckInk2())
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityIdentifier("sync.status")
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                Text(SyncStatusText.detail(model.syncStatus, now: context.date))
+                    .tuckType(TuckTokens.Typography.body).foregroundStyle(TuckInk2())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("sync.status")
+            }
             Button { Task { await model.syncNow() } } label: {
                 Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
             }
@@ -437,20 +475,6 @@ private struct SyncSection: View {
         }
         problem = nil
         if model.syncServer != url { model.syncServer = url }
-    }
-
-    private var statusText: String {
-        switch model.syncStatus {
-        case .off: return "Not set up"
-        case .idle: return "Ready to sync"
-        case .syncing: return "Syncing…"
-        case .synced(let date):
-            if Date().timeIntervalSince(date) < 10 { return "Synced just now" }
-            let f = RelativeDateTimeFormatter()
-            f.unitsStyle = .full
-            return "Synced \(f.localizedString(for: date, relativeTo: Date()))"
-        case .failed(let reason): return "Sync failed: \(reason)"
-        }
     }
 }
 

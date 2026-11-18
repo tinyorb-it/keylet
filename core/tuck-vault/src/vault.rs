@@ -90,6 +90,10 @@ pub fn device_record(keys: &DeviceKeys, device_id: [u8; 16], params: KdfParams) 
 /// What a password change did to the other devices.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct PasswordChangeReport {
+    /// True when the change went out to the other devices as a password-change op (its list may
+    /// be empty); false when only this device's header changed because it can't author or has
+    /// no admin key.
+    pub sent: bool,
     /// Devices that got the new password in the op.
     pub delivered: Vec<DeviceId>,
     /// Active devices that got nothing because their record states no usable KDF parameters;
@@ -1326,6 +1330,7 @@ impl UnlockedVault {
             report.delivered.push(id);
         }
         self.engine.change_password(payloads, ask, engine_ms())?;
+        report.sent = true;
         Ok(report)
     }
 

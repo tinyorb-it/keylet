@@ -70,6 +70,8 @@ public final class AppModel {
     public private(set) var hasRecovery = true
     /// Set by Settings (macOS shows it in the vault window); the flow itself lives in view state.
     public var recoveryKitRequest: RecoveryKitRequest?
+    /// Set by Settings on the Mac to show Change Password in the vault window.
+    public var changePasswordRequested = false
     #if DEBUG
     /// DEBUG only (`--show-recovery-kit`): opens onboarding at the kit step with this kit.
     public var debugOnboardingKit: String?
@@ -294,6 +296,35 @@ public final class AppModel {
         }
     }
 
+    /// Changes the master password. The old one is checked in the core, off the main actor; a wrong one
+    /// uses the same message and back-off as unlock. On success the change is synced promptly so other
+    /// devices get it. Returns `nil` on failure (the reason is in `errorMessage`).
+    public func changePassword(old: String, new: String) async -> PasswordChangeReport? {
+        guard !isWorking else { return nil }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return nil }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let report = try await service.changePassword(old: old, new: new)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            scheduleSync()
+            return report
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        return nil
+    }
+
+    /// Added under the wrong-password message on the unlock screen when sync is on.
+    public static let syncedUnlockHint = "If you changed it on another device, this one still opens with the old password until it syncs."
+
     /// Drops a pending kit so the current one keeps working.
     public func cancelRecoveryRotation() async { await service.cancelRecoveryRotation() }
 
@@ -315,7 +346,8 @@ public final class AppModel {
         } catch VaultError.wrongPassword {
             backoff.recordFailure(at: now())
             lockedOutUntil = backoff.lockedUntil
-            errorMessage = VaultError.wrongPassword.errorDescription
+            let base = VaultError.wrongPassword.errorDescription ?? ""
+            errorMessage = syncServer == nil ? base : base + " " + Self.syncedUnlockHint
         } catch {
             errorMessage = message(for: error)
         }
@@ -347,6 +379,7 @@ public final class AppModel {
         lastCopy = nil
         editorRequest = nil
         recoveryKitRequest = nil
+        changePasswordRequested = false
         errorMessage = nil
         authenticatedAt = nil
         sessionID = UUID()

@@ -223,6 +223,7 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     private func finishClose() {
         panel.orderOut(nil)
+        presentation.didHide()
         panel.alphaValue = 1
         presentation.isShown = true
     }

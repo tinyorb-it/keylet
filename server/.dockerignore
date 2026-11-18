@@ -1,0 +1,8 @@
+target/
+.git/
+tests/
+*.db
+*.db-shm
+*.db-wal
+Dockerfile
+.dockerignore

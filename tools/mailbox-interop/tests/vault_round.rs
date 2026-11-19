@@ -157,7 +157,7 @@ fn title_of(v: &UnlockedVault, id: &[u8; 16]) -> String {
 }
 
 fn pair(dir: &Path) -> (UnlockedVault, UnlockedVault) {
-    let c = Vault::create_with_params(&dir.join("a.db"), PW, params(), keys(1)).unwrap();
+    let c = Vault::create_with_params(&dir.join("a.db"), PW, params(), keys(1), None).unwrap();
     let mut a = c.vault;
     let rec = device_record(&keys(2), random_bytes().unwrap(), params());
     let s = a.sponsor(PW, rec).unwrap();

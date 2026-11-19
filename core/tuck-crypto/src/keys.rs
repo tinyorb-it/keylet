@@ -78,6 +78,8 @@ key_type!(/// The vault key `VK`.
     VaultKey);
 key_type!(/// A per-item key `IK`.
     ItemKey);
+key_type!(/// The `.tuck` export key `EK` (CRYPTO §11), derived from an export password.
+    ExportKey);
 key_type!(/// Local unlock key `LUK` (CRYPTO §5.1).
     Luk);
 key_type!(/// Argon2id output `MKey` (CRYPTO §5.1).

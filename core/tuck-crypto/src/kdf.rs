@@ -1,7 +1,8 @@
 //! §5.1: master password -> Argon2id -> LUK -> `wrap_pw`.
 
 use crate::{
-    DeviceId, Error, Kind, Luk, MKey, VaultId, VaultKey, aad, keys::hkdf32, labels, open, seal,
+    DeviceId, Error, ExportKey, Kind, Luk, MKey, VaultId, VaultKey, aad, keys::hkdf32, labels,
+    open, seal,
 };
 use argon2::{Algorithm, Argon2, Params, Version};
 use hmac::{Hmac, Mac, digest::KeyInit};
@@ -76,6 +77,21 @@ impl KdfParams {
         p: 16,
     };
 
+    /// The `.tuck` export parameters: 256 MiB, t = 4, p = 4 (CRYPTO §11).
+    pub const EXPORT: Self = Self {
+        m_kib: 256 * 1024,
+        t: 4,
+        p: 4,
+    };
+
+    /// Builds parameters from stored integers (for example a file header), validating them as
+    /// [`KdfParams::validate`] does.
+    pub fn from_parts(m_kib: u32, t: u32, p: u32) -> Result<Self, Error> {
+        let params = Self { m_kib, t, p };
+        params.validate()?;
+        Ok(params)
+    }
+
     fn within_ceiling(self) -> bool {
         self.m_kib <= Self::CEILING.m_kib && self.t <= Self::CEILING.t && self.p <= Self::CEILING.p
     }
@@ -111,16 +127,38 @@ impl KdfParams {
     }
 }
 
-/// `MKey = Argon2id(NFKC(password), salt_pw, m, t, p, out = 32)`. Validates `params` first.
-pub fn derive_mkey(password: &str, salt_pw: &[u8; 16], params: KdfParams) -> Result<MKey, Error> {
+/// NFKC + Argon2id (v0x13, 32-byte output) after validating `params`; shared by every
+/// password-derived key.
+fn argon2id_32(
+    password: &str,
+    salt: &[u8; 16],
+    params: KdfParams,
+) -> Result<Zeroizing<[u8; 32]>, Error> {
     params.validate()?;
     let pw: Zeroizing<Vec<u8>> = Zeroizing::new(password.nfkc().collect::<String>().into_bytes());
     let argon = Argon2::new(Algorithm::Argon2id, Version::V0x13, params.to_argon2()?);
     let mut out = Zeroizing::new([0u8; 32]);
     argon
-        .hash_password_into(&pw, salt_pw, &mut *out)
+        .hash_password_into(&pw, salt, &mut *out)
         .map_err(|_| Error::Kdf)?;
-    Ok(MKey::from_bytes(*out))
+    Ok(out)
+}
+
+/// `MKey = Argon2id(NFKC(password), salt_pw, m, t, p, out = 32)`. Validates `params` first.
+pub fn derive_mkey(password: &str, salt_pw: &[u8; 16], params: KdfParams) -> Result<MKey, Error> {
+    Ok(MKey::from_bytes(*argon2id_32(password, salt_pw, params)?))
+}
+
+/// `EK = Argon2id(NFKC(password), salt, m, t, p, out = 32)` for a `.tuck` export (CRYPTO §11).
+/// Validates `params` first. The function is the same as [`derive_mkey`]; the same password,
+/// salt and parameters give the same bytes, and it is the fresh random per-file `salt` that keeps
+/// an export key apart from any master key.
+pub fn derive_export_key(
+    password: &str,
+    salt: &[u8; 16],
+    params: KdfParams,
+) -> Result<ExportKey, Error> {
+    Ok(ExportKey::from_bytes(*argon2id_32(password, salt, params)?))
 }
 
 /// `LUK = HKDF(MKey, salt = vault_id, info = "tuck/v1/luk" ‖ device_id, 32)`.
@@ -390,5 +428,44 @@ mod tests {
             &tag
         ));
         assert!(!pw_verify_matches(&mk, &[4; 16], &tag));
+    }
+}
+
+#[cfg(all(test, feature = "insecure-test-kdf"))]
+mod export_key_tests {
+    use crate::{AeadKey, Error, KdfParams, derive_export_key};
+
+    #[test]
+    fn export_key_is_deterministic_per_salt_and_password() {
+        let p = KdfParams::INSECURE_TEST;
+        let a = derive_export_key("correct horse", &[1; 16], p).unwrap();
+        let b = derive_export_key("correct horse", &[1; 16], p).unwrap();
+        assert_eq!(a.as_bytes(), b.as_bytes());
+        let c = derive_export_key("correct horse", &[2; 16], p).unwrap();
+        assert_ne!(a.as_bytes(), c.as_bytes());
+        let d = derive_export_key("correct horsE", &[1; 16], p).unwrap();
+        assert_ne!(a.as_bytes(), d.as_bytes());
+        assert_eq!(format!("{a:?}"), "[redacted]");
+    }
+
+    #[test]
+    fn export_key_normalises_and_validates() {
+        let p = KdfParams::INSECURE_TEST;
+        // NFKC: the "fi" ligature equals "fi".
+        let a = derive_export_key("\u{FB01}x", &[3; 16], p).unwrap();
+        let b = derive_export_key("fix", &[3; 16], p).unwrap();
+        assert_eq!(a.as_bytes(), b.as_bytes());
+        let huge = KdfParams {
+            m_kib: 4 * 1024 * 1024,
+            t: 1,
+            p: 1,
+        };
+        assert!(matches!(
+            derive_export_key("x", &[0; 16], huge),
+            Err(Error::InvalidKdfParams)
+        ));
+        assert_eq!(KdfParams::from_parts(8, 0, 1), Err(Error::InvalidKdfParams));
+        assert_eq!(KdfParams::from_parts(8, 1, 1), Ok(p));
+        assert!(KdfParams::EXPORT.validate().is_ok());
     }
 }

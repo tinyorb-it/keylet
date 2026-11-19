@@ -29,12 +29,12 @@ pub use envelope::seal_with_nonce;
 pub use envelope::{Kind, aad, open, peek_header, seal};
 pub use error::Error;
 pub use kdf::{
-    KdfClass, KdfParams, derive_luk, derive_mkey, pw_verify_matches, pw_verify_tag, unwrap_vk,
-    wrap_vk,
+    KdfClass, KdfParams, derive_export_key, derive_luk, derive_mkey, pw_verify_matches,
+    pw_verify_tag, unwrap_vk, wrap_vk,
 };
 pub use keys::{
-    AeadKey, Bwt, DeviceId, DiscoveryKey, ItemId, ItemKey, Kwk, Luk, MKey, Mbid, Mbt, MetaKey, Olk,
-    VaultId, VaultKey, derive, labels, mailbox_reader_id, random_bytes,
+    AeadKey, Bwt, DeviceId, DiscoveryKey, ExportKey, ItemId, ItemKey, Kwk, Luk, MKey, Mbid, Mbt,
+    MetaKey, Olk, VaultId, VaultKey, derive, labels, mailbox_reader_id, random_bytes,
 };
 pub use recovery::{KIT_SYMBOLS, RecoveryKey, RecoveryKeyError, aad_rk_wrap, backup_id};
 pub use sealed::{

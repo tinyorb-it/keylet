@@ -12,12 +12,14 @@
 #![forbid(unsafe_code)]
 #![deny(missing_docs)]
 
+mod archive;
 mod bitwarden;
 mod csv_formats;
 mod entry;
 mod export;
 mod time;
 
+pub use archive::{export_tuck, import_tuck};
 pub use export::{export_bitwarden_json, export_csv};
 use tuck_vault::Login;
 
@@ -41,6 +43,8 @@ pub enum Format {
     FirefoxCsv,
     /// Apple Passwords CSV.
     AppleCsv,
+    /// An encrypted Tuck `.tuck` archive (needs a password: [`import_tuck`]).
+    TuckArchive,
 }
 
 /// How many entries were not imported, by reason.
@@ -93,6 +97,15 @@ pub enum ImportError {
     /// The file looks like a supported format but is broken.
     #[error("malformed input: {0}")]
     Malformed(&'static str),
+    /// The file is an encrypted `.tuck` archive: call [`import_tuck`] with its password.
+    #[error("password required")]
+    PasswordRequired,
+    /// The password is wrong or the archive is damaged (the two cannot be told apart).
+    #[error("wrong password or damaged file")]
+    WrongPassword,
+    /// The export password is too weak (under 10 characters or a zxcvbn score under 3).
+    #[error("export password too weak")]
+    WeakPassword,
 }
 
 /// Validates size and encoding and strips a UTF-8 BOM.
@@ -116,8 +129,12 @@ fn parse_json(text: &str) -> Result<serde_json::Value, ImportError> {
 ///
 /// # Errors
 /// [`ImportError::TooLarge`], [`ImportError::Malformed`] (not UTF-8, broken JSON/CSV),
-/// [`ImportError::EncryptedBitwarden`] and [`ImportError::Unrecognized`].
+/// [`ImportError::EncryptedBitwarden`] and [`ImportError::Unrecognized`]. A `.tuck` archive is
+/// detected by its magic as [`Format::TuckArchive`].
 pub fn detect(bytes: &[u8]) -> Result<Format, ImportError> {
+    if bytes.starts_with(archive::MAGIC) {
+        return Ok(Format::TuckArchive);
+    }
     let text = prepare(bytes)?;
     if looks_like_json(text) {
         bitwarden::detect(&parse_json(text)?)
@@ -131,6 +148,9 @@ pub fn detect(bytes: &[u8]) -> Result<Format, ImportError> {
 /// # Errors
 /// As for [`detect`], plus [`ImportError::TooLarge`] for more than [`MAX_ENTRIES`] entries.
 pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
+    if bytes.starts_with(archive::MAGIC) {
+        return Err(ImportError::PasswordRequired);
+    }
     let text = prepare(bytes)?;
     let mut skipped = Skipped::default();
     if looks_like_json(text) {

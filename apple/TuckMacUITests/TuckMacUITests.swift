@@ -159,4 +159,40 @@ final class TuckMacUITests: TuckMacTestCase {
         XCTAssertTrue(byLabel("Work MacBook").exists, "Work MacBook stays")
         XCTAssertFalse(byLabel("Sam's iPad").exists, "Sam's iPad left Other devices (Removed is collapsed)")
     }
+
+    /// Locking (the Vault > Lock Tuck shortcut) while the remove step is open closes it and clears the typed password.
+    func testPocketLockClosesRemoveStep() throws {
+        launch(seed: true, extra: ["--pocket-open", "--seed-demo-devices"])
+        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "Pocket hero\n\(windowsTree)")
+        try click(app.buttons["Devices"].firstMatch, "Devices footer button")
+        XCTAssertTrue(exists(app.staticTexts["devices.summary"], 20), "devices screen\n\(windowsTree)")
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Sam's iPad")).firstMatch
+        try requireForeground()
+        try requireHittable(row, "Sam's iPad row")
+        row.rightClick()
+        try click(app.menuItems["Remove…"].firstMatch, "Remove… menu item")
+        let field = app.secureTextFields["removeDevice.password"]
+        XCTAssertTrue(exists(field, 20), "remove step\n\(windowsTree)")
+        try type("half typed", into: field, "half-typed password")
+        XCTAssertTrue(app.buttons["removeDevice.submit"].isEnabled, "submit enabled once something is typed")
+        // The keyboard shortcut keeps the Pocket key; clicking the menu bar would close the panel.
+        try requireForeground()
+        field.typeKey("l", modifierFlags: .command)
+        XCTAssertTrue(field.waitForNonExistence(timeout: 15), "remove step closes on lock\n\(windowsTree)")
+        let unlockField = app.dialogs.firstMatch.secureTextFields["Master password"]
+        XCTAssertTrue(exists(unlockField, 20), "Pocket unlock screen\n\(windowsTree)")
+        try type(Self.demoPassword, into: unlockField, "Master password field")
+        try requireForeground()
+        unlockField.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 60), "Pocket hero after unlock\n\(windowsTree)")
+        try click(app.buttons["Devices"].firstMatch, "Devices footer button")
+        XCTAssertTrue(exists(app.staticTexts["devices.summary"], 20), "devices screen again\n\(windowsTree)")
+        XCTAssertFalse(field.exists, "remove step stays closed after unlock")
+        try requireForeground()
+        try requireHittable(row, "Sam's iPad row")
+        row.rightClick()
+        try click(app.menuItems["Remove…"].firstMatch, "Remove… menu item")
+        XCTAssertTrue(exists(field, 20), "remove step reopens\n\(windowsTree)")
+        XCTAssertFalse(app.buttons["removeDevice.submit"].isEnabled, "typed password was cleared")
+    }
 }

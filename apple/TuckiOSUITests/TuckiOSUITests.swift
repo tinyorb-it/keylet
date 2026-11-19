@@ -227,8 +227,8 @@ final class TuckiOSUITests: XCTestCase {
 
     // MARK: Devices
 
-    private func openDevices() {
-        launch(seed: true, extra: ["--seed-demo-devices"])
+    private func openDevices(extra: [String] = []) {
+        launch(seed: true, extra: ["--seed-demo-devices"] + extra)
         XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
         app.tabBars.buttons["Devices"].tap()
         XCTAssertTrue(exists(app.staticTexts["devices.summary"]), "devices screen")
@@ -288,6 +288,33 @@ final class TuckiOSUITests: XCTestCase {
         let gone = deviceRow("Sam's iPad")
         XCTAssertTrue(exists(gone), "device in Removed")
         XCTAssertTrue(String(describing: gone.value ?? "").contains("Lost"), "value: \(String(describing: gone.value))")
+    }
+
+    /// Backgrounding locks (auto-lock 1 minute); the open remove sheet closes and the typed password is gone.
+    func testLockClosesRemoveSheet() throws {
+        openDevices(extra: ["-tuck.autoLockMinutes", "1"])
+        deviceRow("Sam's iPad").swipeLeft()
+        let remove = app.buttons["Remove…"].firstMatch
+        XCTAssertTrue(exists(remove), "swipe action")
+        remove.tap()
+        let field = app.secureTextFields["removeDevice.password"]
+        XCTAssertTrue(exists(field), "remove sheet")
+        typeIntoSecure(field, "half typed")
+        XCTAssertTrue(app.buttons["removeDevice.submit"].isEnabled, "submit enabled once something is typed")
+        XCUIDevice.shared.press(.home)
+        app.activate()
+        XCTAssertTrue(exists(app.staticTexts["Tuck is locked"].firstMatch, 30), "locked")
+        XCTAssertTrue(field.waitForNonExistence(timeout: 10), "remove sheet closed by the lock")
+        unlock(with: Self.demoPassword)
+        XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch, 30), "unlocked")
+        app.tabBars.buttons["Devices"].tap()
+        XCTAssertTrue(exists(app.staticTexts["devices.summary"]), "devices screen")
+        deviceRow("Sam's iPad").swipeLeft()
+        let again = app.buttons["Remove…"].firstMatch
+        XCTAssertTrue(exists(again), "swipe action again")
+        again.tap()
+        XCTAssertTrue(exists(app.secureTextFields["removeDevice.password"]), "remove sheet reopens")
+        XCTAssertFalse(app.buttons["removeDevice.submit"].isEnabled, "typed password was cleared")
     }
 }
 

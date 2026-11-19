@@ -1,6 +1,6 @@
 import Foundation
 
-/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-demo, --seed-demo-devices, --show-recovery-kit, --pocket-open, --appearance light|dark), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
+/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-demo, --seed-demo-devices, --show-recovery-kit, --pocket-open, --appearance light|dark; TuckUI also reads --pocket-sheet NAME), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
 struct LaunchOptions {
     var vaultURL: URL?
     var seedDemo = false
@@ -17,7 +17,7 @@ struct LaunchOptions {
     var pairRole: PairRole?
     /// `--add-login TITLE`: after the demo unlock, add one login with this title (sync tests).
     var addLogin: String?
-    /// Forces `NSApp.appearance` (macOS).
+    /// Forces `NSApp.appearance` (macOS) or the root view's colour scheme (iOS).
     var appearance: Appearance?
     /// `--defaults-suite NAME`: keep settings in this defaults domain, wiped at launch, so UI tests never read or
     /// write the app's real settings (sync server, auto-lock).

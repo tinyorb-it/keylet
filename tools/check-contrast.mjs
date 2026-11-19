@@ -7,6 +7,8 @@
 // backdrop-filter steps that move a grey value (contrast, then brightness, in glass.filterOrder; blur and
 // saturate leave a uniform grey alone), clamped to [0,1] after each step; then the theme's glass fill is
 // alpha-composited on top. The text colour must reach the minimum against all three results.
+// A glassPairs entry may carry "layer": "<tokens.fills key>": that translucent Fill (rows, chips) is then
+// alpha-composited over the glass result before measuring, since text sits on a Fill drawn over the glass.
 // Exits 1 if any pair is below the minimum.
 import { readFileSync } from "node:fs";
 
@@ -76,20 +78,25 @@ console.log("\nIn-glass text over the panel (worst of black / grey / white backd
 console.log("theme  text                    fill            worst backdrop  effective bg  ratio   result");
 const glassRows = [];
 for (const theme of ["light", "dark"]) {
-  for (const { fg, panel = "fill" } of tokens.contrast.glassPairs) {
+  for (const { fg, panel = "fill", layer } of tokens.contrast.glassPairs) {
     const f = tokens.colors[fg][theme];
     let worst = null;
     for (const [name, grey] of BACKDROPS) {
-      const bg = glassBackground(theme, panel, grey);
+      let bg = glassBackground(theme, panel, grey);
+      if (layer) {
+        const { rgb, a } = parseRgba(tokens.fills[layer][theme]);
+        bg = rgb.map((c, i) => a * c + (1 - a) * bg[i]);
+      }
       const ratio = contrast(hexRgb(f), bg);
       if (!worst || ratio < worst.ratio) worst = { name, bg, ratio };
     }
     const ok = worst.ratio >= min;
     count++;
     if (!ok) failed++;
+    const label = layer ? `${panel} / layer ${layer}` : panel;
     glassRows.push({ theme, fg, ratio: worst.ratio });
     console.log(
-      `${theme.padEnd(6)} ${`${fg} ${f}`.padEnd(23)} ${panel.padEnd(15)} ${worst.name.padEnd(15)} ${hex(worst.bg)}      ${worst.ratio.toFixed(2).padStart(5)}:1  ${ok ? "pass" : "FAIL"}`,
+      `${theme.padEnd(6)} ${`${fg} ${f}`.padEnd(23)} ${label.padEnd(15)} ${worst.name.padEnd(15)} ${hex(worst.bg)}      ${worst.ratio.toFixed(2).padStart(5)}:1  ${ok ? "pass" : "FAIL"}`,
     );
   }
 }

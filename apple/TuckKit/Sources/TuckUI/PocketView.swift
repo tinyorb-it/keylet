@@ -17,6 +17,25 @@ enum PocketSheet: Hashable {
     }
 }
 
+extension PocketSheet {
+    /// DEBUG `--pocket-sheet codes|generate|devices|settings`: open the Pocket on that screen, for window screenshots.
+    static var debugInitial: PocketSheet? {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        guard let i = args.firstIndex(of: "--pocket-sheet"), i + 1 < args.count else { return nil }
+        return switch args[i + 1] {
+        case "codes": .codes
+        case "generate": .generate
+        case "devices": .devices
+        case "settings": .settings
+        default: nil
+        }
+        #else
+        return nil
+        #endif
+    }
+}
+
 /// An entry in the results list: an item, or a command such as "Generate a password".
 private enum PocketResult: Hashable {
     case item(ItemSummary)
@@ -144,7 +163,7 @@ private struct PocketMain: View {
     @State private var query = ""
     @State private var results: [PocketResult] = []
     @State private var selection = 0
-    @State private var sheet: PocketSheet?
+    @State private var sheet: PocketSheet? = PocketSheet.debugInitial
     @State private var searchTask: Task<Void, Never>?
     /// Nil until a search for the current typing session has finished, so "nothing found" never flashes mid-search.
     @State private var settled = false
@@ -193,10 +212,10 @@ private struct PocketMain: View {
         .preference(key: PocketFitKey.self, value: PocketFit(kind: fitKind, trigger: fitTrigger))
         .onAppear { searchFocused = true }
         .onChange(of: presentation.showTick) {
-            // Every opening starts fresh: nothing typed, no sheet, search focused.
+            // Every opening starts fresh: nothing typed, no sheet (unless DEBUG `--pocket-sheet`), search focused.
             fitTrigger = .keyboard
             query = ""
-            sheet = nil
+            sheet = PocketSheet.debugInitial
             searchFocused = true
         }
         .onChange(of: model.findTick) {

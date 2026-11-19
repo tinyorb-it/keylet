@@ -224,10 +224,10 @@ Cool near-white paper and near-black ink, one violet accent, and eight saturated
 - **Segment On** (rgba(255,255,255,.88) light / rgba(255,255,255,.13) dark): selected segment of segmented controls.
 
 ### Status
-- **OK** (#03673C / #4ADE96), **Warn** (#6E3D00 / #FFB547), **Danger** (#AD202F / #FF8589): copy confirmations, sync dots, "code expires soon", strength meter, offline device lines. The light-mode values are deeper than the pre-glass #16794A / #9A5B00 / #C62E3A for the same legibility reason. Status never stands alone: it comes with an icon, a word, or an underline/weight change.
+- **OK** (#03673C / #4ADE96), **Warn** (#6E3D00 / #FFB547), **Danger** (#AD202F / #FF8589): copy confirmations, sync dots, "code expires soon", strength meter, offline device lines. The light-mode values are deeper than the pre-glass #16794A / #9A5B00 / #C62E3A for the same legibility reason. Status never stands alone: it comes with an icon, a word, or an underline/weight change. OK text sits on the panel or on paper, never on a Fill: on Fill over glass it drops to 4.0:1 in light mode (`tools/check-contrast.mjs` checks ink, ink-2 and Warn on Fill, not OK).
 
 ### Monogram hues
-Eight saturated hues, assigned to a site by a stable hash of its domain, each with white text (#FFFFFF): Rose #BE123C, Orange #C2410C, Amber #A16207, Green #15803D, Teal #0F766E, Blue #0369A1, Indigo #4338CA, Purple #7E22CE. The same hue washes the top of the panel (radial gradient, 30% light / 36% dark of the hue, fading to transparent by 72%) and fills device avatars.
+Eight saturated hues, assigned to a site by a stable hash of its domain, each with white text (#FFFFFF): Rose #BE123C, Orange #C2410C, Amber #A16207, Green #15803D, Teal #0F766E, Blue #0369A1, Indigo #4338CA, Purple #7E22CE. The same hue washes the top of the panel (radial gradient, 30% light / 36% dark of the hue, fading to transparent by 72%) and fills device avatars. Devices draw from six of them (never Green or Amber, which sit next to the OK and Warn status colours), each device on a screen getting its own while hues last.
 
 ### Named Rules
 **The One Tint Rule.** A view has at most one lining-violet filled control. Every other button is a vibrant fill with a hairline.

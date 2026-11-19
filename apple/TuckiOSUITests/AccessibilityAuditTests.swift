@@ -82,6 +82,9 @@ final class AccessibilityAuditTests: XCTestCase {
                 if type == .contrast, let element, element.frame.midY > tabBarTop { return true }
                 // List section headers self-size; at AX XXXL they wrap in full (checked on screen), so this guess is wrong.
                 if type == .textClipped, screen.hasPrefix("devices"), ["THIS DEVICE", "OTHER DEVICES"].contains(label) { return true }
+                // Since the device map sits above it, the audit also calls the second header fixed-size. It is the same
+                // `sectionHeader` text style as THIS DEVICE (not flagged) and scales and wraps at AX XXXL (checked on screen).
+                if type == .dynamicType, screen.hasPrefix("devices"), kind == .staticText, label == "OTHER DEVICES" { return true }
                 // Once the list holds the expanded Removed group, the audit reports device-row text as fixed-size. It scales:
                 // at AX XXXL "Removed (1)", the names and "<platform> · <status>" lines all wrap in full (checked on screen).
                 if type == .dynamicType, screen == "devicesRemoved", kind == .staticText,

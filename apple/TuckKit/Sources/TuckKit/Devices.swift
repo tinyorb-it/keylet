@@ -71,6 +71,22 @@ public struct DeviceSummary: Equatable, Sendable, Identifiable {
     /// This device holds everything the other device has acknowledged.
     public let upToDate: Bool
 
+    /// For building values directly, e.g. in tests.
+    public init(id: Data, isThisDevice: Bool = false, status: DeviceStatus = .active, trusted: Bool = true,
+                name: String? = nil, platform: String? = nil, model: String? = nil,
+                clockDrift: Bool = false, equivocation: Bool = false, upToDate: Bool = false) {
+        self.id = id
+        self.isThisDevice = isThisDevice
+        self.status = status
+        self.trusted = trusted
+        self.name = name
+        self.platform = platform
+        self.model = model
+        self.clockDrift = clockDrift
+        self.equivocation = equivocation
+        self.upToDate = upToDate
+    }
+
     init(_ r: DeviceSummaryRecord) {
         id = r.id
         isThisDevice = r.thisDevice

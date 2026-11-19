@@ -246,6 +246,12 @@ final class TuckiOSUITests: XCTestCase {
             XCTAssertTrue(exists(row, 10), "\(name) row")
             XCTAssertTrue(String(describing: row.value ?? "").contains("Waiting to sync"), "\(name) value: \(String(describing: row.value))")
         }
+        let map = app.descendants(matching: .any)["devices.constellation"].firstMatch
+        XCTAssertTrue(exists(map, 10), "device map")
+        let mapValue = String(describing: map.value ?? "")
+        for words in ["Sam's iPad, waiting to sync", "Work MacBook, waiting to sync"] {
+            XCTAssertTrue(mapValue.contains(words), "map value: \(mapValue)")
+        }
         let first = app.otherElements.matching(NSPredicate(format: "value CONTAINS 'This device' OR value CONTAINS 'Waiting to sync'")).firstMatch
         XCTAssertTrue(String(describing: first.value ?? "").contains("This device"), "this device first: \(String(describing: first.value))")
         // Section headers are real headers, not plain cells.
@@ -305,7 +311,9 @@ final class TuckiOSUITests: XCTestCase {
         app.activate()
         XCTAssertTrue(exists(app.staticTexts["Tuck is locked"].firstMatch, 30), "locked")
         XCTAssertTrue(field.waitForNonExistence(timeout: 10), "remove sheet closed by the lock")
-        unlock(with: Self.demoPassword)
+        // Return submits: coming back from the background the keyboard animates in, and a tap on Unlock can land on its
+        // Passwords bar instead (that opens the system password sheet over the app).
+        typeIntoSecure(app.secureTextFields["Master password"], Self.demoPassword + "\n")
         XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch, 30), "unlocked")
         app.tabBars.buttons["Devices"].tap()
         XCTAssertTrue(exists(app.staticTexts["devices.summary"]), "devices screen")

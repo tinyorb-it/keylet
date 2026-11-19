@@ -70,6 +70,7 @@ struct DevicesView: View {
     private var thisDevice: DeviceSummary? { model.devices.first(where: \.isThisDevice) }
     private var others: [DeviceSummary] { model.devices.filter { !$0.isThisDevice && $0.status == .active } }
     private var removed: [DeviceSummary] { model.devices.filter { !$0.isThisDevice && $0.status != .active } }
+    private var hues: [Data: Int] { DeviceCopy.hueIndices(model.devices) }
 
     var body: some View {
         content
@@ -103,6 +104,10 @@ struct DevicesView: View {
     private var content: some View {
         List {
             Section {
+                constellation
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
                 summaryLine
                 confirmationLine
             }
@@ -147,6 +152,7 @@ struct DevicesView: View {
     private var list: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
+                constellation
                 summaryLine
                 confirmationLine
                 if let thisDevice { section("This device") { row(thisDevice) } }
@@ -177,9 +183,15 @@ struct DevicesView: View {
     }
     #endif
 
+    private var constellation: some View {
+        DeviceConstellation(thisDevice: thisDevice, others: others, hues: hues, compact: compact)
+    }
+
     private var summaryLine: some View {
         Text(DeviceCopy.summary(model.devices))
             .tuckType(TuckTokens.Typography.title)
+            .frame(maxWidth: .infinity)
+            .multilineTextAlignment(.center)
             .accessibilityIdentifier("devices.summary")
     }
 
@@ -212,7 +224,7 @@ struct DevicesView: View {
     // MARK: Row
 
     @ViewBuilder private func row(_ d: DeviceSummary) -> some View {
-        let base = DeviceRow(device: d, compact: compact)
+        let base = DeviceRow(device: d, compact: compact, hue: hues[d.id])
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(DeviceCopy.name(d))
             .accessibilityValue(DeviceCopy.accessibilityValue(d))
@@ -242,10 +254,11 @@ struct DevicesView: View {
     }
 }
 
-/// One device: avatar with a status dot, name, "<platform> · <status>" and any warnings.
+/// One device: avatar with a status badge, name, "<platform> · <status>" and any warnings.
 private struct DeviceRow: View {
     let device: DeviceSummary
     let compact: Bool
+    let hue: Int?
 
     private var warnings: [String] { DeviceCopy.warnings(device) }
 
@@ -273,30 +286,9 @@ private struct DeviceRow: View {
         .contentShape(Rectangle())
     }
 
+    /// Same hue and badge as the picture; removed devices stay neutral and badge-less.
     private var avatar: some View {
-        let size = TuckTokens.Layout.deviceAvatar
-        return Image(systemName: DeviceCopy.symbol(platform: DeviceCopy.platform(device)))
-            .font(.system(size: 12))
-            .foregroundStyle(TuckTokens.Colors.ink)
-            .frame(width: size, height: size)
-            .background(Circle().fill(TuckTokens.Fills.avatarRing))
-            .overlay(Circle().strokeBorder(TuckHairline(), lineWidth: 1))
-            .overlay(alignment: .bottomTrailing) { statusDot.offset(x: 2, y: 2) }
-            .accessibilityHidden(true)
-    }
-
-    /// Filled OK = up to date, hollow OK ring = waiting to sync, Warn = a warning. Removed devices get none.
-    @ViewBuilder private var statusDot: some View {
-        if device.status == .active {
-            if !warnings.isEmpty {
-                Circle().fill(TuckTokens.Colors.warn).frame(width: 8, height: 8)
-            } else if device.isThisDevice || device.upToDate {
-                Circle().fill(TuckTokens.Colors.ok).frame(width: 8, height: 8)
-            } else {
-                Circle().fill(TuckTokens.Colors.paper).frame(width: 8, height: 8)
-                    .overlay(Circle().strokeBorder(TuckTokens.Colors.ok, lineWidth: 1.5))
-            }
-        }
+        DeviceAvatar(device: device, size: TuckTokens.Layout.deviceAvatar, badge: 10, hue: hue)
     }
 }
 

@@ -132,6 +132,12 @@ final class TuckMacUITests: TuckMacTestCase {
             XCTAssertTrue(exists(row, 10), "\(name) row\n\(windowsTree)")
             XCTAssertTrue(String(describing: row.value ?? "").contains("Waiting to sync"), "\(name) value: \(String(describing: row.value))")
         }
+        let map = app.descendants(matching: .any)["devices.constellation"].firstMatch
+        XCTAssertTrue(exists(map, 10), "device map\n\(windowsTree)")
+        let mapValue = String(describing: map.value ?? "")
+        for words in ["Sam's iPad, waiting to sync", "Work MacBook, waiting to sync"] {
+            XCTAssertTrue(mapValue.contains(words), "map value: \(mapValue)")
+        }
     }
 
     /// Context menu > Remove… > master password: the sheet opens inside the Pocket and the device moves to Removed.

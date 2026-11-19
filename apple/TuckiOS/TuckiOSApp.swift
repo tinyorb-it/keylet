@@ -28,9 +28,19 @@ struct TuckiOSApp: App {
         }
     }
 
+    /// `--appearance light|dark` (DEBUG): screenshots in either theme without changing the Simulator's settings.
+    private static var forcedScheme: ColorScheme? {
+        switch LaunchOptions.current.appearance {
+        case .light: .light
+        case .dark: .dark
+        case nil: nil
+        }
+    }
+
     var body: some Scene {
         WindowGroup {
             TuckiOSRootView(model: model)
+                .preferredColorScheme(Self.forcedScheme)
         }
     }
 }

@@ -160,6 +160,7 @@ struct ItemDetailView: View {
         } trailing: {
             copyButton(title, value)
         }
+        .accessibilityIdentifier(ItemDetailIDs.selectableRow)
     }
 
     /// Always the same length, so the mask never reveals how long the password is.
@@ -179,6 +180,7 @@ struct ItemDetailView: View {
                 copyButton("Password", password)
             }
         }
+        .accessibilityIdentifier(ItemDetailIDs.selectableRow)
     }
 
     private var codeRow: some View {
@@ -220,4 +222,10 @@ private struct ActionStack<Content: View>: View {
             VStack(alignment: .leading, spacing: TuckTokens.Spacing.sm) { content }
         }
     }
+}
+
+/// UI-test handles. A row whose value is selectable text: on the Mac a hidden AppKit text view backs that value, which
+/// the accessibility audit counts (see `MacAccessibilityAuditTests`).
+enum ItemDetailIDs {
+    static let selectableRow = "detail.selectableRow"
 }

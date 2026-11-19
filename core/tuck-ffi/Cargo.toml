@@ -24,3 +24,4 @@ uniffi = "=0.32.2"
 tuck-crypto = { path = "../tuck-crypto", features = ["insecure-test-kdf"] }
 tempfile = "=3.27.0"
 tuck-store = { path = "../tuck-store" }
+p256 = { version = "=0.14.0", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "pkcs8", "sha256"] }

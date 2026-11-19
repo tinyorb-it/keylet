@@ -1811,6 +1811,7 @@ dependencies = [
 name = "tuck-ffi"
 version = "0.0.0"
 dependencies = [
+ "p256",
  "tempfile",
  "thiserror",
  "tuck-crypto",
@@ -1906,12 +1907,15 @@ dependencies = [
 name = "tuck-vault"
 version = "0.0.0"
 dependencies = [
+ "ed25519-dalek",
+ "p256",
  "rusqlite",
  "sha2",
  "tempfile",
  "thiserror",
  "tuck-cbor",
  "tuck-crypto",
+ "tuck-passkey",
  "tuck-store",
  "tuck-sync",
  "zeroize",

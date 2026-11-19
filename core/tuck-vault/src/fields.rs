@@ -18,10 +18,11 @@ pub(crate) mod id {
     pub const URLS: u64 = 19;
     pub const NOTES: u64 = 20;
     pub const TOTP: u64 = 21;
+    pub const PASSKEY: u64 = 22;
 }
 
 /// Every field this client maps onto [`Login`].
-const KNOWN: [u64; 11] = [
+const KNOWN: [u64; 12] = [
     id::TYPE,
     id::FAVORITE,
     id::TRASHED,
@@ -33,6 +34,7 @@ const KNOWN: [u64; 11] = [
     id::URLS,
     id::NOTES,
     id::TOTP,
+    id::PASSKEY,
 ];
 
 /// Item type number of a login.
@@ -82,7 +84,7 @@ pub(crate) fn login_of(state: &ItemState) -> Option<Login> {
             .collect(),
         _ => Vec::new(),
     };
-    let extra = state
+    let mut extra: Vec<(u64, Value)> = state
         .fields()
         .filter(|(f, _)| !KNOWN.contains(f))
         .filter_map(|(f, r)| {
@@ -90,6 +92,19 @@ pub(crate) fn login_of(state: &ItemState) -> Option<Login> {
             (*v != Value::Null).then(|| (f, v.clone()))
         })
         .collect();
+    // A passkey this client can decode is a typed field; one it cannot (for example a newer
+    // algorithm) stays a raw unknown field so it round-trips untouched.
+    let passkey = match state.value(id::PASSKEY) {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let p = tuck_passkey::Passkey::from_cbor(v).ok();
+            if p.is_none() {
+                extra.push((id::PASSKEY, v.clone()));
+                extra.sort_by_key(|(f, _)| *f);
+            }
+            p
+        }
+    };
     Some(Login {
         title: text_of(id::TITLE),
         username: text_of(id::USERNAME),
@@ -105,6 +120,7 @@ pub(crate) fn login_of(state: &ItemState) -> Option<Login> {
         modified_ms: int_of(id::MODIFIED).unwrap_or(0),
         trashed_ms: int_of(id::TRASHED),
         extra,
+        passkey,
     })
 }
 
@@ -127,13 +143,22 @@ pub(crate) fn writes_for_new(l: &Login) -> Vec<(u64, Value)> {
     if let Some(t) = l.trashed_ms {
         w.push((id::TRASHED, int(t)));
     }
+    if let Some(p) = &l.passkey {
+        w.push(passkey_write(p));
+    }
     w.extend(
         l.extra
             .iter()
-            .filter(|(k, _)| !KNOWN.contains(k))
+            .filter(|(k, _)| !KNOWN.contains(k) || (*k == id::PASSKEY && l.passkey.is_none()))
             .map(|(k, v)| (*k, v.clone())),
     );
     w
+}
+
+/// The field-22 write for a passkey. The value holds the private key; `Value: Zeroize` and the
+/// sync engine takes ownership of it (the caller's copy is dropped by the engine).
+fn passkey_write(p: &tuck_passkey::Passkey) -> (u64, Value) {
+    (id::PASSKEY, p.to_cbor())
 }
 
 /// The writes that turn `old` into `new`: one per known field whose value differs, plus each
@@ -171,8 +196,15 @@ pub(crate) fn diff(old: &Login, new: &Login) -> Vec<(u64, Value)> {
     if old.totp != new.totp {
         w.push((id::TOTP, opt_text(new.totp.as_deref())));
     }
+    let passkey_written = old.passkey != new.passkey;
+    if passkey_written {
+        w.push(match &new.passkey {
+            Some(p) => passkey_write(p),
+            None => (id::PASSKEY, Value::Null),
+        });
+    }
     for (k, v) in &new.extra {
-        if KNOWN.contains(k) {
+        if KNOWN.contains(k) && !(*k == id::PASSKEY && new.passkey.is_none() && !passkey_written) {
             continue;
         }
         let same = old.extra.iter().any(|(ok, ov)| ok == k && ov == v);

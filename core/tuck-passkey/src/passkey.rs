@@ -4,7 +4,7 @@ use crate::Error;
 use ed25519_dalek::pkcs8::{DecodePrivateKey as _, EncodePrivateKey as _, EncodePublicKey as _};
 use std::fmt;
 use tuck_cbor::Value;
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 /// A signature algorithm supported for passkeys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,6 +57,39 @@ pub struct Passkey {
     pub created_ms: i64,
     /// Unknown record keys (>= 8) from a newer version, preserved on write-back.
     pub extra: Vec<(u64, Value)>,
+}
+
+impl PartialEq for Passkey {
+    fn eq(&self, other: &Self) -> bool {
+        self.credential_id == other.credential_id
+            && self.rp_id == other.rp_id
+            && self.user_handle == other.user_handle
+            && self.user_name == other.user_name
+            && self.user_display_name == other.user_display_name
+            && self.algorithm == other.algorithm
+            && self.private_key.as_slice() == other.private_key.as_slice()
+            && self.created_ms == other.created_ms
+            && self.extra == other.extra
+    }
+}
+
+impl Eq for Passkey {}
+
+impl Zeroize for Passkey {
+    fn zeroize(&mut self) {
+        self.credential_id.zeroize();
+        self.rp_id.zeroize();
+        self.user_handle.zeroize();
+        self.user_name.zeroize();
+        self.user_display_name.zeroize();
+        self.private_key.zeroize();
+        self.created_ms.zeroize();
+        for (k, v) in &mut self.extra {
+            k.zeroize();
+            v.zeroize();
+        }
+        self.extra.clear();
+    }
 }
 
 impl fmt::Debug for Passkey {
@@ -255,6 +288,10 @@ impl Passkey {
             }
             _ => Err(Error::InvalidPasskey("wrong field type")),
         };
+        let rp_id = text(1)?;
+        if !crate::rp::valid_hostname(&rp_id) {
+            return Err(Error::InvalidPasskey("rp id"));
+        }
         let credential_id = bytes(0)?;
         let user_handle = bytes(2)?;
         let private_key = Zeroizing::new(bytes(6)?);
@@ -270,7 +307,7 @@ impl Passkey {
         extra.sort_by_key(|(k, _)| *k);
         Ok(Passkey {
             credential_id,
-            rp_id: text(1)?,
+            rp_id,
             user_handle,
             user_name: text(3)?,
             user_display_name: text(4)?,
@@ -349,6 +386,54 @@ mod tests {
                 "{b:?}"
             );
         }
+    }
+
+    #[test]
+    fn rejects_bad_rp_id_but_not_public_suffixes() {
+        let p = test_passkey(Algorithm::Es256);
+        for bad in [
+            "Example.com",
+            "exa mple.com",
+            "",
+            "-a.com",
+            "é.com",
+            "a..com",
+        ] {
+            assert!(
+                matches!(
+                    Passkey::from_cbor(&with(&p, 1, Some(Value::Text(bad.into())))),
+                    Err(Error::InvalidPasskey(_))
+                ),
+                "{bad}"
+            );
+        }
+        // A public suffix still decodes, so a PSL update can never strand a stored record.
+        let ok = with(&p, 1, Some(Value::Text("co.uk".into())));
+        assert_eq!(Passkey::from_cbor(&ok).unwrap().rp_id, "co.uk");
+    }
+
+    #[test]
+    fn equality_covers_every_field_and_zeroize_clears() {
+        let a = test_passkey(Algorithm::Es256);
+        assert_eq!(a, a.clone());
+        let mut b = a.clone();
+        b.rp_id = "other.com".into();
+        assert_ne!(a, b);
+        let mut b = a.clone();
+        b.created_ms += 1;
+        assert_ne!(a, b);
+        let mut b = a.clone();
+        b.extra = vec![(9, Value::Int(1))];
+        assert_ne!(a, b);
+        let mut b = a.clone();
+        b.private_key = test_passkey(Algorithm::EdDsa).private_key.clone();
+        assert_ne!(a, b);
+        let mut z = a.clone();
+        z.extra = vec![(9, Value::Text("x".into()))];
+        z.zeroize();
+        assert!(z.credential_id.iter().all(|x| *x == 0));
+        assert!(z.private_key.iter().all(|x| *x == 0));
+        assert!(z.rp_id.is_empty() && z.user_name.is_empty() && z.extra.is_empty());
     }
 
     #[test]

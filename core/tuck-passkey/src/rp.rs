@@ -41,7 +41,7 @@ impl Origin {
 }
 
 /// Syntax check for a lowercase ASCII host name (also used for RP IDs).
-fn valid_hostname(h: &str) -> bool {
+pub(crate) fn valid_hostname(h: &str) -> bool {
     if h.is_empty() || h.len() > 253 || !h.is_ascii() {
         return false;
     }

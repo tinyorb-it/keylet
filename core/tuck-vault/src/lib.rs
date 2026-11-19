@@ -13,6 +13,7 @@ mod devices;
 mod fields;
 mod index;
 mod model;
+mod passkeys;
 mod sync_round;
 mod vault;
 mod welcome;
@@ -20,7 +21,9 @@ mod welcome;
 pub use devices::{DeviceMeta, DeviceStatus, DeviceSummary};
 pub use index::host_of;
 pub use model::{Item, ItemData, ItemKind, Login};
+pub use passkeys::PasskeyCandidate;
 pub use sync_round::{HttpMethod, HttpRequest, HttpResponse, SyncReport, SyncRound};
+pub use tuck_passkey;
 pub use vault::{
     CreatedVault, ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault,
     device_record, device_record_with_meta,
@@ -88,6 +91,15 @@ pub enum Error {
     /// A cryptographic operation failed.
     #[error("crypto error: {0}")]
     Crypto(tuck_crypto::Error),
+    /// A passkey operation was refused.
+    #[error("passkey error: {0}")]
+    Passkey(#[from] tuck_passkey::Error),
+    /// A credential in the exclude list is already registered for this account.
+    #[error("a passkey for this account already exists")]
+    PasskeyExcluded,
+    /// The chosen login already holds a passkey for a different account.
+    #[error("this login already holds a passkey for another account")]
+    PasskeyOccupied,
     /// The database failed.
     #[error("storage error: {0}")]
     Store(#[from] tuck_store::Error),

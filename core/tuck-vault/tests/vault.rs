@@ -739,6 +739,7 @@ fn an_item_too_large_to_sync_is_refused_distinctly() {
         modified_ms: 0,
         trashed_ms: None,
         extra: vec![],
+        passkey: None,
     };
     let r = v.add(login("x".repeat(2 << 20)));
     assert!(matches!(r, Err(tuck_vault::Error::ItemTooLarge)), "{r:?}");

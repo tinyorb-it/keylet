@@ -493,3 +493,47 @@ fn read_only_vault_cannot_sponsor() {
     let e = ro.sponsor(PW, record(&joiner_keys())).unwrap_err();
     assert!(matches!(e, Error::ReadOnly));
 }
+
+#[test]
+fn passkey_reaches_a_second_device_and_can_sign_there() {
+    use tuck_vault::tuck_passkey::{Caller, CreateRequest};
+    let mut f = fixture();
+    let s = sponsor(&mut f, &joiner_keys());
+    let mut b = join(&f, &s, "b.db").unwrap();
+    let mut a = f.a;
+    let req = CreateRequest {
+        rp_id: "example.com",
+        user_handle: &[1],
+        user_name: "alice",
+        user_display_name: "Alice",
+        algorithms: &[],
+        client_data_hash: [0; 32],
+        user_verified: true,
+        user_verification_required: false,
+    };
+    let (id, reg) = a
+        .passkey_register(&Caller::OsVerified, &req, "Example", &[], None)
+        .unwrap();
+    let ra = a.records_missing_from(b.version_vector());
+    b.receive(&ra).unwrap();
+    same_items(&a, &b);
+    let c = b
+        .passkey_candidates(&Caller::OsVerified, "example.com", &[])
+        .unwrap();
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].credential_id, reg.credential_id);
+    b.passkey_assert(
+        &Caller::OsVerified,
+        "example.com",
+        &id,
+        [1; 32],
+        true,
+        false,
+    )
+    .unwrap();
+    // Removal travels too.
+    a.passkey_remove(&id).unwrap();
+    let ra = a.records_missing_from(b.version_vector());
+    b.receive(&ra).unwrap();
+    assert!(lo(&b, &id).passkey.is_none());
+}

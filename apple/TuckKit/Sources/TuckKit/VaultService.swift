@@ -283,6 +283,39 @@ public actor VaultService {
         return try call { try $0.totp(id: id, unixTimeSecs: seconds) }
     }
 
+    // MARK: Passkeys
+
+    /// Stored passkeys that can answer a request for `rpId`; an empty `allowCredentials` allows all.
+    public func passkeyCandidates(
+        caller: PasskeyCaller, rpId: String, allowCredentials: [Data] = []
+    ) throws -> [PasskeyCandidate] {
+        try call {
+            try $0.passkeyCandidates(caller: caller, rpId: rpId, allowCredentials: allowCredentials)
+        }
+    }
+
+    /// Creates a passkey and stores it on a login (new, matching, or `input.attachTo`).
+    public func passkeyRegister(
+        caller: PasskeyCaller, _ input: PasskeyCreateInput
+    ) throws -> PasskeyRegistration {
+        try call { try $0.passkeyRegister(caller: caller, input: input) }
+    }
+
+    /// Signs an assertion with the passkey stored on login `itemId`.
+    public func passkeyAssert(
+        caller: PasskeyCaller, rpId: String, itemId: String, clientDataHash: Data,
+        userVerified: Bool, userVerificationRequired: Bool = false
+    ) throws -> PasskeyAssertion {
+        try call {
+            try $0.passkeyAssert(
+                caller: caller, rpId: rpId, itemId: itemId, clientDataHash: clientDataHash,
+                userVerified: userVerified, userVerificationRequired: userVerificationRequired)
+        }
+    }
+
+    /// Removes the passkey from a login, keeping the login.
+    public func passkeyRemove(itemId: String) throws { try call { try $0.passkeyRemove(itemId: itemId) } }
+
     private func call<T>(_ body: (TuckVault) throws -> T) throws -> T {
         guard let vault else { throw VaultError.locked }
         do { return try body(vault) } catch { throw VaultError(error) }
@@ -298,6 +331,16 @@ public enum Generator {
 
     public static func passphrase(_ options: PassphraseOptions = .standard) throws -> Generated {
         do { return try generatePassphrase(options: options) } catch { throw VaultError(error) }
+    }
+
+    /// The `clientDataJSON` for a web caller; hash it with SHA-256 for the passkey calls.
+    public static func passkeyClientDataJSON(
+        _ ceremony: PasskeyCeremony, challenge: Data, caller: PasskeyCaller
+    ) throws -> String {
+        do {
+            return try passkeyClientDataJson(
+                ceremony: ceremony, challenge: challenge, caller: caller)
+        } catch { throw VaultError(error) }
     }
 
     public static func strength(of password: String) -> Strength {

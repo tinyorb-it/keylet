@@ -31,6 +31,16 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
     /// The sync server could not be reached or sent something unusable.
     case network
     case syncFailed(String)
+    /// The site or origin may not use this passkey request.
+    case passkeyNotAllowed
+    /// None of the site's passkey algorithms is supported.
+    case passkeyUnsupported
+    /// The site requires user verification and it was not performed.
+    case passkeyUserVerificationRequired
+    /// A passkey for this account already exists.
+    case passkeyExcluded
+    /// The chosen login already holds a passkey for another account.
+    case passkeyOccupied
 
     public var errorDescription: String? {
         switch self {
@@ -51,6 +61,11 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
         case .passwordRequired: "Enter your master password to make a new Recovery Kit."
         case .network: "Tuck couldn't reach the sync server."
         case .syncFailed: "Syncing didn't complete. Please try again."
+        case .passkeyNotAllowed: "This site isn't allowed to use that passkey."
+        case .passkeyUnsupported: "Tuck can't make a passkey of the kind this site asks for."
+        case .passkeyUserVerificationRequired: "This site needs you to verify it's you first."
+        case .passkeyExcluded: "A passkey for this account already exists."
+        case .passkeyOccupied: "That login already has a passkey for another account."
         case .readOnly: "This device can't make changes to this vault because its device keys are missing or don't match. You can still view and copy items."
         }
     }
@@ -79,6 +94,11 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
             case .NoPendingRecovery: self = .noPendingRecovery
             case .PasswordRequired: self = .passwordRequired
             case .ReadOnly: self = .readOnly
+            case .PasskeyNotAllowed: self = .passkeyNotAllowed
+            case .PasskeyUnsupported: self = .passkeyUnsupported
+            case .PasskeyUserVerificationRequired: self = .passkeyUserVerificationRequired
+            case .PasskeyExcluded: self = .passkeyExcluded
+            case .PasskeyOccupied: self = .passkeyOccupied
             }
         } else {
             self = .internalFailure(String(describing: type(of: error)))

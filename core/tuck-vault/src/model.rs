@@ -55,6 +55,9 @@ pub struct Login {
     /// Fields this version does not know, as their current values by field id. Only entries
     /// whose value changed are written back on update; a missing entry is never cleared.
     pub extra: Vec<(u64, Value)>,
+    /// The passkey stored on this login (field 22), if any. Not part of the flat Milestone A
+    /// payload.
+    pub passkey: Option<tuck_passkey::Passkey>,
 }
 
 impl Login {
@@ -72,6 +75,7 @@ impl Login {
             modified_ms: 0,
             trashed_ms: None,
             extra: Vec::new(),
+            passkey: None,
         }
     }
 }

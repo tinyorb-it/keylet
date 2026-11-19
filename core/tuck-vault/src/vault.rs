@@ -29,7 +29,7 @@ const PAYLOAD_FLOOR: usize = 256;
 /// The reserved snapshot id of the persisted sync state (ADR 0003 §10).
 const SYNC_STATE_SNAPSHOT_ID: [u8; 16] = [0; 16];
 
-fn now_ms() -> i64 {
+pub(crate) fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()

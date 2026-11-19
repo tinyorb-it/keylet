@@ -60,6 +60,21 @@ pub enum TuckError {
     /// This device's keys don't match the vault: items can be read, edits fail.
     #[error("this device can't make changes to this vault")]
     ReadOnly,
+    /// The passkey request is not allowed for this origin or relying party.
+    #[error("passkey not allowed for this site")]
+    PasskeyNotAllowed,
+    /// None of the relying party's passkey algorithms is supported.
+    #[error("passkey algorithm not supported")]
+    PasskeyUnsupported,
+    /// The relying party requires user verification and it was not performed.
+    #[error("user verification required")]
+    PasskeyUserVerificationRequired,
+    /// A passkey from the relying party's exclude list already exists.
+    #[error("a passkey for this account already exists")]
+    PasskeyExcluded,
+    /// The chosen login already holds a passkey for another account.
+    #[error("this login already has a passkey for another account")]
+    PasskeyOccupied,
     /// The caller passed something invalid.
     #[error("invalid input: {message}")]
     InvalidInput { message: String },
@@ -104,6 +119,9 @@ impl From<tuck_vault::Error> for TuckError {
                 message: "the sponsor's record states other KDF parameters".into(),
             },
             // The sync error's text never carries secrets, but nothing here needs it either.
+            E::Passkey(pe) => pe.into(),
+            E::PasskeyExcluded => Self::PasskeyExcluded,
+            E::PasskeyOccupied => Self::PasskeyOccupied,
             E::Sync(_) => internal("sync engine failure"),
             E::InvalidServerUrl => Self::InvalidInput {
                 message: "invalid sync server url".into(),
@@ -122,11 +140,35 @@ impl From<tuck_vault::Error> for TuckError {
     }
 }
 
+impl From<tuck_vault::tuck_passkey::Error> for TuckError {
+    fn from(e: tuck_vault::tuck_passkey::Error) -> Self {
+        use tuck_vault::tuck_passkey::Error as P;
+        match e {
+            P::InvalidOrigin
+            | P::InvalidRpId
+            | P::RpIdNotAllowed
+            | P::PublicSuffix
+            | P::CrossOriginNotAllowed
+            | P::WrongRelyingParty => Self::PasskeyNotAllowed,
+            P::UnsupportedAlgorithm => Self::PasskeyUnsupported,
+            P::UserVerificationRequired => Self::PasskeyUserVerificationRequired,
+            P::InvalidUserHandle => Self::InvalidInput {
+                message: "invalid user handle".into(),
+            },
+            P::EmptyChallenge => Self::InvalidInput {
+                message: "empty challenge".into(),
+            },
+            P::InvalidPasskey(_) => Self::Corrupt,
+            P::Random => internal("random source unavailable"),
+        }
+    }
+}
+
 fn parse_id(id: &str) -> Result<[u8; 16], TuckError> {
     let bad = || TuckError::InvalidInput {
         message: "malformed item id".into(),
     };
-    if id.len() != 32 || !id.is_ascii() {
+    if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err(bad());
     }
     let mut out = [0u8; 16];
@@ -328,12 +370,139 @@ pub struct LoginRecord {
     pub created_ms: i64,
     pub modified_ms: i64,
     pub trashed_ms: Option<i64>,
+    /// Public facts about the passkey stored on this login, if any. Never the private key.
+    #[uniffi(default = None)]
+    pub passkey: Option<PasskeyInfo>,
 }
 
 impl std::fmt::Debug for LoginRecord {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("LoginRecord { [redacted] }")
     }
+}
+
+/// Who is calling a passkey operation.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Enum)]
+pub enum PasskeyCaller {
+    /// A web page; Rust validates the origin against the relying party ID.
+    Web {
+        origin: String,
+        top_origin: Option<String>,
+        cross_origin_allowed: bool,
+    },
+    /// The platform already verified the relying party. Only for OS credential-provider entry
+    /// points (Apple AutoFill, Android Credential Manager), never for web content.
+    OsVerified,
+}
+
+impl PasskeyCaller {
+    fn as_core(&self) -> tuck_vault::tuck_passkey::Caller<'_> {
+        match self {
+            Self::Web {
+                origin,
+                top_origin,
+                cross_origin_allowed,
+            } => tuck_vault::tuck_passkey::Caller::Web {
+                origin,
+                top_origin: top_origin.as_deref(),
+                cross_origin_allowed: *cross_origin_allowed,
+            },
+            Self::OsVerified => tuck_vault::tuck_passkey::Caller::OsVerified,
+        }
+    }
+}
+
+/// Which WebAuthn ceremony a client data JSON belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum PasskeyCeremony {
+    Create,
+    Get,
+}
+
+/// Public facts about a stored passkey. Carries neither the private key nor the user handle.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PasskeyInfo {
+    pub rp_id: String,
+    pub user_name: String,
+    pub user_display_name: String,
+    pub credential_id: Vec<u8>,
+    pub algorithm: i64,
+    pub created_ms: i64,
+}
+
+/// A stored passkey that may answer a request.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PasskeyCandidate {
+    /// Hex id of the login holding the passkey.
+    pub item_id: String,
+    pub credential_id: Vec<u8>,
+    pub title: String,
+    pub user_name: String,
+    pub user_display_name: String,
+}
+
+/// Everything needed to create a passkey.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PasskeyCreateInput {
+    pub rp_id: String,
+    pub rp_name: String,
+    pub user_handle: Vec<u8>,
+    pub user_name: String,
+    pub user_display_name: String,
+    pub algorithms: Vec<i64>,
+    /// SHA-256 of the client data JSON; exactly 32 bytes.
+    pub client_data_hash: Vec<u8>,
+    pub user_verified: bool,
+    pub user_verification_required: bool,
+    pub exclude_credentials: Vec<Vec<u8>>,
+    /// Hex id of a login to attach the passkey to; `None` makes or reuses one.
+    pub attach_to: Option<String>,
+}
+
+/// The registration data that goes back to the relying party.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PasskeyRegistration {
+    /// Hex id of the login holding the new passkey.
+    pub item_id: String,
+    pub credential_id: Vec<u8>,
+    pub authenticator_data: Vec<u8>,
+    pub attestation_object: Vec<u8>,
+    pub public_key_spki_der: Vec<u8>,
+    pub algorithm: i64,
+}
+
+/// The assertion data that goes back to the relying party.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PasskeyAssertion {
+    pub credential_id: Vec<u8>,
+    pub authenticator_data: Vec<u8>,
+    pub signature: Vec<u8>,
+    pub user_handle: Vec<u8>,
+}
+
+fn hash32(b: &[u8]) -> Result<[u8; 32], TuckError> {
+    b.try_into().map_err(|_| TuckError::InvalidInput {
+        message: "client data hash must be 32 bytes".into(),
+    })
+}
+
+/// Builds the `clientDataJSON` for a web caller; the caller hashes it with SHA-256.
+#[uniffi::export]
+pub fn passkey_client_data_json(
+    ceremony: PasskeyCeremony,
+    challenge: Vec<u8>,
+    caller: PasskeyCaller,
+) -> Result<String, TuckError> {
+    use tuck_vault::tuck_passkey::Ceremony as C;
+    let c = match ceremony {
+        PasskeyCeremony::Create => C::Create,
+        PasskeyCeremony::Get => C::Get,
+    };
+    Ok(tuck_vault::tuck_passkey::client_data_json(
+        c,
+        &challenge,
+        &caller.as_core(),
+    )?)
 }
 
 /// The editable fields of a login.
@@ -981,8 +1150,112 @@ impl TuckVault {
                 created_ms: l.created_ms,
                 modified_ms: l.modified_ms,
                 trashed_ms: l.trashed_ms,
+                passkey: l.passkey.as_ref().map(|p| PasskeyInfo {
+                    rp_id: p.rp_id.clone(),
+                    user_name: p.user_name.clone(),
+                    user_display_name: p.user_display_name.clone(),
+                    credential_id: p.credential_id.clone(),
+                    algorithm: p.algorithm().cose_alg(),
+                    created_ms: p.created_ms,
+                }),
             })
         })
+    }
+
+    /// Passkeys that can answer a request for `rp_id` (empty `allow_credentials` allows all).
+    pub fn passkey_candidates(
+        &self,
+        caller: PasskeyCaller,
+        rp_id: String,
+        allow_credentials: Vec<Vec<u8>>,
+    ) -> Result<Vec<PasskeyCandidate>, TuckError> {
+        self.with_unlocked(|v| {
+            Ok(
+                v.passkey_candidates(&caller.as_core(), &rp_id, &allow_credentials)?
+                    .into_iter()
+                    .map(|c| PasskeyCandidate {
+                        item_id: hex_id(&c.item_id),
+                        credential_id: c.credential_id,
+                        title: c.title,
+                        user_name: c.user_name,
+                        user_display_name: c.user_display_name,
+                    })
+                    .collect(),
+            )
+        })
+    }
+
+    /// Creates a passkey and stores it on a login.
+    pub fn passkey_register(
+        &self,
+        caller: PasskeyCaller,
+        input: PasskeyCreateInput,
+    ) -> Result<PasskeyRegistration, TuckError> {
+        let hash = hash32(&input.client_data_hash)?;
+        let attach = input.attach_to.as_deref().map(parse_id).transpose()?;
+        self.with_unlocked(|v| {
+            let req = tuck_vault::tuck_passkey::CreateRequest {
+                rp_id: &input.rp_id,
+                user_handle: &input.user_handle,
+                user_name: &input.user_name,
+                user_display_name: &input.user_display_name,
+                algorithms: &input.algorithms,
+                client_data_hash: hash,
+                user_verified: input.user_verified,
+                user_verification_required: input.user_verification_required,
+            };
+            let (id, r) = v.passkey_register(
+                &caller.as_core(),
+                &req,
+                &input.rp_name,
+                &input.exclude_credentials,
+                attach,
+            )?;
+            Ok(PasskeyRegistration {
+                item_id: hex_id(&id),
+                credential_id: r.credential_id,
+                authenticator_data: r.authenticator_data,
+                attestation_object: r.attestation_object,
+                public_key_spki_der: r.public_key_spki_der,
+                algorithm: r.algorithm,
+            })
+        })
+    }
+
+    /// Signs an assertion with the passkey on login `item_id`.
+    pub fn passkey_assert(
+        &self,
+        caller: PasskeyCaller,
+        rp_id: String,
+        item_id: String,
+        client_data_hash: Vec<u8>,
+        user_verified: bool,
+        user_verification_required: bool,
+    ) -> Result<PasskeyAssertion, TuckError> {
+        let hash = hash32(&client_data_hash)?;
+        let raw = parse_id(&item_id)?;
+        self.with_unlocked(|v| {
+            let a = v.passkey_assert(
+                &caller.as_core(),
+                &rp_id,
+                &raw,
+                hash,
+                user_verified,
+                user_verification_required,
+            )?;
+            Ok(PasskeyAssertion {
+                credential_id: a.credential_id,
+                authenticator_data: a.authenticator_data,
+                signature: a.signature,
+                user_handle: a.user_handle,
+            })
+        })
+    }
+
+    /// Removes the passkey from login `item_id`, keeping the login.
+    pub fn passkey_remove(&self, item_id: String) -> Result<(), TuckError> {
+        let raw = parse_id(&item_id)?;
+        self.with_unlocked(|v| v.passkey_remove(&raw))
     }
 
     /// Add a login and return its id.
@@ -1264,6 +1537,112 @@ mod tests {
         (dir, path, v, id)
     }
 
+    fn create_input(rp: &str) -> PasskeyCreateInput {
+        PasskeyCreateInput {
+            rp_id: rp.into(),
+            rp_name: "Example".into(),
+            user_handle: vec![1; 8],
+            user_name: "sam".into(),
+            user_display_name: "Sam".into(),
+            algorithms: vec![-7],
+            client_data_hash: vec![5; 32],
+            user_verified: true,
+            user_verification_required: false,
+            exclude_credentials: vec![],
+            attach_to: None,
+        }
+    }
+
+    #[test]
+    fn passkey_flow() {
+        use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
+        use p256::pkcs8::DecodePublicKey;
+        let (_d, _p, v) = new_vault();
+        let reg = v
+            .passkey_register(PasskeyCaller::OsVerified, create_input("example.com"))
+            .unwrap();
+        let c = v
+            .passkey_candidates(PasskeyCaller::OsVerified, "example.com".into(), vec![])
+            .unwrap();
+        assert_eq!(c.len(), 1);
+        assert_eq!(c[0].item_id, reg.item_id);
+        assert_eq!(c[0].credential_id, reg.credential_id);
+        let a = v
+            .passkey_assert(
+                PasskeyCaller::OsVerified,
+                "example.com".into(),
+                reg.item_id.clone(),
+                vec![5; 32],
+                true,
+                false,
+            )
+            .unwrap();
+        let mut msg = a.authenticator_data.clone();
+        msg.extend_from_slice(&[5; 32]);
+        let key = VerifyingKey::from_public_key_der(&reg.public_key_spki_der).unwrap();
+        let sig = Signature::from_der(&a.signature).unwrap();
+        key.verify(&msg, &sig).unwrap();
+
+        // The record shows public facts only.
+        let rec = v.get(reg.item_id.clone()).unwrap();
+        let info = rec.passkey.clone().unwrap();
+        assert_eq!(info.rp_id, "example.com");
+        assert_eq!(info.credential_id, reg.credential_id);
+        assert_eq!(info.algorithm, -7);
+
+        // Updating the login keeps the passkey.
+        let mut i = input("Renamed");
+        i.password = "new-password-123".into();
+        v.update(reg.item_id.clone(), i).unwrap();
+        let rec = v.get(reg.item_id.clone()).unwrap();
+        assert_eq!(rec.title, "Renamed");
+        assert_eq!(rec.passkey, Some(info));
+
+        v.passkey_remove(reg.item_id.clone()).unwrap();
+        assert!(v.get(reg.item_id).unwrap().passkey.is_none());
+    }
+
+    #[test]
+    fn passkey_errors() {
+        let (_d, _p, v) = new_vault();
+        let web = PasskeyCaller::Web {
+            origin: "https://evil.example".into(),
+            top_origin: None,
+            cross_origin_allowed: false,
+        };
+        assert!(matches!(
+            v.passkey_register(web.clone(), create_input("example.com")),
+            Err(TuckError::PasskeyNotAllowed)
+        ));
+        assert!(matches!(
+            v.passkey_candidates(web, "example.com".into(), vec![]),
+            Err(TuckError::PasskeyNotAllowed)
+        ));
+        let mut bad = create_input("example.com");
+        bad.client_data_hash = vec![0; 31];
+        assert!(matches!(
+            v.passkey_register(PasskeyCaller::OsVerified, bad),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        let mut uv = create_input("example.com");
+        uv.user_verified = false;
+        uv.user_verification_required = true;
+        assert!(matches!(
+            v.passkey_register(PasskeyCaller::OsVerified, uv),
+            Err(TuckError::PasskeyUserVerificationRequired)
+        ));
+        let mut alg = create_input("example.com");
+        alg.algorithms = vec![-257];
+        assert!(matches!(
+            v.passkey_register(PasskeyCaller::OsVerified, alg),
+            Err(TuckError::PasskeyUnsupported)
+        ));
+        assert!(matches!(
+            passkey_client_data_json(PasskeyCeremony::Get, vec![], PasskeyCaller::OsVerified),
+            Err(TuckError::InvalidInput { .. } | TuckError::PasskeyNotAllowed)
+        ));
+    }
+
     #[test]
     fn state_machine() {
         let (_d, path, v) = new_vault();
@@ -1466,6 +1845,11 @@ mod tests {
         assert!(matches!(v.get(id), Err(TuckError::NotFound)));
         assert!(matches!(
             v.get("zz".into()),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        // `from_str_radix` alone would accept a sign; ids are bare hex.
+        assert!(matches!(
+            v.get(format!("+f{}", "0".repeat(30))),
             Err(TuckError::InvalidInput { .. })
         ));
     }

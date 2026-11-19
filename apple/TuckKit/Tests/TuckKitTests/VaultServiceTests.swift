@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import Testing
 @testable import TuckKit
@@ -16,6 +17,47 @@ import Testing
         LoginInput(
             title: title, username: "me@example.com", password: "s3cret-s3cret",
             urls: ["https://example.com/login"], notes: "", totp: totp, favorite: false)
+    }
+
+    private func createInput(rp: String = "example.com") -> PasskeyCreateInput {
+        PasskeyCreateInput(
+            rpId: rp, rpName: "Example", userHandle: Data([1, 2, 3, 4]), userName: "sam",
+            userDisplayName: "Sam", algorithms: [-7], clientDataHash: Data(repeating: 9, count: 32),
+            userVerified: true, userVerificationRequired: false, excludeCredentials: [],
+            attachTo: nil)
+    }
+
+    @Test func passkeyRegisterAssertRemove() async throws {
+        let (service, dir) = try makeService()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        _ = try await service.create(password: "correct horse")
+
+        let reg = try await service.passkeyRegister(caller: .osVerified, createInput())
+        let found = try await service.passkeyCandidates(caller: .osVerified, rpId: "example.com")
+        #expect(found.count == 1)
+        #expect(found.first?.itemId == reg.itemId)
+        #expect(found.first?.credentialId == reg.credentialId)
+
+        let hash = Data(repeating: 9, count: 32)
+        let a = try await service.passkeyAssert(
+            caller: .osVerified, rpId: "example.com", itemId: reg.itemId, clientDataHash: hash,
+            userVerified: true)
+        let key = try P256.Signing.PublicKey(derRepresentation: reg.publicKeySpkiDer)
+        let sig = try P256.Signing.ECDSASignature(derRepresentation: a.signature)
+        #expect(key.isValidSignature(sig, for: a.authenticatorData + hash))
+
+        let record = try await service.login(id: reg.itemId)
+        #expect(record.passkey?.rpId == "example.com")
+
+        let web = PasskeyCaller.web(
+            origin: "https://evil.example", topOrigin: nil, crossOriginAllowed: false)
+        await #expect(throws: VaultError.passkeyNotAllowed) {
+            try await service.passkeyCandidates(caller: web, rpId: "example.com")
+        }
+
+        try await service.passkeyRemove(itemId: reg.itemId)
+        #expect(try await service.login(id: reg.itemId).passkey == nil)
+        #expect(try await service.passkeyCandidates(caller: .osVerified, rpId: "example.com").isEmpty)
     }
 
     @Test func createLockUnlockReadBack() async throws {

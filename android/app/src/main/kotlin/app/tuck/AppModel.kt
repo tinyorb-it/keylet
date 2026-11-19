@@ -442,6 +442,19 @@ class AppModel(
         }
     }
 
+    /** Autofill candidates for [host] (a prefilter; see CredentialMatcher). Empty unless unlocked. */
+    suspend fun matchesForHost(host: String): List<ItemSummary> {
+        if (_phase.value != Phase.Unlocked) return emptyList()
+        return try {
+            vault.matchesForHost(host).filter { !it.trashed }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handle(e)
+            emptyList()
+        }
+    }
+
     suspend fun login(id: String): LoginRecord? = try {
         vault.login(id)
     } catch (e: CancellationException) {

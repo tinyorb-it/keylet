@@ -54,6 +54,7 @@ fun UnlockScreen(
     model: AppModel,
     onForgot: () -> Unit,
     biometric: BiometricController? = null,
+    showForgot: Boolean = true,
 ) {
     var password by remember { mutableStateOf("") }
     var revealed by remember { mutableStateOf(false) }
@@ -120,14 +121,14 @@ fun UnlockScreen(
         }
         if (biometric != null) BiometricUnlockSection(model, biometric, working || waiting)
 
-        TextButton(
+        if (showForgot) TextButton(
             onClick = {
                 if (hasRecovery) { model.clearError(); password = ""; onForgot() } else showNoKitNote = !showNoKitNote
             },
             enabled = !working,
             modifier = Modifier.align(Alignment.CenterHorizontally),
         ) { Text(stringResource(R.string.unlock_forgot)) }
-        if (showNoKitNote) BodyText(stringResource(R.string.unlock_no_kit), center = true)
+        if (showForgot && showNoKitNote) BodyText(stringResource(R.string.unlock_no_kit), center = true)
     }
 }
 

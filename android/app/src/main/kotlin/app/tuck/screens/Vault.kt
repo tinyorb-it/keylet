@@ -45,7 +45,8 @@ import kotlinx.coroutines.delay
 
 /** The Vault tab: search plus the item list, with empty and empty-search states. */
 @Composable
-fun VaultTab(model: AppModel, onOpen: (String) -> Unit, onNew: () -> Unit, modifier: Modifier = Modifier) {
+/** [onNew] null hides the add-a-login buttons (the autofill picker). */
+fun VaultTab(model: AppModel, onOpen: (String) -> Unit, onNew: (() -> Unit)?, modifier: Modifier = Modifier) {
     val items by model.items.collectAsStateWithLifecycle()
     val canEdit by model.canEdit.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
@@ -81,14 +82,14 @@ fun VaultTab(model: AppModel, onOpen: (String) -> Unit, onNew: () -> Unit, modif
             items.isEmpty() && !searching -> EmptyState(
                 title = stringResource(R.string.vault_empty_title),
                 body = stringResource(R.string.vault_empty_body),
-                actionLabel = if (canEdit) stringResource(R.string.vault_add_first) else null,
-                onAction = onNew,
+                actionLabel = if (canEdit && onNew != null) stringResource(R.string.vault_add_first) else null,
+                onAction = { onNew?.invoke() },
             )
             shown.isEmpty() -> EmptyState(
                 title = stringResource(R.string.vault_no_match_title),
                 body = stringResource(R.string.vault_no_match_body, query.trim()),
-                actionLabel = if (canEdit) stringResource(R.string.vault_new_login) else null,
-                onAction = onNew,
+                actionLabel = if (canEdit && onNew != null) stringResource(R.string.vault_new_login) else null,
+                onAction = { onNew?.invoke() },
             )
             else -> LazyColumn(
                 contentPadding = PaddingValues(bottom = 96.dp),

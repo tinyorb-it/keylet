@@ -16,4 +16,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "tuck-android"
 
-include(":tuck-core", ":core-ui", ":app")
+include(":tuck-core", ":core-ui", ":app", ":devclient")

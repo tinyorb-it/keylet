@@ -167,6 +167,8 @@ fun SettingsTab(
 
         if (biometric != null) BiometricSection(model, biometric)
 
+        AutofillSection()
+
         Section(stringResource(R.string.settings_kit_title)) {
             if (hasRecovery) BodyText(stringResource(R.string.settings_kit_have))
             else WarnText(stringResource(R.string.settings_kit_none))

@@ -28,5 +28,8 @@ Compose with Material 3, themed from `TuckTokens.kt` (tonal, no glass). Screens:
 ## Round 4: tests ✅
 Compose UI tests for the main flows. ATF checks on the main screens. A font-scale 2.0 pass set through the test configuration, never through emulator settings.
 
-## Round 5: PLAN 6.2
-Credential Manager provider (passwords and passkeys) and AutofillService.
+## Round 5: PLAN 6.2 (passwords; passkeys wait on PLAN 1.4)
+- [x] **5a** AutofillService with locked/unlocked/pick-to-link, the anti-phishing matcher, BrowserVerifier and the release-only allowlist (ADR 0004 §8). JVM-tested (157) and security-reviewed; the High and Mediums are fixed.
+- [ ] **5a on device:** enable Tuck autofill, then devclient fill. Rerun the instrumented suite (29). Unlock the emulator first, PIN 1357.
+- [ ] **5b** Credential Manager password provider (`CredentialProviderService`, API 34+), on the same matcher and target rules: `getOrigin(allowlist)` for browsers, `androidapp://` for apps.
+- [ ] **Passkeys:** first PLAN 1.4 (core `tuck-passkey` plus a passkey item type shared with Apple), then the provider's `BeginGetPublicKeyCredentialOption`.

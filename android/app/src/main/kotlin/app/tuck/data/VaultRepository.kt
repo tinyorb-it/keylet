@@ -120,6 +120,7 @@ class VaultRepository(
     override suspend fun items(): List<ItemSummary> = guarded { needVault().list() }
     override suspend fun search(query: String): List<ItemSummary> = guarded { needVault().search(query) }
     override suspend fun login(id: String): LoginRecord = guarded { needVault().get(id) }
+    override suspend fun matchesForHost(host: String): List<ItemSummary> = guarded { needVault().matchesForHost(host) }
     override suspend fun add(input: LoginInput): String = guarded { needVault().add(input) }
     override suspend fun update(id: String, input: LoginInput) = guarded { needVault().update(id, input) }
     override suspend fun trash(id: String) = guarded { needVault().trash(id) }

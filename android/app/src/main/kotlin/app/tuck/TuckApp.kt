@@ -3,6 +3,7 @@ package app.tuck
 import android.app.Application
 import android.content.ClipboardManager
 import android.os.SystemClock
+import app.tuck.autofill.BrowserVerifier
 import app.tuck.core.ffi.estimateStrength
 import app.tuck.data.BiometricKeys
 import app.tuck.data.FileBiometricBlobStore
@@ -31,6 +32,11 @@ class TuckApp : Application() {
     /** The fingerprint-unlock controller; built together with [model]. */
     var biometric: BiometricController? = null
         private set
+
+    /** Decides which apps may report a web origin for autofill (ADR 0004 section 8). */
+    val browserVerifier: BrowserVerifier by lazy {
+        BrowserVerifier.create(this, resources.openRawResource(R.raw.privileged_browsers).bufferedReader().use { it.readText() })
+    }
 
     /** Password strength score for the master-password policy (Rust estimator). */
     val strengthScore: (String) -> Int = { estimateStrength(it).score.toInt() }

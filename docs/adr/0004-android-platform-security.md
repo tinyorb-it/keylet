@@ -78,6 +78,11 @@
   - Credential Manager: `CallingAppInfo.getOrigin(allowlist)` is checked against a bundled snapshot of Google's privileged-browser list (package plus signing-cert SHA-256).
   - Autofill: a `webDomain` in the `AssistStructure` counts only when the requesting package is on the same list and its signing certificate matches. Otherwise any app could set `webDomain` on its own views and phish web logins.
   - An unverified caller is treated as a native app.
+  - The snapshot (`app/src/main/res/raw/privileged_browsers.json`, from `gstatic.com/gpm-passkeys-privileged-apps/apps.json`, 2026-11-19) keeps only `"build":"release"` signatures. `userdebug` builds use the public AOSP test key.
+  - It also leaves out builds whose signing keys may be public or shared:
+    - debug builds
+    - `.local`, `.corp` and reference builds
+    - AOSP `com.android.browser`
 - **Native apps match only an exact `androidapp://<package>` URL on the login.** There are no package-to-domain heuristics.
   - The core's `matches_for_host` is only a prefilter, because it strips schemes, so a package named `accounts.google.com` would hit `https://accounts.google.com`.
   - Every candidate is re-checked on the Kotlin side with the core's host rule (exact host, or the same host ignoring a leading `www.`):

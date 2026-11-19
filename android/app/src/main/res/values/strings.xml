@@ -269,4 +269,18 @@
     <string name="rot_commit_failed">Something went wrong. Your current Recovery Kit still works.</string>
     <string name="close">Close</string>
     <string name="done">Done</string>
+    <string name="autofill_unlock">Unlock Tuck</string>
+    <string name="autofill_remember_failed">Couldn\'t remember this for next time</string>
+    <string name="autofill_pick">Pick a login…</string>
+    <string name="autofill_pick_title">Pick a login</string>
+    <string name="autofill_pick_confirm_title">Use this login in %1$s?</string>
+    <string name="autofill_pick_confirm_app">Tuck will remember it for this app.</string>
+    <string name="autofill_pick_confirm_site">Tuck will remember it for this site.</string>
+    <string name="autofill_pick_confirm_yes">Use login</string>
+    <string name="autofill_settings_title">Autofill</string>
+    <string name="autofill_settings_body">Fill logins into apps and browsers. Tuck asks you to unlock first, and shows nothing until you do.</string>
+    <string name="autofill_status_on">Tuck is your autofill service.</string>
+    <string name="autofill_status_off">Tuck is not your autofill service yet.</string>
+    <string name="autofill_use_button">Use Tuck for autofill</string>
+    <string name="autofill_passkeys_later">Passkeys come in a later version.</string>
 </resources>

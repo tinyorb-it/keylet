@@ -48,6 +48,7 @@ class FakeVault(var exists: Boolean = true, val password: String = "pw") : Vault
     override suspend fun hasRecovery() = true
     override suspend fun items() = items.toList()
     override suspend fun search(query: String) = items.filter { it.title.contains(query, true) }
+    override suspend fun matchesForHost(host: String) = items.filter { it.primaryHost == host }
     override suspend fun login(id: String) = logins[id] ?: throw TuckException.NotFound()
     override suspend fun add(input: LoginInput): String {
         val id = "id${items.size + 1}"

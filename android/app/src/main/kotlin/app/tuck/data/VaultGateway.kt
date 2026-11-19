@@ -22,6 +22,8 @@ interface VaultGateway {
     suspend fun items(): List<ItemSummary>
     suspend fun search(query: String): List<ItemSummary>
     suspend fun login(id: String): LoginRecord
+    /** The core's host index (a prefilter: it strips URL schemes). */
+    suspend fun matchesForHost(host: String): List<ItemSummary>
     suspend fun add(input: LoginInput): String
     suspend fun update(id: String, input: LoginInput)
     suspend fun trash(id: String)

@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="ui_show_password">Show password</string>
+    <string name="ui_hide_password">Hide password</string>
+    <string name="ui_hidden">Hidden</string>
+    <string name="ui_copy">Copy</string>
+    <string name="ui_copied">Copied</string>
+    <string name="ui_strength_weak">Weak</string>
+    <string name="ui_strength_fair">Fair</string>
+    <string name="ui_strength_good">Good</string>
+    <string name="ui_strength_excellent">Excellent</string>
+    <string name="ui_strength_description">Password strength: %1$s</string>
+</resources>

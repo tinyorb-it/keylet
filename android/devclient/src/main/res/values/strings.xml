@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="title">Tuck Dev Login</string>
+    <string name="username">Username</string>
+    <string name="password">Password</string>
+    <string name="sign_in">Sign in</string>
+    <string name="signed_in_as">Signed in as %1$s</string>
+    <string name="get_password">Get password (Credential Manager)</string>
+</resources>

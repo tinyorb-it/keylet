@@ -1,0 +1,9 @@
+[crates.tuck_ffi.bindings.kotlin]
+package_name = "app.tuck.core.ffi"
+
+# A variant field named `message` clashes with Throwable.message in UniFFI's Kotlin output,
+# so the Kotlin side calls it `detail` (Swift keeps `message`).
+[crates.tuck_ffi.bindings.kotlin.rename]
+"TuckError.InvalidInput.message" = "detail"
+"TuckError.Io.message" = "detail"
+"TuckError.Internal.message" = "detail"

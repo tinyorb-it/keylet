@@ -20,7 +20,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -69,7 +68,7 @@ fun ChangePasswordScreen(model: AppModel, strengthScore: (String) -> Int, onBack
     val canEdit by model.canEdit.collectAsStateWithLifecycle()
     val seconds = lockoutSeconds(model)
     val waiting = seconds > 0
-    val scope = rememberCoroutineScope()
+    val scope = rememberUiScope()
     val check = remember(new, confirmation) { MasterPasswordCheck(new, confirmation, strengthScore) }
     val sameAsOld = new.isNotEmpty() && new == old
     val canSubmit = old.isNotEmpty() && check.isAcceptable && !sameAsOld && !working && !waiting

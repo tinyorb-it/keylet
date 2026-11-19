@@ -18,7 +18,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,7 +65,7 @@ private fun CreatePassword(model: AppModel, strengthScore: (String) -> Int, onBa
     var revealed by remember { mutableStateOf(false) }
     val working by model.isWorking.collectAsStateWithLifecycle()
     val error by model.errorMessage.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
+    val scope = rememberUiScope()
     val check = remember(password, confirmation) { MasterPasswordCheck(password, confirmation, strengthScore) }
 
     fun create() {
@@ -130,7 +129,7 @@ private fun CreatePassword(model: AppModel, strengthScore: (String) -> Int, onBa
 /** The one-time Recovery Kit step, shown while the phase is Onboarding. */
 @Composable
 fun OnboardingKit(model: AppModel, kit: String) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberUiScope()
     AuthScaffold {
         KitFlow(
             kit = kit,

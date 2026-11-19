@@ -17,6 +17,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.LiveRegionMode
@@ -27,6 +28,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import app.tuck.ui.TuckTheme
 import app.tuck.ui.TuckTokens
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
 
 /** A full-screen, scrollable, width-limited column for the screens that have no app bar (onboarding, unlock, recovery). */
 @Composable
@@ -101,3 +104,12 @@ fun LoadingScreen() {
         Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
     }
 }
+
+/**
+ * The scope screens launch work from. It always resumes on the main thread: under the Compose test rule a plain
+ * `rememberCoroutineScope()` can resume on the test dispatcher's thread, and navigation and lifecycle calls there throw
+ * "must be called on the main thread". Plain `Main`, not `Main.immediate`: work is always posted, never run inline
+ * inside composition or disposal (inline runs broke node detach in tests). In the app this is the frame dispatcher's thread.
+ */
+@Composable
+fun rememberUiScope(): CoroutineScope = rememberCoroutineScope { Dispatchers.Main }

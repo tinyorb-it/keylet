@@ -27,7 +27,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -51,7 +50,6 @@ import app.tuck.ui.Monogram
 import app.tuck.ui.SecretText
 import app.tuck.ui.TuckIcons
 import app.tuck.ui.TuckTokens
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -69,7 +67,7 @@ fun ItemDetailScreen(model: AppModel, id: String, onBack: () -> Unit, onEdit: ()
     var confirmTrash by remember { mutableStateOf(false) }
     var code by remember(id) { mutableStateOf<TotpCode?>(null) }
     var urlCopied by remember { mutableStateOf<String?>(null) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberUiScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
     LaunchedEffect(id, item?.modifiedMs) { if (item != null) record = model.login(id) }
@@ -96,7 +94,7 @@ fun ItemDetailScreen(model: AppModel, id: String, onBack: () -> Unit, onEdit: ()
             confirmButton = {
                 TextButton(onClick = {
                     confirmTrash = false
-                    scope.launch(Dispatchers.Main.immediate) { model.trash(id); onBack() }
+                    scope.launch { model.trash(id); onBack() }
                 }) { Text(stringResource(R.string.detail_trash_confirm)) }
             },
             dismissButton = { TextButton(onClick = { confirmTrash = false }) { Text(stringResource(R.string.cancel)) } },

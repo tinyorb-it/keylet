@@ -6,13 +6,14 @@ import java.io.File
 
 /**
  * Debug launch options from intent extras, honoured only in debug builds (ADR 0004 section 4):
- * `vaultPath` (must be inside the cache directory), `settingsName`, `seedDemo`, `allowScreenshots`.
+ * `vaultPath` (must be inside the cache directory), `settingsName`, `seedDemo`, `allowScreenshots`, `fontScale` (test-only text scaling, 0.5 to 3).
  */
 data class DebugOptions(
     val vaultFile: File? = null,
     val settingsName: String? = null,
     val seedDemo: Boolean = false,
     val allowScreenshots: Boolean = false,
+    val fontScale: Float = 1f,
 ) {
     companion object {
         val NONE = DebugOptions()
@@ -25,6 +26,7 @@ data class DebugOptions(
                 settingsName = intent.getStringExtra("settingsName"),
                 seedDemo = intent.getBooleanExtra("seedDemo", false),
                 allowScreenshots = intent.getBooleanExtra("allowScreenshots", false),
+                fontScale = intent.getFloatExtra("fontScale", 1f),
             )
         }
 
@@ -36,6 +38,7 @@ data class DebugOptions(
             settingsName: String?,
             seedDemo: Boolean,
             allowScreenshots: Boolean,
+            fontScale: Float = 1f,
         ): DebugOptions {
             if (!debug) return NONE
             return DebugOptions(
@@ -43,6 +46,7 @@ data class DebugOptions(
                 settingsName = settingsName?.takeIf { SAFE_NAME.matches(it) },
                 seedDemo = seedDemo,
                 allowScreenshots = allowScreenshots,
+                fontScale = if (fontScale.isFinite()) fontScale.coerceIn(0.5f, 3f) else 1f,
             )
         }
 

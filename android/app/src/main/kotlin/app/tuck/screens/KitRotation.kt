@@ -18,7 +18,6 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,19 +69,19 @@ fun KitRotationScreen(model: AppModel, onBack: () -> Unit) {
     val error by model.errorMessage.collectAsStateWithLifecycle()
     val seconds = lockoutSeconds(model)
     val waiting = seconds > 0
-    val scope = rememberCoroutineScope()
+    val scope = rememberUiScope()
 
     // Whatever the exit (back, cancel, lock), an unconfirmed kit is dropped.
     val pendingNow = rememberUpdatedFlag { hasPending }
     DisposableEffect(Unit) {
         onDispose {
             password = ""; verified = null
-            if (pendingNow()) CoroutineScope(Dispatchers.Main.immediate).launch { withContext(NonCancellable) { model.cancelRecoveryRotation() } }
+            if (pendingNow()) CoroutineScope(Dispatchers.Main).launch { withContext(NonCancellable) { model.cancelRecoveryRotation() } }
         }
     }
 
     fun cancelAndBack() {
-        scope.launch(Dispatchers.Main.immediate) {
+        scope.launch {
             if (hasPending) { hasPending = false; model.cancelRecoveryRotation() }
             onBack()
         }

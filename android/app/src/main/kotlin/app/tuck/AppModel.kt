@@ -99,6 +99,9 @@ class AppModel(
     private var pendingLock: Job? = null
     private var copyCounter = 0L
 
+    /** How many copies this session made; durable, unlike the 1.6 s [lastCopy] flash (tests read it). */
+    val copyCount: Long get() = copyCounter
+
     // region Lifecycle
 
     /** Works out whether there is a vault. Safe to call more than once. */

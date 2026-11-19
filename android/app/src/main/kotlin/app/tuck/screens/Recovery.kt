@@ -19,7 +19,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -56,7 +55,7 @@ fun RecoveryScreen(model: AppModel, strengthScore: (String) -> Int, onClose: () 
     var kitError by remember { mutableStateOf<String?>(null) }
     val working by model.isWorking.collectAsStateWithLifecycle()
     val error by model.errorMessage.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
+    val scope = rememberUiScope()
     val check = remember(password, confirmation) { MasterPasswordCheck(password, confirmation, strengthScore) }
     val kitCheck = remember(kitText) { checkRecoveryKit(RecoveryKitText.normalized(kitText)) }
 

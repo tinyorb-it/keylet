@@ -39,6 +39,7 @@ androidx-test-services = { module = "androidx.test.services:test-services", vers
 androidx-test-storage = { module = "androidx.test.services:storage", version.ref = "androidxTestServices" }
 compose-ui-test-junit4 = { module = "androidx.compose.ui:ui-test-junit4" }
 compose-ui-test-manifest = { module = "androidx.compose.ui:ui-test-manifest" }
+compose-ui-test-accessibility = { module = "androidx.compose.ui:ui-test-junit4-accessibility" }
 
 [plugins]
 android-application = { id = "com.android.application", version.ref = "agp" }

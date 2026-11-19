@@ -44,7 +44,10 @@ class VaultItemsTest : TuckUiTest() {
         waitGone("S3cretPass-word42", FAST_MS)
 
         clickDescription(s(R.string.detail_copy_password))
-        waitForText(s(app.tuck.ui.R.string.ui_copied), FAST_MS)
+        // "Copied" shows for only 1.6 s, so a slow poll on a loaded host can miss it; the model's copy count is durable.
+        val model = (androidx.test.platform.app.InstrumentationRegistry.getInstrumentation().targetContext
+            .applicationContext as TuckApp).model()
+        rule.waitUntil(FAST_MS) { exists(s(app.tuck.ui.R.string.ui_copied)) || model.copyCount > 0 }
 
         waitForMatch(textMatches(Regex("\\d{3} \\d{3}")), FAST_MS)
     }

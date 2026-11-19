@@ -25,7 +25,7 @@ Compose with Material 3, themed from `TuckTokens.kt` (tonal, no glass). Screens:
 
 ## Round 3: biometric unlock (ADR 0004 §1), tested with emulator fingerprints ✅
 
-## Round 4: tests
+## Round 4: tests ✅
 Compose UI tests for the main flows. ATF checks on the main screens. A font-scale 2.0 pass set through the test configuration, never through emulator settings.
 
 ## Round 5: PLAN 6.2

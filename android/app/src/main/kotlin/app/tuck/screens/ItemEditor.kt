@@ -34,7 +34,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,7 +57,6 @@ import app.tuck.core.ffi.parseOtp
 import app.tuck.ui.PasswordField
 import app.tuck.ui.StrengthMeter
 import app.tuck.ui.TuckTokens
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 /** Apple's "standard" generator options. */
@@ -90,7 +88,7 @@ fun ItemEditorScreen(model: AppModel, id: String?, onCancel: () -> Unit, onSaved
     var confirmDiscard by remember { mutableStateOf(false) }
     val saveError by model.errorMessage.collectAsStateWithLifecycle()
     var saveFailed by remember { mutableStateOf(false) }
-    val scope = rememberCoroutineScope()
+    val scope = rememberUiScope()
     val couldNotOpen = stringResource(R.string.editor_load_error)
 
     LaunchedEffect(id) {
@@ -126,7 +124,7 @@ fun ItemEditorScreen(model: AppModel, id: String?, onCancel: () -> Unit, onSaved
             totp = trimmedOtp.ifEmpty { null },
             favorite = state.favorite,
         )
-        scope.launch(Dispatchers.Main.immediate) {
+        scope.launch {
             val saved = model.save(input, id)
             saving = false
             if (saved != null) onSaved(saved) else saveFailed = true

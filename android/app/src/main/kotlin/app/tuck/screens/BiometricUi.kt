@@ -14,7 +14,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -73,7 +72,7 @@ private fun EnableBiometricDialog(model: AppModel, biometric: BiometricControlle
     val error by model.errorMessage.collectAsStateWithLifecycle()
     val seconds = lockoutSeconds(model)
     val waiting = seconds > 0
-    val scope = rememberCoroutineScope()
+    val scope = rememberUiScope()
 
     fun submit() {
         if (password.isEmpty() || working || waiting) return
@@ -125,7 +124,7 @@ private fun EnableBiometricDialog(model: AppModel, biometric: BiometricControlle
 @Composable
 internal fun ReEnableBiometricDialog(biometric: BiometricController) {
     val offer by biometric.reEnableOffer.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
+    val scope = rememberUiScope()
     if (!offer) return
     AlertDialog(
         onDismissRequest = { biometric.dismissReEnable() },

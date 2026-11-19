@@ -28,7 +28,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -63,7 +62,7 @@ fun UnlockScreen(
     val error by model.errorMessage.collectAsStateWithLifecycle()
     val lockedUntil by model.lockedOutUntil.collectAsStateWithLifecycle()
     val hasRecovery by model.hasRecovery.collectAsStateWithLifecycle()
-    val scope = rememberCoroutineScope()
+    val scope = rememberUiScope()
     val focus = remember { FocusRequester() }
 
     // Counts down once a second while a back-off is active.
@@ -135,7 +134,7 @@ fun UnlockScreen(
 /** The fingerprint button, the reason it was turned off, and the single automatic prompt per locked session. */
 @Composable
 private fun ColumnScope.BiometricUnlockSection(model: AppModel, biometric: BiometricController, busy: Boolean) {
-    val scope = rememberCoroutineScope()
+    val scope = rememberUiScope()
     val sessionId by model.sessionId.collectAsStateWithLifecycle()
     val notice by biometric.notice.collectAsStateWithLifecycle()
     val enabled by biometric.enabled.collectAsStateWithLifecycle()

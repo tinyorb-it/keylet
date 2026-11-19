@@ -4,6 +4,9 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import app.tuck.screens.TuckRoot
 import androidx.lifecycle.lifecycleScope
 import app.tuck.platform.DebugOptions
@@ -25,7 +28,12 @@ class MainActivity : ComponentActivity() {
             if (options.seedDemo) DebugSeed.run(model)
         }
         setContent {
-            TuckRoot(model, (application as TuckApp).strengthScore, (application as TuckApp).biometric)
+            // Test-only text scaling (debug builds); the device's own font scale is never touched.
+            val density = LocalDensity.current
+            val scaled = if (options.fontScale == 1f) density else Density(density.density, options.fontScale)
+            CompositionLocalProvider(LocalDensity provides scaled) {
+                TuckRoot(model, (application as TuckApp).strengthScore, (application as TuckApp).biometric)
+            }
         }
     }
 

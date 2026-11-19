@@ -72,3 +72,24 @@
   - on `ON_START`, elapsed time is re-checked on the monotonic clock.
   - while in the foreground, it locks when idle, as on Apple.
 - **Unlock back-off** matches Apple: 4 free attempts, then `min(900 s, 5 s · 2^(n−5))`, and core `TooManyAttempts` only extends it. Unlike Apple, the failure count and lock-out end are persisted (`SharedPreferences`, excluded from backup), so killing the app doesn't reset them.
+
+## 8. Credential Manager provider and AutofillService (PLAN 6.2, passwords)
+- **Web origins come only from verified browsers.**
+  - Credential Manager: `CallingAppInfo.getOrigin(allowlist)` is checked against a bundled snapshot of Google's privileged-browser list (package plus signing-cert SHA-256).
+  - Autofill: a `webDomain` in the `AssistStructure` counts only when the requesting package is on the same list and its signing certificate matches. Otherwise any app could set `webDomain` on its own views and phish web logins.
+  - An unverified caller is treated as a native app.
+- **Native apps match only an exact `androidapp://<package>` URL on the login.** There are no package-to-domain heuristics.
+  - The core's `matches_for_host` is only a prefilter, because it strips schemes, so a package named `accounts.google.com` would hit `https://accounts.google.com`.
+  - Every candidate is re-checked on the Kotlin side with the core's host rule (exact host, or the same host ignoring a leading `www.`):
+    - web origins against `http(s)` URLs only
+    - apps against `androidapp://` URLs only
+  - Residual: an impostor app installed under the package name of a real app that isn't installed. Pinning the signing certificate is future work.
+- **Locked vault:** only an "Unlock Tuck" entry is returned (Credential Manager `AuthenticationAction`, Autofill authentication `IntentSender`), and no titles or usernames leak.
+  - Unlocking happens in a non-exported, `FLAG_SECURE` activity on the same `AppModel`. Biometrics are allowed.
+- **Unlocked vault:**
+  - Entries show title and username only.
+  - A password reaches the system only in the response for the entry the user picked (Credential Manager), or inside datasets the system holds until the user picks one (Autofill).
+- **Tuck's own screens** set `importantForAutofill = noExcludeDescendants` on the window. No autofill service (Google's included) sees or offers to save the master password or vault fields.
+- **Deferred:**
+  - autofill save prompts
+  - passkeys, which wait for PLAN 1.4 (`tuck-passkey` plus a passkey item type in the shared vault schema) so Apple and Android share one format

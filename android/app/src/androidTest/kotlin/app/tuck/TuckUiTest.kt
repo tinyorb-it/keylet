@@ -66,13 +66,14 @@ abstract class TuckUiTest {
     }
 
     /** Starts the app with a private vault and settings domain. [seedDemo] ends unlocked with the demo items. */
-    protected fun launch(seedDemo: Boolean = false) {
+    protected fun launch(seedDemo: Boolean = false, fontScale: Float = 1f) {
         val id = java.util.UUID.randomUUID().toString().take(8)
         val intent = Intent(ctx, MainActivity::class.java)
             .putExtra("vaultPath", java.io.File(ctx.cacheDir, "ui-$id/vault.tuck").path)
             .putExtra("settingsName", "ui-test-$id")
             .putExtra("seedDemo", seedDemo)
             .putExtra("allowScreenshots", true)
+            .putExtra("fontScale", fontScale)
         scenario = ActivityScenario.launch(intent)
     }
 
@@ -199,8 +200,8 @@ abstract class TuckUiTest {
 
     // region Screenshots
 
-    /** Writes the root of the screen to `screens/<name>.png` in the test-storage output (light theme only). */
-    protected fun shot(name: String) {
+    /** Writes the root of the screen to `<dir>/<name>.png` in the test-storage output (light theme only). */
+    protected fun shot(name: String, dir: String = "screens") {
         rule.waitForIdle()
         var bitmap: Bitmap? = null
         repeat(3) {
@@ -208,7 +209,7 @@ abstract class TuckUiTest {
             if (bitmap == null) Thread.sleep(500)
         }
         val png = bitmap ?: return  // a screenshot that cannot be taken must not fail the flow it documents
-        TestStorage().openOutputFile("screens/$name.png").use { png.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        TestStorage().openOutputFile("$dir/$name.png").use { png.compress(Bitmap.CompressFormat.PNG, 100, it) }
     }
 
     // endregion

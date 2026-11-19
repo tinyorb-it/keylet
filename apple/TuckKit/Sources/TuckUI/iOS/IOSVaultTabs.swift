@@ -2,7 +2,7 @@
 import SwiftUI
 import TuckKit
 
-/// The unlocked app: Vault, Codes and Generate in the system tab bar (Liquid Glass comes from the OS).
+/// The unlocked app: Vault, Codes, Generate and Devices in the system tab bar (Liquid Glass comes from the OS).
 /// Settings opens from a toolbar button on every tab; the editor is one shared sheet.
 struct IOSVaultTabs: View {
     let model: AppModel
@@ -19,6 +19,13 @@ struct IOSVaultTabs: View {
             }
             Tab("Generate", systemImage: "dice") {
                 IOSGenerateTab(model: model, showSettings: $showSettings)
+            }
+            Tab("Devices", systemImage: "laptopcomputer.and.iphone") {
+                NavigationStack {
+                    DevicesView(model: model)
+                        .navigationTitle("Devices")
+                        .settingsToolbarItem(show: $showSettings)
+                }
             }
         }
         .sheet(item: $model.editorRequest) { request in

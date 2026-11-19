@@ -54,6 +54,8 @@ public final class AppModel {
     /// Live items in display order (favourites first). Cleared on lock.
     public private(set) var items: [ItemSummary] = []
     public private(set) var trashedItems: [ItemSummary] = []
+    /// Every device the vault knows, this device first. Cleared on lock.
+    public private(set) var devices: [DeviceSummary] = []
     /// True while Argon2 or another vault call is running off the main actor.
     public private(set) var isWorking = false
     public private(set) var errorMessage: String?
@@ -322,6 +324,46 @@ public final class AppModel {
         return nil
     }
 
+    /// Re-reads the device list. A failure keeps the list on screen.
+    public func refreshDevices() async {
+        guard phase == .unlocked else { return }
+        let session = sessionID
+        do {
+            let fresh = try await service.devices()
+            // A lock during the await already cleared the list; don't refill it on the locked screen.
+            guard session == sessionID, phase == .unlocked else { return }
+            devices = fresh
+        } catch {
+            handle(error)
+        }
+    }
+
+    /// Removes another device and rotates the vault key. Same back-off rules as `changePassword`; on success
+    /// the removal goes out promptly (ADR 0003 section 13).
+    public func removeDevice(id: Data, password: String, lost: Bool) async -> Bool {
+        guard !isWorking else { return false }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await service.removeDevice(id: id, password: password, lost: lost)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            await refreshDevices()
+            scheduleSync()
+            return true
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        return false
+    }
+
     /// Added under the wrong-password message on the unlock screen when sync is on.
     public static let syncedUnlockHint = "If you changed it on another device, this one still opens with the old password until it syncs."
 
@@ -376,6 +418,7 @@ public final class AppModel {
         if syncStatus == .syncing { syncStatus = .idle }
         items = []
         trashedItems = []
+        devices = []
         lastCopy = nil
         editorRequest = nil
         recoveryKitRequest = nil
@@ -396,6 +439,7 @@ public final class AppModel {
         lastActivity = now()
         await refreshRecovery()
         await refresh()
+        await refreshDevices()
         startIdleWatch()
         startSyncLoop()
     }
@@ -432,6 +476,7 @@ public final class AppModel {
         switch result {
         case .success(let report):
             if report.recordsReceived > 0 || report.segmentsDownloaded > 0 { await refresh() }
+            await refreshDevices()
             syncStatus = .synced(now())
         case .failure(let error):
             if error is CancellationError || task.isCancelled { syncStatus = .idle; return }
@@ -493,8 +538,11 @@ public final class AppModel {
 
     public func refresh() async {
         guard phase == .unlocked else { return }
+        let session = sessionID
         do {
             let all = try await service.items()
+            // A lock during the await already cleared the items; don't refill them on the locked screen.
+            guard session == sessionID, phase == .unlocked else { return }
             let live = all.filter { !$0.trashed }
             items = HeroSelection.displayOrder(live)
             trashedItems = all.filter(\.trashed).sorted { $0.modifiedMs > $1.modifiedMs }

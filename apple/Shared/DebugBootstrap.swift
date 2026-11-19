@@ -18,7 +18,29 @@ enum DebugBootstrap {
             await model.save(login(title, "\(title.lowercased().filter(\.isLetter)).example.com", user: "sam@example.com"), id: nil)
             print("DEBUG added login")
         }
+        await seedDevices(model: model, launch: launch)
         await pair(model: model, launch: launch)
+    }
+
+    /// Two devices that were sponsored but never join (no Welcome is handed over). They show "Waiting to sync" once
+    /// the vault changes after they were added, as it does with `--seed-demo`.
+    @MainActor
+    private static func seedDevices(model: AppModel, launch: LaunchOptions) async {
+        guard launch.seedDemoDevices, model.phase == .unlocked, model.canEdit, model.devices.count <= 1 else { return }
+        let metas = [
+            DeviceMeta(name: "Sam's iPad", platform: "iPadOS", model: "iPad14,1"),
+            DeviceMeta(name: "Work MacBook", platform: "macOS", model: "Mac15,3"),
+        ]
+        do {
+            for meta in metas {
+                let request = try VaultService.makeJoinRequest(meta: meta)
+                _ = try await model.service.sponsor(password: password, joinerRecord: request.record)
+            }
+            await model.refreshDevices()
+            print("DEBUG seeded demo devices")
+        } catch {
+            print("DEBUG --seed-demo-devices failed: \(error.localizedDescription)")
+        }
     }
 
     // MARK: Pairing (file-based, for a Mac app and a Simulator app on the same machine)
@@ -112,6 +134,8 @@ enum DebugBootstrap {
         }
         if model.phase == .locked { await model.unlock(password: password) }
         guard model.phase == .unlocked, model.items.isEmpty else { return }
+        // Devices first: a device only shows "Waiting to sync" once the vault changes after it was added.
+        await seedDevices(model: model, launch: launch)
         for demo in demos {
             await model.save(demo, id: nil)
         }

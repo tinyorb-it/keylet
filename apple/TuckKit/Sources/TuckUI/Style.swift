@@ -232,17 +232,19 @@ extension Animation {
 struct TuckButtonStyle: ButtonStyle {
     var prominent = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
+        let active = isEnabled && (hovering || configuration.isPressed)
         configuration.label
             .tuckType(TuckTokens.Typography.title)
-            .foregroundStyle(TuckTokens.Colors.ink)
+            .foregroundStyle(isEnabled ? AnyShapeStyle(TuckTokens.Colors.ink) : AnyShapeStyle(TuckInk2()))
             .frame(maxWidth: .infinity, minHeight: TuckMetrics.control)
             .padding(.horizontal, TuckTokens.Spacing.md)
-            .background(TuckFill(strong: hovering || configuration.isPressed),
+            .background(TuckFill(strong: active),
                         in: RoundedRectangle(cornerRadius: TuckTokens.Radii.button))
-            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .scaleEffect(isEnabled && configuration.isPressed && !reduceMotion ? 0.98 : 1)
             .animation(reduceMotion ? nil : .tuck(TuckTokens.Motion.pressDuration), value: configuration.isPressed)
             .onHover { hovering = $0 }
             .contentShape(RoundedRectangle(cornerRadius: TuckTokens.Radii.button))

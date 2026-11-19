@@ -26,7 +26,7 @@ struct PocketSheetHost: View {
             switch sheet {
             case .codes: CodesSheet(model: model)
             case .generate: GenerateSheet(model: model)
-            case .devices: DevicesSheet()
+            case .devices: DevicesView(model: model, compact: true)
             case .settings: SettingsSheet(model: model)
             case .editor(let request):
                 ItemEditorView(model: model, request: request, onDone: close)
@@ -251,37 +251,6 @@ struct GenerateSheet: View {
                 Toggle("Skip look-alikes", isOn: $gen.avoidAmbiguous).gridCellColumns(2)
             }
         }
-    }
-}
-
-// MARK: - Devices
-
-struct DevicesSheet: View {
-    var body: some View {
-        VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
-            HStack(spacing: TuckTokens.Spacing.md) {
-                Image(systemName: DeviceInfo.symbol)
-                    .font(.system(size: 18))
-                    .frame(width: 40, height: 40)
-                    .background(Circle().fill(TuckTokens.Fills.avatarRing))
-                    .overlay(Circle().stroke(TuckHairline(), lineWidth: 1))
-                    .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 0) {
-                    Text(DeviceInfo.name).tuckType(TuckTokens.Typography.title)
-                    Text(DeviceInfo.kind).tuckType(TuckTokens.Typography.body).foregroundStyle(TuckInk2())
-                }
-                Spacer()
-            }
-            .padding(TuckTokens.Spacing.md)
-            .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.card))
-            .accessibilityElement(children: .combine)
-
-            Text("Your vault lives only on this device. Syncing with your other devices comes later.")
-                .tuckType(TuckTokens.Typography.body)
-                .foregroundStyle(TuckInk2())
-            Spacer()
-        }
-        .padding(.horizontal, TuckTokens.Spacing.lg)
     }
 }
 

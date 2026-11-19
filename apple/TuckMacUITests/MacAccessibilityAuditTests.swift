@@ -46,6 +46,10 @@ final class MacAccessibilityAuditTests: TuckMacTestCase {
                 // Sidebar rows sit on the translucent sidebar material, which the audit samples from whatever is behind the window
                 // (the owner's desktop), so its verdict varies run to run; tools/check-contrast.mjs verifies ink / ink-2 on fill.
                 if type == .contrast, kind == .staticText, element?.frame.minX ?? 0 < scopeFrame.minX + 300, (element?.value as? String ?? "").contains(", ") { return true }
+                // Pocket text sits on system glass that the window server composites: the panel's own pixels are transparent,
+                // so the audit samples the desktop behind the panel and its verdict varies run to run. tools/check-contrast.mjs
+                // verifies every in-glass text colour against a worst-case backdrop (ink-2: 7.71:1 light, 7.18:1 dark).
+                if type == .contrast, kind == .staticText, screen.hasPrefix("pocket") { return true }
                 XCTFail("[\(screen)] \(issue.detailedDescription) | type=\(type.rawValue) element=\(kind?.rawValue ?? 0) label='\(label)' id='\(element?.identifier ?? "")' value='\((element?.value as? String) ?? "")' frame=\(element?.frame.debugDescription ?? "none") window=\(scopeFrame)")
                 return true
             }
@@ -116,5 +120,26 @@ final class MacAccessibilityAuditTests: TuckMacTestCase {
         XCTAssertTrue(exists(code, 30), "Pocket hero")
         let panel = app.dialogs.firstMatch
         audit("pocket", in: panel)
+    }
+
+    func testAuditPocketDevices() throws {
+        launch(seed: true, extra: ["--pocket-open", "--seed-demo-devices"])
+        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "Pocket hero")
+        try click(app.buttons["Devices"].firstMatch, "Devices footer button")
+        XCTAssertTrue(exists(app.staticTexts["devices.summary"], 20), "devices screen")
+        audit("pocketDevices", in: app.dialogs.firstMatch)
+    }
+
+    func testAuditPocketRemoveDevice() throws {
+        launch(seed: true, extra: ["--pocket-open", "--seed-demo-devices"])
+        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "Pocket hero")
+        try click(app.buttons["Devices"].firstMatch, "Devices footer button")
+        let row = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Sam's iPad")).firstMatch
+        try requireForeground()
+        try requireHittable(row, "Sam's iPad row")
+        row.rightClick()
+        try click(app.menuItems["Remove…"].firstMatch, "Remove… menu item")
+        XCTAssertTrue(exists(app.secureTextFields["removeDevice.password"], 20), "remove step")
+        audit("pocketRemoveDevice", in: app.dialogs.firstMatch)
     }
 }

@@ -54,7 +54,11 @@ final class TuckMacUITests: TuckMacTestCase {
         try type("Zebra Zone", into: sheet.textFields["Title"], "Title")
         try type("zed@example.com", into: sheet.textFields["Username"], "Username")
         try type("Zebra-Pass-12345!", into: sheet.secureTextFields["Password"], "Password")
-        try click(sheet.buttons["Save"], "Save")
+        // Return is Save's default action. Clicking would need the sheet's bottom-right corner free of other apps'
+        // floating windows, which the test can't promise on a working Mac.
+        XCTAssertTrue(sheet.buttons["Save"].isEnabled, "Save enabled")
+        try requireForeground()
+        sheet.secureTextFields["Password"].typeKey(.return, modifierFlags: [])
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 15), "sheet closed")
         XCTAssertTrue(exists(listRow("Zebra Zone"), 15), "new login listed")
     }
@@ -116,5 +120,43 @@ final class TuckMacUITests: TuckMacTestCase {
         XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "hero code button\n\(windowsTree)")
         XCTAssertTrue(app.descendants(matching: .any)["2-step"].firstMatch.exists, "2-step chip")
         XCTAssertTrue(app.searchFields["Search"].firstMatch.exists || app.textFields["Search"].firstMatch.exists, "Pocket search")
+    }
+
+    func testPocketDevicesListsDemoDevices() throws {
+        launch(seed: true, extra: ["--pocket-open", "--seed-demo-devices"])
+        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "Pocket hero\n\(windowsTree)")
+        try click(app.buttons["Devices"].firstMatch, "Devices footer button")
+        XCTAssertTrue(exists(app.staticTexts["devices.summary"], 20), "devices screen\n\(windowsTree)")
+        for name in ["Sam's iPad", "Work MacBook"] {
+            let row = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+            XCTAssertTrue(exists(row, 10), "\(name) row\n\(windowsTree)")
+            XCTAssertTrue(String(describing: row.value ?? "").contains("Waiting to sync"), "\(name) value: \(String(describing: row.value))")
+        }
+    }
+
+    /// Context menu > Remove… > master password: the sheet opens inside the Pocket and the device moves to Removed.
+    func testPocketDevicesRemoveDevice() throws {
+        launch(seed: true, extra: ["--pocket-open", "--seed-demo-devices"])
+        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "Pocket hero\n\(windowsTree)")
+        try click(app.buttons["Devices"].firstMatch, "Devices footer button")
+        XCTAssertTrue(exists(app.staticTexts["devices.summary"], 20), "devices screen\n\(windowsTree)")
+        let byLabel = { (name: String) in
+            self.app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", name)).firstMatch
+        }
+        let row = byLabel("Sam's iPad")
+        try requireForeground()
+        try requireHittable(row, "Sam's iPad row")
+        row.rightClick()
+        try click(app.menuItems["Remove…"].firstMatch, "Remove… menu item")
+        let field = app.secureTextFields["removeDevice.password"]
+        XCTAssertTrue(exists(field, 20), "remove sheet\n\(windowsTree)")
+        try type(Self.demoPassword, into: field, "master password")
+        try click(app.buttons["removeDevice.submit"], "Remove Device")
+        XCTAssertTrue(exists(app.descendants(matching: .any)["devices.removed"].firstMatch, 60), "confirmation\n\(windowsTree)")
+        let summary = app.staticTexts["devices.summary"]
+        let summaryText = "\(summary.label) \(summary.value as? String ?? "")"
+        XCTAssertTrue(summaryText.contains("1 of 2 up to date"), summaryText)
+        XCTAssertTrue(byLabel("Work MacBook").exists, "Work MacBook stays")
+        XCTAssertFalse(byLabel("Sam's iPad").exists, "Sam's iPad left Other devices (Removed is collapsed)")
     }
 }

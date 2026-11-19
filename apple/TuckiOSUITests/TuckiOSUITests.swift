@@ -224,4 +224,77 @@ final class TuckiOSUITests: XCTestCase {
         unlockButton.tap()
         XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch, 30))
     }
+
+    // MARK: Devices
+
+    private func openDevices() {
+        launch(seed: true, extra: ["--seed-demo-devices"])
+        XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
+        app.tabBars.buttons["Devices"].tap()
+        XCTAssertTrue(exists(app.staticTexts["devices.summary"]), "devices screen")
+    }
+
+    private func deviceRow(_ name: String) -> XCUIElement {
+        app.otherElements.matching(NSPredicate(format: "label == %@", name)).firstMatch
+    }
+
+    func testDevicesListsDemoDevices() throws {
+        openDevices()
+        XCTAssertEqual(app.staticTexts["devices.summary"].label, "1 of 3 up to date")
+        for name in ["Sam's iPad", "Work MacBook"] {
+            let row = deviceRow(name)
+            XCTAssertTrue(exists(row, 10), "\(name) row")
+            XCTAssertTrue(String(describing: row.value ?? "").contains("Waiting to sync"), "\(name) value: \(String(describing: row.value))")
+        }
+        let first = app.otherElements.matching(NSPredicate(format: "value CONTAINS 'This device' OR value CONTAINS 'Waiting to sync'")).firstMatch
+        XCTAssertTrue(String(describing: first.value ?? "").contains("This device"), "this device first: \(String(describing: first.value))")
+        // Section headers are real headers, not plain cells.
+        for title in ["This device", "Other devices"] {
+            XCTAssertTrue(app.staticTexts[title].firstMatch.exists || app.otherElements[title].firstMatch.exists, "header \(title)")
+        }
+    }
+
+    func testDevicesRemoveFlow() throws {
+        openDevices()
+        let row = deviceRow("Sam's iPad")
+        XCTAssertTrue(exists(row))
+        row.swipeLeft()
+        let remove = app.buttons["Remove…"].firstMatch
+        XCTAssertTrue(exists(remove), "swipe action")
+        remove.tap()
+        XCTAssertTrue(exists(app.staticTexts["Remove Sam's iPad?"].firstMatch), "remove sheet")
+        app.buttons["Lost or stolen"].tap()
+        let submit = app.buttons["removeDevice.submit"]
+        typeIntoSecure(app.secureTextFields["removeDevice.password"], "not the password")
+        submit.tap()
+        // Match the error itself: the sheet's body text also mentions passwords.
+        let error = app.staticTexts.matching(NSPredicate(format: "label BEGINSWITH %@", "That password")).firstMatch
+        XCTAssertTrue(exists(error, 30), "wrong password error")
+        let field = app.secureTextFields["removeDevice.password"]
+        XCTAssertTrue(field.waitForHittable(30), "field enabled again")
+        retype(field, Self.demoPassword)
+        // Return submits: with the error line showing, the button can sit under the keyboard.
+        field.typeText("\n")
+        // A List row's text can surface as a cell's child of any type.
+        if !exists(app.descendants(matching: .any)["devices.removed"].firstMatch, 60) {
+            let shot = XCTAttachment(screenshot: app.screenshot())
+            shot.lifetime = .keepAlways
+            add(shot)
+            XCTFail("confirmation line")
+        }
+        let removedHeader = app.descendants(matching: .any).matching(NSPredicate(format: "label BEGINSWITH 'Removed ('")).firstMatch
+        XCTAssertTrue(exists(removedHeader), "Removed section")
+        removedHeader.tap()
+        let gone = deviceRow("Sam's iPad")
+        XCTAssertTrue(exists(gone), "device in Removed")
+        XCTAssertTrue(String(describing: gone.value ?? "").contains("Lost"), "value: \(String(describing: gone.value))")
+    }
+}
+
+private extension XCUIElement {
+    func waitForHittable(_ timeout: TimeInterval) -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        while !(exists && isHittable && isEnabled) && Date() < deadline { RunLoop.current.run(until: Date().addingTimeInterval(0.2)) }
+        return exists && isHittable && isEnabled
+    }
 }

@@ -1,9 +1,11 @@
 import Foundation
 
-/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-demo, --show-recovery-kit, --pocket-open, --appearance light|dark), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
+/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-demo, --seed-demo-devices, --show-recovery-kit, --pocket-open, --appearance light|dark), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
 struct LaunchOptions {
     var vaultURL: URL?
     var seedDemo = false
+    /// `--seed-demo-devices`: after the demo unlock, add two demo devices that never join (they show "Waiting to sync").
+    var seedDemoDevices = false
     /// Open the real menu-bar Pocket panel at launch (macOS), so screenshots show the actual panel.
     var pocketOpen = false
     /// Create a fresh demo vault and open onboarding at the Recovery Kit step, for screenshots.
@@ -42,6 +44,7 @@ struct LaunchOptions {
             case "--vault-path":
                 if i + 1 < args.count { options.vaultURL = URL(fileURLWithPath: args[i + 1]); i += 1 }
             case "--seed-demo": options.seedDemo = true
+            case "--seed-demo-devices": options.seedDemoDevices = true
             case "--pocket-open": options.pocketOpen = true
             case "--show-recovery-kit": options.showRecoveryKit = true
             case "--sync-server":

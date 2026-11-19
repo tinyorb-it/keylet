@@ -1,0 +1,9 @@
+{
+  "name": "passkey-conformance",
+  "private": true,
+  "type": "module",
+  "description": "Checks Tuck's WebAuthn authenticator output against independent relying-party libraries",
+  "dependencies": {
+    "@simplewebauthn/server": "14.1.0"
+  }
+}

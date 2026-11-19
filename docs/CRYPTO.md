@@ -367,6 +367,18 @@ mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0
 - RP ID check: done in core, not in the browser shim. `rp_id` must equal the effective domain or a registrable suffix of the caller origin (Public Suffix List). Calls from cross-origin iframes are refused unless the user allows them.
 - CXP/CXF (Credential Exchange) import/export maps 1:1 to these fields.
 
+**Implemented in `core/tuck-passkey` (2026-11-20, PLAN 1.4a):**
+- AAGUID `3d2db978-cf99-4798-a099-0e3bd5f417fc`.
+- Algorithm: the first of ES256 (-7) or EdDSA (-8) in the RP's `pubKeyCredParams` order; an empty list means ES256; anything else is refused.
+- Keys come only from `getrandom` bytes (a P-256 scalar is retried if invalid); no `rand_core`.
+- Signatures: ES256 is DER-encoded ECDSA over `authData ‖ clientDataHash`; EdDSA is raw 64 bytes.
+- Flags: create = UP|UV|BE|BS|AT (`0x5D`), get = UP|UV|BE|BS (`0x1D`); UV is set only when the caller verified the user. The counter is always 0, and there are no extensions.
+- **RP ID check** (`check_rp_id`): ASCII only (punycode), lowercased, a valid host name, never an IP literal. It must not be a public suffix (full PSL, private section included, via the `psl` crate; refresh it with crate updates). For a web caller, the origin must be exactly `https://host[:port]` (`http` only for `localhost`), and the RP ID must equal the host or be a dot-bounded suffix of it. A frame whose top origin differs needs the user's consent, and its `clientDataJSON` then carries `crossOrigin: true` and `topOrigin`.
+- `Caller::OsVerified` skips the origin match. It is only for OS credential-provider entry points where the OS has already bound the RP ID to the caller and supplies `clientDataHash` (Apple AutoFill, Android Credential Manager for a verified app).
+- user.id is 1–64 bytes. Names are cut to 256 bytes on a character boundary.
+- **Record** (stored as login field 22 in PLAN 1.4b; CBOR map): `{0: credential_id, 1: rp_id, 2: user_handle, 3: user_name, 4: user_display_name, 5: alg, 6: PKCS#8 private key, 7: created_ms}`. Unknown keys ≥ 8 are kept. Decoding checks that the key parses for the stated algorithm.
+- Conformance: `tools/passkey-conformance/run.sh` checks registration and authentication with @simplewebauthn/server and py_webauthn (the library behind webauthn.io), covering ES256, EdDSA, a subdomain origin, a 64-byte handle and a Unicode name. A tampered signature is refused.
+
 ## 13. Generators and TOTP
 
 - Random characters: rejection sampling from the OS CSPRNG (no modulo bias). "At least N digits/symbols" is guaranteed by construction, then a Fisher–Yates shuffle.

@@ -357,6 +357,12 @@ mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0
 - `.tuck` export: `salt = rand(16)`, `EK = Argon2id(export_password, salt, m = 256 MiB, t = 4, p = 4)`, file = `"TUCKX1" ‖ salt ‖ params ‖ Envelope(0x07, EK, CBOR export)`. The export password is separate from the master password, with the same strength policy (zxcvbn ≥ 3).
 - Plain exports (CSV / Bitwarden JSON) need re-authentication and a warning, are written with owner-only file permissions (0600), and come with a reminder to delete them.
 - Imports parse in a sandboxed step (no network) and are fuzzed. The source file is never copied into app storage.
+- **Implemented importers (PLAN 1.5a, `core/tuck-import`, 2026-11-20):** the format is detected from content: Bitwarden JSON and CSV, Chrome/Edge/Brave CSV, Firefox CSV, Apple Passwords CSV.
+  - Limits: 64 MiB input, 100 000 entries, 64 KiB per field (a longer entry is skipped and counted). Errors carry no file content.
+  - Item types Tuck can't hold yet (notes, cards, identities, SSH keys) are counted, not imported.
+  - Custom fields and an unrecognised TOTP go into the notes, so nothing typed is lost.
+  - A Bitwarden passkey (`fido2Credentials`, P-256 or Ed25519, GUID or `b64.` credential id) imports when its PKCS#8 key matches its declared algorithm and it has a user handle. Otherwise the login comes without it and the drop is counted.
+  - Plain exports: Bitwarden JSON (with passkeys, private keys in the clear, so the re-authentication and warning above apply) and CSV in Bitwarden's layout (no formula escaping, which would corrupt passwords). Robustness is covered by proptest no-panic tests on stable. A `cargo-fuzz` run needs nightly and is still to do.
 
 ## 12. Passkeys
 

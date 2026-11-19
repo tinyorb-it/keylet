@@ -247,6 +247,60 @@ impl Passkey {
         Value::Map(m)
     }
 
+    /// Builds a passkey from an imported PKCS#8 private key (for example from another password
+    /// manager's export). The algorithm is inferred: P-256 (ES256) first, else Ed25519 (EdDSA).
+    /// The RP ID is lowercased, then validated exactly as [`Passkey::from_cbor`] does.
+    ///
+    /// # Errors
+    /// [`Error::InvalidPasskey`] when the credential id is not 1..=1023 bytes, the user handle
+    /// is not 1..=64 bytes, the RP ID is not a valid hostname, or the key is neither a P-256 nor
+    /// an Ed25519 PKCS#8 key.
+    pub fn from_pkcs8(
+        credential_id: Vec<u8>,
+        rp_id: &str,
+        user_handle: Vec<u8>,
+        user_name: &str,
+        user_display_name: &str,
+        pkcs8_der: &[u8],
+        created_ms: i64,
+    ) -> Result<Self, Error> {
+        let rp_id = rp_id.to_ascii_lowercase();
+        if !crate::rp::valid_hostname(&rp_id) {
+            return Err(Error::InvalidPasskey("rp id"));
+        }
+        if !(1..=1023).contains(&credential_id.len()) {
+            return Err(Error::InvalidPasskey("credential id length"));
+        }
+        if !(1..=64).contains(&user_handle.len()) {
+            return Err(Error::InvalidPasskey("user handle length"));
+        }
+        let algorithm = if parse_key(Algorithm::Es256, pkcs8_der).is_ok() {
+            Algorithm::Es256
+        } else if parse_key(Algorithm::EdDsa, pkcs8_der).is_ok() {
+            Algorithm::EdDsa
+        } else {
+            return Err(Error::InvalidPasskey("unsupported private key"));
+        };
+        Ok(Passkey {
+            credential_id,
+            rp_id,
+            user_handle,
+            user_name: user_name.to_owned(),
+            user_display_name: user_display_name.to_owned(),
+            algorithm,
+            private_key: Zeroizing::new(pkcs8_der.to_vec()),
+            created_ms,
+            extra: Vec::new(),
+        })
+    }
+
+    /// The private key as PKCS#8 DER. Only for a user-requested export; never log or store it
+    /// outside the vault.
+    #[must_use]
+    pub fn export_private_key_pkcs8(&self) -> Zeroizing<Vec<u8>> {
+        self.private_key.clone()
+    }
+
     /// Parses a record written by [`Passkey::to_cbor`].
     ///
     /// # Errors
@@ -442,6 +496,42 @@ mod tests {
         let d = format!("{p:?}");
         assert!(d.contains("example.com") && d.contains("Es256"));
         assert!(!d.contains("private") && !d.contains("user_handle") && !d.contains("credential"));
+    }
+
+    #[test]
+    fn from_pkcs8_round_trips_and_validates() {
+        for alg in [Algorithm::Es256, Algorithm::EdDsa] {
+            let p = test_passkey(alg);
+            let der = p.export_private_key_pkcs8();
+            let q = Passkey::from_pkcs8(
+                p.credential_id.clone(),
+                "EXAMPLE.com",
+                p.user_handle.clone(),
+                &p.user_name,
+                &p.user_display_name,
+                &der,
+                p.created_ms,
+            )
+            .unwrap();
+            assert_eq!(q, p);
+            assert_eq!(q.algorithm(), alg);
+        }
+        let p = test_passkey(Algorithm::Es256);
+        let der = p.export_private_key_pkcs8();
+        let mk = |id: Vec<u8>, rp: &str, h: Vec<u8>, k: &[u8]| {
+            Passkey::from_pkcs8(id, rp, h, "u", "U", k, 0)
+        };
+        let ok = || (vec![1u8], vec![1u8]);
+        let (id, h) = ok();
+        assert!(mk(id, "example.com", h, &der).is_ok());
+        assert!(mk(vec![], "example.com", vec![1], &der).is_err());
+        assert!(mk(vec![0; 1024], "example.com", vec![1], &der).is_err());
+        assert!(mk(vec![0; 1023], "example.com", vec![1], &der).is_ok());
+        assert!(mk(vec![1], "example.com", vec![], &der).is_err());
+        assert!(mk(vec![1], "example.com", vec![0; 65], &der).is_err());
+        assert!(mk(vec![1], "exa mple.com", vec![1], &der).is_err());
+        assert!(mk(vec![1], "", vec![1], &der).is_err());
+        assert!(mk(vec![1], "example.com", vec![1], &[1, 2, 3]).is_err());
     }
 
     #[test]

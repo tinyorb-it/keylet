@@ -1,0 +1,6 @@
+name,url,username,password,note,extra_col
+example.com,https://example.com/login,alice,pw1,"multi
+line note",x
+,https://www.Example.org/,bob,pw2,,y
+Short,https://short.test,carol,pw3
+,,,,,

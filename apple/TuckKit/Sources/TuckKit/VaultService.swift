@@ -316,6 +316,30 @@ public actor VaultService {
     /// Removes the passkey from a login, keeping the login.
     public func passkeyRemove(itemId: String) throws { try call { try $0.passkeyRemove(itemId: itemId) } }
 
+    // MARK: Import and export
+
+    /// Reads and parses an import file in the core; the file's bytes never reach Swift. Needs no
+    /// unlocked vault. A `.tuck` archive needs `password`. Slow for archives (Argon2), hence an actor call.
+    public func readImport(path: String, password: String?) throws -> ImportPreview {
+        do { return ImportPreview(try readImportFile(path: path, password: password)) } catch { throw VaultError(error) }
+    }
+
+    /// Adds the previewed logins and passkeys in one write. The preview is used up either way.
+    public func commitImport(_ preview: ImportPreview) throws -> ImportResult {
+        try call { try $0.importCommit(pending: preview.pending) }
+    }
+
+    /// Writes the vault to `toPath` (created 0600, never overwritten). The master password is checked
+    /// in the core; a wrong one is `.wrongPassword`. `exportPassword` is for `.tuckArchive` only.
+    public func export(
+        toPath path: String, format: ExportFormat, masterPassword: String, exportPassword: String?
+    ) throws -> ExportSummary {
+        try call {
+            try $0.exportToFile(
+                path: path, format: format, masterPassword: masterPassword, exportPassword: exportPassword)
+        }
+    }
+
     private func call<T>(_ body: (TuckVault) throws -> T) throws -> T {
         guard let vault else { throw VaultError.locked }
         do { return try body(vault) } catch { throw VaultError(error) }

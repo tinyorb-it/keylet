@@ -1,7 +1,15 @@
 import Foundation
 import Observation
+import CryptoKit
 import SwiftUI
 import TuckKit
+
+/// Where an export landed. `isTemporary` files live in a private temp folder that `finishExport()` removes.
+public struct ExportOutcome: Sendable {
+    public let fileURL: URL
+    public let summary: ExportSummary
+    public let isTemporary: Bool
+}
 
 public enum CopyKind: Sendable { case password, username, code }
 
@@ -74,7 +82,13 @@ public final class AppModel {
     public var recoveryKitRequest: RecoveryKitRequest?
     /// Set by Settings on the Mac to show Change Password in the vault window.
     public var changePasswordRequested = false
+    /// Set by Settings on the Mac to show Import / Export in the vault window.
+    public var importRequested = false
+    public var exportRequested = false
     #if DEBUG
+    /// DEBUG only (`--import-path`, `--export-path`): skip the file picker / save panel in UI tests.
+    public var debugImportURL: URL?
+    public var debugExportURL: URL?
     /// DEBUG only (`--show-recovery-kit`): opens onboarding at the kit step with this kit.
     public var debugOnboardingKit: String?
     #endif
@@ -92,6 +106,16 @@ public final class AppModel {
     /// When the master password was last typed correctly (unlock, recovery, or a check), by the monotonic clock.
     @ObservationIgnored private var authenticatedAt: ContinuousClock.Instant?
     @ObservationIgnored private var backoff = UnlockBackoff()
+    /// Parsed import waiting for confirmation; `lock()` discards it.
+    @ObservationIgnored private var pendingImport: ImportPreview?
+    /// Bumped when the import sheet closes, so a read still in flight is dropped when it lands.
+    private var importGeneration = 0
+    /// Temp folder holding the last export made without a destination; `finishExport()` / `lock()` remove it.
+    @ObservationIgnored private var pendingExportDirectory: URL?
+    /// Set by `readImport` when the file is a `.tuck` archive that needs its password (and none, or none
+    /// yet, was given). The view should then ask for the password and call `readImport` again. It is
+    /// reset at the start of every `readImport`; no error message is set for this case.
+    public private(set) var importNeedsPassword = false
     @ObservationIgnored private var lastActivity: Date
     @ObservationIgnored private var started = false
     /// True while the vault is open in the service but the UI is still on a step that must finish
@@ -324,6 +348,170 @@ public final class AppModel {
         return nil
     }
 
+    // MARK: Import and export
+
+    public var canImport: Bool { phase == .unlocked && canEdit }
+
+    /// Reads an import file in the core (the file's bytes never reach Swift). Uses file coordination so
+    /// iCloud and File Provider files are downloaded first. Returns nil on failure; if the file is an
+    /// archive that needs a password, `importNeedsPassword` becomes true and `errorMessage` stays nil.
+    public func readImport(from url: URL, password: String?) async -> ImportPreview? {
+        errorMessage = nil
+        importNeedsPassword = false
+        let generation = importGeneration
+        let session = sessionID
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let path = try await Self.coordinatedPath(for: url)
+            let preview = try await service.readImport(path: path, password: password)
+            // The sheet closed or the vault locked while the file was being read: drop what was parsed.
+            guard generation == importGeneration, session == sessionID else {
+                preview.discard()
+                return nil
+            }
+            pendingImport?.discard()
+            pendingImport = preview
+            return preview
+        } catch VaultError.archivePasswordRequired {
+            importNeedsPassword = true
+        } catch VaultError.archiveWrongPassword {
+            // Stay on the password step so the user can try again. Never the master-password back-off.
+            importNeedsPassword = true
+            errorMessage = VaultError.archiveWrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        return nil
+    }
+
+    private nonisolated static func coordinatedPath(for url: URL) async throws -> String {
+        try await Task.detached {
+            var coordError: NSError?
+            var result: String?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [.withoutChanges], error: &coordError) {
+                result = $0.path
+            }
+            if let coordError { throw VaultError.storage(coordError.localizedDescription) }
+            guard let result else { throw VaultError.storage("The file could not be opened.") }
+            return result
+        }.value
+    }
+
+    /// Adds the previewed entries to the vault, then reloads the list and syncs.
+    public func commitImport(_ preview: ImportPreview) async -> ImportResult? {
+        errorMessage = nil
+        defer { if pendingImport?.id == preview.id { pendingImport = nil } }
+        do {
+            let result = try await service.commitImport(preview)
+            await refresh()
+            scheduleSync()
+            return result
+        } catch {
+            handle(error)
+            return nil
+        }
+    }
+
+    public func discardImport(_ preview: ImportPreview) {
+        preview.discard()
+        if pendingImport?.id == preview.id { pendingImport = nil }
+    }
+
+    /// The import sheet closed without importing: drops any parsed preview, including one still being read.
+    public func cancelImport() {
+        importGeneration &+= 1
+        pendingImport?.discard()
+        pendingImport = nil
+        importNeedsPassword = false
+    }
+
+    /// Exports the vault after re-checking the master password (same message and back-off as unlock).
+    /// With no `destination` the file goes to a private temp folder (mode 0700) as
+    /// "Tuck Export <date>.<ext>"; call `finishExport()` when the person is done with it.
+    public func export(
+        format: ExportFormat, masterPassword: String, exportPassword: String?, to destination: URL? = nil
+    ) async -> ExportOutcome? {
+        guard !isWorking else { return nil }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return nil }
+        isWorking = true
+        defer { isWorking = false }
+        finishExport()
+        let session = sessionID
+        var tempDir: URL?
+        let target: URL
+        do {
+            if let destination {
+                target = destination
+            } else {
+                let dir = FileManager.default.temporaryDirectory
+                    .appending(path: "TuckExport-\(UUID().uuidString)", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(
+                    at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                tempDir = dir
+                let f = DateFormatter()
+                f.locale = Locale(identifier: "en_US_POSIX")
+                f.dateFormat = "yyyy-MM-dd"
+                target = dir.appending(path: "Tuck Export \(f.string(from: Date())).\(format.fileExtension)")
+            }
+            let summary = try await service.export(
+                toPath: target.path, format: format, masterPassword: masterPassword,
+                exportPassword: exportPassword)
+            // Locked while the export ran: don't leave the file behind for a later session.
+            guard session == sessionID else {
+                if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
+                return nil
+            }
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            pendingExportDirectory = tempDir
+            return ExportOutcome(fileURL: target, summary: summary, isTemporary: tempDir != nil)
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
+        return nil
+    }
+
+    /// Deletes the temp folder of the last export made without a destination.
+    public func finishExport() {
+        if let dir = pendingExportDirectory { try? FileManager.default.removeItem(at: dir) }
+        pendingExportDirectory = nil
+    }
+
+    /// Deletes every `TuckExport-*` folder in the temp directory (best effort). Call at launch.
+    public nonisolated static func sweepExportLeftovers() {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory
+        guard let names = try? fm.contentsOfDirectory(atPath: tmp.path) else { return }
+        for name in names where name.hasPrefix("TuckExport-") {
+            try? fm.removeItem(at: tmp.appending(path: name))
+        }
+    }
+
+    #if DEBUG
+    /// DEBUG only: gives `--seed-demo` a login that holds a passkey, through the real passkey API.
+    public func debugSeedPasskey() async throws {
+        let caller = PasskeyCaller.web(origin: "https://webauthn.io", topOrigin: nil, crossOriginAllowed: false)
+        let json = try Generator.passkeyClientDataJSON(.create, challenge: Data((0..<32).map { _ in UInt8.random(in: 0...255) }), caller: caller)
+        let hash = Data(SHA256.hash(data: Data(json.utf8)))
+        let input = PasskeyCreateInput(
+            rpId: "webauthn.io", rpName: "WebAuthn.io",
+            userHandle: Data((0..<16).map { _ in UInt8.random(in: 0...255) }),
+            userName: "alex@example.com", userDisplayName: "Alex", algorithms: [-7],
+            clientDataHash: hash, userVerified: true, userVerificationRequired: false,
+            excludeCredentials: [], attachTo: nil)
+        _ = try await service.passkeyRegister(caller: caller, input)
+        await refresh()
+    }
+    #endif
+
     /// Re-reads the device list. A failure keeps the list on screen.
     public func refreshDevices() async {
         guard phase == .unlocked else { return }
@@ -420,9 +608,15 @@ public final class AppModel {
         trashedItems = []
         devices = []
         lastCopy = nil
+        pendingImport?.discard()
+        pendingImport = nil
+        importNeedsPassword = false
+        finishExport()
         editorRequest = nil
         recoveryKitRequest = nil
         changePasswordRequested = false
+        importRequested = false
+        exportRequested = false
         errorMessage = nil
         authenticatedAt = nil
         sessionID = UUID()

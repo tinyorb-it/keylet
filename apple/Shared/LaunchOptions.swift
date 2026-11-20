@@ -1,6 +1,6 @@
 import Foundation
 
-/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-demo, --seed-demo-devices, --show-recovery-kit, --pocket-open, --appearance light|dark; TuckUI also reads --pocket-sheet NAME), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
+/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-demo, --seed-demo-devices, --show-recovery-kit, --pocket-open, --import-path PATH, --export-path PATH, --appearance light|dark; TuckUI also reads --pocket-sheet NAME), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
 struct LaunchOptions {
     var vaultURL: URL?
     var seedDemo = false
@@ -17,6 +17,10 @@ struct LaunchOptions {
     var pairRole: PairRole?
     /// `--add-login TITLE`: after the demo unlock, add one login with this title (sync tests).
     var addLogin: String?
+    /// `--import-path PATH`: the Import screen reads this file instead of showing the file picker.
+    var importURL: URL?
+    /// `--export-path PATH`: the Export screen writes here instead of a temp file and the save panel.
+    var exportURL: URL?
     /// Forces `NSApp.appearance` (macOS) or the root view's colour scheme (iOS).
     var appearance: Appearance?
     /// `--defaults-suite NAME`: keep settings in this defaults domain, wiped at launch, so UI tests never read or
@@ -55,6 +59,10 @@ struct LaunchOptions {
                 if i + 1 < args.count { options.addLogin = args[i + 1]; i += 1 }
             case "--pair-role":
                 if i + 1 < args.count { options.pairRole = PairRole(rawValue: args[i + 1]); i += 1 }
+            case "--import-path":
+                if i + 1 < args.count { options.importURL = URL(fileURLWithPath: args[i + 1]); i += 1 }
+            case "--export-path":
+                if i + 1 < args.count { options.exportURL = URL(fileURLWithPath: args[i + 1]); i += 1 }
             case "--defaults-suite":
                 if i + 1 < args.count { options.defaultsSuite = args[i + 1]; i += 1 }
             case "--appearance":

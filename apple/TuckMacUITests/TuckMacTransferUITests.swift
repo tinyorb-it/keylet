@@ -1,0 +1,39 @@
+import XCTest
+
+/// Mac Export and passkey-row flows. The export file panel is replaced by the `--export-path` DEBUG flag.
+final class TuckMacTransferUITests: TuckMacTestCase {
+    func testMacExportCSV() throws {
+        let out = vaultDir.appendingPathComponent("out.csv")
+        launch(seed: true, extra: ["--export-path", out.path])
+        waitForVault()
+        try menu("Tuck", "Settings…")
+        let export = app.buttons["settings.export"]
+        // At larger text sizes the Settings window scrolls; bring the button into view first.
+        if exists(export), !export.isHittable { app.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -600) }
+        try click(export, "Export…")
+        // The sheet belongs to the vault window, not to the Settings window.
+        let sheet = vaultWindow.sheets.firstMatch
+        XCTAssertTrue(exists(sheet), "Export sheet on the vault window\n\(windowsTree)")
+        try click(sheet.buttons["export.format.csv"], "CSV format")
+        XCTAssertTrue(exists(sheet.descendants(matching: .any)["export.warning"].firstMatch, 10), "plaintext warning")
+        let master = sheet.secureTextFields["export.masterPassword"]
+        try type(Self.demoPassword, into: master, "master password")
+        // Return is the default action; clicking would need the sheet's bottom-right corner free of other apps' windows.
+        try requireForeground()
+        master.typeKey(.return, modifierFlags: [])
+        XCTAssertTrue(exists(sheet.staticTexts["export.result"], 60), "export result\n\(windowsTree)")
+        XCTAssertTrue(exists(sheet.staticTexts["export.deleteReminder"], 10), "delete reminder")
+        let attrs = try FileManager.default.attributesOfItem(atPath: out.path)
+        XCTAssertEqual((attrs[.posixPermissions] as? NSNumber)?.intValue, 0o600, "file permissions")
+        try FileManager.default.removeItem(at: out)
+    }
+
+    func testMacPasskeyRow() throws {
+        launch(seed: true)
+        waitForVault()
+        try type("WebAuthn", into: app.searchFields.firstMatch, "search field")
+        let row = listRow("WebAuthn.io")
+        try click(row, "WebAuthn.io row")
+        XCTAssertTrue(exists(vaultWindow.descendants(matching: .any)["detail.passkey"].firstMatch, 15), "passkey row\n\(windowsTree)")
+    }
+}

@@ -15,6 +15,7 @@ tuck-crypto = { path = "../tuck-crypto" }
 tuck-vault = { path = "../tuck-vault" }
 tuck-otp = { path = "../tuck-otp" }
 tuck-gen = { path = "../tuck-gen" }
+tuck-import = { path = "../tuck-import" }
 thiserror = "=2.0.21"
 zeroize = "=1.9.1"
 uniffi = "=0.32.2"

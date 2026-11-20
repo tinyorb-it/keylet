@@ -25,8 +25,8 @@ pub use passkeys::PasskeyCandidate;
 pub use sync_round::{HttpMethod, HttpRequest, HttpResponse, SyncReport, SyncRound};
 pub use tuck_passkey;
 pub use vault::{
-    CreatedVault, ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault,
-    device_record, device_record_with_meta,
+    CreatedVault, ImportOutcome, ItemSummary, LockedVault, PasswordChangeReport, Sponsored,
+    UnlockedVault, Vault, device_record, device_record_with_meta,
 };
 pub use welcome::{ExportRef, MAX_EXPORT_LEN, PwVerify, Welcome};
 

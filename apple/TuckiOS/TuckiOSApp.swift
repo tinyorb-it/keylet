@@ -18,6 +18,7 @@ struct TuckiOSApp: App {
         let model = AppModel(
             service: service, settings: TuckSettings(defaults: defaults), clipboard: SystemClipboard(),
             syncSettings: SyncSettings(defaults: defaults))
+        AppModel.sweepExportLeftovers()
         _model = State(initialValue: model)
         _lockObserver = State(initialValue: ProtectedDataLockObserver(model: model))
         Task {

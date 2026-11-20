@@ -75,6 +75,32 @@ pub enum TuckError {
     /// The chosen login already holds a passkey for another account.
     #[error("this login already has a passkey for another account")]
     PasskeyOccupied,
+    /// The import file is larger than Tuck reads.
+    #[error("the import file is too large")]
+    ImportTooLarge,
+    /// The import file is not in a format Tuck reads.
+    #[error("the import file is not in a supported format")]
+    ImportUnrecognized,
+    /// The import file looks like a supported format but is broken; `message` is a fixed
+    /// description from the core and never contains file content.
+    #[error("the import file is malformed: {message}")]
+    ImportMalformed { message: String },
+    /// A Bitwarden export that is encrypted; export it again without encryption.
+    #[error("the Bitwarden export is encrypted")]
+    ImportEncryptedBitwarden { password_protected: bool },
+    /// The file is an encrypted `.tuck` archive and needs its export password.
+    #[error("this archive needs its export password")]
+    ArchivePasswordRequired,
+    /// The archive's export password is wrong, or the file is damaged. Deliberately not
+    /// `WrongPassword`: apps feed that one into the master-password back-off.
+    #[error("wrong archive password or damaged file")]
+    ArchiveWrongPassword,
+    /// The export password for a `.tuck` archive is missing or too weak.
+    #[error("the export password is too weak")]
+    WeakExportPassword,
+    /// The export destination already exists; nothing was written.
+    #[error("the export file already exists")]
+    FileExists,
     /// The caller passed something invalid.
     #[error("invalid input: {message}")]
     InvalidInput { message: String },
@@ -136,6 +162,23 @@ impl From<tuck_vault::Error> for TuckError {
             E::Crypto(e) => Self::Internal {
                 message: e.to_string(),
             },
+        }
+    }
+}
+
+impl From<tuck_import::ImportError> for TuckError {
+    fn from(e: tuck_import::ImportError) -> Self {
+        use tuck_import::ImportError as I;
+        match e {
+            I::TooLarge => Self::ImportTooLarge,
+            I::Unrecognized => Self::ImportUnrecognized,
+            I::EncryptedBitwarden { password_protected } => {
+                Self::ImportEncryptedBitwarden { password_protected }
+            }
+            I::Malformed(m) => Self::ImportMalformed { message: m.into() },
+            I::PasswordRequired => Self::ArchivePasswordRequired,
+            I::WrongPassword => Self::ArchiveWrongPassword,
+            I::WeakPassword => Self::WeakExportPassword,
         }
     }
 }
@@ -1448,6 +1491,286 @@ impl SyncSession {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Import and export
+// ---------------------------------------------------------------------------------------------
+
+/// A file format Tuck can import.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ImportFormat {
+    BitwardenJson,
+    BitwardenCsv,
+    ChromeCsv,
+    FirefoxCsv,
+    AppleCsv,
+    TuckArchive,
+}
+
+impl From<tuck_import::Format> for ImportFormat {
+    fn from(f: tuck_import::Format) -> Self {
+        use tuck_import::Format as F;
+        match f {
+            F::BitwardenJson => Self::BitwardenJson,
+            F::BitwardenCsv => Self::BitwardenCsv,
+            F::ChromeCsv => Self::ChromeCsv,
+            F::FirefoxCsv => Self::FirefoxCsv,
+            F::AppleCsv => Self::AppleCsv,
+            F::TuckArchive => Self::TuckArchive,
+        }
+    }
+}
+
+/// How many entries of the file were left out, by reason.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ImportSkipped {
+    pub notes: u32,
+    pub cards: u32,
+    pub identities: u32,
+    pub ssh_keys: u32,
+    pub other_types: u32,
+    pub empty: u32,
+    pub too_large: u32,
+    pub passkeys_unsupported: u32,
+}
+
+impl From<tuck_import::Skipped> for ImportSkipped {
+    fn from(s: tuck_import::Skipped) -> Self {
+        Self {
+            notes: s.notes,
+            cards: s.cards,
+            identities: s.identities,
+            ssh_keys: s.ssh_keys,
+            other_types: s.other_types,
+            empty: s.empty,
+            too_large: s.too_large,
+            passkeys_unsupported: s.passkeys_unsupported,
+        }
+    }
+}
+
+/// A parsed import file waiting for the user to confirm. The logins stay in Rust (zeroized on
+/// `discard`, on commit and on drop) and never cross the boundary.
+#[derive(uniffi::Object)]
+pub struct PendingImport {
+    format: ImportFormat,
+    skipped: ImportSkipped,
+    logins: Mutex<Option<Vec<Login>>>,
+}
+
+impl std::fmt::Debug for PendingImport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PendingImport { [redacted] }")
+    }
+}
+
+impl PendingImport {
+    fn count(&self, f: impl Fn(&Login) -> bool) -> u32 {
+        let g = self.logins.lock().unwrap_or_else(|e| e.into_inner());
+        let n = g.as_ref().map_or(0, |v| v.iter().filter(|l| f(l)).count());
+        count_u32(n)
+    }
+
+    fn take(&self) -> Option<Vec<Login>> {
+        self.logins.lock().unwrap_or_else(|e| e.into_inner()).take()
+    }
+}
+
+#[uniffi::export]
+impl PendingImport {
+    pub fn format(&self) -> ImportFormat {
+        self.format
+    }
+
+    pub fn skipped(&self) -> ImportSkipped {
+        self.skipped
+    }
+
+    /// Logins still waiting to be committed; 0 after `discard` or a commit.
+    pub fn login_count(&self) -> u32 {
+        self.count(|_| true)
+    }
+
+    /// Of those, how many carry a passkey.
+    pub fn passkey_count(&self) -> u32 {
+        self.count(|l| l.passkey.is_some())
+    }
+
+    /// Drops (and zeroizes) the parsed logins now.
+    pub fn discard(&self) {
+        drop(self.take());
+    }
+}
+
+/// What a committed import did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ImportResult {
+    pub added: u32,
+    /// Imported passkeys dropped because the vault already had one for that account.
+    pub passkeys_already_present: u32,
+}
+
+/// A format Tuck can export to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum ExportFormat {
+    /// Encrypted `.tuck` archive, with passkeys.
+    TuckArchive,
+    /// Unencrypted Bitwarden JSON, with passkeys.
+    BitwardenJson,
+    /// Unencrypted CSV; passkeys cannot be represented.
+    Csv,
+}
+
+/// What an export wrote.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
+pub struct ExportSummary {
+    pub logins: u32,
+    pub passkeys: u32,
+    /// Passkeys the chosen format cannot carry (CSV only).
+    pub passkeys_left_out: u32,
+}
+
+fn count_u32(n: usize) -> u32 {
+    u32::try_from(n).unwrap_or(u32::MAX)
+}
+
+fn io_error(message: &str) -> TuckError {
+    TuckError::Io {
+        message: message.into(),
+    }
+}
+
+/// Reads and parses an import file. For a `.tuck` archive `password` is its export password.
+/// Reads at most `MAX_INPUT` bytes; errors never include file content. Slow for archives
+/// (Argon2), so call it off the main thread.
+#[uniffi::export]
+pub fn read_import_file(
+    path: String,
+    password: Option<String>,
+) -> Result<Arc<PendingImport>, TuckError> {
+    use std::io::Read;
+    let max = tuck_import::MAX_INPUT as u64;
+    let password = password.map(Zeroizing::new);
+    // Only regular files: opening a FIFO or device would block or read without end.
+    let meta = std::fs::metadata(&path).map_err(|_| io_error("could not open the file"))?;
+    if !meta.is_file() {
+        return Err(io_error("not a regular file"));
+    }
+    let file = std::fs::File::open(&path).map_err(|_| io_error("could not open the file"))?;
+    let len = file
+        .metadata()
+        .map_err(|_| io_error("could not read the file"))?
+        .len();
+    if len > max {
+        return Err(TuckError::ImportTooLarge);
+    }
+    // Sized up front so the buffer never reallocates (a realloc would leave an unzeroized copy).
+    let mut bytes = Zeroizing::new(Vec::with_capacity(
+        usize::try_from(len.saturating_add(1)).unwrap_or(0),
+    ));
+    file.take(max + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|_| io_error("could not read the file"))?;
+    if bytes.len() as u64 > max {
+        return Err(TuckError::ImportTooLarge);
+    }
+    let imported = if tuck_import::detect(&bytes)? == tuck_import::Format::TuckArchive {
+        match password.as_deref().map(String::as_str) {
+            None | Some("") => return Err(TuckError::ArchivePasswordRequired),
+            Some(pw) => tuck_import::import_tuck(&bytes, pw)?,
+        }
+    } else {
+        tuck_import::import(&bytes)?
+    };
+    Ok(Arc::new(PendingImport {
+        format: imported.format.into(),
+        skipped: imported.skipped.into(),
+        logins: Mutex::new(Some(imported.logins)),
+    }))
+}
+
+#[uniffi::export]
+impl TuckVault {
+    /// Adds the pending import's logins to this vault in one write. The pending import is
+    /// used up whatever the outcome: a second commit fails with `InvalidInput`, and a locked
+    /// vault drops (zeroizes) the logins.
+    pub fn import_commit(&self, pending: Arc<PendingImport>) -> Result<ImportResult, TuckError> {
+        let logins = pending.take().ok_or_else(|| TuckError::InvalidInput {
+            message: "import already used".into(),
+        })?;
+        let out = self.with_unlocked(|v| v.import_logins(logins))?;
+        Ok(ImportResult {
+            added: out.added,
+            passkeys_already_present: out.passkeys_already_present,
+        })
+    }
+
+    /// Writes every non-trashed login to a new file at `path` (mode 0600; an existing file is
+    /// never touched: `FileExists`). `master_password` is checked like any password check
+    /// (`WrongPassword`, `TooManyAttempts`). A `.tuck` archive needs a strong `export_password`
+    /// (`WeakExportPassword`) and is encrypted; the other formats are plain text. Slow for
+    /// archives (Argon2), so call it off the main thread.
+    pub fn export_to_file(
+        &self,
+        path: String,
+        format: ExportFormat,
+        master_password: String,
+        export_password: Option<String>,
+    ) -> Result<ExportSummary, TuckError> {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let master_password = Zeroizing::new(master_password);
+        let export_password = export_password.map(Zeroizing::new);
+        if format == ExportFormat::TuckArchive
+            && export_password.as_ref().is_none_or(|p| p.is_empty())
+        {
+            return Err(TuckError::WeakExportPassword);
+        }
+        let logins = match &*self.guard()? {
+            State::Unlocked(v) => v.logins_for_export(&master_password)?,
+            _ => return Err(TuckError::Locked),
+        };
+        let with_passkey = logins.iter().filter(|l| l.passkey.is_some()).count();
+        let data: Zeroizing<Vec<u8>> = match format {
+            ExportFormat::TuckArchive => tuck_import::export_tuck(
+                &logins,
+                export_password.as_deref().map_or("", String::as_str),
+            )?,
+            ExportFormat::BitwardenJson => {
+                let s = tuck_import::export_bitwarden_json(&logins);
+                Zeroizing::new(s.as_bytes().to_vec())
+            }
+            ExportFormat::Csv => {
+                let s = tuck_import::export_csv(&logins);
+                Zeroizing::new(s.as_bytes().to_vec())
+            }
+        };
+        let csv = format == ExportFormat::Csv;
+        let summary = ExportSummary {
+            logins: count_u32(logins.len()),
+            passkeys: if csv { 0 } else { count_u32(with_passkey) },
+            passkeys_left_out: if csv { count_u32(with_passkey) } else { 0 },
+        };
+        drop(logins);
+
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => TuckError::FileExists,
+                _ => io_error("could not create the export file"),
+            })?;
+        let written = file.write_all(&data).and_then(|()| file.sync_all());
+        drop(file);
+        if written.is_err() {
+            let _ = std::fs::remove_file(&path);
+            return Err(io_error("could not write the export file"));
+        }
+        Ok(summary)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2175,5 +2498,163 @@ mod tests {
         assert!(!shown.contains("s3cr3t-token"));
         assert!(shown.contains("[redacted]"));
         assert!(shown.contains("*/*"));
+    }
+
+    // ---- import / export ----
+
+    const STRONG: &str = "purple-giraffe-skates-over-9-moons";
+
+    fn path_in(d: &tempfile::TempDir, name: &str) -> String {
+        d.path().join(name).to_string_lossy().into_owned()
+    }
+
+    fn export(
+        v: &TuckVault,
+        path: &str,
+        f: ExportFormat,
+        pw: Option<&str>,
+    ) -> Result<ExportSummary, TuckError> {
+        v.export_to_file(path.into(), f, "correct horse".into(), pw.map(Into::into))
+    }
+
+    #[test]
+    fn csv_export_is_private_once_only_and_password_gated() {
+        use std::os::unix::fs::PermissionsExt;
+        let (d, _p, v) = new_vault();
+        v.add(input("a")).unwrap();
+        v.add(input("b")).unwrap();
+        let out = path_in(&d, "out.csv");
+        let s = export(&v, &out, ExportFormat::Csv, None).unwrap();
+        assert_eq!((s.logins, s.passkeys, s.passkeys_left_out), (2, 0, 0));
+        let meta = std::fs::metadata(&out).unwrap();
+        assert_eq!(meta.permissions().mode() & 0o777, 0o600);
+        assert!(meta.len() > 0);
+        let before = std::fs::read(&out).unwrap();
+        assert!(matches!(
+            export(&v, &out, ExportFormat::Csv, None),
+            Err(TuckError::FileExists)
+        ));
+        assert_eq!(std::fs::read(&out).unwrap(), before);
+
+        let other = path_in(&d, "other.csv");
+        assert!(matches!(
+            v.export_to_file(other.clone(), ExportFormat::Csv, "wrong".into(), None),
+            Err(TuckError::WrongPassword)
+        ));
+        assert!(!Path::new(&other).exists());
+    }
+
+    #[test]
+    fn archive_round_trip_into_a_second_vault() {
+        let (d, _p, v) = new_vault();
+        v.add(input("a")).unwrap();
+        v.add(input("b")).unwrap();
+        let reg = v
+            .passkey_register(PasskeyCaller::OsVerified, create_input("example.com"))
+            .unwrap();
+        let out = path_in(&d, "out.tuck");
+
+        assert!(matches!(
+            export(&v, &out, ExportFormat::TuckArchive, Some("weak")),
+            Err(TuckError::WeakExportPassword)
+        ));
+        assert!(matches!(
+            export(&v, &out, ExportFormat::TuckArchive, None),
+            Err(TuckError::WeakExportPassword)
+        ));
+        assert!(!Path::new(&out).exists());
+        let s = export(&v, &out, ExportFormat::TuckArchive, Some(STRONG)).unwrap();
+        assert_eq!((s.logins, s.passkeys, s.passkeys_left_out), (3, 1, 0));
+
+        assert!(matches!(
+            read_import_file(out.clone(), None),
+            Err(TuckError::ArchivePasswordRequired)
+        ));
+        assert!(matches!(
+            read_import_file(out.clone(), Some("not the password".into())),
+            Err(TuckError::ArchiveWrongPassword)
+        ));
+        let pending = read_import_file(out.clone(), Some(STRONG.into())).unwrap();
+        assert_eq!(pending.format(), ImportFormat::TuckArchive);
+        assert_eq!((pending.login_count(), pending.passkey_count()), (3, 1));
+        assert_eq!(format!("{pending:?}"), "PendingImport { [redacted] }");
+
+        let (_d2, _p2, v2) = new_vault();
+        let r = v2.import_commit(pending.clone()).unwrap();
+        assert_eq!((r.added, r.passkeys_already_present), (3, 0));
+        assert_eq!(v2.list().unwrap().len(), 3);
+        assert_eq!(pending.login_count(), 0);
+        assert!(matches!(
+            v2.import_commit(pending),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        let rec = v2
+            .list()
+            .unwrap()
+            .into_iter()
+            .map(|s| v2.get(s.id).unwrap())
+            .find(|l| l.passkey.is_some())
+            .unwrap();
+        assert!(rec.passkey.is_some());
+        let _ = reg;
+
+        // Importing the same file into the first vault keeps its one passkey per account.
+        let again = read_import_file(out, Some(STRONG.into())).unwrap();
+        let r = v.import_commit(again).unwrap();
+        assert_eq!((r.added, r.passkeys_already_present), (3, 1));
+    }
+
+    #[test]
+    fn locked_vault_drops_the_pending_logins() {
+        let (d, _p, v) = new_vault();
+        v.add(input("a")).unwrap();
+        let out = path_in(&d, "out.csv");
+        export(&v, &out, ExportFormat::Csv, None).unwrap();
+        let pending = read_import_file(out, None).unwrap();
+        v.lock().unwrap();
+        assert!(matches!(
+            v.import_commit(pending.clone()),
+            Err(TuckError::Locked)
+        ));
+        assert_eq!(pending.login_count(), 0);
+    }
+
+    #[test]
+    fn plain_csv_formats_are_detected() {
+        let (d, _p, _v) = new_vault();
+        let bw = path_in(&d, "bw.csv");
+        std::fs::write(
+            &bw,
+            "folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp\n\
+             ,1,login,Example,,,0,https://example.com,me,secret,\n\
+             ,0,login,Other,,,0,https://other.org,me2,secret2,\n",
+        )
+        .unwrap();
+        let p = read_import_file(bw, None).unwrap();
+        assert_eq!(p.format(), ImportFormat::BitwardenCsv);
+        assert_eq!(p.login_count(), 2);
+
+        let ch = path_in(&d, "chrome.csv");
+        std::fs::write(
+            &ch,
+            "name,url,username,password,note\nExample,https://example.com,me,secret,\n",
+        )
+        .unwrap();
+        let p = read_import_file(ch, None).unwrap();
+        assert_eq!(p.format(), ImportFormat::ChromeCsv);
+        assert_eq!(p.login_count(), 1);
+        p.discard();
+        assert_eq!(p.login_count(), 0);
+
+        let junk = path_in(&d, "junk.txt");
+        std::fs::write(&junk, "hello world\nthis is not a password export\n").unwrap();
+        assert!(matches!(
+            read_import_file(junk, None),
+            Err(TuckError::ImportUnrecognized)
+        ));
+        assert!(matches!(
+            read_import_file(path_in(&d, "missing"), None),
+            Err(TuckError::Io { .. })
+        ));
     }
 }

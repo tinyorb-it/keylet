@@ -41,6 +41,17 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
     case passkeyExcluded
     /// The chosen login already holds a passkey for another account.
     case passkeyOccupied
+    case importTooLarge
+    case importUnrecognized
+    case importMalformed
+    /// A Bitwarden export Tuck can't read: password-protected, or locked to the Bitwarden account.
+    case importEncryptedBitwarden(passwordProtected: Bool)
+    /// The `.tuck` archive needs the password it was exported with, and none was given.
+    case archivePasswordRequired
+    /// The archive password is wrong or the file is damaged. Never an unlock failure: it must not feed the back-off.
+    case archiveWrongPassword
+    case weakExportPassword
+    case fileExists
 
     public var errorDescription: String? {
         switch self {
@@ -66,6 +77,17 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
         case .passkeyUserVerificationRequired: "This site needs you to verify it's you first."
         case .passkeyExcluded: "A passkey for this account already exists."
         case .passkeyOccupied: "That login already has a passkey for another account."
+        case .importTooLarge: "That file is too big to import. The limit is 64 MB."
+        case .importUnrecognized: "Tuck doesn't recognize this file. Export a CSV or JSON file from your other password manager and choose that."
+        case .importMalformed: "This file looks damaged, so nothing was imported."
+        case .importEncryptedBitwarden(let protected):
+            protected
+                ? "This Bitwarden export is password-protected, which Tuck can't read yet. In Bitwarden, export again as JSON without encryption."
+                : "This Bitwarden export is locked to your Bitwarden account. In Bitwarden, export again as JSON without encryption."
+        case .archivePasswordRequired: "Enter the password this file was exported with."
+        case .archiveWrongPassword: "That password doesn't open this file, or the file is damaged."
+        case .weakExportPassword: "Choose a stronger export password: at least 10 characters that are hard to guess."
+        case .fileExists: "A file with that name already exists."
         case .readOnly: "This device can't make changes to this vault because its device keys are missing or don't match. You can still view and copy items."
         }
     }
@@ -99,6 +121,14 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
             case .PasskeyUserVerificationRequired: self = .passkeyUserVerificationRequired
             case .PasskeyExcluded: self = .passkeyExcluded
             case .PasskeyOccupied: self = .passkeyOccupied
+            case .ImportTooLarge: self = .importTooLarge
+            case .ImportUnrecognized: self = .importUnrecognized
+            case .ImportMalformed: self = .importMalformed
+            case .ImportEncryptedBitwarden(let p): self = .importEncryptedBitwarden(passwordProtected: p)
+            case .ArchivePasswordRequired: self = .archivePasswordRequired
+            case .ArchiveWrongPassword: self = .archiveWrongPassword
+            case .WeakExportPassword: self = .weakExportPassword
+            case .FileExists: self = .fileExists
             }
         } else {
             self = .internalFailure(String(describing: type(of: error)))

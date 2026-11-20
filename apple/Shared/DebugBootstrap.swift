@@ -12,6 +12,8 @@ enum DebugBootstrap {
     @MainActor
     static func run(model: AppModel, launch: LaunchOptions) async {
         if let server = launch.syncServer { model.syncServerOverride = server }
+        model.debugImportURL = launch.importURL
+        model.debugExportURL = launch.exportURL
         await seed(model: model, launch: launch)
         if let title = launch.addLogin, model.phase == .unlocked {
             // The same save path as the editor, so the auto-sync after an edit runs too.
@@ -138,6 +140,9 @@ enum DebugBootstrap {
         await seedDevices(model: model, launch: launch)
         for demo in demos {
             await model.save(demo, id: nil)
+        }
+        do { try await model.debugSeedPasskey() } catch {
+            print("DEBUG --seed-demo passkey failed: \(error.localizedDescription)")
         }
     }
 

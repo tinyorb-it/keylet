@@ -137,6 +137,14 @@ private struct VaultBrowser: View {
             ChangePasswordView(model: model) { model.changePasswordRequested = false }
                 .frame(width: 460, height: min(620, sheetHeight + 40))
         }
+        .sheet(isPresented: $model.importRequested) {
+            ImportView(model: model) { model.importRequested = false }
+                .frame(width: 460, height: min(620, sheetHeight + 40))
+        }
+        .sheet(isPresented: $model.exportRequested) {
+            ExportView(model: model) { model.exportRequested = false }
+                .frame(width: 460, height: min(620, sheetHeight + 40))
+        }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { windowHeight = $0 }
         .onChange(of: query) { runSearch() }
         .onChange(of: section) { selection = nil }

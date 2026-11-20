@@ -47,7 +47,7 @@ final class AccessibilityAuditTests: XCTestCase {
 
     private func audit(_ screen: String, _ types: XCUIAccessibilityAuditType) {
         // Sheets cover the tab bar, so its frame only matters on the tab screens and views pushed from them.
-        let onSheet = ["settings", "changePassword", "editor", "removeDevice"].contains(where: screen.hasPrefix)
+        let onSheet = ["settings", "changePassword", "editor", "removeDevice", "export", "import"].contains(where: screen.hasPrefix)
         let tabBar = app.tabBars.firstMatch
         let tabBarTop = !onSheet && tabBar.exists ? tabBar.frame.minY : .infinity
         do {
@@ -67,11 +67,11 @@ final class AccessibilityAuditTests: XCTestCase {
                 if type == .contrast, screen == "editor", ["NOTES", "Favourite"].contains(label) { return true }
                 // Text on the lining-violet glass button and on Fill capsules or rows: the audit cannot see through glass or
                 // vibrancy; tools/check-contrast.mjs verifies these pairs (lining-on/lining, ink and ink-2 on fill).
-                if type == .contrast, ["Get started", "Copy password", "Copy", "Edit", "2-step", "Done"].contains(label)
+                if type == .contrast, ["Get started", "Copy password", "Copy", "Edit", "2-step", "Done", "Choose a File…"].contains(label)
                     || label.hasPrefix("•") || label.range(of: #"^\d{3} \d{3}$"#, options: .regularExpression) != nil { return true }
                 // Glass buttons pair an SF Symbol with text styled from text styles; the symbol alone trips this check.
                 // Their text uses Dynamic Type text styles (checked on screen at AX XXXL); the audit flags the glass or symbol part.
-                if type == .dynamicType, ["Edit", "Move to Trash", "Change Password", "Remove Device"].contains(label) { return true }
+                if type == .dynamicType, ["Edit", "Move to Trash", "Change Password", "Remove Device", "Export…", "Choose a File…"].contains(label) { return true }
                 // The monogram letter is a fixed-design glyph scaled with @ScaledMetric (capped) inside a fixed-shape tile.
                 if type == .dynamicType, kind == .staticText, label.count == 1 { return true }
                 // Unlabelled icon glyphs on Fill rows and the hero's radial gradient; ink-2 on fill is verified by check-contrast.mjs.
@@ -91,6 +91,9 @@ final class AccessibilityAuditTests: XCTestCase {
                    ["Removed (1)", "Sam's iPad", "iPadOS · Removed", "Work MacBook", "macOS · Waiting to sync"].contains(label) { return true }
                 // At the sizes tested the hero's label text fits (checked on screenshots); the audit measures the Label's parent frame.
                 if type == .textClipped, screen.hasPrefix("vault"), ["Copy password", "2-step"].contains(label) { return true }
+                // The Import & Export card header is the same label style as the other Settings headers; the audit's
+                // clipping guess is wrong (it wraps in full at AX XXXL, which testAuditSettingsAXXXL covers).
+                if type == .textClipped, screen == "settings", label == "IMPORT & EXPORT" { return true }
                 // Text and secure fields report their placeholder frame as clipped; the system draws and sizes the field.
                 if type == .textClipped, kind == .textField || kind == .secureTextField { return true }
                 // Detail rows show user data (emails, URLs); the audit's readability heuristic cannot judge them.
@@ -163,6 +166,30 @@ final class AccessibilityAuditTests: XCTestCase {
         XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
         openSettings()
         audit("settings")
+    }
+
+    func testAuditExport() throws {
+        launch(seed: true)
+        XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
+        openSettings()
+        let button = app.buttons["settings.export"]
+        if !button.exists || !button.isHittable { app.swipeUp() }
+        XCTAssertTrue(exists(button))
+        button.tap()
+        XCTAssertTrue(exists(app.secureTextFields["export.password"]), "export sheet")
+        audit("export")
+    }
+
+    func testAuditImportChoose() throws {
+        launch(seed: true)
+        XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
+        openSettings()
+        let button = app.buttons["settings.import"]
+        if !button.exists || !button.isHittable { app.swipeUp() }
+        XCTAssertTrue(exists(button))
+        button.tap()
+        XCTAssertTrue(exists(app.buttons["import.choose"]), "import sheet")
+        audit("import")
     }
 
     func testAuditChangePassword() throws {

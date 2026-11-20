@@ -262,6 +262,8 @@ struct SettingsSheet: View {
     #if os(iOS)
     @State private var kitRequest: RecoveryKitRequest?
     @State private var changingPassword = false
+    @State private var importing = false
+    @State private var exporting = false
     #endif
 
     var body: some View {
@@ -299,6 +301,8 @@ struct SettingsSheet: View {
 
                 recoveryKitRow
 
+                importExportRow
+
                 SyncSection(model: model)
 
                 #if os(iOS)
@@ -320,6 +324,16 @@ struct SettingsSheet: View {
         #if os(iOS)
         .sheet(isPresented: $changingPassword) {
             ChangePasswordView(model: model) { changingPassword = false }
+                .tint(TuckTokens.Colors.lining)
+                .privacyCover()
+        }
+        .sheet(isPresented: $importing) {
+            ImportView(model: model) { importing = false }
+                .tint(TuckTokens.Colors.lining)
+                .privacyCover()
+        }
+        .sheet(isPresented: $exporting) {
+            ExportView(model: model) { exporting = false }
                 .tint(TuckTokens.Colors.lining)
                 .privacyCover()
         }
@@ -348,6 +362,40 @@ struct SettingsSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.card))
         .accessibilityElement(children: .contain)
+    }
+
+    private var importExportRow: some View {
+        VStack(alignment: .leading, spacing: TuckTokens.Spacing.sm) {
+            Text("Import & Export").tuckType(TuckTokens.Typography.label).foregroundStyle(TuckInk2())
+            Text("Bring in logins from another password manager, or save a copy of your vault.")
+                .tuckType(TuckTokens.Typography.body).foregroundStyle(TuckInk2())
+                .fixedSize(horizontal: false, vertical: true)
+            Button { openTransfer(export: false) } label: {
+                Label("Import…", systemImage: "square.and.arrow.down")
+            }
+            .buttonStyle(TuckButtonStyle())
+            .disabled(!model.canImport)
+            .accessibilityIdentifier("settings.import")
+            Button { openTransfer(export: true) } label: {
+                Label("Export…", systemImage: "square.and.arrow.up")
+            }
+            .buttonStyle(TuckButtonStyle())
+            .disabled(model.phase != .unlocked)
+            .accessibilityIdentifier("settings.export")
+        }
+        .padding(TuckTokens.Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(TuckFill(), in: RoundedRectangle(cornerRadius: TuckTokens.Radii.card))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func openTransfer(export: Bool) {
+        #if os(macOS)
+        if export { model.exportRequested = true } else { model.importRequested = true }
+        openVaultWindow()
+        #else
+        if export { exporting = true } else { importing = true }
+        #endif
     }
 
     private func openChangePassword() {
@@ -483,7 +531,8 @@ public struct SettingsView: View {
             .padding(.vertical, TuckTokens.Spacing.lg)
             .tuckType(TuckTokens.Typography.body)
             .tuckNeutralControls()
-            .frame(width: 460, height: 560)
+            // Tall enough for every card at the default text size (fits a 13-inch MacBook); it scrolls beyond that.
+            .frame(width: 460, height: 680)
             .background(TuckTokens.Colors.paper)
     }
 }

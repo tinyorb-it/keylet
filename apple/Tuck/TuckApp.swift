@@ -23,6 +23,7 @@ final class TuckAppContext {
         let model = AppModel(
             service: service, settings: TuckSettings(defaults: defaults), clipboard: SystemClipboard(),
             syncSettings: SyncSettings(defaults: defaults))
+        AppModel.sweepExportLeftovers()
         self.model = model
         lockObserver = SystemLockObserver(model: model)
         Task {

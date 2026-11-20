@@ -363,6 +363,13 @@ mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0
   - Custom fields and an unrecognised TOTP go into the notes, so nothing typed is lost.
   - A Bitwarden passkey (`fido2Credentials`, P-256 or Ed25519, GUID or `b64.` credential id) imports when its PKCS#8 key matches its declared algorithm and it has a user handle. Otherwise the login comes without it and the drop is counted.
   - Plain exports: Bitwarden JSON (with passkeys, private keys in the clear, so the re-authentication and warning above apply) and CSV in Bitwarden's layout (no formula escaping, which would corrupt passwords). Robustness is covered by proptest no-panic tests on stable. A `cargo-fuzz` run needs nightly and is still to do.
+- **In the apps (PLAN 1.5c, 2026-11-20):**
+  - Every export (`.tuck` too) needs the master password, checked in core by the vault's throttled password check (`logins_for_export`); a wrong one counts toward the same back-off as unlock. Exports are the only way a passkey private key leaves the vault, so an unlocked, unattended device is not one tap from a full dump. Exports hold live logins only.
+  - Core writes the file itself (`export_to_file`: `O_EXCL`, mode 0600, a partial file is removed), so the plaintext never becomes a Swift string. Without a chosen path the apps write into a fresh 0700 `TuckExport-<uuid>` folder in their temp directory, and the system file mover moves it where the person picks. Cancel, lock and the next launch delete that folder.
+  - Imports pass a path to core (`read_import_file`: regular files only, 64 MiB cap, read into zeroized memory). The parsed logins stay in a core `PendingImport`; the apps see only counts until the person confirms. Closing the sheet or locking discards it. The picker opens the file in place, so it is never copied into app storage.
+  - An imported passkey whose account `(rp_id, user handle)` the vault already holds (or an earlier entry in the same file) is dropped from that login, never overwriting or duplicating one; the login still comes in and the drop is counted. Imported logins are live, keep their favourite flag and creation time (if not in the future), and land in one commit.
+  - A wrong `.tuck` password is its own error, kept apart from the master-password back-off. It isn't throttled in the app, since the file can be attacked offline anyway; the KDF cap above bounds the cost.
+  - The UI also refuses an export password equal to the master password, shows a warning before a plain export, and reminds the person to delete a plain file afterwards.
 
 ## 12. Passkeys
 

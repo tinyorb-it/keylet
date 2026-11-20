@@ -407,7 +407,9 @@ mod tests {
         let n: u32 = parts[6].parse().unwrap();
         assert!((10..=99).contains(&n));
         let g = generate_passphrase(&PassphraseOptions::default()).unwrap();
-        assert_eq!(g.text.split('-').count(), 5);
+        // Four EFF words contain a hyphen (drop-down, felt-tip, t-shirt, yo-yo), so a default
+        // passphrase can split into more than five parts.
+        assert!(g.text.split('-').count() >= 5);
         assert_eq!(g.text, g.text.to_lowercase());
         assert!(
             generate_passphrase(&PassphraseOptions {

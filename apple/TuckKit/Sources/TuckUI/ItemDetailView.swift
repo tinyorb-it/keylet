@@ -31,8 +31,9 @@ struct ItemDetailView: View {
                 if let record {
                     VStack(spacing: 1) {
                         if !record.username.isEmpty { fieldRow("Username", record.username) }
-                        secretRow(record.password)
+                        if !(record.password.isEmpty && record.passkey != nil) { secretRow(record.password) }
                         if item.hasTotp { codeRow }
+                        if let pk = record.passkey { passkeyRow(pk) }
                         ForEach(record.urls, id: \.self) { fieldRow("Website", $0) }
                         if !record.notes.isEmpty { fieldRow("Notes", record.notes) }
                     }
@@ -181,6 +182,19 @@ struct ItemDetailView: View {
             }
         }
         .accessibilityIdentifier(ItemDetailIDs.selectableRow)
+    }
+
+    /// Read-only: names the site and account, never the key.
+    private func passkeyRow(_ pk: PasskeyInfo) -> some View {
+        let account = !pk.userName.isEmpty ? pk.userName : pk.userDisplayName
+        let value = account.isEmpty ? pk.rpId : "\(pk.rpId) · \(account)"
+        let spoken = account.isEmpty ? "for \(pk.rpId)" : "for \(pk.rpId), account \(account)"
+        return rowChrome("Passkey", spoken: Text(verbatim: spoken)) {
+            Text(value).tuckType(TuckTokens.Typography.body)
+        } trailing: {
+            Image(systemName: "person.badge.key").foregroundStyle(TuckInk2()).accessibilityHidden(true)
+        }
+        .accessibilityIdentifier("detail.passkey")
     }
 
     private var codeRow: some View {

@@ -1,9 +1,9 @@
 //! Imported files are untrusted: nothing may panic, whatever the bytes.
 
 use proptest::prelude::*;
-use tuck_import::import;
+use tuck_import::{import, import_with_password};
 
-const FIXTURES: [&[u8]; 8] = [
+const FIXTURES: [&[u8]; 10] = [
     include_bytes!("fixtures/bitwarden.json"),
     include_bytes!("fixtures/bitwarden.csv"),
     include_bytes!("fixtures/chrome.csv"),
@@ -12,6 +12,8 @@ const FIXTURES: [&[u8]; 8] = [
     include_bytes!("fixtures/apple.csv"),
     include_bytes!("fixtures/bitwarden_encrypted.json"),
     include_bytes!("fixtures/bitwarden_encrypted_password.json"),
+    include_bytes!("fixtures/bitwarden_protected_pbkdf2.json"),
+    include_bytes!("fixtures/bitwarden_protected_argon2.json"),
 ];
 
 proptest! {
@@ -20,6 +22,25 @@ proptest! {
     #[test]
     fn random_bytes_never_panic(bytes in proptest::collection::vec(any::<u8>(), 0..4096)) {
         let _ = import(&bytes);
+        let _ = import_with_password(&bytes, "pw");
+    }
+
+    #[test]
+    fn random_encrypted_json_never_panics(
+        kdf in 0u64..4,
+        iters in any::<u64>(),
+        mem in proptest::option::of(any::<u64>()),
+        par in proptest::option::of(any::<u64>()),
+        salt in "\\PC{0,32}",
+        a in "\\PC{0,64}",
+        b in "\\PC{0,64}",
+    ) {
+        let doc = serde_json::json!({
+            "encrypted": true, "passwordProtected": true, "salt": salt, "kdfType": kdf,
+            "kdfIterations": iters, "kdfMemory": mem, "kdfParallelism": par,
+            "encKeyValidation_DO_NOT_EDIT": a, "data": b,
+        });
+        let _ = import_with_password(doc.to_string().as_bytes(), "pw");
     }
 
     #[test]
@@ -49,5 +70,8 @@ proptest! {
             data.truncate(c % (data.len() + 1));
         }
         let _ = import(&data);
+        // Mutated KDF parameters stay in range often enough to reach the decrypt path, but the
+        // iteration caps keep each case fast.
+        let _ = import_with_password(&data, "pw");
     }
 }

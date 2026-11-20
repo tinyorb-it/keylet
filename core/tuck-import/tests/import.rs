@@ -5,6 +5,7 @@ use p256::pkcs8::DecodePublicKey;
 use serde_json::{Value, json};
 use tuck_import::{
     Format, ImportError, MAX_FIELD, Skipped, detect, export_bitwarden_json, export_csv, import,
+    import_with_password,
 };
 use tuck_passkey::{Caller, CreateRequest};
 use tuck_vault::Login;
@@ -37,12 +38,13 @@ fn detects_every_fixture_by_content() {
             password_protected: false
         })
     );
-    assert_eq!(
-        import(ENC_PW).unwrap_err(),
-        ImportError::EncryptedBitwarden {
-            password_protected: true
-        }
-    );
+    assert_eq!(detect(ENC_PW), Ok(Format::BitwardenJsonProtected));
+    assert_eq!(import(ENC_PW).unwrap_err(), ImportError::PasswordRequired);
+    // Fake EncStrings ("2.x|y|z") are not valid base64/lengths.
+    assert!(matches!(
+        import_with_password(ENC_PW, "pw").unwrap_err(),
+        ImportError::Malformed(_)
+    ));
 }
 
 #[test]

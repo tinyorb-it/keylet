@@ -21,8 +21,11 @@ pub(crate) fn detect(v: &Value) -> Result<Format, ImportError> {
         return Err(ImportError::Unrecognized);
     };
     if obj.get("encrypted") == Some(&Value::Bool(true)) {
+        if obj.get("passwordProtected") == Some(&Value::Bool(true)) {
+            return Ok(Format::BitwardenJsonProtected);
+        }
         return Err(ImportError::EncryptedBitwarden {
-            password_protected: obj.get("passwordProtected") == Some(&Value::Bool(true)),
+            password_protected: false,
         });
     }
     if items(v).is_some() {

@@ -17,6 +17,7 @@ mod bitwarden;
 mod csv_formats;
 mod entry;
 mod export;
+mod protected;
 mod time;
 
 pub use archive::{export_tuck, import_tuck};
@@ -35,6 +36,9 @@ pub const MAX_FIELD: usize = 64 * 1024;
 pub enum Format {
     /// Bitwarden unencrypted JSON export.
     BitwardenJson,
+    /// Bitwarden password-protected encrypted JSON export (needs a password:
+    /// [`import_with_password`]).
+    BitwardenJsonProtected,
     /// Bitwarden CSV export.
     BitwardenCsv,
     /// Chrome, Edge or Brave password CSV.
@@ -143,7 +147,9 @@ pub fn detect(bytes: &[u8]) -> Result<Format, ImportError> {
     }
 }
 
-/// Detects the format and parses every login in `bytes`.
+/// Detects the format and parses every login in `bytes`. A `.tuck` archive or a
+/// password-protected Bitwarden export is [`ImportError::PasswordRequired`]; use
+/// [`import_with_password`] for those.
 ///
 /// # Errors
 /// As for [`detect`], plus [`ImportError::TooLarge`] for more than [`MAX_ENTRIES`] entries.
@@ -156,6 +162,9 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
     if looks_like_json(text) {
         let value = parse_json(text)?;
         let format = bitwarden::detect(&value)?;
+        if format == Format::BitwardenJsonProtected {
+            return Err(ImportError::PasswordRequired);
+        }
         let logins = bitwarden::parse(&value, &mut skipped)?;
         Ok(Imported {
             format,
@@ -170,6 +179,37 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
             skipped,
         })
     }
+}
+
+/// Like [`import`], but decrypts a `.tuck` archive or a Bitwarden password-protected export with
+/// `password`. Any other format is imported as by [`import`] and the password is ignored.
+///
+/// # Errors
+/// As for [`import`], plus [`ImportError::WrongPassword`] and [`ImportError::Malformed`] for a
+/// damaged or unsupported encrypted file.
+pub fn import_with_password(bytes: &[u8], password: &str) -> Result<Imported, ImportError> {
+    if bytes.starts_with(archive::MAGIC) {
+        return import_tuck(bytes, password);
+    }
+    let text = prepare(bytes)?;
+    if looks_like_json(text) {
+        let value = parse_json(text)?;
+        if bitwarden::detect(&value) == Ok(Format::BitwardenJsonProtected) {
+            let plain = protected::decrypt(&value, password)?;
+            let mut skipped = Skipped::default();
+            let inner = parse_json(&plain)?;
+            if bitwarden::detect(&inner) != Ok(Format::BitwardenJson) {
+                return Err(ImportError::Malformed("unexpected inner format"));
+            }
+            let logins = bitwarden::parse(&inner, &mut skipped)?;
+            return Ok(Imported {
+                format: Format::BitwardenJsonProtected,
+                logins,
+                skipped,
+            });
+        }
+    }
+    import(bytes)
 }
 
 #[cfg(test)]

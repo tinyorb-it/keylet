@@ -1504,6 +1504,8 @@ pub enum ImportFormat {
     FirefoxCsv,
     AppleCsv,
     TuckArchive,
+    /// Bitwarden's password-protected encrypted JSON export.
+    BitwardenJsonProtected,
 }
 
 impl From<tuck_import::Format> for ImportFormat {
@@ -1516,6 +1518,7 @@ impl From<tuck_import::Format> for ImportFormat {
             F::FirefoxCsv => Self::FirefoxCsv,
             F::AppleCsv => Self::AppleCsv,
             F::TuckArchive => Self::TuckArchive,
+            F::BitwardenJsonProtected => Self::BitwardenJsonProtected,
         }
     }
 }
@@ -1673,10 +1676,14 @@ pub fn read_import_file(
     if bytes.len() as u64 > max {
         return Err(TuckError::ImportTooLarge);
     }
-    let imported = if tuck_import::detect(&bytes)? == tuck_import::Format::TuckArchive {
+    let protected = matches!(
+        tuck_import::detect(&bytes)?,
+        tuck_import::Format::TuckArchive | tuck_import::Format::BitwardenJsonProtected
+    );
+    let imported = if protected {
         match password.as_deref().map(String::as_str) {
             None | Some("") => return Err(TuckError::ArchivePasswordRequired),
-            Some(pw) => tuck_import::import_tuck(&bytes, pw)?,
+            Some(pw) => tuck_import::import_with_password(&bytes, pw)?,
         }
     } else {
         tuck_import::import(&bytes)?
@@ -2654,6 +2661,35 @@ mod tests {
         ));
         assert!(matches!(
             read_import_file(path_in(&d, "missing"), None),
+            Err(TuckError::Io { .. })
+        ));
+    }
+
+    #[test]
+    fn password_protected_bitwarden_json_needs_its_password() {
+        let fixture = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../tuck-import/tests/fixtures/bitwarden_protected_pbkdf2.json"
+        )
+        .to_string();
+        assert!(matches!(
+            read_import_file(fixture.clone(), None),
+            Err(TuckError::ArchivePasswordRequired)
+        ));
+        assert!(matches!(
+            read_import_file(fixture.clone(), Some("not it".into())),
+            Err(TuckError::ArchiveWrongPassword)
+        ));
+        let p = read_import_file(fixture, Some("correct horse battery staple".into())).unwrap();
+        assert_eq!(p.format(), ImportFormat::BitwardenJsonProtected);
+        assert!(p.login_count() > 0);
+    }
+
+    #[test]
+    fn a_directory_is_not_an_import_file() {
+        let (d, _p, _v) = new_vault();
+        assert!(matches!(
+            read_import_file(d.path().to_string_lossy().into_owned(), None),
             Err(TuckError::Io { .. })
         ));
     }

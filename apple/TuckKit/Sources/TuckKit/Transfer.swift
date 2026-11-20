@@ -34,6 +34,7 @@ extension ImportFormat {
         case .firefoxCsv: "Firefox (CSV)"
         case .appleCsv: "Apple Passwords (CSV)"
         case .tuckArchive: "Tuck archive"
+        case .bitwardenJsonProtected: "Bitwarden (password-protected JSON)"
         }
     }
 }

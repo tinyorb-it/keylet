@@ -153,7 +153,7 @@ struct ImportView: View {
                     .tuckType(TuckTokens.Typography.body).foregroundStyle(TuckInk2())
                     .fixedSize(horizontal: false, vertical: true)
             }
-            if format != .tuckArchive {
+            if format != .tuckArchive && format != .bitwardenJsonProtected {
                 Text("That file isn't encrypted. Delete it now that your logins are in Tuck.")
                     .tuckType(TuckTokens.Typography.body)
                     .foregroundStyle(TuckTokens.Colors.warn)

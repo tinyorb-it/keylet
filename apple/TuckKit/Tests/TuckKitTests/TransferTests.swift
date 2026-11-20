@@ -78,6 +78,28 @@ import Testing
         #expect(preview.pending.loginCount() == 0)
     }
 
+    /// Bitwarden's password-protected JSON (fixture made by tools/bitwarden-fixtures/gen.mjs) asks for its
+    /// password like a .tuck file, and a wrong one is an archive error, never the master-password back-off.
+    @Test func passwordProtectedBitwardenJSON() async throws {
+        let (a, dir) = try makeService()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let file = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+            .appending(path: "../../core/tuck-import/tests/fixtures/bitwarden_protected_pbkdf2.json")
+            .standardizedFileURL.path
+        await #expect(throws: VaultError.archivePasswordRequired) {
+            try await a.readImport(path: file, password: nil)
+        }
+        await #expect(throws: VaultError.archiveWrongPassword) {
+            try await a.readImport(path: file, password: "not the password")
+        }
+        let preview = try await a.readImport(path: file, password: "correct horse battery staple")
+        #expect(preview.format == .bitwardenJsonProtected)
+        #expect(preview.format.displayName == "Bitwarden (password-protected JSON)")
+        #expect(preview.loginCount > 0)
+        preview.discard()
+    }
+
     @Test func errorMessagesAndFormats() {
         #expect(VaultError.importEncryptedBitwarden(passwordProtected: true).errorDescription?.contains("password-protected") == true)
         #expect(VaultError.importEncryptedBitwarden(passwordProtected: false).errorDescription?.contains("locked to your Bitwarden") == true)

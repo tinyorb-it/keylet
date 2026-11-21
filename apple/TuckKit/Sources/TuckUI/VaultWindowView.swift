@@ -48,12 +48,22 @@ public struct SelectedVaultItem {
 
 public extension FocusedValues {
     @Entry var selectedVaultItem: SelectedVaultItem?
+    /// The vault window's section, so the View menu can switch it (⌘1 to ⌘3).
+    @Entry var vaultSection: Binding<VaultSection>?
 }
 #endif
 
-private enum VaultSection: String, CaseIterable {
+public enum VaultSection: String, CaseIterable {
     case logins = "Logins"
+    case codes = "Codes"
     case trash = "Trash"
+}
+
+/// Which logins the Codes section lists: not in the Trash, and with a one-time code.
+enum CodesSection {
+    static func filter(_ items: [ItemSummary]) -> [ItemSummary] {
+        items.filter { $0.hasTotp && !$0.trashed }
+    }
 }
 
 private struct VaultBrowser: View {
@@ -63,6 +73,7 @@ private struct VaultBrowser: View {
     @State private var query = ""
     @State private var hits: [ItemSummary]?
     @FocusState private var searchFocused: Bool
+    @State private var ticker = CodeTicker()
     /// The window's height, so sheets are never taller than the window that presents them.
     @State private var windowHeight: CGFloat = 580
 
@@ -71,6 +82,7 @@ private struct VaultBrowser: View {
     private var listed: [ItemSummary] {
         switch section {
         case .logins: hits ?? model.items
+        case .codes: CodesSection.filter(hits ?? model.items)
         case .trash: model.trashedItems
         }
     }
@@ -96,10 +108,25 @@ private struct VaultBrowser: View {
 
                 Group {
                     if listed.isEmpty {
+                        if section == .codes {
+                            ContentUnavailableView(
+                                hits != nil ? "No matches" : "No one-time codes",
+                                systemImage: "clock",
+                                description: Text(hits != nil ? "Try a different search." : "Logins with a one-time code show up here."))
+                        } else {
                         ContentUnavailableView(
                             section == .trash ? "Trash is empty" : (hits != nil ? "No matches" : "No logins yet"),
                             systemImage: section == .trash ? "trash" : "key",
                             description: Text(section == .trash ? "Logins you remove wait here." : hits != nil ? "Try a different search." : "Add your first login with the + button."))
+                        }
+                    } else if section == .codes {
+                        #if os(macOS)
+                        List(listed, id: \.id, selection: $selection) { item in
+                            CodeListRow(model: model, item: item, code: ticker.codes[item.id])
+                        }
+                        .listStyle(.sidebar)
+                        .liveCodes(ticker, ids: listed.map(\.id), model: model)
+                        #endif
                     } else {
                         List(listed, id: \.id, selection: $selection) { item in
                             VaultRow(item: item)
@@ -119,6 +146,10 @@ private struct VaultBrowser: View {
                         .disabled(!model.canEdit)
                 }
                 #if os(macOS)
+                ToolbarItem {
+                    Button { model.generatorRequested = true } label: { Label("Password Generator…", systemImage: "dice") }
+                        .help("Password Generator (⌥⌘G)")
+                }
                 if section == .trash && !model.trashedItems.isEmpty {
                     ToolbarItem {
                         Button { model.emptyTrashRequested = true } label: { Label("Empty Trash…", systemImage: "trash.slash") }
@@ -147,6 +178,7 @@ private struct VaultBrowser: View {
         .syncSubtitle(model)
         #if os(macOS)
         .focusedSceneValue(\.selectedVaultItem, selectedItem)
+        .focusedSceneValue(\.vaultSection, $section)
         .confirmationDialog("Empty the Trash?", isPresented: $model.emptyTrashRequested) {
             Button("Empty Trash", role: .destructive) {
                 Task { await model.emptyTrash(); selection = nil }
@@ -179,6 +211,27 @@ private struct VaultBrowser: View {
             ImportView(model: model) { model.importRequested = false }
                 .frame(width: 460, height: min(620, sheetHeight + 40))
         }
+        #if os(macOS)
+        .sheet(isPresented: $model.generatorRequested) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("Password Generator").tuckType(TuckTokens.Typography.headline)
+                    Spacer()
+                }
+                .padding(.horizontal, TuckTokens.Spacing.lg)
+                .padding(.top, TuckTokens.Spacing.lg)
+                .padding(.bottom, TuckTokens.Spacing.sm)
+                GenerateSheet(model: model)
+                HStack {
+                    Spacer()
+                    Button("Done") { model.generatorRequested = false }
+                        .keyboardShortcut(.defaultAction)
+                }
+                .padding(TuckTokens.Spacing.lg)
+            }
+            .frame(width: 420, height: sheetHeight)
+        }
+        #endif
         .sheet(isPresented: $model.exportRequested) {
             ExportView(model: model) { model.exportRequested = false }
                 .frame(width: 460, height: min(620, sheetHeight + 40))
@@ -209,6 +262,37 @@ private struct VaultBrowser: View {
         }
     }
 }
+
+#if os(macOS)
+/// A Codes-section row: identity, the live code with its countdown, and a copy button.
+private struct CodeListRow: View {
+    let model: AppModel
+    let item: ItemSummary
+    let code: TotpCode?
+
+    var body: some View {
+        HStack(spacing: TuckTokens.Spacing.md) {
+            ItemIdentity(item: item)
+            Spacer(minLength: 0)
+            // The code and countdown read as one element; the copy button stays separate.
+            HStack(spacing: TuckTokens.Spacing.sm) {
+                Text(code.map { groupedCode($0.code) } ?? "--- ---")
+                    .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
+                    .contentTransition(.identity)
+                if let code { CodeRing(remaining: Int(code.secondsRemaining), period: Int(code.period), size: 16) }
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(item.username.isEmpty ? item.title : "\(item.title), \(item.username)")
+            .accessibilityValue(code.map(spokenCode) ?? "Loading")
+            Button { Task { await model.copy(.code, itemID: item.id) } } label: { Image(systemName: "doc.on.doc") }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Copy one-time code for \(item.title)")
+                .help("Copy one-time code")
+        }
+        .tag(item.id)
+    }
+}
+#endif
 
 private struct VaultRow: View {
     let item: ItemSummary

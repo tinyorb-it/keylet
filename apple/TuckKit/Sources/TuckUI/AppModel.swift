@@ -85,6 +85,8 @@ public final class AppModel {
     /// Set by Settings on the Mac to show Import / Export in the vault window.
     public var importRequested = false
     public var exportRequested = false
+    /// Set by the Mac Vault menu to show the Password Generator in the vault window.
+    public var generatorRequested = false
     #if DEBUG
     /// DEBUG only (`--import-path`, `--export-path`): skip the file picker / save panel in UI tests.
     public var debugImportURL: URL?
@@ -629,6 +631,7 @@ public final class AppModel {
         deleteForeverRequest = nil
         emptyTrashRequested = false
         exportRequested = false
+        generatorRequested = false
         errorMessage = nil
         authenticatedAt = nil
         sessionID = UUID()

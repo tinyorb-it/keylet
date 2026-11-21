@@ -102,6 +102,7 @@ struct TuckCommands: Commands {
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.selectedVaultItem) private var selected
+    @FocusedBinding(\.vaultSection) private var vaultSection
 
     private var unlocked: Bool { model.phase == .unlocked }
 
@@ -120,6 +121,14 @@ struct TuckCommands: Commands {
             .keyboardShortcut("n")
             .disabled(model.phase != .unlocked || !model.canEdit)
         }
+        CommandGroup(before: .sidebar) {
+            ForEach(Array(VaultSection.allCases.enumerated()), id: \.element) { index, section in
+                Button(section.rawValue) { vaultSection = section }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                    .disabled(!unlocked || vaultSection == nil)
+            }
+            Divider()
+        }
         CommandMenu("Vault") {
             Button("Lock Tuck") { model.lock() }
                 .keyboardShortcut("l")
@@ -131,6 +140,10 @@ struct TuckCommands: Commands {
             Button("Find") { model.requestFind() }
                 .keyboardShortcut("f")
                 .disabled(model.phase != .unlocked)
+            Divider()
+            Button("Password Generator…") { model.generatorRequested = true; showVaultWindow() }
+                .keyboardShortcut("g", modifiers: [.command, .option])
+                .disabled(!unlocked)
             Divider()
             Button("Import…") { model.importRequested = true; showVaultWindow() }
                 .disabled(!model.canImport)

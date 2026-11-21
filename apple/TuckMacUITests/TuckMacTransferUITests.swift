@@ -72,4 +72,26 @@ final class TuckMacTransferUITests: TuckMacTestCase {
         XCTAssertTrue(dialog.waitForNonExistence(timeout: 10), "confirmation dismissed")
         XCTAssertTrue(exists(listRow("WebAuthn.io"), 10), "item still in Trash")
     }
+    /// Codes section (⌘2) and the Password Generator sheet (⌥⌘G). Never clicks a Copy button (real clipboard).
+    func testMacCodesAndGenerator() throws {
+        launch(seed: true)
+        waitForVault()
+        try requireForeground()
+        app.typeKey("2", modifierFlags: .command)
+        XCTAssertTrue(vaultWindow.radioButtons["Codes"].firstMatch.waitForExistence(timeout: 10), "Codes segment")
+        XCTAssertEqual(vaultWindow.radioButtons["Codes"].firstMatch.value as? Int, 1, "Codes segment selected")
+        // "Acme Mail" is seeded with a one-time code.
+        let row = listRow("Acme Mail")
+        try click(row, "Acme Mail row")
+        XCTAssertTrue(exists(vaultWindow.descendants(matching: .any)["detail.selectableRow"].firstMatch, 15), "detail pane")
+
+        try requireForeground()
+        app.typeKey("g", modifierFlags: [.command, .option])
+        let sheet = vaultWindow.sheets.firstMatch
+        XCTAssertTrue(exists(sheet), "generator sheet\n\(windowsTree)")
+        XCTAssertTrue(exists(sheet.staticTexts["Password Generator"].firstMatch, 10), "sheet title")
+        try requireForeground()
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10), "generator dismissed")
+    }
 }

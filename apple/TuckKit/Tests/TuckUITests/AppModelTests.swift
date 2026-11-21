@@ -406,6 +406,26 @@ import TuckKit
         #expect(model.sessionID != session)
     }
 
+    @Test func emptyTrashDeletesOnlyTrashedLogins() async throws {
+        let (model, _, dir) = try makeModel()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        await model.createVault(password: password)
+        let a = try #require(await model.save(sample("Alpha"), id: nil))
+        let b = try #require(await model.save(sample("Bravo"), id: nil))
+        let c = try #require(await model.save(sample("Charlie"), id: nil))
+        await model.trash(id: a)
+        await model.trash(id: b)
+        #expect(model.trashedItems.count == 2)
+
+        await model.emptyTrash()
+        #expect(model.trashedItems.isEmpty)
+        #expect(model.items.map(\.id) == [c])
+        #expect(await model.login(id: a) == nil)
+        #expect(await model.login(id: b) == nil)
+        #expect(await model.login(id: c) != nil)
+    }
+
     @Test func autoLockAfterIdle() async throws {
         let clock = Clock()
         let (model, _, dir) = try makeModel(clock: clock)

@@ -95,6 +95,16 @@ public final class AppModel {
 
     /// Set by ⌘N; the vault window presents the editor when it sees this.
     public var editorRequest: EditorRequest?
+    /// Set by the Item menu (macOS); the detail view shows its one "Delete this login forever?" dialog for this id.
+    /// A fresh token each time, so a repeat request for the same id still registers as a change.
+    public var deleteForeverRequest: DeleteForeverRequest?
+    /// Set by the Vault menu and the Trash toolbar button (macOS); the vault window shows the one confirmation.
+    public var emptyTrashRequested = false
+    public struct DeleteForeverRequest: Equatable, Sendable {
+        public let id: String
+        let token = UUID()
+        public init(id: String) { self.id = id }
+    }
     /// Bumped by ⌘F; search fields focus themselves when it changes.
     public private(set) var findTick = 0
 
@@ -616,6 +626,8 @@ public final class AppModel {
         recoveryKitRequest = nil
         changePasswordRequested = false
         importRequested = false
+        deleteForeverRequest = nil
+        emptyTrashRequested = false
         exportRequested = false
         errorMessage = nil
         authenticatedAt = nil
@@ -791,6 +803,15 @@ public final class AppModel {
     public func trash(id: String) async { await mutate { try await $0.trash(id: id) } }
     public func restore(id: String) async { await mutate { try await $0.restore(id: id) } }
     public func deleteForever(id: String) async { await mutate { try await $0.deleteForever(id: id) } }
+
+    /// Deletes forever every login currently in the Trash, then refreshes.
+    public func emptyTrash() async {
+        let ids = trashedItems.map(\.id)
+        guard !ids.isEmpty else { return }
+        await mutate { service in
+            for id in ids { try await service.deleteForever(id: id) }
+        }
+    }
 
     private func mutate(_ body: (VaultService) async throws -> Void) async {
         do {

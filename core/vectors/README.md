@@ -15,3 +15,9 @@ cargo test -p tuck-crypto --features test-vectors -- --ignored generate_vectors
 
 The normal test `vectors::tests::checked_in_vectors_match` fails if the checked-in files differ from what the code generates, so an accidental change is caught.
 
+
+## Who checks what
+
+- **Rust:** `tuck-crypto` (`vectors::tests`), `tuck-pair` (CPace) and the recovery and X-Wing tests.
+- **Swift:** `apple/TuckKit/Tests/TuckKitTests/SharedVectorTests.swift` re-derives every file except `argon2id.json` and `cpace-ristretto255.json` with CryptoKit and test-only helpers (HChaCha20, padme, Crockford Base32), so it is an independent implementation, not a call into the core.
+- **Kotlin:** not yet (PLAN 1.1).

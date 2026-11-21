@@ -36,4 +36,40 @@ final class TuckMacTransferUITests: TuckMacTestCase {
         try click(row, "WebAuthn.io row")
         XCTAssertTrue(exists(vaultWindow.descendants(matching: .any)["detail.passkey"].firstMatch, 15), "passkey row\n\(windowsTree)")
     }
+
+    /// Item and Vault menu commands. Never clicks a Copy item (it would touch the real clipboard).
+    func testMacMenuCommands() throws {
+        launch(seed: true)
+        waitForVault()
+        try type("WebAuthn", into: app.searchFields.firstMatch, "search field")
+        try click(listRow("WebAuthn.io"), "WebAuthn.io row")
+        XCTAssertTrue(exists(vaultWindow.descendants(matching: .any)["detail.passkey"].firstMatch, 15), "detail pane")
+
+        try requireForeground()
+        try click(app.menuBars.menuBarItems["Item"], "Item menu")
+        for title in ["Edit Login", "Copy Username", "Copy Password", "Copy One-Time Code", "Move to Trash"] {
+            let entry = app.menuBars.menuItems[title]
+            XCTAssertTrue(exists(entry, 10), "\(title) exists")
+            XCTAssertTrue(entry.isEnabled, "\(title) enabled")
+        }
+        try click(app.menuBars.menuItems["Edit Login"], "Edit Login")
+        let sheet = vaultWindow.sheets.firstMatch
+        XCTAssertTrue(exists(sheet), "editor sheet\n\(windowsTree)")
+        try requireForeground()
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(sheet.waitForNonExistence(timeout: 10), "editor dismissed")
+
+        try menu("Item", "Move to Trash")
+        try click(vaultWindow.radioButtons["Trash"].firstMatch, "Trash segment")
+        try click(listRow("WebAuthn.io"), "trashed row")
+
+        try menu("Vault", "Empty Trash…")
+        let dialog = vaultWindow.sheets.firstMatch
+        XCTAssertTrue(exists(dialog), "Empty Trash confirmation\n\(windowsTree)")
+        XCTAssertTrue(exists(dialog.buttons["Empty Trash"], 10), "destructive button")
+        try requireForeground()
+        app.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(dialog.waitForNonExistence(timeout: 10), "confirmation dismissed")
+        XCTAssertTrue(exists(listRow("WebAuthn.io"), 10), "item still in Trash")
+    }
 }

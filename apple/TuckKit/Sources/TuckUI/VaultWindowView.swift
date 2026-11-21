@@ -33,6 +33,24 @@ private extension View {
     }
 }
 
+#if os(macOS)
+/// What the vault window has selected, published to the menu bar commands (Item menu) with `focusedSceneValue`.
+public struct SelectedVaultItem {
+    public let id: String
+    public let trashed: Bool
+    /// True while the search field has focus: ⌘⌫ there means "delete to line start", not Move to Trash
+    /// (AppKit offers menu key equivalents before the text field sees the key).
+    public let editingText: Bool
+    /// Moves to Trash / restores / deletes forever, then clears the selection like the toolbar does.
+    public let moveToTrash: @MainActor () -> Void
+    public let restore: @MainActor () -> Void
+}
+
+public extension FocusedValues {
+    @Entry var selectedVaultItem: SelectedVaultItem?
+}
+#endif
+
 private enum VaultSection: String, CaseIterable {
     case logins = "Logins"
     case trash = "Trash"
@@ -100,6 +118,15 @@ private struct VaultBrowser: View {
                         .help("New login (⌘N)")
                         .disabled(!model.canEdit)
                 }
+                #if os(macOS)
+                if section == .trash && !model.trashedItems.isEmpty {
+                    ToolbarItem {
+                        Button { model.emptyTrashRequested = true } label: { Label("Empty Trash…", systemImage: "trash.slash") }
+                            .help("Delete everything in the Trash forever")
+                            .disabled(!model.canEdit)
+                    }
+                }
+                #endif
                 ToolbarItem {
                     Button { model.lock() } label: { Label("Lock Tuck", systemImage: "lock") }
                         .help("Lock Tuck (⌘L)")
@@ -118,6 +145,17 @@ private struct VaultBrowser: View {
             }
         }
         .syncSubtitle(model)
+        #if os(macOS)
+        .focusedSceneValue(\.selectedVaultItem, selectedItem)
+        .confirmationDialog("Empty the Trash?", isPresented: $model.emptyTrashRequested) {
+            Button("Empty Trash", role: .destructive) {
+                Task { await model.emptyTrash(); selection = nil }
+            }
+        } message: {
+            let n = model.trashedItems.count
+            Text("Deletes \(n) \(n == 1 ? "login" : "logins") forever. This can't be undone.")
+        }
+        #endif
         .sheet(item: $model.editorRequest) { request in
             VStack(alignment: .leading, spacing: 0) {
                 Text(request == .new ? "New login" : "Edit login")
@@ -150,6 +188,16 @@ private struct VaultBrowser: View {
         .onChange(of: section) { selection = nil }
         .onChange(of: model.findTick) { searchFocused = true }
     }
+
+    #if os(macOS)
+    private var selectedItem: SelectedVaultItem? {
+        guard let id = selection, let item = (model.items + model.trashedItems).first(where: { $0.id == id }) else { return nil }
+        return SelectedVaultItem(
+            id: id, trashed: item.trashed, editingText: searchFocused,
+            moveToTrash: { Task { await model.trash(id: id); selection = nil } },
+            restore: { Task { await model.restore(id: id); selection = nil } })
+    }
+    #endif
 
     private func runSearch() {
         let q = query

@@ -101,6 +101,14 @@ struct VaultWindowOpener: ViewModifier {
 struct TuckCommands: Commands {
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
+    @FocusedValue(\.selectedVaultItem) private var selected
+
+    private var unlocked: Bool { model.phase == .unlocked }
+
+    private func showVaultWindow() {
+        openWindow(id: WindowID.vault)
+        NSApp.activate()
+    }
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -123,6 +131,49 @@ struct TuckCommands: Commands {
             Button("Find") { model.requestFind() }
                 .keyboardShortcut("f")
                 .disabled(model.phase != .unlocked)
+            Divider()
+            Button("Import…") { model.importRequested = true; showVaultWindow() }
+                .disabled(!model.canImport)
+            Button("Export…") { model.exportRequested = true; showVaultWindow() }
+                .disabled(!unlocked)
+            Button("Change Master Password…") { model.changePasswordRequested = true; showVaultWindow() }
+                .disabled(!unlocked)
+            Button("Recovery Kit…") {
+                model.recoveryKitRequest = model.hasRecovery ? .replace : .setUp
+                showVaultWindow()
+            }
+            .disabled(!unlocked)
+            Divider()
+            Button("Empty Trash…") { model.emptyTrashRequested = true; showVaultWindow() }
+                .disabled(!unlocked || !model.canEdit || model.trashedItems.isEmpty)
+        }
+        CommandMenu("Item") {
+            let item = selected
+            let live = unlocked && item != nil
+            let inTrash = item?.trashed ?? false
+            Button("Edit Login") { if let item { model.editorRequest = .edit(item.id) } }
+                .keyboardShortcut("e")
+                .disabled(!live || inTrash || !model.canEdit)
+            Divider()
+            // Always the core-backed copy (concealed clipboard, auto-clear); plain ⌘C is left to text fields.
+            Button("Copy Username") { if let item { Task { await model.copy(.username, itemID: item.id) } } }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .disabled(!live || inTrash)
+            Button("Copy Password") { if let item { Task { await model.copy(.password, itemID: item.id) } } }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .disabled(!live || inTrash)
+            Button("Copy One-Time Code") { if let item { Task { await model.copy(.code, itemID: item.id) } } }
+                .keyboardShortcut("c", modifiers: [.command, .control])
+                .disabled(!live || inTrash)
+            Divider()
+            Button("Move to Trash") { item?.moveToTrash() }
+                .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(!live || inTrash || !model.canEdit || item?.editingText == true)
+            Button("Restore") { item?.restore() }
+                .disabled(!live || !inTrash || !model.canEdit)
+            Button("Delete Forever…") { if let item { model.deleteForeverRequest = .init(id: item.id) } }
+                .keyboardShortcut(.delete, modifiers: [.command, .option])
+                .disabled(!live || !inTrash || !model.canEdit)
         }
     }
 }

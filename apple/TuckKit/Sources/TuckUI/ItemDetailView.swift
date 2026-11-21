@@ -53,6 +53,12 @@ struct ItemDetailView: View {
         }
         .liveCodes(ticker, ids: item.hasTotp && !item.trashed ? [item.id] : [], model: model)
         .onChange(of: scenePhase) { if scenePhase != .active { revealed = false } }
+        .onChange(of: model.deleteForeverRequest) {
+            if model.deleteForeverRequest?.id == item.id {
+                model.deleteForeverRequest = nil
+                if item.trashed && model.canEdit { confirmDelete = true }
+            }
+        }
         #if os(macOS)
         .toolbar { toolbarActions }
         #endif

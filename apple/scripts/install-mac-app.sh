@@ -49,8 +49,10 @@ PLIST="$SRC/apple/Tuck/Info.plist"
 /usr/libexec/PlistBuddy -c "Add :TuckCommit string $SHORT" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :TuckCommit $SHORT" "$PLIST"
 LOG="$BUILD/xcodebuild.log"
+# No injected get-task-allow: a debugger must not be able to attach to the vault process.
 if ! xcodebuild -project Tuck.xcodeproj -scheme Tuck -configuration Release \
-    -destination 'platform=macOS' -derivedDataPath "$DD" build >"$LOG" 2>&1; then
+    -destination 'platform=macOS' -derivedDataPath "$DD" \
+    CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO build >"$LOG" 2>&1; then
   grep -E "error:" "$LOG" | head -20 >&2
   echo "Build failed; full log: $LOG" >&2
   exit 1
@@ -61,7 +63,7 @@ APP="$DD/Build/Products/Release/Tuck.app"
 codesign --verify --strict "$APP"
 ENT="$(codesign -d --entitlements - --xml "$APP" 2>/dev/null)"
 grep -q "com.apple.security.app-sandbox" <<<"$ENT" || { echo "Not sandboxed; refusing to install." >&2; exit 1; }
-if grep -q "temporary-exception" <<<"$ENT"; then echo "Debug entitlements in a Release build; refusing." >&2; exit 1; fi
+if grep -qE "temporary-exception|get-task-allow" <<<"$ENT"; then echo "Debug entitlements in a Release build; refusing." >&2; exit 1; fi
 # Swift keeps literals of 15 bytes or fewer inline in code, so look for a longer DEBUG-only flag.
 if strings "$APP/Contents/MacOS/Tuck" | grep -q -- "--seed-demo-devices"; then
   echo "DEBUG launch flags found in the binary; refusing to install." >&2

@@ -38,17 +38,16 @@ else
 fi
 echo "Building Tuck $SHORT (build $COUNT) in $SRC"
 
-# Stamp the build copy (never the repo) so About Tuck names the commit.
+"$SRC/apple/scripts/build-core.sh"
+
+cd "$SRC/apple"
+xcodegen generate --quiet
+# Stamp the generated Info.plist of the build copy (never the repo) so About Tuck names the commit.
 PLIST="$SRC/apple/Tuck/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 0.1.0" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $COUNT" "$PLIST"
 /usr/libexec/PlistBuddy -c "Add :TuckCommit string $SHORT" "$PLIST" 2>/dev/null \
   || /usr/libexec/PlistBuddy -c "Set :TuckCommit $SHORT" "$PLIST"
-
-"$SRC/apple/scripts/build-core.sh"
-
-cd "$SRC/apple"
-xcodegen generate --quiet
 LOG="$BUILD/xcodebuild.log"
 if ! xcodebuild -project Tuck.xcodeproj -scheme Tuck -configuration Release \
     -destination 'platform=macOS' -derivedDataPath "$DD" build >"$LOG" 2>&1; then

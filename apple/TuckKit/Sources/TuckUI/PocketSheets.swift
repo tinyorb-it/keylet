@@ -306,7 +306,7 @@ struct SettingsSheet: View {
                 SyncSection(model: model)
 
                 #if os(iOS)
-                Text("Tuck also locks as soon as you leave the app when auto-lock is 1 min, and whenever the device locks. Copied items stay on this device and clear on their own.")
+                Text("Keylet also locks as soon as you leave the app when auto-lock is 1 min, and whenever the device locks. Copied items stay on this device and clear on their own.")
                     .tuckType(TuckTokens.Typography.body)
                     .foregroundStyle(TuckInk2())
                 #endif
@@ -466,7 +466,7 @@ private struct SyncSection: View {
                 .autocorrectionDisabled().tuckNoAutocapitalization()
                 .onSubmit(commit)
                 .tuckField(focused: focused)
-                .accessibilityLabel("Tuck Sync server")
+                .accessibilityLabel("Keylet Sync server")
                 .accessibilityIdentifier("sync.server")
             if let problem {
                 Text(problem).tuckType(TuckTokens.Typography.body).foregroundStyle(TuckTokens.Colors.warn)

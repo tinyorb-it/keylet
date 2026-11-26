@@ -44,7 +44,7 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
     case importTooLarge
     case importUnrecognized
     case importMalformed
-    /// A Bitwarden export Tuck can't read: password-protected, or locked to the Bitwarden account.
+    /// A Bitwarden export Keylet can't read: password-protected, or locked to the Bitwarden account.
     case importEncryptedBitwarden(passwordProtected: Bool)
     /// The `.tuck` archive needs the password it was exported with, and none was given.
     case archivePasswordRequired
@@ -61,8 +61,8 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
         case .notFound: "That item couldn't be found. It may have been deleted."
         case .corrupt: "This vault's data looks damaged and can't be read."
         case .invalidInput(let message): message.isEmpty ? "Something you entered isn't valid." : "Something you entered isn't valid: \(message)."
-        case .storage: "Tuck couldn't read or write the vault file."
-        case .internalFailure: "Something went wrong inside Tuck. Please try again."
+        case .storage: "Keylet couldn't read or write the vault file."
+        case .internalFailure: "Something went wrong inside Keylet. Please try again."
         case .noVault: "There's no vault on this device yet."
         case .vaultAlreadyExists: "A vault already exists on this device."
         case .wrongRecoveryKey: "That Recovery Kit doesn't match this vault."
@@ -70,19 +70,19 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
         case .noRecovery: "This vault has no Recovery Kit yet."
         case .noPendingRecovery: "That new Recovery Kit was never saved. Your current kit still works. Please start again."
         case .passwordRequired: "Enter your master password to make a new Recovery Kit."
-        case .network: "Tuck couldn't reach the sync server."
+        case .network: "Keylet couldn't reach the sync server."
         case .syncFailed: "Syncing didn't complete. Please try again."
         case .passkeyNotAllowed: "This site isn't allowed to use that passkey."
-        case .passkeyUnsupported: "Tuck can't make a passkey of the kind this site asks for."
+        case .passkeyUnsupported: "Keylet can't make a passkey of the kind this site asks for."
         case .passkeyUserVerificationRequired: "This site needs you to verify it's you first."
         case .passkeyExcluded: "A passkey for this account already exists."
         case .passkeyOccupied: "That login already has a passkey for another account."
         case .importTooLarge: "That file is too big to import. The limit is 64 MB."
-        case .importUnrecognized: "Tuck doesn't recognize this file. Export a CSV or JSON file from your other password manager and choose that."
+        case .importUnrecognized: "Keylet doesn't recognize this file. Export a CSV or JSON file from your other password manager and choose that."
         case .importMalformed: "This file looks damaged, so nothing was imported."
         case .importEncryptedBitwarden(let protected):
             protected
-                ? "This Bitwarden export is password-protected, which Tuck can't read yet. In Bitwarden, export again as JSON without encryption."
+                ? "This Bitwarden export is password-protected, which Keylet can't read yet. In Bitwarden, export again as JSON without encryption."
                 : "This Bitwarden export is locked to your Bitwarden account. In Bitwarden, export again as JSON without encryption."
         case .archivePasswordRequired: "Enter the password this file was exported with."
         case .archiveWrongPassword: "That password doesn't open this file, or the file is damaged."

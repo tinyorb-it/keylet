@@ -41,7 +41,7 @@ internal class AssistFieldNode(private val node: AssistStructure.ViewNode) : Fie
 class FillTarget(val fields: ParsedFields<AutofillId>, val target: Target)
 
 /**
- * Turns screens into fill responses (ADR 0004 section 8). Locked vault: only an "Unlock Tuck" entry, no titles or
+ * Turns screens into fill responses (ADR 0004 section 8). Locked vault: only an "Unlock Keylet" entry, no titles or
  * usernames. Unlocked: one dataset per matching login (title and username shown, never the password) plus
  * "Pick a login...". Inline suggestions are not offered yet.
  */
@@ -55,7 +55,7 @@ class AutofillEngine(
         override suspend fun login(id: String): LoginRecord? = model.login(id)
     })
 
-    /** Null when the screen has no password field, or is Tuck's own. */
+    /** Null when the screen has no password field, or is Keylet's own. */
     fun analyse(structure: AssistStructure): FillTarget? = analyse(context.packageName, structure, verifier)
 
     /** Null when there is nothing to offer (no vault, or still starting). */

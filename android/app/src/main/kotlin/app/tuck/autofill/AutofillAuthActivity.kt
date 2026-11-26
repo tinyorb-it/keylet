@@ -31,7 +31,7 @@ import app.tuck.screens.UnlockScreen
 import app.tuck.ui.TuckTheme
 
 /**
- * Unlocks Tuck for an autofill request, then returns the full response for the same screen (ADR 0004 section 8).
+ * Unlocks Keylet for an autofill request, then returns the full response for the same screen (ADR 0004 section 8).
  * Not exported, `FLAG_SECURE`, excluded from autofill. Cancel or back returns RESULT_CANCELED.
  */
 class AutofillAuthActivity : ComponentActivity() {

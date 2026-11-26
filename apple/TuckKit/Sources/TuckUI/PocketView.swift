@@ -144,7 +144,7 @@ public struct PocketView: View {
                 .font(.system(size: 32))
                 .foregroundStyle(TuckInk2())
                 .accessibilityHidden(true)
-            Text("Set up Tuck").tuckType(TuckTokens.Typography.headline)
+            Text("Set up Keylet").tuckType(TuckTokens.Typography.headline)
             Text("Make a vault to keep your passwords and codes on this device.")
                 .tuckType(TuckTokens.Typography.body)
                 .foregroundStyle(TuckInk2())

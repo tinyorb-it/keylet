@@ -12,7 +12,7 @@ struct TuckiOSApp: App {
         do {
             service = try VaultService(url: LaunchOptions.current.vaultURL)
         } catch {
-            fatalError("Tuck couldn't prepare its vault location: \(error.localizedDescription)")
+            fatalError("Keylet couldn't prepare its vault location: \(error.localizedDescription)")
         }
         let defaults = LaunchOptions.current.settingsDefaults()
         let model = AppModel(

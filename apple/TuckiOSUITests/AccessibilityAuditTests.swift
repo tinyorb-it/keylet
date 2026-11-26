@@ -112,7 +112,7 @@ final class AccessibilityAuditTests: XCTestCase {
         XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
         openSettings()
         app.buttons["Lock now"].tap()
-        XCTAssertTrue(exists(app.staticTexts["Tuck is locked"]), "unlock screen")
+        XCTAssertTrue(exists(app.staticTexts["Keylet is locked"]), "unlock screen")
         audit("unlock")
     }
 

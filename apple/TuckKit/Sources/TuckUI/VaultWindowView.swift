@@ -159,8 +159,8 @@ private struct VaultBrowser: View {
                 }
                 #endif
                 ToolbarItem {
-                    Button { model.lock() } label: { Label("Lock Tuck", systemImage: "lock") }
-                        .help("Lock Tuck (⌘L)")
+                    Button { model.lock() } label: { Label("Lock Keylet", systemImage: "lock") }
+                        .help("Lock Keylet (⌘L)")
                 }
             }
             .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)

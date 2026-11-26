@@ -52,7 +52,19 @@ public final class TuckSettings {
         }
     }
 
+    /// When the master password was last typed to unlock (or recover); quick unlock lapses after 14 days.
+    public var lastPasswordUnlock: Date? {
+        get {
+            access(keyPath: \.lastPasswordUnlock)
+            return defaults.object(forKey: Keys.lastPasswordUnlock) as? Date
+        }
+        set {
+            withMutation(keyPath: \.lastPasswordUnlock) { defaults.set(newValue, forKey: Keys.lastPasswordUnlock) }
+        }
+    }
+
     private enum Keys {
+        static let lastPasswordUnlock = "tuck.lastPasswordUnlock"
         static let autoLock = "tuck.autoLockMinutes"
         static let clipboardClear = "tuck.clipboardClearSeconds"
         static let lastUsed = "tuck.lastUsedItemID"

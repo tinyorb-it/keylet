@@ -1,6 +1,6 @@
-# Self-hosting Tuck Sync
+# Self-hosting Keylet Sync
 
-Tuck Sync is the optional drop-box that carries encrypted updates between your devices when they can't reach each other directly. You can run your own instead of using the hosted one. It is one small Docker image (about 54 MB).
+Keylet Sync is the optional drop-box that carries encrypted updates between your devices when they can't reach each other directly. You can run your own instead of using the hosted one. It is one small Docker image (about 54 MB).
 
 ## What the server can and can't see
 

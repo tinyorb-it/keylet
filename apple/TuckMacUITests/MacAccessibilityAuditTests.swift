@@ -43,7 +43,7 @@ final class MacAccessibilityAuditTests: TuckMacTestCase {
                 // each focused text field (the field editor) and one backs each selectable value (`.textSelection(.enabled)`).
                 // Probed with that check alone: 0 on onboarding and an empty vault; 1 with the unlock password, the search field
                 // (⌘F), the editor title, the sync server field or the current password focused; 3 with Birch Notes or Acme Mail
-                // open (3 selectable values each). Tuck's own tree is consistent both ways (walked with the AX API). Exactly that
+                // open (3 selectable values each). Keylet's own tree is consistent both ways (walked with the AX API). Exactly that
                 // many are allowed: focused text fields plus `detail.selectableRow` rows on screen.
                 if type == .parentChild, element == nil, hiddenTextViews < focusedInputs + selectableRows { hiddenTextViews += 1; return true }
                 // ink-2 text on the Fill capsule: the audit cannot see through the Fill's translucency. tools/check-contrast.mjs checks
@@ -52,15 +52,15 @@ final class MacAccessibilityAuditTests: TuckMacTestCase {
                 // Structural SwiftUI/AppKit containers (window content, split view sidebar, search host) with no label or identifier:
                 // they hold no content of their own; every control inside them is audited separately.
                 if type == .sufficientElementDescription, kind == .group, label.isEmpty, element?.identifier.isEmpty == true { return true }
-                // The detail header's host line (ink-2 on the detail background). Measured on Tuck's own active window: darkest glyph
+                // The detail header's host line (ink-2 on the detail background). Measured on Keylet's own active window: darkest glyph
                 // pixel #38404F on #FFFEFF (10.35:1) light, #CFD5DF on #232322 (10.63:1) dark. On a 1x display the audit's estimate
                 // of this thin 13-pt text comes out low ("not high enough unless font size is larger"), varying run to run.
                 if type == .contrast, kind == .staticText, screen == "vault", element?.value as? String == "notes.birch.example.com" { return true }
                 // The window title in the title bar is system-drawn; the audit samples the translucent title bar.
-                if type == .contrast, kind == .staticText, element?.value as? String == "Tuck" { return true }
+                if type == .contrast, kind == .staticText, element?.value as? String == "Keylet" { return true }
                 // Sidebar rows sit on the translucent sidebar material, which the audit samples from whatever is behind the window
                 // (the owner's desktop), so its verdict varies run to run. The material is system-drawn, so no token models it; measured
-                // behind the rows of Tuck's active vault window it is #F0F0F0 light / #313132 dark (ink-2 10.3:1 / 8.6:1), inside the
+                // behind the rows of Keylet's active vault window it is #F0F0F0 light / #313132 dark (ink-2 10.3:1 / 8.6:1), inside the
                 // worst backgrounds tools/check-contrast.mjs uses for in-glass text (#D2D2D2 / #3D3D40, where ink-2 still gets 7.71:1 / 7.18:1).
                 if type == .contrast, kind == .staticText, element?.frame.minX ?? 0 < scopeFrame.minX + 300, (element?.value as? String ?? "").contains(", ") { return true }
                 // Pocket text sits on system glass that the window server composites: the panel's own pixels are transparent,
@@ -90,8 +90,8 @@ final class MacAccessibilityAuditTests: TuckMacTestCase {
     func testAuditUnlock() throws {
         launch(seed: true)
         waitForVault()
-        try menu("Vault", "Lock Tuck")
-        XCTAssertTrue(exists(app.staticTexts["Tuck is locked"]), "unlock screen")
+        try menu("Vault", "Lock Keylet")
+        XCTAssertTrue(exists(app.staticTexts["Keylet is locked"]), "unlock screen")
         audit("unlock", in: vaultWindow)
     }
 
@@ -115,7 +115,7 @@ final class MacAccessibilityAuditTests: TuckMacTestCase {
     func testAuditSettings() throws {
         launch(seed: true)
         waitForVault()
-        try menu("Tuck", "Settings…")
+        try menu("Keylet", "Settings…")
         let change = app.buttons["settings.changePassword"]
         XCTAssertTrue(exists(change), "settings window")
         let window = app.windows.containing(.button, identifier: "settings.changePassword").firstMatch
@@ -125,7 +125,7 @@ final class MacAccessibilityAuditTests: TuckMacTestCase {
     func testAuditChangePassword() throws {
         launch(seed: true)
         waitForVault()
-        try menu("Tuck", "Settings…")
+        try menu("Keylet", "Settings…")
         try click(app.buttons["settings.changePassword"], "Change Password…")
         let sheet = vaultWindow.sheets.firstMatch
         XCTAssertTrue(exists(sheet.secureTextFields["changePassword.old"]), "change password sheet")

@@ -10,7 +10,7 @@ struct LaunchOptions {
     var pocketOpen = false
     /// Create a fresh demo vault and open onboarding at the Recovery Kit step, for screenshots.
     var showRecoveryKit = false
-    /// `--sync-server URL`: the Tuck Sync server to use.
+    /// `--sync-server URL`: the Keylet Sync server to use.
     var syncServer: URL?
     /// `--pair-dir PATH --pair-role sponsor|joiner`: file-based device pairing for two local apps.
     var pairDir: URL?

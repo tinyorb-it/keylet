@@ -3,7 +3,7 @@
     <string name="back">Back</string>
     <string name="cancel">Cancel</string>
     <string name="continue_label">Continue</string>
-    <string name="lock">Lock Tuck</string>
+    <string name="lock">Lock Keylet</string>
     <string name="password_mismatch">The two passwords don\'t match.</string>
 
     <string name="tab_vault">Vault</string>
@@ -12,12 +12,12 @@
     <string name="tab_settings">Settings</string>
     <string name="placeholder_coming">%1$s is coming soon.</string>
 
-    <string name="onboarding_welcome_title">Welcome to Tuck</string>
+    <string name="onboarding_welcome_title">Welcome to Keylet</string>
     <string name="onboarding_welcome_body">Your passwords and codes, kept safe on this device. Nothing is sent anywhere, and nobody else can read them.</string>
     <string name="onboarding_welcome_honest">There is no reset without your Recovery Kit. If you forget your master password and have no kit, your vault can\'t be opened.</string>
     <string name="onboarding_get_started">Get started</string>
     <string name="onboarding_choose_title">Choose a master password</string>
-    <string name="onboarding_choose_body">It\'s the one password you\'ll need to remember. Make it long: a few unrelated words works well. Tuck can\'t reset it for you.</string>
+    <string name="onboarding_choose_body">It\'s the one password you\'ll need to remember. Make it long: a few unrelated words works well. Keylet can\'t reset it for you.</string>
     <string name="onboarding_password_label">Master password</string>
     <string name="onboarding_confirm_label">Confirm master password</string>
     <string name="onboarding_suggest">Suggest a passphrase</string>
@@ -26,7 +26,7 @@
 
     <string name="kit_title">Your Recovery Kit</string>
     <string name="kit_title_new">Your new Recovery Kit</string>
-    <string name="kit_body">If you forget your master password, this kit is the only way back in. Tuck can\'t reset it for you, so keep it somewhere safe and offline.</string>
+    <string name="kit_body">If you forget your master password, this kit is the only way back in. Keylet can\'t reset it for you, so keep it somewhere safe and offline.</string>
     <string name="kit_body_new">Save this kit somewhere safe and offline. Your current kit keeps working until you confirm this one on the next step.</string>
     <string name="kit_card_label">Recovery Kit</string>
     <string name="kit_group_spoken">Group %1$d of %2$d: %3$s</string>
@@ -35,7 +35,7 @@
     <string name="kit_cancel">Cancel</string>
     <string name="kit_without">Without a kit, a forgotten master password can\'t be recovered. You can make a new one in Settings.</string>
     <string name="kit_skip_title">Skip the Recovery Kit?</string>
-    <string name="kit_skip_message">Without it, a forgotten master password can\'t be recovered, and Tuck can\'t reset it for you. You can make a new kit any time in Settings.</string>
+    <string name="kit_skip_message">Without it, a forgotten master password can\'t be recovered, and Keylet can\'t reset it for you. You can make a new kit any time in Settings.</string>
     <string name="kit_skip_confirm">Skip for now</string>
     <string name="kit_skip_cancel">Go back</string>
     <string name="kit_check_title">Check your copy</string>
@@ -57,7 +57,7 @@
         <item>eighth</item>
     </string-array>
 
-    <string name="unlock_title">Tuck is locked</string>
+    <string name="unlock_title">Keylet is locked</string>
     <string name="unlock_password_label">Master password</string>
     <string name="unlock_button">Unlock</string>
     <string name="unlock_working">Unlocking…</string>
@@ -66,17 +66,17 @@
         <item quantity="other">Try again in %1$d s</item>
     </plurals>
     <string name="bio_unlock_button">Unlock with fingerprint</string>
-    <string name="bio_prompt_title">Unlock Tuck</string>
+    <string name="bio_prompt_title">Unlock Keylet</string>
     <string name="bio_use_password">Use password</string>
     <string name="bio_notice_password_changed">The master password changed, so fingerprint unlock was turned off. Enter your master password.</string>
     <string name="bio_notice_enrollment">A fingerprint was added or removed, so fingerprint unlock was turned off. Enter your master password.</string>
     <string name="bio_notice_reset">Fingerprint unlock was turned off. Enter your master password.</string>
     <string name="bio_notice_lockout">Too many fingerprint attempts. Enter your master password.</string>
-    <string name="bio_notice_due">For safety, Tuck asks for your master password at least every 14 days.</string>
+    <string name="bio_notice_due">For safety, Keylet asks for your master password at least every 14 days.</string>
     <string name="bio_settings_title">Fingerprint</string>
     <string name="bio_settings_switch">Unlock with fingerprint</string>
     <string name="bio_settings_body">Skip typing the master password on this device. Adding or removing a fingerprint turns this off, and the master password is still needed at least every 14 days.</string>
-    <string name="bio_settings_none_enrolled">Add a fingerprint in the phone\'s settings to unlock Tuck with it.</string>
+    <string name="bio_settings_none_enrolled">Add a fingerprint in the phone\'s settings to unlock Keylet with it.</string>
     <string name="bio_enable_title">Turn on fingerprint unlock</string>
     <string name="bio_enable_body">Enter your master password to confirm, then touch the fingerprint sensor.</string>
     <string name="bio_enable_confirm">Turn on</string>
@@ -86,7 +86,7 @@
     <string name="bio_reenable_confirm">Turn on again</string>
     <string name="bio_reenable_dismiss">Not now</string>
     <string name="unlock_forgot">Forgot your password?</string>
-    <string name="unlock_no_kit">This vault doesn\'t have a Recovery Kit, so a forgotten master password can\'t be recovered. Tuck can\'t reset it for you.</string>
+    <string name="unlock_no_kit">This vault doesn\'t have a Recovery Kit, so a forgotten master password can\'t be recovered. Keylet can\'t reset it for you.</string>
 
     <string name="recovery_title">Use your Recovery Kit</string>
     <string name="recovery_body">Type the code from your Recovery Kit. Capitals and dashes don\'t matter, and you can paste it.</string>
@@ -209,7 +209,7 @@
     <string name="settings_hour">1 hr</string>
     <string name="settings_seconds">%1$d s</string>
     <string name="settings_never">Never</string>
-    <string name="settings_clipboard_note">Copied passwords and codes clear on their own after this time. Tuck marks them as sensitive so they stay out of keyboard suggestions.</string>
+    <string name="settings_clipboard_note">Copied passwords and codes clear on their own after this time. Keylet marks them as sensitive so they stay out of keyboard suggestions.</string>
     <string name="settings_password_title">Password</string>
     <string name="settings_password_body">Change the master password that unlocks this vault.</string>
     <string name="settings_change_password">Change password</string>
@@ -219,7 +219,7 @@
     <string name="settings_kit_make">Make a new Recovery Kit</string>
     <string name="settings_kit_setup">Set up a Recovery Kit</string>
     <string name="settings_sync_title">Sync</string>
-    <string name="settings_sync_label">Tuck Sync server</string>
+    <string name="settings_sync_label">Keylet Sync server</string>
     <string name="settings_sync_hint">https://sync.example.com</string>
     <string name="settings_sync_save">Save server</string>
     <string name="settings_sync_saved">Saved.</string>
@@ -229,7 +229,7 @@
     <string name="settings_trash_count">Trash (%1$d)</string>
     <string name="settings_trash_body">Logins you moved to the Trash. Restore them, or delete them for good.</string>
     <string name="settings_about">About</string>
-    <string name="settings_version">Tuck, version %1$s</string>
+    <string name="settings_version">Keylet, version %1$s</string>
     <string name="settings_open">Open</string>
 
     <string name="trash_title">Trash</string>
@@ -269,18 +269,18 @@
     <string name="rot_commit_failed">Something went wrong. Your current Recovery Kit still works.</string>
     <string name="close">Close</string>
     <string name="done">Done</string>
-    <string name="autofill_unlock">Unlock Tuck</string>
+    <string name="autofill_unlock">Unlock Keylet</string>
     <string name="autofill_remember_failed">Couldn\'t remember this for next time</string>
     <string name="autofill_pick">Pick a login…</string>
     <string name="autofill_pick_title">Pick a login</string>
     <string name="autofill_pick_confirm_title">Use this login in %1$s?</string>
-    <string name="autofill_pick_confirm_app">Tuck will remember it for this app.</string>
-    <string name="autofill_pick_confirm_site">Tuck will remember it for this site.</string>
+    <string name="autofill_pick_confirm_app">Keylet will remember it for this app.</string>
+    <string name="autofill_pick_confirm_site">Keylet will remember it for this site.</string>
     <string name="autofill_pick_confirm_yes">Use login</string>
     <string name="autofill_settings_title">Autofill</string>
-    <string name="autofill_settings_body">Fill logins into apps and browsers. Tuck asks you to unlock first, and shows nothing until you do.</string>
-    <string name="autofill_status_on">Tuck is your autofill service.</string>
-    <string name="autofill_status_off">Tuck is not your autofill service yet.</string>
-    <string name="autofill_use_button">Use Tuck for autofill</string>
+    <string name="autofill_settings_body">Fill logins into apps and browsers. Keylet asks you to unlock first, and shows nothing until you do.</string>
+    <string name="autofill_status_on">Keylet is your autofill service.</string>
+    <string name="autofill_status_off">Keylet is not your autofill service yet.</string>
+    <string name="autofill_use_button">Use Keylet for autofill</string>
     <string name="autofill_passkeys_later">Passkeys come in a later version.</string>
 </resources>

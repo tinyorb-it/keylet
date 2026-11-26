@@ -7,7 +7,7 @@ struct InputRefused: Error, CustomStringConvertible {
 /// Shared launch and input helpers for the Mac UI tests. Every test gets its own throwaway vault under /private/tmp.
 ///
 /// INPUT SAFETY: XCUITest on macOS drives the owner's real mouse and keyboard, so every input goes through
-/// `click` / `type` / `menu`. They refuse (XCTFail and throw) unless Tuck is the foreground app and the target is
+/// `click` / `type` / `menu`. They refuse (XCTFail and throw) unless Keylet is the foreground app and the target is
 /// hittable. Elements come only from `app`; no screen coordinates, no other apps, no screenshots, no Copy buttons.
 @MainActor
 class TuckMacTestCase: XCTestCase {
@@ -44,13 +44,13 @@ class TuckMacTestCase: XCTestCase {
         return InputRefused(description: message)
     }
 
-    /// Throws unless Tuck is the foreground app (activating it once if needed).
+    /// Throws unless Keylet is the foreground app (activating it once if needed).
     func requireForeground() throws {
         if app.state != .runningForeground {
             app.activate()
             _ = app.wait(for: .runningForeground, timeout: 5)
         }
-        guard app.state == .runningForeground else { throw refuse("Tuck is not the foreground app; refusing to send input") }
+        guard app.state == .runningForeground else { throw refuse("Keylet is not the foreground app; refusing to send input") }
     }
 
     /// Waits for the element to exist and be hittable, then returns; throws otherwise.
@@ -81,7 +81,7 @@ class TuckMacTestCase: XCTestCase {
         element.typeText(text)
     }
 
-    /// Clicks a menu item of Tuck's own menu bar, e.g. `menu("Vault", "Lock Tuck")`.
+    /// Clicks a menu item of Keylet's own menu bar, e.g. `menu("Vault", "Lock Keylet")`.
     func menu(_ bar: String, _ item: String) throws {
         let barItem = app.menuBars.menuBarItems[bar]
         try click(barItem, "menu \(bar)")
@@ -92,7 +92,7 @@ class TuckMacTestCase: XCTestCase {
 
     var vaultWindow: XCUIElement { app.windows["vault"] }
 
-    /// Tuck's own windows for failure messages. Never `app.debugDescription`: on macOS it includes the system
+    /// Keylet's own windows for failure messages. Never `app.debugDescription`: on macOS it includes the system
     /// Apple menu, whose Recent Items list the owner's apps and documents.
     var windowsTree: String {
         let windows = app.windows.allElementsBoundByIndex

@@ -114,16 +114,16 @@ import Testing
         var s = none
         s.notes = 3; s.cards = 1; s.sshKeys = 2; s.otherTypes = 4; s.empty = 5; s.tooLarge = 1; s.passkeysUnsupported = 1
         let lines = ImportSkipNotes.lines(s)
-        #expect(lines.contains("3 secure notes weren't imported. Tuck can't hold notes yet."))
-        #expect(lines.contains("1 card wasn't imported. Tuck can't hold cards yet."))
-        #expect(lines.contains("2 SSH keys weren't imported. Tuck can't hold SSH keys yet."))
-        #expect(lines.contains("4 other items of a kind Tuck can't hold yet weren't imported."))
+        #expect(lines.contains("3 secure notes weren't imported. Keylet can't hold notes yet."))
+        #expect(lines.contains("1 card wasn't imported. Keylet can't hold cards yet."))
+        #expect(lines.contains("2 SSH keys weren't imported. Keylet can't hold SSH keys yet."))
+        #expect(lines.contains("4 other items of a kind Keylet can't hold yet weren't imported."))
         #expect(lines.contains("5 empty entries were skipped."))
         #expect(lines.contains("1 entry was too large to import."))
         #expect(lines.contains("1 passkey couldn't be imported because its key wasn't usable. Its login was still imported."))
         var one = none
         one.empty = 1; one.identities = 1
         #expect(ImportSkipNotes.lines(one).contains("1 empty entry was skipped."))
-        #expect(ImportSkipNotes.lines(one).contains("1 identity wasn't imported. Tuck can't hold identities yet."))
+        #expect(ImportSkipNotes.lines(one).contains("1 identity wasn't imported. Keylet can't hold identities yet."))
     }
 }

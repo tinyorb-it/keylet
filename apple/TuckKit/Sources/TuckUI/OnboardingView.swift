@@ -64,7 +64,7 @@ public struct OnboardingView: View {
                 .font(.system(size: 44, weight: .regular))
                 .foregroundStyle(TuckTokens.Colors.liningInk)
                 .accessibilityHidden(true)
-            Text("Welcome to Tuck")
+            Text("Welcome to Keylet")
                 .tuckType(TuckTokens.Typography.display)
                 .accessibilityAddTraits(.isHeader)
             Text("Your passwords and codes, kept safe on this \(DeviceInfo.kind.replacingOccurrences(of: "This ", with: "")). Nothing is sent anywhere, and nobody else can read them.")
@@ -81,7 +81,7 @@ public struct OnboardingView: View {
         VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
             Text("Choose a master password")
                 .tuckType(TuckTokens.Typography.headline)
-            Text("It's the one password you'll need to remember. Make it long: a few unrelated words works well. Tuck can't reset it for you.")
+            Text("It's the one password you'll need to remember. Make it long: a few unrelated words works well. Keylet can't reset it for you.")
                 .tuckType(TuckTokens.Typography.body)
                 .foregroundStyle(TuckInk2())
                 .fixedSize(horizontal: false, vertical: true)

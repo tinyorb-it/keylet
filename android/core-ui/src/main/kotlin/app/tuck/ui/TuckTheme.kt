@@ -159,7 +159,7 @@ private fun tuckShapes() = Shapes(
     extraLarge = RoundedCornerShape(TuckTokens.RADIUS_SHEET.dp),
 )
 
-/** Material 3 theme from the Tuck tokens. Dynamic colour is off on purpose so the brand stays consistent. */
+/** Material 3 theme from the Keylet tokens. Dynamic colour is off on purpose so the brand stays consistent. */
 @Composable
 fun TuckTheme(darkTheme: Boolean = isSystemInDarkTheme(), content: @Composable () -> Unit) {
     val extra = if (darkTheme) {

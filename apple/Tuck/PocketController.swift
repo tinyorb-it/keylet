@@ -23,8 +23,8 @@ final class PocketPanel: NSPanel {
         isMovable = false
         animationBehavior = .none
         titleVisibility = .hidden
-        title = "Tuck Pocket"  // borderless, so never drawn; gives the panel an accessible name
-        setAccessibilityLabel("Tuck Pocket")
+        title = "Keylet Pocket"  // borderless, so never drawn; gives the panel an accessible name
+        setAccessibilityLabel("Keylet Pocket")
     }
 
     override var canBecomeKey: Bool { true }
@@ -92,10 +92,10 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     private func configureStatusItem() {
         guard let button = statusItem.button else { return }
-        let image = NSImage(systemSymbolName: "lock.rectangle.stack", accessibilityDescription: "Tuck")
+        let image = NSImage(systemSymbolName: "lock.rectangle.stack", accessibilityDescription: "Keylet")
         image?.isTemplate = true
         button.image = image
-        button.toolTip = "Tuck"
+        button.toolTip = "Keylet"
         button.target = self
         button.action = #selector(statusItemClicked(_:))
         button.sendAction(on: [.leftMouseUp, .rightMouseUp])
@@ -141,12 +141,12 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
         close(trigger: .keyboard)
         let menu = NSMenu()
         menu.delegate = self
-        menu.addItem(withTitle: "Open Tuck", action: #selector(openVaultWindowAction), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "Open Keylet", action: #selector(openVaultWindowAction), keyEquivalent: "").target = self
         let lock = menu.addItem(withTitle: "Lock", action: #selector(lockAction), keyEquivalent: "")
         lock.target = self
         lockItem = lock
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Quit Tuck", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(withTitle: "Quit Keylet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
         statusItem.button?.performClick(nil)
         statusItem.menu = nil

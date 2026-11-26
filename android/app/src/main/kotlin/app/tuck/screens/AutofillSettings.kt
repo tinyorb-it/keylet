@@ -25,7 +25,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import app.tuck.R
 
-/** Settings: whether Tuck is the autofill service, and the system prompt to make it so. Re-checked on every resume. */
+/** Settings: whether Keylet is the autofill service, and the system prompt to make it so. Re-checked on every resume. */
 @Composable
 internal fun AutofillSection() {
     val context = LocalContext.current

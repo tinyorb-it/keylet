@@ -94,7 +94,7 @@ struct KitPrintPage: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 28) {
             VStack(alignment: .leading, spacing: 4) {
-                Text("Tuck Recovery Kit").font(.system(size: 30, weight: .bold, design: .rounded))
+                Text("Keylet Recovery Kit").font(.system(size: 30, weight: .bold, design: .rounded))
                 Text(date.formatted(date: .long, time: .omitted)).font(.system(size: 14))
             }
             VStack(alignment: .leading, spacing: 14) {
@@ -110,7 +110,7 @@ struct KitPrintPage: View {
             VStack(alignment: .leading, spacing: 10) {
                 Text("1.  Keep this somewhere safe and offline, like a drawer or a safe.")
                 Text("2.  You'll need it only if you forget your master password.")
-                Text("3.  Making a new kit in Tuck replaces this one, and this one stops working.")
+                Text("3.  Making a new kit in Keylet replaces this one, and this one stops working.")
             }
             .font(.system(size: 14))
             Spacer(minLength: 0)
@@ -141,7 +141,7 @@ enum KitPrinter {
         info.horizontalPagination = .fit
         info.verticalPagination = .fit
         let operation = NSPrintOperation(view: hosting, printInfo: info)
-        operation.jobTitle = "Tuck Recovery Kit"
+        operation.jobTitle = "Keylet Recovery Kit"
         operation.showsPrintPanel = true
         if let window = NSApp.keyWindow {
             operation.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil)
@@ -163,7 +163,7 @@ enum KitPrinter {
         }
         let info = UIPrintInfo(dictionary: nil)
         info.outputType = .general
-        info.jobName = "Tuck Recovery Kit"
+        info.jobName = "Keylet Recovery Kit"
         let controller = UIPrintInteractionController.shared
         controller.printInfo = info
         controller.printingItem = pdf as Data
@@ -214,7 +214,7 @@ struct KitFlowView: View {
             Button("Skip for now", role: .destructive) { (onSkip ?? onFinish)() }
             Button("Go back", role: .cancel) {}
         } message: {
-            Text("Without it, a forgotten master password can't be recovered, and Tuck can't reset it for you. You can make a new kit any time in Settings.")
+            Text("Without it, a forgotten master password can't be recovered, and Keylet can't reset it for you. You can make a new kit any time in Settings.")
         }
         .onDisappear { entry = "" }
     }
@@ -224,7 +224,7 @@ struct KitFlowView: View {
             Text(replacing ? "Your new Recovery Kit" : "Your Recovery Kit").tuckType(TuckTokens.Typography.headline)
             Text(replacing
                  ? "Save this kit somewhere safe and offline. Your current kit keeps working until you confirm this one on the next step."
-                 : "If you forget your master password, this kit is the only way back in. Tuck can't reset it for you, so keep it somewhere safe and offline.")
+                 : "If you forget your master password, this kit is the only way back in. Keylet can't reset it for you, so keep it somewhere safe and offline.")
                 .tuckType(TuckTokens.Typography.body)
                 .foregroundStyle(TuckInk2())
                 .fixedSize(horizontal: false, vertical: true)

@@ -1,5 +1,5 @@
 ---
-name: Tuck
+name: Keylet
 description: A free, local-first password manager whose one panel, the Pocket, is a single sheet of Liquid Glass with colour only from the site you are on.
 colors:
   paper: "#F7F7FA"
@@ -187,7 +187,7 @@ components:
     size: "26px"
 ---
 
-# Design System: Tuck
+# Design System: Keylet
 
 Recorded from the built Pocket (`design/prototypes/pocket/index.html`, Liquid variant, the `.pg`/`.pgl` stylesheet) after the finish review (final verdict: ship). The desktop wallpapers, the fake menu bar and the keyboard-hint pill in that file are staging, not system. Frontmatter is normative; the prose names values only as context. Dark values carry a `-dark` suffix; Increase Contrast values a `-contrast` suffix.
 

@@ -33,7 +33,7 @@ extension ImportFormat {
         case .chromeCsv: "Chrome, Edge or Brave (CSV)"
         case .firefoxCsv: "Firefox (CSV)"
         case .appleCsv: "Apple Passwords (CSV)"
-        case .tuckArchive: "Tuck archive"
+        case .tuckArchive: "Keylet archive"
         case .bitwardenJsonProtected: "Bitwarden (password-protected JSON)"
         }
     }
@@ -58,19 +58,19 @@ public enum ImportSkipNotes {
         var out: [String] = []
         func n(_ c: UInt32, _ one: String, _ many: String) -> String { c == 1 ? one : "\(c) \(many)" }
         if s.notes > 0 {
-            out.append("\(n(s.notes, "1 secure note", "secure notes")) \(s.notes == 1 ? "wasn't" : "weren't") imported. Tuck can't hold notes yet.")
+            out.append("\(n(s.notes, "1 secure note", "secure notes")) \(s.notes == 1 ? "wasn't" : "weren't") imported. Keylet can't hold notes yet.")
         }
         if s.cards > 0 {
-            out.append("\(n(s.cards, "1 card", "cards")) \(s.cards == 1 ? "wasn't" : "weren't") imported. Tuck can't hold cards yet.")
+            out.append("\(n(s.cards, "1 card", "cards")) \(s.cards == 1 ? "wasn't" : "weren't") imported. Keylet can't hold cards yet.")
         }
         if s.identities > 0 {
-            out.append("\(n(s.identities, "1 identity", "identities")) \(s.identities == 1 ? "wasn't" : "weren't") imported. Tuck can't hold identities yet.")
+            out.append("\(n(s.identities, "1 identity", "identities")) \(s.identities == 1 ? "wasn't" : "weren't") imported. Keylet can't hold identities yet.")
         }
         if s.sshKeys > 0 {
-            out.append("\(n(s.sshKeys, "1 SSH key", "SSH keys")) \(s.sshKeys == 1 ? "wasn't" : "weren't") imported. Tuck can't hold SSH keys yet.")
+            out.append("\(n(s.sshKeys, "1 SSH key", "SSH keys")) \(s.sshKeys == 1 ? "wasn't" : "weren't") imported. Keylet can't hold SSH keys yet.")
         }
         if s.otherTypes > 0 {
-            out.append("\(n(s.otherTypes, "1 other item", "other items")) of a kind Tuck can't hold yet \(s.otherTypes == 1 ? "wasn't" : "weren't") imported.")
+            out.append("\(n(s.otherTypes, "1 other item", "other items")) of a kind Keylet can't hold yet \(s.otherTypes == 1 ? "wasn't" : "weren't") imported.")
         }
         if s.empty > 0 {
             out.append("\(n(s.empty, "1 empty entry", "empty entries")) \(s.empty == 1 ? "was" : "were") skipped.")

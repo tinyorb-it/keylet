@@ -20,8 +20,8 @@ object VaultMessages {
         is TuckException.Corrupt -> "This vault's data looks damaged and can't be read."
         is TuckException.InvalidInput ->
             if (e.detail.isEmpty()) "Something you entered isn't valid." else "Something you entered isn't valid: ${e.detail}."
-        is TuckException.Io, is VaultException.Storage -> "Tuck couldn't read or write the vault file."
-        is TuckException.Internal -> "Something went wrong inside Tuck. Please try again."
+        is TuckException.Io, is VaultException.Storage -> "Keylet couldn't read or write the vault file."
+        is TuckException.Internal -> "Something went wrong inside Keylet. Please try again."
         is VaultException.NoVault -> "There's no vault on this device yet."
         is VaultException.AlreadyExists -> "A vault already exists on this device."
         is TuckException.WrongRecoveryKey -> "That Recovery Kit doesn't match this vault."

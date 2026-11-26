@@ -6,7 +6,7 @@ final class TuckMacTransferUITests: TuckMacTestCase {
         let out = vaultDir.appendingPathComponent("out.csv")
         launch(seed: true, extra: ["--export-path", out.path])
         waitForVault()
-        try menu("Tuck", "Settings…")
+        try menu("Keylet", "Settings…")
         let export = app.buttons["settings.export"]
         // At larger text sizes the Settings window scrolls; bring the button into view first.
         if exists(export), !export.isHittable { app.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -600) }

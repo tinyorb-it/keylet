@@ -1,11 +1,11 @@
 {
   "manifest_version": 3,
-  "name": "Tuck",
+  "name": "Keylet",
   "version": "0.0.1",
-  "description": "Tuck password manager (not built yet).",
+  "description": "Keylet password manager (not built yet).",
   "permissions": ["nativeMessaging"],
   "action": {
-    "default_title": "Tuck",
+    "default_title": "Keylet",
     "default_popup": "popup.html"
   }
 }

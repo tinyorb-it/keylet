@@ -41,7 +41,7 @@ public enum RecoveryKitRequest: Identifiable, Hashable, Sendable {
     public var id: String { self == .setUp ? "set-up" : "replace" }
 }
 
-/// Where Tuck Sync stands, for Settings and the menu.
+/// Where Keylet Sync stands, for Settings and the menu.
 public enum SyncStatus: Equatable, Sendable {
     /// No sync server is set.
     case off
@@ -147,6 +147,31 @@ public final class AppModel {
 
     public private(set) var syncStatus: SyncStatus = .off
 
+    // MARK: Quick unlock state (macOS only in effect; plain values so @Observable tracks them)
+
+    /// Raw names of the quick-unlock methods enabled for this vault.
+    private var quickUnlockRaw: Set<String> = []
+    /// True after a password change turned quick unlock off, so Settings can say to turn it back on.
+    public private(set) var quickUnlockNeedsReenable = false
+    /// Longest the master password may go unasked while quick unlock is on (ADR 0005 section 3).
+    public static let quickUnlockMaxAge: TimeInterval = 14 * 24 * 60 * 60
+
+    /// False when the master password was never typed here or not within 14 days: quick unlock is then not offered.
+    public var quickUnlockAllowed: Bool {
+        guard let last = settings.lastPasswordUnlock else { return false }
+        let age = now().timeIntervalSince(last)
+        return age <= Self.quickUnlockMaxAge
+    }
+
+    /// Quick unlock is on for some method but lapsed: the unlock screen says the password is needed.
+    public var quickUnlockLapsed: Bool { !quickUnlockRaw.isEmpty && !quickUnlockAllowed }
+
+    #if os(macOS)
+    /// Enabled methods for this vault.
+    public var quickUnlock: Set<QuickUnlockMethod> { Set(quickUnlockRaw.compactMap(QuickUnlockMethod.init(rawValue:))) }
+    private var quickStore: QuickUnlockStore { QuickUnlockStore(directory: service.quickUnlockDirectory) }
+    #endif
+
     /// A server for this session only (DEBUG `--sync-server`); it wins over the saved setting and is
     /// never written to `UserDefaults`, which a Release build of the same app shares.
     public var syncServerOverride: URL? {
@@ -156,7 +181,7 @@ public final class AppModel {
         }
     }
 
-    /// The Tuck Sync server (https, or http on the user's own network); nil turns sync off. Setting
+    /// The Keylet Sync server (https, or http on the user's own network); nil turns sync off. Setting
     /// one saves it, drops any session override and syncs right away if unlocked.
     public var syncServer: URL? {
         get {
@@ -206,6 +231,12 @@ public final class AppModel {
         guard !started else { return }
         started = true
         phase = await service.vaultExists ? .locked : .noVault
+        #if os(macOS)
+        await refreshQuickUnlock()
+        if phase == .locked, quickUnlockAllowed, quickUnlock.contains(.macLogin) {
+            await quickUnlock(.macLogin)
+        }
+        #endif
     }
 
     public func clearError() { errorMessage = nil }
@@ -231,6 +262,7 @@ public final class AppModel {
             sessionHeld = true
             hasRecovery = true
             authenticatedAt = monotonic()
+            settings.lastPasswordUnlock = now()
             return kit
         } catch {
             errorMessage = message(for: error)
@@ -256,6 +288,7 @@ public final class AppModel {
             lockedOutUntil = nil
             sessionHeld = true
             authenticatedAt = monotonic()
+            settings.lastPasswordUnlock = now()
             return nil
         } catch {
             errorMessage = message(for: error)
@@ -348,6 +381,15 @@ public final class AppModel {
             backoff.recordSuccess()
             lockedOutUntil = nil
             authenticatedAt = monotonic()
+            settings.lastPasswordUnlock = now()
+            #if os(macOS)
+            // The unlock secret changed with the password, so every wrap is stale.
+            if !quickUnlockRaw.isEmpty, let id = await vaultIDForQuickUnlock() {
+                quickStore.disableAll(vaultID: id)
+                quickUnlockNeedsReenable = true
+            }
+            await refreshQuickUnlock()
+            #endif
             scheduleSync()
             return report
         } catch VaultError.wrongPassword {
@@ -440,7 +482,7 @@ public final class AppModel {
 
     /// Exports the vault after re-checking the master password (same message and back-off as unlock).
     /// With no `destination` the file goes to a private temp folder (mode 0700) as
-    /// "Tuck Export <date>.<ext>"; call `finishExport()` when the person is done with it.
+    /// "Keylet Export <date>.<ext>"; call `finishExport()` when the person is done with it.
     public func export(
         format: ExportFormat, masterPassword: String, exportPassword: String?, to destination: URL? = nil
     ) async -> ExportOutcome? {
@@ -465,7 +507,7 @@ public final class AppModel {
                 let f = DateFormatter()
                 f.locale = Locale(identifier: "en_US_POSIX")
                 f.dateFormat = "yyyy-MM-dd"
-                target = dir.appending(path: "Tuck Export \(f.string(from: Date())).\(format.fileExtension)")
+                target = dir.appending(path: "Keylet Export \(f.string(from: Date())).\(format.fileExtension)")
             }
             let summary = try await service.export(
                 toPath: target.path, format: format, masterPassword: masterPassword,
@@ -584,6 +626,7 @@ public final class AppModel {
             backoff.recordSuccess()
             lockedOutUntil = nil
             authenticatedAt = monotonic()
+            settings.lastPasswordUnlock = now()
             await enterUnlocked()
         } catch VaultError.wrongPassword {
             backoff.recordFailure(at: now())
@@ -651,6 +694,9 @@ public final class AppModel {
         await refreshDevices()
         startIdleWatch()
         startSyncLoop()
+        #if os(macOS)
+        await refreshQuickUnlock()
+        #endif
     }
 
     /// For a vault just made by joining another device's vault: the service is already unlocked.
@@ -662,6 +708,144 @@ public final class AppModel {
         authenticatedAt = monotonic()
         await enterUnlocked()
     }
+
+    // MARK: Quick unlock (macOS, ADR 0005)
+
+    #if os(macOS)
+    private func vaultIDForQuickUnlock() async -> String? {
+        // Not cached: the vault can be replaced (recovery, joining), and the lookup is cheap.
+        try? await service.vaultID()
+    }
+
+    /// Re-reads which methods are on for this vault.
+    public func refreshQuickUnlock() async {
+        guard phase != .noVault, let id = await vaultIDForQuickUnlock() else {
+            quickUnlockRaw = []
+            return
+        }
+        let store = quickStore
+        quickUnlockRaw = Set(QuickUnlockMethod.allCases.filter { store.isEnabled($0, vaultID: id) }.map(\.rawValue))
+    }
+
+    /// Unlocks with a quick-unlock method. The Secure Enclave step runs off the main actor (it waits for
+    /// Touch ID and runs PBKDF2). Does not open the recent-authentication window.
+    public func quickUnlock(_ m: QuickUnlockMethod, pin: String? = nil) async {
+        guard phase == .locked, !isWorking, quickUnlockAllowed else { return }
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        await pendingLock?.value
+        guard let id = await vaultIDForQuickUnlock() else { return }
+        let store = quickStore
+        var secret: Data
+        do {
+            secret = try await Task.detached {
+                try store.unwrap(m, pin: pin, vaultID: id, reason: "Unlock Keylet")
+            }.value
+        } catch {
+            await quickUnlockFailed(error, method: m)
+            return
+        }
+        defer { Self.zero(&secret) }
+        do {
+            try await service.unlock(secret: secret)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            // No authenticatedAt: a quick unlock is not proof of the master password.
+            await enterUnlocked()
+        } catch VaultError.wrongPassword, VaultError.passwordRequired {
+            store.disableAll(vaultID: id)
+            await refreshQuickUnlock()
+            errorMessage = "Your master password changed. Enter it once to turn quick unlock back on."
+        } catch {
+            if !noteThrottle(error) { errorMessage = message(for: error) }
+        }
+    }
+
+    private func quickUnlockFailed(_ error: any Error, method m: QuickUnlockMethod) async {
+        guard let e = error as? QuickUnlockError else {
+            errorMessage = message(for: error)
+            return
+        }
+        switch e {
+        case .cancelled, .unavailable: break
+        case .notSet: await refreshQuickUnlock()
+        case .biometryLockout: errorMessage = "Touch ID is locked. Use your master password."
+        case .wrongPIN(let remaining):
+            errorMessage = remaining == 1 ? "Wrong PIN. 1 try left." : "Wrong PIN. \(remaining) tries left."
+        case .invalidPIN: errorMessage = "Enter your 4–8 digit PIN."
+        case .invalidated:
+            await refreshQuickUnlock()
+            errorMessage = m == .pin
+                ? "Too many wrong PINs. Use your master password."
+                : "Quick unlock was turned off. Use your master password."
+        }
+    }
+
+    /// Turns a method on. Needs the vault unlocked and the master password (same back-off as `verifyPassword`).
+    public func enableQuickUnlock(_ m: QuickUnlockMethod, password: String, pin: String?) async -> Bool {
+        guard phase == .unlocked, !isWorking else { return false }
+        if m == .pin, !QuickUnlockPIN.isValid(pin ?? "") {
+            errorMessage = "Enter your 4–8 digit PIN."
+            return false
+        }
+        guard await verifyPassword(password) else { return false }
+        guard phase == .unlocked else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        guard let id = await vaultIDForQuickUnlock() else {
+            errorMessage = "Couldn't turn on quick unlock."
+            return false
+        }
+        let store = quickStore
+        var secret: Data
+        do {
+            secret = try await service.unlockSecret()
+        } catch {
+            handle(error)
+            return false
+        }
+        defer { Self.zero(&secret) }
+        let copy = secret
+        do {
+            try await Task.detached { try store.enable(m, secret: copy, pin: pin, vaultID: id) }.value
+        } catch QuickUnlockError.invalidPIN {
+            errorMessage = "Enter your 4–8 digit PIN."
+            return false
+        } catch QuickUnlockError.unavailable {
+            errorMessage = "This isn't available on this Mac."
+            return false
+        } catch {
+            errorMessage = "Couldn't turn on quick unlock."
+            return false
+        }
+        settings.lastPasswordUnlock = now()
+        quickUnlockNeedsReenable = false
+        await refreshQuickUnlock()
+        return true
+    }
+
+    /// Turns a method off. No password needed.
+    public func disableQuickUnlock(_ m: QuickUnlockMethod) {
+        Task {
+            if let id = await vaultIDForQuickUnlock() { quickStore.disable(m, vaultID: id) }
+            await refreshQuickUnlock()
+        }
+    }
+
+    /// The Mac was unlocked (screen unlock): opens the vault if macLogin is on.
+    public func macDidUnlock() async {
+        guard phase == .locked, quickUnlockAllowed else { return }
+        await refreshQuickUnlock()
+        if quickUnlock.contains(.macLogin) { await quickUnlock(.macLogin) }
+    }
+
+    private static func zero(_ data: inout Data) {
+        data.withUnsafeMutableBytes { raw in
+            if let base = raw.baseAddress { memset(base, 0, raw.count) }
+        }
+    }
+    #endif
 
     // MARK: Sync
 
@@ -906,5 +1090,12 @@ public final class AppModel {
 
     private func message(for error: any Error) -> String {
         (error as? LocalizedError)?.errorDescription ?? "Something went wrong. Please try again."
+    }
+}
+
+/// A quick-unlock PIN is 4 to 8 ASCII digits.
+public enum QuickUnlockPIN {
+    public static func isValid(_ pin: String) -> Bool {
+        (4...8).contains(pin.utf8.count) && pin.utf8.allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
     }
 }

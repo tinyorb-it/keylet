@@ -19,4 +19,4 @@ Then, from `android/`:
 ./gradlew :tuck-core:testDebugUnitTest :app:assembleDebug
 ```
 
-`devclient` is a **test fixture only**: a plain-Views login form ("Tuck Dev Login": username, password, Sign in) for driving Tuck's autofill by hand or from a script. It is never shipped, holds no secrets and never echoes the password. Build it with `./gradlew :devclient:assembleDebug`.
+`devclient` is a **test fixture only**: a plain-Views login form ("Keylet Dev Login": username, password, Sign in) for driving Keylet's autofill by hand or from a script. It is never shipped, holds no secrets and never echoes the password. Build it with `./gradlew :devclient:assembleDebug`.

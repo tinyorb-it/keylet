@@ -14,7 +14,7 @@ struct PrivacyCoverContent: View {
                 Image(systemName: "lock.rectangle.stack")
                     .font(.system(size: 44))
                     .foregroundStyle(TuckTokens.Colors.liningInk)
-                Text("Tuck").tuckType(TuckTokens.Typography.display)
+                Text("Keylet").tuckType(TuckTokens.Typography.display)
             }
             .accessibilityHidden(true)
         }

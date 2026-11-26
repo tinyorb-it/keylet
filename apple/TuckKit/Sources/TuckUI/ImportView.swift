@@ -51,7 +51,7 @@ struct ImportView: View {
 
     private var choose: some View {
         VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
-            Text("Choose a file exported from Bitwarden, Chrome, Edge, Brave, Firefox, Apple Passwords or Tuck. Tuck reads it on this device and doesn't keep a copy.")
+            Text("Choose a file exported from Bitwarden, Chrome, Edge, Brave, Firefox, Apple Passwords or Keylet. Keylet reads it on this device and doesn't keep a copy.")
                 .tuckType(TuckTokens.Typography.body)
                 .fixedSize(horizontal: false, vertical: true)
             errorText
@@ -154,7 +154,7 @@ struct ImportView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if format != .tuckArchive && format != .bitwardenJsonProtected {
-                Text("That file isn't encrypted. Delete it now that your logins are in Tuck.")
+                Text("That file isn't encrypted. Delete it now that your logins are in Keylet.")
                     .tuckType(TuckTokens.Typography.body)
                     .foregroundStyle(TuckTokens.Colors.warn)
                     .fixedSize(horizontal: false, vertical: true)

@@ -1,4 +1,4 @@
-// Test fixture only (see android/README.md): a plain-Views login screen for exercising Tuck's autofill.
+// Test fixture only (see android/README.md): a plain-Views login screen for exercising Keylet's autofill.
 plugins {
     alias(libs.plugins.android.application)
 }

@@ -1,4 +1,4 @@
-# Tuck — Cryptography Specification
+# Keylet — Cryptography Specification
 
 - **Version:** draft 2 (Phase 0.3; the §14 questions are closed), 2026-11-16, with the Sealed box and Recovery Key details added on 2026-11-17
 - **Status:** Design spec. Not implemented, not reviewed. External review is required before v1.0 (PLAN.md Phase 9).
@@ -40,7 +40,7 @@ Notation: `‖` concatenation · `u8/u16/u32/u64` big-endian unsigned integers �
 | `vault_id` | 16 | `rand(16)` at creation; never changes | everywhere (not secret) | yes |
 | `epoch` | u32 | 0 at creation, +1 per VK rotation | header, envelopes | yes |
 | `IK` Item Key | 32 | `rand(32)` per item | wrapped under `KWK` | wrapped only |
-| `RK` Recovery Key | 16 (128-bit) | `rand(16)`, shown once as the Recovery Kit | **never stored by Tuck**; paper or the user's own storage | only as the printed Kit |
+| `RK` Recovery Key | 16 (128-bit) | `rand(16)`, shown once as the Recovery Kit | **never stored by Keylet**; paper or the user's own storage | only as the printed Kit |
 | `RSK/RPK` Recovery KEM pair | X-Wing | derived from RK (§7.1) | `RPK` in the synced vault state; `RSK` only in memory during recovery | `RPK` yes (inside encrypted state) |
 | `DSK/DPK` Device signing pair | Ed25519 | `rand` at device setup | OS keystore (§5.4) | `DPK` yes |
 | `DKSK/DKPK` Device KEM pair | X-Wing | `rand` at device setup | OS keystore | `DKPK` yes |
@@ -54,7 +54,7 @@ Notation: `‖` concatenation · `u8/u16/u32/u64` big-endian unsigned integers �
 |---|---|---|
 | `"tuck/v1/kwk"` | KWK | wraps item keys |
 | `"tuck/v1/olk"` | OLK | encrypts op-log entries and snapshots |
-| `"tuck/v1/mailbox-id"` | MBID | Tuck Sync mailbox address (first 16 bytes) |
+| `"tuck/v1/mailbox-id"` | MBID | Keylet Sync mailbox address (first 16 bytes) |
 | `"tuck/v1/mailbox-token"` | MBT | bearer token for that mailbox. The server stores `H(MBT)` only |
 | `"tuck/v1/backup-write"` | BWT | write token for the backup slot. The server stores `H(BWT)` |
 | `"tuck/v1/discovery"` | DK | home-network discovery tags (§9.1) |
@@ -136,7 +136,7 @@ The app benchmarks at setup and may raise `t` (never lower it below the table). 
 |---|---|---|
 | Biometric (Apple) | Secure Enclave P-256 key with `kSecAccessControlBiometryCurrentSet` + `.privateKeyUsage`. Seal with `SecKeyCreateEncryptedData(.eciesEncryptionCofactorX963SHA256AESGCM, VK ‖ epoch)` | Re-enrolling biometrics invalidates it, so the password is needed once |
 | Biometric (Android) | Keystore AES-256-GCM key, `setUserAuthenticationRequired(true)`, `setInvalidatedByBiometricEnrollment(true)`, StrongBox when available, used through `BiometricPrompt.CryptoObject` | Wraps this device's LUK rather than VK ‖ epoch, so a password change needs the password once (ADR 0004 §1) |
-| Windows Hello | `KeyCredentialManager` key (RSA, PKCS#1 v1.5, so signatures are deterministic) signs a fixed challenge `H("tuck/v1/hello" ‖ vault_id ‖ device_id)`. `HKDF(H(sig), salt = vault_id, info = "tuck/v1/hello" ‖ device_id, 32)` wraps VK as an Envelope, plus a DPAPI layer | Same pattern as KeePassXC. If the signature ever changes, the AEAD fails, and Tuck asks for the password once and re-enrols. Never stored in Windows Credential Manager (§14 Q5) |
+| Windows Hello | `KeyCredentialManager` key (RSA, PKCS#1 v1.5, so signatures are deterministic) signs a fixed challenge `H("tuck/v1/hello" ‖ vault_id ‖ device_id)`. `HKDF(H(sig), salt = vault_id, info = "tuck/v1/hello" ‖ device_id, 32)` wraps VK as an Envelope, plus a DPAPI layer | Same pattern as KeePassXC. If the signature ever changes, the AEAD fails, and Keylet asks for the password once and re-enrols. Never stored in Windows Credential Manager (§14 Q5) |
 | Linux | Secret Service item + polkit prompt | Weakest platform; documented in the threat model |
 | Recovery | `Sealed(kind 0x13)` of `VK ‖ epoch` to `RPK` (§7) | Lets any device rotate VK without knowing RK |
 
@@ -256,7 +256,7 @@ Uses:
 
 Rotation ("I lost my Recovery Kit"): any unlocked device makes `RK2`, shows it once, publishes `RPK2` (op `recovery_rotate`), re-seals VK to it, deletes the old backup slot, and creates a new one.
 
-### 7.2 Backup slot on Tuck Sync
+### 7.2 Backup slot on Keylet Sync
 Created once, by the device that generated RK (it holds RK in memory at that moment): `PUT /backup/{backup_id}` with `H(BWT)` and `H(BRT)`. Writing needs `BWT`, which any device can derive from VK. Reading needs `BRT`, which only the Recovery Kit gives. After a VK rotation, the rotating device presents the old `BWT` to set `H(BWT')`.
 
 ### 7.3 Backup contents
@@ -285,7 +285,7 @@ Valid for 120 s. One use. Regenerated on dismiss.
 6-word fallback: `code` = 6 words from the EFF short wordlist (1 296 words, ≈ 62 bits), also 120 s and one use.
 
 ### 8.3 Bluetooth LE transport
-- `svc_uuid = UUIDv8(HKDF(secret, salt = "tuck/v1/ble", info = "svc", 16))`, so observers see a random UUID with no link to Tuck.
+- `svc_uuid = UUIDv8(HKDF(secret, salt = "tuck/v1/ble", info = "svc", 16))`, so observers see a random UUID with no link to Keylet.
 - **The scanner (phone) advertises** `svc_uuid` as a GATT peripheral. **The displayer (desktop) scans** and connects as central. This works with `btleplug` on Windows/Linux, which supports only the central role.
 - GATT: one write characteristic (central → peripheral) and one notify characteristic (peripheral → central). Frames: `u16 len ‖ bytes`, chunked to the negotiated MTU.
 - BLE link-layer pairing/bonding is **not used and not trusted**. All security comes from the steps below.
@@ -311,7 +311,7 @@ Valid for 120 s. One use. Regenerated on dismiss.
 Exact message bytes, key-confirmation order, the channel nonce, Hello encoding and the SAS emoji table: ADR 0003 §9.
 
 ### 8.5 Welcome (sponsor → joiner, inside the channel)
-`Welcome := { vault_id, epoch, VK, device_list (signed state), RPK, sync_mode, server_url, pw_verify (§8.6) }`. The sponsor also signs and publishes `device_add(joiner)`. Bulk vault data then syncs over the home network, the internet or Tuck Sync (§9). BLE carries only keys and a few KB of state.
+`Welcome := { vault_id, epoch, VK, device_list (signed state), RPK, sync_mode, server_url, pw_verify (§8.6) }`. The sponsor also signs and publishes `device_add(joiner)`. Bulk vault data then syncs over the home network, the internet or Keylet Sync (§9). BLE carries only keys and a few KB of state.
 
 **Refined by ADR 0003 §11 (2026-11-17):** exact Welcome encoding; `device_list` is replaced by a reference (length + SHA-256) to the sponsor's signed export, whose device ops are checked against the genesis anchor in the Welcome; sync mode and server URL are reserved keys until 3.3/3.4. Making a Welcome needs the master password again on the sponsor.
 
@@ -326,15 +326,15 @@ For the 6-word code, or a QR on a device without Bluetooth: the same CPace hands
 ## 9. Sync transport
 
 ### 9.1 Home-network discovery
-mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0..8]` (hex). It rotates every 10 minutes, so only devices holding VK can recognize a sibling, and no device name or stable ID is broadcast. Tuck never attaches iroh's own mDNS or DNS/pkarr address lookup, so the stable EndpointId is never broadcast or published (§14 Q3).
+mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0..8]` (hex). It rotates every 10 minutes, so only devices holding VK can recognize a sibling, and no device name or stable ID is broadcast. Keylet never attaches iroh's own mDNS or DNS/pkarr address lookup, so the stable EndpointId is never broadcast or published (§14 Q3).
 
 ### 9.2 Peer connections (iroh 1.x)
-- Endpoint built with `Builder::empty()` (no address lookup, no default relays). Tuck then sets its relay to the Tuck Sync relay only, never n0's public relays, and adds one app-supplied `AddressLookup`. It is fed by §9.1 (LAN addresses) and the device records (relay URL). "Sync only at home" sets no relay at all.
+- Endpoint built with `Builder::empty()` (no address lookup, no default relays). Keylet then sets its relay to the Keylet Sync relay only, never n0's public relays, and adds one app-supplied `AddressLookup`. It is fed by §9.1 (LAN addresses) and the device records (relay URL). "Sync only at home" sets no relay at all.
 - QUIC through iroh, ALPN `"tuck/sync/1"`, authenticated by NPK (EndpointId).
 - **Vault membership proof**, both directions, immediately after connecting: `sig = Ed25519(DSK, "tuck/v1/peer" ‖ exporter)`, where `exporter` = TLS keying-material exporter (label `"EXPORTER-tuck-peer"`, 32 bytes). This binds the proof to this connection. Close if the DPK/NPK pair isn't an active device record.
 - Messages: `VV` (version vector) → `WANT` (ranges) → `OPS` (Envelopes 0x03, still OLK-encrypted inside QUIC) → `ACK`.
 
-### 9.3 Tuck Sync (drop box)
+### 9.3 Keylet Sync (drop box)
 - Address: `MBID` (§3). Auth: `Authorization: Bearer base64url(MBT)`. The server compares `H(MBT)` in constant time. **No accounts and no device keys on the server.**
 - `POST /mb/{MBID}/ops` uploads Envelope 0x03 blobs, padded with Padmé, with a 1 KiB floor (§14 Q6). `GET /mb/{MBID}/ops?after=cursor` downloads. `POST /mb/{MBID}/ack` per device cursor (the device ID is an HMAC under MK, not the raw `device_id`).
 - Deletion: when every registered cursor has passed a blob, or after 90 days.
@@ -346,7 +346,7 @@ mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0
 
 ## 10. Browser extension ↔ app
 
-- Chrome launches the native host `app.tuck.nm` (manifest `allowed_origins` = Tuck's extension ID only). The host relays over a per-user Unix socket / named pipe (owner-only permissions) to the running app.
+- Chrome launches the native host `app.tuck.nm` (manifest `allowed_origins` = Keylet's extension ID only). The host relays over a per-user Unix socket / named pipe (owner-only permissions) to the running app.
 - **Pairing (once per browser profile):** the extension creates an X25519 keypair (kept in `chrome.storage.local`). The app shows a 6-digit SAS from `HKDF(X25519(app, ext) ‖ nonces, "tuck/v1/ext/sas")` and the extension shows the same. The user confirms in the app.
 - **Each session:** ephemeral X25519 + the static keys → `HKDF` → two directional AEAD keys with counter nonces.
 - **What crosses:** fill requests carry `{origin from chrome.tabs (not page-supplied), frame origin, field hints}`. Responses carry only the chosen credential, never VK, item keys or the whole vault. The vault list in the popup is fetched page by page, titles only, until the user opens an item.
@@ -359,7 +359,7 @@ mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0
 - Imports parse in a sandboxed step (no network) and are fuzzed. The source file is never copied into app storage.
 - **Implemented importers (PLAN 1.5a, `core/tuck-import`, 2026-11-20):** the format is detected from content: Bitwarden JSON and CSV, Chrome/Edge/Brave CSV, Firefox CSV, Apple Passwords CSV.
   - Limits: 64 MiB input, 100 000 entries, 64 KiB per field (a longer entry is skipped and counted). Errors carry no file content.
-  - Item types Tuck can't hold yet (notes, cards, identities, SSH keys) are counted, not imported.
+  - Item types Keylet can't hold yet (notes, cards, identities, SSH keys) are counted, not imported.
   - Custom fields and an unrecognised TOTP go into the notes, so nothing typed is lost.
   - A Bitwarden passkey (`fido2Credentials`, P-256 or Ed25519, GUID or `b64.` credential id) imports when its PKCS#8 key matches its declared algorithm and it has a user handle. Otherwise the login comes without it and the drop is counted.
   - Plain exports: Bitwarden JSON (with passkeys, private keys in the clear, so the re-authentication and warning above apply) and CSV in Bitwarden's layout (no formula escaping, which would corrupt passwords). Robustness is covered by proptest no-panic tests on stable. A `cargo-fuzz` run needs nightly and is still to do.
@@ -376,7 +376,7 @@ mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0
 
 - New credential: `credential_id = rand(16)`. Key pair ES256 by default (EdDSA if the RP lists it first). The private key is a `passkey` field: PKCS#8 DER inside the item payload.
 - Authenticator data flags: UP=1, UV=1 after local unlock or biometric check, **BE=1, BS=1** (synced credential), AT on create.
-- Attestation: `"none"`. AAGUID: a fixed Tuck AAGUID (16 random bytes chosen once, to be registered with the community passkey AAGUID list for name/icon).
+- Attestation: `"none"`. AAGUID: a fixed Keylet AAGUID (16 random bytes chosen once, to be registered with the community passkey AAGUID list for name/icon).
 - Sign counter: always 0 (synced passkeys).
 - RP ID check: done in core, not in the browser shim. `rp_id` must equal the effective domain or a registrable suffix of the caller origin (Public Suffix List). Calls from cross-origin iframes are refused unless the user allows them.
 - CXP/CXF (Credential Exchange) import/export maps 1:1 to these fields.
@@ -425,10 +425,10 @@ Facts as researched on 2026-11-16 (sources below). Each decision still has one c
      - The only Rust CPace crate (`pake-cpace` 0.1.7) hasn't had a release since Dec 2023.
    - **So** `tuck-pair` implements CPACE-RISTR255-SHA512 itself, in about 200 lines on the audited `curve25519-dalek` (ristretto255) and `sha2`. It is checked against the draft's test vectors and is in the external review's scope.
    - The 128-bit QR path doesn't rely on the PAKE for its strength. Only the 6-word path does.
-3. **iroh: Tuck uses none of iroh's own discovery.**
+3. **iroh: Keylet uses none of iroh's own discovery.**
    - **The current API.** iroh 1.x is out (1.4.1 on docs.rs), and "discovery" is now called "address lookup". `Endpoint::builder().empty()` starts with no address lookup and no relays.
-   - **What Tuck adds.** Only its own relay (Tuck Sync) and one `AddressLookup` of its own, fed by §9.1 and the device records.
-   - **What Tuck never adds.**
+   - **What Keylet adds.** Only its own relay (Keylet Sync) and one `AddressLookup` of its own, fed by §9.1 and the device records.
+   - **What Keylet never adds.**
      - iroh's mDNS lookup, which is a separate crate (`iroh-mdns-address-lookup`).
      - DNS/pkarr publishing (`PkarrPublisher`).
      - So the EndpointId is never broadcast or published.
@@ -444,7 +444,7 @@ Facts as researched on 2026-11-16 (sources below). Each decision still has one c
    - **macOS.** No figure was found, so spike 0.5d measures it. Until then, the macOS extension unlocks with Touch ID or else through the unlocked menu-bar app (PLAN 5.4). It runs the 256 MiB derivation itself only if the spike shows headroom.
 5. **Windows Hello: keep the signature-derived key, hardened.**
    - **Why it works.** Microsoft's Windows Hello guide says KeyCredential keys are RSA, verified with PKCS#1 padding, which is deterministic. KeePassXC derives its quick-unlock key the same way.
-   - **The hardening.** Microsoft doesn't promise determinism, so the derived key only ever unwraps an Envelope. If the signature changes (PIN reset, TPM clear, an OS change), the AEAD fails. Tuck then asks for the master password once and re-enrols.
+   - **The hardening.** Microsoft doesn't promise determinism, so the derived key only ever unwraps an Envelope. If the signature changes (PIN reset, TPM clear, an OS change), the AEAD fails. Keylet then asks for the master password once and re-enrols.
    - Nothing is kept in Windows Credential Manager, where other local processes can read it.
    - Phase 7.2 tests stability across a reboot, a Windows feature update and a PIN change.
 6. **Padding: Padmé with floors.**

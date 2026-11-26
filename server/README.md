@@ -1,8 +1,8 @@
 # server
 
-Tuck Sync: the optional drop-box server (Phase 3.4). It carries encrypted, signed update segments for devices that couldn't reach each other directly, and deletes them once every device has acknowledged them or after 90 days. No accounts, no web vault, no plaintext. It will ship as one open-source Docker image so anyone can self-host: see [docs/SELF_HOSTING.md](../docs/SELF_HOSTING.md).
+Keylet Sync: the optional drop-box server (Phase 3.4). It carries encrypted, signed update segments for devices that couldn't reach each other directly, and deletes them once every device has acknowledged them or after 90 days. No accounts, no web vault, no plaintext. It will ship as one open-source Docker image so anyone can self-host: see [docs/SELF_HOSTING.md](../docs/SELF_HOSTING.md).
 
-Licence: [AGPL-3.0-only](LICENSE). Anyone who runs a modified Tuck Sync for other people must publish their changes. This crate is standalone (not part of the `core/` workspace) and depends on nothing under `core/`; it re-implements the small binary framing.
+Licence: [AGPL-3.0-only](LICENSE). Anyone who runs a modified Keylet Sync for other people must publish their changes. This crate is standalone (not part of the `core/` workspace) and depends on nothing under `core/`; it re-implements the small binary framing.
 
 ## Run
 

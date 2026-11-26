@@ -70,7 +70,7 @@ struct ExportView: View {
     private var form: some View {
         VStack(alignment: .leading, spacing: TuckTokens.Spacing.md) {
             formatRow(.tuckArchive, title: "Encrypted (.tuck)",
-                      detail: "Protected by an export password. Only Tuck can open it.", id: "export.format.tuck")
+                      detail: "Protected by an export password. Only Keylet can open it.", id: "export.format.tuck")
             formatRow(.bitwardenJson, title: "Bitwarden (.json)",
                       detail: "Not encrypted. Includes your passkeys. Opens in Bitwarden and most password managers.",
                       id: "export.format.json")
@@ -192,7 +192,7 @@ struct ExportView: View {
                     .tuckType(TuckTokens.Typography.body).foregroundStyle(TuckInk2())
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("Delete this file when you're done with it. It isn't encrypted, and Tuck can't delete it for you.")
+                Text("Delete this file when you're done with it. It isn't encrypted, and Keylet can't delete it for you.")
                     .tuckType(TuckTokens.Typography.body)
                     .foregroundStyle(TuckTokens.Colors.warn)
                     .fixedSize(horizontal: false, vertical: true)

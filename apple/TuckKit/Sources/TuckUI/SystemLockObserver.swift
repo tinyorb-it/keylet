@@ -16,6 +16,11 @@ public final class SystemLockObserver {
         let distributed = DistributedNotificationCenter.default()
         tokens.append((distributed, distributed.addObserver(
             forName: Notification.Name("com.apple.screenIsLocked"), object: nil, queue: .main, using: lock)))
+        tokens.append((distributed, distributed.addObserver(
+            forName: Notification.Name("com.apple.screenIsUnlocked"), object: nil, queue: .main
+        ) { _ in
+            Task { @MainActor in await model.macDidUnlock() }
+        }))
         monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .leftMouseDown, .rightMouseDown, .scrollWheel]) { event in
             MainActor.assumeIsolated { model.noteActivity() }
             return event

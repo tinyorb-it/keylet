@@ -6,7 +6,7 @@ import android.widget.Button
 import android.widget.EditText
 import android.widget.TextView
 
-/** A fake login form for exercising Tuck's autofill. Never echoes the password. */
+/** A fake login form for exercising Keylet's autofill. Never echoes the password. */
 class LoginActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)

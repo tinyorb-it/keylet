@@ -1,4 +1,4 @@
-# Tuck — Threat Model
+# Keylet — Threat Model
 
 - **Version:** draft 1 (Phase 0.3), 2026-11-16
 - **Status:** Design-time model. Revisit at the MVP gate (Phase 5.6) and before the external audit (Phase 9).
@@ -20,7 +20,7 @@
 
 ```
 ┌──────────────────────── User's device ────────────────────────┐
-│  Tuck app (unlocked: VK in memory)                            │
+│  Keylet app (unlocked: VK in memory)                            │
 │   ├─ AutoFill / Credential Manager / Windows passkey plugin   │  ← OS-mediated, same trust
 │   ├─ local DB (envelopes only) + OS keystore (device keys)    │
 │   └─ native-messaging socket  ◄── Browser extension (no vault)│  ← boundary B1
@@ -29,7 +29,7 @@
           │  boundary B2  │  boundary B3
           ▼               ▼
      other devices   ┌──────────────────────────┐   ┌──────────────┐
-                     │ Tuck Sync (drop box,     │──►│ APNs / FCM   │  boundary B5
+                     │ Keylet Sync (drop box,     │──►│ APNs / FCM   │  boundary B5
                      │ backups, relay) B4       │   └──────────────┘
                      └──────────────────────────┘
 Distribution: GitHub → CI → App Store / Play / Web Store / direct downloads   boundary B6
@@ -37,16 +37,16 @@ Web pages the user visits (autofill + passkeys)                               bo
 ```
 
 **Trusted:** the OS kernel and keystore/Secure Enclave on an uncompromised device, the platform CSPRNG, the audited crypto crates, and the user (within reason).
-**Not trusted:** every network, Tuck Sync and its operators (us), relays, push services, web pages, other extensions, nearby Bluetooth devices, and files being imported.
+**Not trusted:** every network, Keylet Sync and its operators (us), relays, push services, web pages, other extensions, nearby Bluetooth devices, and files being imported.
 
 ## 3. Adversaries
 
 | ID | Adversary | Capability |
 |---|---|---|
 | A1 | Network attacker | Passive or active on Wi-Fi/LAN/internet: sniff, inject, MITM, replay |
-| A2 | **Malicious or compromised Tuck Sync** (including us, a hacker, or a legal order) | Read, change, drop, replay or reorder anything on the server; serve bad responses; log metadata |
+| A2 | **Malicious or compromised Keylet Sync** (including us, a hacker, or a legal order) | Read, change, drop, replay or reorder anything on the server; serve bad responses; log metadata |
 | A3 | Device thief (device locked) | Full disk image of a locked device, unlimited offline time |
-| A4 | Recovery Kit thief | Has the printed Kit (RK) and can reach Tuck Sync |
+| A4 | Recovery Kit thief | Has the printed Kit (RK) and can reach Keylet Sync |
 | A5 | Malicious website | Phishing look-alikes, hidden fields, cross-origin iframes, clickjacking the inline menu, fake WebAuthn calls |
 | A6 | Local malware (user-level) | Runs as the user, reads user files, talks to sockets, injects into the browser profile |
 | A7 | Nearby attacker during pairing | Within Bluetooth range: sniff/MITM BLE, shoulder-surf the QR, race the joiner |
@@ -66,7 +66,7 @@ Web pages the user visits (autofill + passkeys)                               bo
 - **G7 Phishing resistance.** Autofill and passkeys only act for the exact origin, following Public Suffix List rules.
 - **G8 Least exposure in the browser.** A compromised extension or page can't take the whole vault.
 - **G9 Minimal metadata.** No accounts, no IP logs, rotating identifiers, padded sizes.
-- **G10 Recoverability without a backdoor.** Recovery needs the Recovery Kit. Tuck can never recover anyone's data.
+- **G10 Recoverability without a backdoor.** Recovery needs the Recovery Kit. Keylet can never recover anyone's data.
 
 ## 5. Threats and mitigations
 
@@ -94,7 +94,7 @@ Web pages the user visits (autofill + passkeys)                               bo
 | Guessing the 6-word code online | ≈ 62 bits, one guess per PAKE session, 120 s, attempt limit | Negligible |
 | Rogue joiner added silently | Every `device_add` is a signed op shown on all devices ("New device: iPhone 17, added from MacBook Air") with one-tap removal | The user ignores the notice |
 
-### 5.4 Sync transport and Tuck Sync (A1, A2)
+### 5.4 Sync transport and Keylet Sync (A1, A2)
 | Threat | Mitigation | Residual risk |
 |---|---|---|
 | Server reads data | Ops and snapshots under OLK (from the 256-bit VK); backups sealed to RPK (from the 128-bit RK) | None (G1, G2) |
@@ -109,7 +109,7 @@ Web pages the user visits (autofill + passkeys)                               bo
 | Threat | Mitigation | Residual risk |
 |---|---|---|
 | Server breach exposes backups | Sealed to RPK; reading also needs BRT from RK (CRYPTO §7) | None without the Kit |
-| **Recovery Kit stolen** | The Kit + Tuck Sync = vault access (if backup is on) or unlock of a stolen device. Onboarding says "Store it like a passport". Rotate any time; rotation deletes the old backup | **Real risk, by design.** Stricter users can leave backup off. Recovery Circle (v1) splits RK k-of-n |
+| **Recovery Kit stolen** | The Kit + Keylet Sync = vault access (if backup is on) or unlock of a stolen device. Onboarding says "Store it like a passport". Rotate any time; rotation deletes the old backup | **Real risk, by design.** Stricter users can leave backup off. Recovery Circle (v1) splits RK k-of-n |
 | User loses every device with backup off | Clear warning at setup; "last synced" badges; export reminders | Data loss, by design (G10) |
 
 ### 5.6 Browser and web (A5, A6)
@@ -152,7 +152,7 @@ Web pages the user visits (autofill + passkeys)                               bo
 - Physical coercion (A11). Travel mode (later) helps a little.
 - Hardware attacks on secure elements; side channels against well-reviewed crypto crates beyond constant-time hygiene.
 - Availability against a determined network or server blocker. Home sync and self-hosting keep working.
-- Hiding the fact that someone uses Tuck from Apple, Google, an ISP or a LAN admin.
+- Hiding the fact that someone uses Keylet from Apple, Google, an ISP or a LAN admin.
 
 ## 7. Assumptions to verify
 1. The OS keystores behave as documented: "after first unlock, this device only" items are not in backups or migrations.

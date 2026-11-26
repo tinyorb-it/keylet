@@ -41,7 +41,7 @@ final class TuckiOSUITests: XCTestCase {
     private func lockViaSettings() {
         openSettings()
         app.buttons["Lock now"].tap()
-        XCTAssertTrue(exists(app.staticTexts["Tuck is locked"]), "unlock screen")
+        XCTAssertTrue(exists(app.staticTexts["Keylet is locked"]), "unlock screen")
     }
 
     private func typeIntoSecure(_ field: XCUIElement, _ text: String) {
@@ -180,7 +180,7 @@ final class TuckiOSUITests: XCTestCase {
         XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
         lockViaSettings()
         unlock(with: "definitely wrong password")
-        XCTAssertTrue(app.staticTexts["Tuck is locked"].exists)
+        XCTAssertTrue(app.staticTexts["Keylet is locked"].exists)
         let err = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'unlock this vault'")).firstMatch
         XCTAssertTrue(exists(err, 15), "error text; UI:\n\(app.debugDescription)")
         // A wrong guess may start a back-off; the right password is accepted once it ends.
@@ -214,7 +214,7 @@ final class TuckiOSUITests: XCTestCase {
         // Back in Settings (the Change Password sheet closed); lock from there.
         XCTAssertTrue(exists(app.buttons["Lock now"]))
         app.buttons["Lock now"].tap()
-        XCTAssertTrue(exists(app.staticTexts["Tuck is locked"]))
+        XCTAssertTrue(exists(app.staticTexts["Keylet is locked"]))
         unlock(with: Self.demoPassword)
         let wrongShown = app.staticTexts.containing(NSPredicate(format: "label CONTAINS 'unlock this vault'")).firstMatch
         XCTAssertTrue(exists(wrongShown, 15), "old password rejected")
@@ -309,7 +309,7 @@ final class TuckiOSUITests: XCTestCase {
         XCTAssertTrue(app.buttons["removeDevice.submit"].isEnabled, "submit enabled once something is typed")
         XCUIDevice.shared.press(.home)
         app.activate()
-        XCTAssertTrue(exists(app.staticTexts["Tuck is locked"].firstMatch, 30), "locked")
+        XCTAssertTrue(exists(app.staticTexts["Keylet is locked"].firstMatch, 30), "locked")
         XCTAssertTrue(field.waitForNonExistence(timeout: 10), "remove sheet closed by the lock")
         // Return submits: coming back from the background the keyboard animates in, and a tap on Unlock can land on its
         // Passwords bar instead (that opens the system password sheet over the app).

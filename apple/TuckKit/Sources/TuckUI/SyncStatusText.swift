@@ -1,7 +1,7 @@
 import SwiftUI
 import TuckKit
 
-/// One wording for where Tuck Sync stands, shared by Settings, the footer, and the window subtitle.
+/// One wording for where Keylet Sync stands, shared by Settings, the footer, and the window subtitle.
 enum SyncStatusText {
     /// A few words; nil when sync is off.
     static func short(_ status: SyncStatus, now: Date, locale: Locale = .current) -> String? {

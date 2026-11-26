@@ -1,6 +1,6 @@
 import XCTest
 
-/// Mac UI flows. Every test launches Tuck on its own throwaway vault; see `TuckMacTestCase` for the input-safety rules.
+/// Mac UI flows. Every test launches Keylet on its own throwaway vault; see `TuckMacTestCase` for the input-safety rules.
 final class TuckMacUITests: TuckMacTestCase {
     func testOnboardingCreatesVault() throws {
         launch(seed: false)
@@ -22,7 +22,7 @@ final class TuckMacUITests: TuckMacTestCase {
     func testSeededVaultSelectItemShowsDetail() throws {
         launch(seed: true)
         waitForVault()
-        XCTAssertTrue(exists(app.buttons["Lock Tuck"].firstMatch))
+        XCTAssertTrue(exists(app.buttons["Lock Keylet"].firstMatch))
         let row = listRow("Birch Notes")
         try click(row, "Birch Notes row")
         XCTAssertTrue(exists(vaultWindow.staticTexts["Birch Notes"].firstMatch, 10), "detail title")
@@ -66,8 +66,8 @@ final class TuckMacUITests: TuckMacTestCase {
     func testLockWrongPasswordThenUnlock() throws {
         launch(seed: true)
         waitForVault()
-        try menu("Vault", "Lock Tuck")
-        XCTAssertTrue(exists(app.staticTexts["Tuck is locked"]), "unlock screen")
+        try menu("Vault", "Lock Keylet")
+        XCTAssertTrue(exists(app.staticTexts["Keylet is locked"]), "unlock screen")
         try unlock(with: "definitely wrong password")
         let err = staticText(containing: "unlock this vault")
         XCTAssertTrue(exists(err, 15), "error text\n\(windowsTree)")
@@ -79,7 +79,7 @@ final class TuckMacUITests: TuckMacTestCase {
     func testChangePasswordSheetOnVaultWindow() throws {
         launch(seed: true)
         waitForVault()
-        try menu("Tuck", "Settings…")
+        try menu("Keylet", "Settings…")
         let change = app.buttons["settings.changePassword"]
         try click(change, "Change Password…")
         // The sheet belongs to the vault window, not to the Settings window.
@@ -104,8 +104,8 @@ final class TuckMacUITests: TuckMacTestCase {
         try click(sheet.buttons["Done"], "Done")
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 15), "sheet dismissed")
 
-        try menu("Vault", "Lock Tuck")
-        XCTAssertTrue(exists(app.staticTexts["Tuck is locked"]), "unlock screen")
+        try menu("Vault", "Lock Keylet")
+        XCTAssertTrue(exists(app.staticTexts["Keylet is locked"]), "unlock screen")
         try unlock(with: Self.demoPassword)
         let rejected = staticText(containing: "unlock this vault")
         XCTAssertTrue(exists(rejected, 15), "old password rejected")
@@ -166,7 +166,7 @@ final class TuckMacUITests: TuckMacTestCase {
         XCTAssertFalse(byLabel("Sam's iPad").exists, "Sam's iPad left Other devices (Removed is collapsed)")
     }
 
-    /// Locking (the Vault > Lock Tuck shortcut) while the remove step is open closes it and clears the typed password.
+    /// Locking (the Vault > Lock Keylet shortcut) while the remove step is open closes it and clears the typed password.
     func testPocketLockClosesRemoveStep() throws {
         launch(seed: true, extra: ["--pocket-open", "--seed-demo-devices"])
         XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "Pocket hero\n\(windowsTree)")

@@ -17,7 +17,7 @@ final class TuckAppContext {
         do {
             service = try VaultService(url: LaunchOptions.current.vaultURL)
         } catch {
-            fatalError("Tuck couldn't prepare its vault location: \(error.localizedDescription)")
+            fatalError("Keylet couldn't prepare its vault location: \(error.localizedDescription)")
         }
         let defaults = LaunchOptions.current.settingsDefaults()
         let model = AppModel(
@@ -69,7 +69,7 @@ struct TuckApp: App {
     private let model = TuckAppContext.shared.model
 
     var body: some Scene {
-        Window("Tuck", id: WindowID.vault) {
+        Window("Keylet", id: WindowID.vault) {
             VaultWindowView(model: model)
                 .modifier(VaultWindowOpener())
         }
@@ -130,7 +130,7 @@ struct TuckCommands: Commands {
             Divider()
         }
         CommandMenu("Vault") {
-            Button("Lock Tuck") { model.lock() }
+            Button("Lock Keylet") { model.lock() }
                 .keyboardShortcut("l")
                 .disabled(model.phase != .unlocked)
             Button("Sync Now") { Task { await model.syncNow() } }

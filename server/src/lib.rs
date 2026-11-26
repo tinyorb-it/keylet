@@ -1,4 +1,4 @@
-//! Tuck Sync mailbox server (ADR 0003 section 14). Binary framing, SQLite storage, no accounts.
+//! Keylet Sync mailbox server (ADR 0003 section 14). Binary framing, SQLite storage, no accounts.
 //! This crate depends on nothing under `core/` (ADR 0002); it re-implements the small framing.
 
 use axum::{

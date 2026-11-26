@@ -19,34 +19,34 @@ Recommended in PLAN.md §4.1 and accepted by the owner:
 Typical moments: signing in on a laptop with the menu bar panel or the browser extension, approving a passkey on a phone, copying a 2FA code, adding a new phone or computer, and moving passwords in from another manager.
 
 ## Product Purpose
-Tuck stores passwords, passkeys, 2FA codes, cards, notes and identities on the user's own devices and keeps them in sync. Success means the right secret gets into the right field in under two seconds, on any device, and the user never wonders where their data is.
+Keylet stores passwords, passkeys, 2FA codes, cards, notes and identities on the user's own devices and keeps them in sync. Success means the right secret gets into the right field in under two seconds, on any device, and the user never wonders where their data is.
 
 ## Positioning
 - Every feature is free, including the authenticator.
 - **No account and no vendor-held vault.** Data lives only on the user's devices.
-- Sync goes over the home network first, then device to device over the internet, and only then through Tuck Sync, an end-to-end-encrypted drop box that deletes updates once delivered.
+- Sync goes over the home network first, then device to device over the internet, and only then through Keylet Sync, an end-to-end-encrypted drop box that deletes updates once delivered.
 - New devices join only in person (QR code + Bluetooth).
 - The same friendly panel (the "Pocket") appears in the Mac menu bar, the browser, on phones and on Windows/Linux.
 
 ## Operating Context
 - Daily, high-frequency use: open → search → copy or fill → done, often by keyboard (⇧⌥Space, ⇧⌘L), dozens of times a day. Speed beats decoration.
 - Occasional, high-stakes moments: first setup, saving the Recovery Kit, pairing a new device, importing from another manager, exporting, removing a lost device.
-- System surfaces Tuck must honour: iOS/macOS AutoFill sheets, Android Credential Manager, the Windows passkey dialog, browser autofill, and the Mac menu bar.
+- System surfaces Keylet must honour: iOS/macOS AutoFill sheets, Android Credential Manager, the Windows passkey dialog, browser autofill, and the Mac menu bar.
 
 ## Capabilities and Constraints
 - Item types (MVP): logins (multiple URLs, match rules, custom fields), passkeys, TOTP, secure notes, cards, identities. More types in v1 (PLAN.md §3.1).
 - Password/passphrase/PIN generator with a strength meter. A free authenticator on every device.
 - Import: Bitwarden, Chrome/Edge/Brave/Firefox CSV, Apple Passwords (MVP); more in v1. Export: `.tuck` encrypted, Bitwarden JSON, CSV.
 - Sync modes: **Sync everywhere** (default) or **Sync only at home**. iPhone/iPad sync when the app or AutoFill opens.
-- Recovery: a Recovery Kit (shown once at setup) and an **optional encrypted backup** on Tuck Sync, sealed to the Recovery Key. Off by default, offered once during setup.
+- Recovery: a Recovery Kit (shown once at setup) and an **optional encrypted backup** on Keylet Sync, sealed to the Recovery Key. Off by default, offered once during setup.
 - Security constraints: end-to-end encryption everywhere. The master password never leaves a device. Nothing on the server can be brute-forced. No web vault. No telemetry.
 - Performance budgets are hard limits (PLAN.md §8).
 - Languages: **English only at v0.1** (confirmed). All layouts are RTL-safe from day one. More languages in v1.0 via community translation.
-- Licence: GPL-3.0 apps + core, AGPL-3.0 Tuck Sync server, MIT design tokens (ADR 0002).
+- Licence: GPL-3.0 apps + core, AGPL-3.0 Keylet Sync server, MIT design tokens (ADR 0002).
 - Undecided: final name (ADR 0001), app icon.
 
 ## Brand Commitments
-- Name: **Tuck** (provisional, see `docs/adr/0001-name.md`).
+- Name: **Keylet** (provisional, see `docs/adr/0001-name.md`).
 - Feel: inspired by Blip, so friendly, rounded, one small window, devices as avatars, warm copy, quick playful motion. **Blip's own brand, artwork and trade dress must not be copied.**
 - Apple platforms use the system Liquid Glass material on the functional layer only.
 - Voice: warm and plain, never alarmist. "Copied. Clears in 30 seconds." · "Saved and tucked away." · "Can't reach Work PC. It'll catch up next time it's online."

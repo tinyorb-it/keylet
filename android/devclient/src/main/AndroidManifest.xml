@@ -3,13 +3,13 @@
 
     <application
         android:allowBackup="false"
-        android:label="Tuck Dev Login"
+        android:label="Keylet Dev Login"
         android:supportsRtl="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
         <activity
             android:name=".LoginActivity"
             android:exported="true"
-            android:label="Tuck Dev Login">
+            android:label="Keylet Dev Login">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />

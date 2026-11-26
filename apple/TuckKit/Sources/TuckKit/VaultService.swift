@@ -233,6 +233,32 @@ public actor VaultService {
         } catch { throw VaultError(error) }
     }
 
+    /// Unlocks with the core's unlock secret (quick unlock, ADR 0005) instead of the password.
+    public func unlock(secret: Data) throws {
+        guard vaultExists else { throw VaultError.noVault }
+        do {
+            let v = try vault ?? TuckVault.open(path: url.path)
+            try v.unlockWithSecret(secret: secret, deviceKeys: try keys(for: v))
+            vault = v
+            generation += 1
+        } catch { throw VaultError(error) }
+    }
+
+    /// The core's 32-byte unlock secret. Unlocked only. The caller zeroes it after use.
+    public func unlockSecret() throws -> Data { try call { try $0.unlockSecret() } }
+
+    /// The vault's id. Works while locked (opens the vault file if needed).
+    public func vaultID() throws -> String {
+        guard vaultExists else { throw VaultError.noVault }
+        do {
+            let v = try vault ?? openVault()
+            return try v.vaultId()
+        } catch { throw VaultError(error) }
+    }
+
+    /// Where quick-unlock blobs live: the vault file's directory, like the device keys.
+    public nonisolated var quickUnlockDirectory: URL { url.deletingLastPathComponent() }
+
     /// Locks the vault and zeroizes its keys and decrypted items. Always safe to call.
     public func lock() {
         generation += 1

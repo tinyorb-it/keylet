@@ -275,6 +275,12 @@ struct SettingsSheet: View {
                 }
                 .buttonStyle(TuckButtonStyle())
 
+                #if os(macOS)
+                if model.phase == .unlocked {
+                    QuickUnlockSection(model: model)
+                }
+                #endif
+
                 VStack(alignment: .leading, spacing: TuckTokens.Spacing.sm) {
                     Text("Auto-lock after").tuckType(TuckTokens.Typography.label).foregroundStyle(TuckInk2())
                         .accessibilityHidden(true)

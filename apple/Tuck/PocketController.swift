@@ -53,6 +53,8 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private var generation = 0
     /// DEBUG `--pocket-open`: the vault window opening at launch must not close the panel by taking key.
     private var closesOnResignKey = true
+    /// A site lookup is in flight before opening; further opens wait for it.
+    private var resolvingSite = false
 
     var isOpen: Bool { panel.isVisible }
 
@@ -107,6 +109,7 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
             .environment(\.pocketPresentation, presentation)
             .environment(\.dismissPocket) { [weak self] in self?.close(trigger: .keyboard) }
             .environment(\.openVaultWindow) { [weak self] in self?.openVaultWindow() }
+            .environment(\.activateBrowser) { name in Self.activateBrowser(named: name) }
         let host = NSHostingView(rootView: root)
         host.sizingOptions = []  // the panel, not the content, owns the window size
         panel.contentView = host
@@ -176,7 +179,21 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
         if isOpen { close(trigger: trigger) } else { show(trigger: trigger) }
     }
 
+    /// Opens the panel. When a paired browser is open on a site, the site is resolved first (ADR 0006 §8:
+    /// "when the Pocket opens"), so the panel appears already showing its section instead of jumping.
     func show(trigger: PocketTrigger) {
+        guard model.phase == .unlocked, model.extensionBridge != nil else { return present(trigger: trigger) }
+        guard !resolvingSite else { return }
+        resolvingSite = true
+        Task { [weak self] in
+            guard let self else { return }
+            await model.refreshCurrentSite()
+            resolvingSite = false
+            if !isOpen { present(trigger: trigger) }
+        }
+    }
+
+    private func present(trigger: PocketTrigger) {
         generation += 1
         let animated = PocketMotion.animates(trigger, reduceMotion: reduceMotion)
         fit = PocketFit(kind: lastHome)  // every opening starts at the home height
@@ -232,6 +249,16 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     func windowDidResignKey(_ notification: Notification) {
         if closesOnResignKey { close(trigger: .keyboard) }
+    }
+
+    /// Brings the running browser called `name` ("Yab", "Chrome") to the front. Unknown: does nothing.
+    private static func activateBrowser(named name: String) {
+        let wanted = name.lowercased()
+        let app = NSWorkspace.shared.runningApplications.first {
+            $0.activationPolicy == .regular && !($0.localizedName ?? "").isEmpty
+                && ($0.localizedName!.lowercased() == wanted || $0.localizedName!.lowercased().hasSuffix(" \(wanted)"))
+        }
+        app?.activate()
     }
 
     // MARK: Click outside

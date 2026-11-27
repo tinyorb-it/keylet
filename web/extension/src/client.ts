@@ -1,6 +1,6 @@
 // Thin typed client for extension pages (popup, inline menu, save bar).
 import type {
-  ActiveTabMatches, AnyRequest, CopyField, ItemInfo, ListItem, MatchItem, Response, SaveInfo, StateChanged, TotpInfo,
+  ActiveTabMatches, AnyRequest, CopyField, ItemInfo, ListItem, MatchItem, PasskeyInfo, PasskeyRow, Response, SaveInfo, StateChanged, TotpInfo,
   UiState,
 } from "./types.ts";
 
@@ -71,10 +71,21 @@ export const popup: PopupApi = {
 
 export const menu = {
   token: () => new URLSearchParams(location.search).get("t") ?? "",
-  matches: (token: string) => call<{ items: MatchItem[] }>({ type: "menuMatches", token }),
+  matches: (token: string) => call<{ items: MatchItem[]; passkeys?: PasskeyRow[] }>({ type: "menuMatches", token }),
+  passkey: (token: string, id: string) => call<Record<string, never>>({ type: "menuPasskey", token, id }),
   fill: (token: string, id: string) => call<Record<string, never>>({ type: "menuFill", token, id }),
   unlock: (token: string) => call<Record<string, never>>({ type: "menuUnlock", token }),
   launch: (token: string) => call<Record<string, never>>({ type: "menuLaunch", token }),
+};
+
+export const passkey = {
+  token: () => new URLSearchParams(location.search).get("t") ?? "",
+  info: (token: string) => call<PasskeyInfo>({ type: "pkInfo", token }),
+  choose: (token: string, id?: string) => call<Record<string, never>>({ type: "pkChoose", token, id }),
+  other: (token: string) => call<Record<string, never>>({ type: "pkOther", token }),
+  cancel: (token: string) => call<Record<string, never>>({ type: "pkCancel", token }),
+  unlock: (token: string) => call<Record<string, never>>({ type: "pkUnlock", token }),
+  launch: (token: string) => call<Record<string, never>>({ type: "pkLaunch", token }),
 };
 
 export const savebar = {

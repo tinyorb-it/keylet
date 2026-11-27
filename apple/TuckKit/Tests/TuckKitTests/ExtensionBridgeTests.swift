@@ -200,12 +200,22 @@ final class TestSink: ExtensionConnection, @unchecked Sendable {
     }
 }
 
+/// A clock the tests move by hand.
+final class TestClock: @unchecked Sendable {
+    private let lock = NSLock()
+    private var t = Date()
+    var now: Date { lock.withLock { t } }
+    func advance(_ seconds: TimeInterval) { lock.withLock { t = t.addingTimeInterval(seconds) } }
+}
+
 /// A vault, a core over it, and a way to open sessions as a paired browser.
 final class Rig {
     let service: VaultService
     let core: ExtensionBridgeCore
     let host = TestHost()
     let dir: URL
+    let clock = TestClock()
+    let usage = ItemUsageStore()
 
     init(unlocked: Bool = true) async throws {
         dir = FileManager.default.temporaryDirectory
@@ -215,7 +225,7 @@ final class Rig {
         if !unlocked { await service.lock() }
         core = ExtensionBridgeCore(
             service: service, store: ExtensionStore(directory: dir.appending(path: "bridge")), host: host,
-            appVersion: "1.2.3")
+            appVersion: "1.2.3", usage: usage, now: { [clock] in clock.now })
         if unlocked { await core.lockChanged(locked: false) }
     }
 

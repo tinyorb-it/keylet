@@ -1,3 +1,5 @@
+import type { Outcome } from "./passkey/wire.ts";
+
 // Shared types: UI state, the internal message API (extension pages <-> background), and app result shapes.
 
 /** What the UI shows. "pairing" carries the 6-digit code ("123 456"). */
@@ -19,10 +21,13 @@ export interface MatchItem {
   title: string;
   username: string;
   has_totp: boolean;
+  /** Only if the app's item ops expose it. */
+  has_passkey?: boolean;
 }
 export interface ListItem {
   id: string;
   title: string;
+  has_passkey?: boolean;
 }
 export interface ItemInfo {
   id: string;
@@ -30,6 +35,13 @@ export interface ItemInfo {
   username: string;
   urls: string[];
   has_totp: boolean;
+  has_passkey?: boolean;
+}
+/** A passkey Keylet can sign in with on this site (ADR 0006 §7). */
+export interface PasskeyRow {
+  item_id: string;
+  title: string;
+  user_name: string;
 }
 export interface TotpInfo {
   code: string;
@@ -63,13 +75,36 @@ export type PageRequest =
 export type MenuRequest =
   | { type: "menuMatches"; token: string }
   | { type: "menuFill"; token: string; id: string }
+  | { type: "menuPasskey"; token: string; id: string }
   | { type: "menuUnlock"; token: string }
   | { type: "menuLaunch"; token: string };
 
 // ---- Requests from content scripts ----
 export type ContentRequest =
   | { type: "openMenu" }
-  | { type: "saveOffer"; username: string; password: string };
+  | { type: "saveOffer"; username: string; password: string }
+  | { type: "passkeyCreate" | "passkeyGet"; rid: string; options: unknown; mediation: string }
+  | { type: "passkeyAbort"; rid: string };
+
+// ---- Requests from the passkey prompt iframe ----
+export type PasskeyPromptRequest =
+  | { type: "pkInfo"; token: string }
+  | { type: "pkChoose"; token: string; id?: string }
+  | { type: "pkOther"; token: string }
+  | { type: "pkCancel"; token: string }
+  | { type: "pkUnlock"; token: string }
+  | { type: "pkLaunch"; token: string };
+
+/** What the prompt shows. */
+export interface PasskeyInfo {
+  kind: "create" | "get";
+  view: "ready" | "locked" | "noapp" | "empty";
+  /** RP ID. */
+  host: string;
+  rpName?: string;
+  userName?: string;
+  candidates: PasskeyRow[];
+}
 
 // ---- Requests from the save bar iframe ----
 export type SaveBarRequest =
@@ -77,7 +112,7 @@ export type SaveBarRequest =
   | { type: "saveCommit"; token: string }
   | { type: "saveDismiss"; token: string };
 
-export type AnyRequest = PageRequest | MenuRequest | ContentRequest | SaveBarRequest;
+export type AnyRequest = PageRequest | MenuRequest | ContentRequest | SaveBarRequest | PasskeyPromptRequest;
 
 export type Response<T> = { ok: true; data: T } | { ok: false; err: string };
 
@@ -90,7 +125,10 @@ export interface StateChanged {
 /** Background -> content script. */
 export type ToContent =
   | { type: "fill"; origin: string; username: string; password: string; totp?: string }
-  | { type: "showSavebar"; token: string };
+  | { type: "showSavebar"; token: string }
+  | { type: "showPasskey"; token: string }
+  | { type: "closePasskey"; token: string }
+  | { type: "passkeyDone"; rid: string; outcome: Outcome };
 
 export interface SaveInfo {
   state: "new" | "changed";

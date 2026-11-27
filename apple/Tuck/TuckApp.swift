@@ -22,7 +22,7 @@ final class TuckAppContext {
         let defaults = LaunchOptions.current.settingsDefaults()
         let model = AppModel(
             service: service, settings: TuckSettings(defaults: defaults), clipboard: SystemClipboard(),
-            syncSettings: SyncSettings(defaults: defaults))
+            syncSettings: SyncSettings(defaults: defaults), usage: ItemUsageStore(defaults: defaults))
         AppModel.sweepExportLeftovers()
         self.model = model
         lockObserver = SystemLockObserver(model: model)
@@ -43,7 +43,8 @@ extension TuckAppContext {
             if let pocket = TuckAppContext.shared.pocket, !pocket.isOpen { pocket.show(trigger: .keyboard) }
         }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-        guard let bridge = try? ExtensionBridge(service: service, host: host, appVersion: version) else { return }
+        guard let bridge = try? ExtensionBridge(
+            service: service, host: host, appVersion: version, usage: model.usage) else { return }
         model.extensionBridge = bridge
         model.onPhaseChange = { phase in bridge.lockChanged(locked: phase != .unlocked) }
         bridge.start()

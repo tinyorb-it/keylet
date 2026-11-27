@@ -12,15 +12,18 @@ public final class ExtensionBridge: Sendable {
     private let log = Logger(subsystem: "app.tuck.Tuck", category: "extension")
 
     /// - Parameters:
+    ///   - usage: Where fills, copies and passkey sign-ins are counted (§8).
     ///   - directory: Where `kx.sock`, `ext-key.bin` and `ext-paired.json` live. Defaults to Application Support.
     public init(
-        service: VaultService, host: any ExtensionHost, appVersion: String, directory: URL? = nil
+        service: VaultService, host: any ExtensionHost, appVersion: String, directory: URL? = nil,
+        usage: ItemUsageStore = ItemUsageStore()
     ) throws {
         let dir = try directory ?? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         core = ExtensionBridgeCore(
-            service: service, store: ExtensionStore(directory: dir), host: host, appVersion: appVersion)
+            service: service, store: ExtensionStore(directory: dir), host: host, appVersion: appVersion,
+            usage: usage)
         socketPath = dir.appending(path: "kx.sock").path
         #if os(macOS)
         server = ExtensionSocketServer(core: core, path: socketPath)

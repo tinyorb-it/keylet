@@ -1,14 +1,18 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import { ClientError, menu } from "./client.ts";
-  import type { MatchItem } from "./types.ts";
+  import type { MatchItem, PasskeyRow } from "./types.ts";
 
   type View = "loading" | "list" | "empty" | "locked" | "noapp" | "unpaired" | "error";
 
   const token = menu.token();
   const MONO = ["rose", "orange", "amber", "green", "teal", "blue", "indigo", "purple"];
 
+  type Row = { kind: "passkey"; p: PasskeyRow } | { kind: "login"; m: MatchItem };
   let items = $state<MatchItem[]>([]);
+  let passkeys = $state<PasskeyRow[]>([]);
+  // Passkeys first (ADR 0006 §7), then passwords.
+  const rows = $derived<Row[]>([...passkeys.map((p): Row => ({ kind: "passkey", p })), ...items.map((m): Row => ({ kind: "login", m }))]);
   let view = $state<View>("loading");
   let sel = $state(0);
   let busy = $state(false);
@@ -37,9 +41,11 @@
 
   async function load(): Promise<void> {
     try {
-      items = (await menu.matches(token)).items;
+      const r = await menu.matches(token);
+      items = r.items;
+      passkeys = r.passkeys ?? [];
       sel = 0;
-      view = items.length ? "list" : "empty";
+      view = items.length || passkeys.length ? "list" : "empty";
       stopPoll();
     } catch (e) {
       view = classify(e);
@@ -52,11 +58,12 @@
     poll = undefined;
   }
 
-  async function fill(item: MatchItem | undefined): Promise<void> {
-    if (!item || busy) return;
+  async function fill(row: Row | undefined): Promise<void> {
+    if (!row || busy) return;
     busy = true;
     try {
-      await menu.fill(token, item.id);
+      if (row.kind === "passkey") await menu.passkey(token, row.p.item_id);
+      else await menu.fill(token, row.m.id);
       close();
     } catch (e) {
       view = classify(e);
@@ -86,13 +93,13 @@
     } else if (view === "list") {
       if (e.key === "ArrowDown") {
         e.preventDefault();
-        sel = (sel + 1) % items.length;
+        sel = (sel + 1) % rows.length;
       } else if (e.key === "ArrowUp") {
         e.preventDefault();
-        sel = (sel - 1 + items.length) % items.length;
+        sel = (sel - 1 + rows.length) % rows.length;
       } else if (e.key === "Enter") {
         e.preventDefault();
-        void fill(items[sel]);
+        void fill(rows[sel]);
       }
     }
   }
@@ -122,13 +129,16 @@
     <p class="note" aria-live="polite">&nbsp;</p>
   {:else if view === "list"}
     <ul role="listbox" aria-label="Logins for this site">
-      {#each items as item, i (item.id)}
+      {#each rows as row, i (row.kind === "passkey" ? `p:${row.p.item_id}` : row.m.id)}
+        {@const title = row.kind === "passkey" ? row.p.title : row.m.title}
         <li role="option" aria-selected={i === sel}>
-          <button class:on={i === sel} onmouseenter={() => (sel = i)} onclick={() => fill(item)} tabindex="-1">
-            <span class="mono" style:background={tone(item.title)} aria-hidden="true">{letter(item.title)}</span>
+          <button class:on={i === sel} onmouseenter={() => (sel = i)} onclick={() => fill(row)} tabindex="-1">
+            <span class="mono" style:background={tone(title)} aria-hidden="true">{letter(title)}</span>
             <span class="text">
-              <span class="title">{item.title}</span>
-              <span class="user">{item.username || "No username"}</span>
+              <span class="title">{title}</span>
+              <span class="user">
+                {#if row.kind === "passkey"}<span class="pk">Passkey</span> {row.p.user_name || ""}{:else}{row.m.username || "No username"}{/if}
+              </span>
             </span>
           </button>
         </li>
@@ -201,6 +211,7 @@
   .text { display: flex; flex-direction: column; min-width: 0; }
   .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .user { color: var(--tuck-ink-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pk { font-weight: 600; color: var(--tuck-ink); }
   .state { padding: var(--tuck-space-lg); display: flex; flex-direction: column; gap: var(--tuck-space-xs); }
   .head { margin: 0; font-weight: 600; }
   .note { margin: 0; color: var(--tuck-ink-2); font-size: 12px; }

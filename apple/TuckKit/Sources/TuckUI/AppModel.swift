@@ -65,6 +65,12 @@ public final class AppModel {
     @ObservationIgnored public var onPhaseChange: ((Phase) -> Void)?
     /// The browser extension channel (macOS app); Settings › Browser lists its paired browsers.
     @ObservationIgnored public var extensionBridge: ExtensionBridge?
+    /// Fills, copies and passkey sign-ins per login (ADR 0006 §8); orders the Pocket's site section.
+    @ObservationIgnored public let usage: ItemUsageStore
+    /// The site the user is on in a paired browser, resolved when the Pocket opens (§8). Nil: no site.
+    public private(set) var currentSite: BrowserSite?
+    /// The Pocket's site section for `currentSite`.
+    public private(set) var siteSections = SiteSections.empty
     /// Live items in display order (favourites first). Cleared on lock.
     public private(set) var items: [ItemSummary] = []
     public private(set) var trashedItems: [ItemSummary] = []
@@ -217,8 +223,10 @@ public final class AppModel {
         now: @escaping @MainActor () -> Date = { Date() },
         monotonic: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
         syncTransport: any HTTPTransport = URLSessionTransport(),
-        syncSettings: SyncSettings = SyncSettings()
+        syncSettings: SyncSettings = SyncSettings(),
+        usage: ItemUsageStore = ItemUsageStore()
     ) {
+        self.usage = usage
         self.syncTransport = syncTransport
         self.syncSettings = syncSettings
         self.syncStatus = syncSettings.serverURL == nil ? .off : .idle
@@ -1018,9 +1026,33 @@ public final class AppModel {
 
     public func requestFind() { findTick += 1 }
 
+    // MARK: The site you're on (ADR 0006 §8)
+
+    /// Looks up the site the user is on right now and its logins. Call when the Pocket opens. Clears both
+    /// when there is no bridge, no site, or the vault is locked.
+    public func refreshCurrentSite() async {
+        guard phase == .unlocked, let core = extensionBridge?.core, let site = await core.currentSite(),
+            let sections = try? await core.siteSections(for: site), !sections.isEmpty
+        else {
+            if currentSite != nil { currentSite = nil }
+            if !siteSections.isEmpty { siteSections = .empty }
+            return
+        }
+        currentSite = site
+        siteSections = sections
+    }
+
+    /// Asks the browser to fill `itemID` into its current tab. False when the browser is gone.
+    public func fillInBrowser(itemID: String) async -> Bool {
+        noteActivity()
+        guard let site = currentSite, let core = extensionBridge?.core else { return false }
+        return await core.requestFill(itemID: itemID, site: site)
+    }
+
     // MARK: Copy
 
-    public func copy(_ kind: CopyKind, itemID: String) async {
+    /// - Parameter recordsUsage: false when the caller counts the use itself (the browser bridge does).
+    public func copy(_ kind: CopyKind, itemID: String, recordsUsage: Bool = true) async {
         noteActivity()
         let text: String?
         switch kind {
@@ -1031,6 +1063,7 @@ public final class AppModel {
         guard let text, !text.isEmpty else { return }
         write(text)
         settings.lastUsedItemID = itemID
+        if recordsUsage { usage.record(itemID, at: now()) }
         let event = CopyEvent(itemID: itemID, kind: kind)
         lastCopy = event
         announce(kind)

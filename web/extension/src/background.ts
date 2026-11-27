@@ -5,6 +5,9 @@ import {
   unb64u,
 } from "./crypto.ts";
 import type { Session, StaticKey } from "./crypto.ts";
+import { PkError, createPasskeyBg } from "./passkey-bg.ts";
+import { createActiveSiteReporter, siteTitle } from "./activesite.ts";
+import type { Site } from "./activesite.ts";
 import type {
   ActiveTabMatches, AnyRequest, CopyField, ListItem, MatchItem, Phase, Response, SaveInfo, StateChanged, ToContent,
   UiState, ItemInfo, TotpInfo,
@@ -17,7 +20,10 @@ const TOKEN_TTL = 5 * 60_000;
 const APP_PK_KEY = "appPk";
 
 class BgError extends Error {
-  constructor(readonly code: string) {
+  constructor(
+    readonly code: string,
+    readonly security = false,
+  ) {
     super(code);
   }
 }
@@ -223,6 +229,10 @@ async function onFrame(frame: { t: "m"; d: string }): Promise<void> {
   if (typeof o.ev === "string") {
     if (o.ev === "locked") locked = true;
     else if (o.ev === "unlocked") locked = false;
+    else if (o.ev === "fill") {
+      if (typeof o.item_id === "string" && typeof o.origin === "string") void onFillEvent(o.item_id, o.origin);
+      return;
+    }
     broadcast();
     return;
   }
@@ -232,7 +242,7 @@ async function onFrame(frame: { t: "m"; d: string }): Promise<void> {
     pendingReq.delete(o.id);
     clearTimeout(p.timer);
     if (o.ok === true) p.resolve(o);
-    else p.reject(new BgError(typeof o.err === "string" ? o.err : "error"));
+    else p.reject(new BgError(typeof o.err === "string" ? o.err : "error", o.security === true));
   }
 }
 
@@ -342,6 +352,7 @@ function ensureSession(): Promise<Session> {
     locked = st.locked === true;
     if (typeof st.app_version === "string") appVersion = st.app_version;
     broadcast();
+    siteReporter.resend(); // the app knows nothing of the current tab yet (ADR 0006 §8)
     return s;
   })();
   sessionPromise = p;
@@ -424,7 +435,7 @@ function extPath(sender: chrome.runtime.MessageSender): string | null {
     return null;
   }
 }
-type Kind = "page" | "menu" | "savebar" | "content" | null;
+type Kind = "page" | "menu" | "savebar" | "passkey" | "content" | null;
 function senderKind(sender: chrome.runtime.MessageSender): Kind {
   if (sender.id !== chrome.runtime.id) return null;
   const path = extPath(sender);
@@ -432,6 +443,7 @@ function senderKind(sender: chrome.runtime.MessageSender): Kind {
     if (sender.tab) {
       if (path === "/menu.html") return "menu";
       if (path === "/savebar.html") return "savebar";
+      if (path === "/passkey.html") return "passkey";
       return null;
     }
     return "page";
@@ -463,6 +475,64 @@ async function deliverFill(tabId: number, frameId: number, msg: ToContent): Prom
     await chrome.tabs.sendMessage(tabId, msg, { frameId });
   } catch {
     throw new BgError("no_page");
+  }
+}
+
+// ---------------------------------------------------------------- passkeys (ADR 0006 §7)
+const passkeys_ = createPasskeyBg({
+  request: (op, args, timeout) => request(op, args, timeout),
+  phase,
+  refresh,
+  newToken,
+  sendToFrame: (tabId, frameId, msg) => chrome.tabs.sendMessage(tabId, msg, { frameId }).then(() => {}),
+  launchApp,
+});
+// A navigation or a closed tab ends every passkey request of the old page.
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.status === "loading" && info.url) passkeys_.clearTab(tabId);
+});
+chrome.tabs.onRemoved.addListener((tabId) => passkeys_.clearTab(tabId));
+
+// ---------------------------------------------------------------- active site (ADR 0006 §8)
+async function currentSite(): Promise<Site> {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  const win = await chrome.windows.getLastFocused().catch(() => null);
+  const focused = win?.focused === true;
+  // Private windows and non-web pages report no origin (and no title).
+  const origin = !tab || tab.incognito ? null : originOf(tab.url);
+  return { origin, focused, title: siteTitle(tab?.title, origin) };
+}
+const siteReporter = createActiveSiteReporter({
+  compute: currentSite,
+  send: async (site) => {
+    if (!session) return false;
+    try {
+      await sendRequest("active_site", { origin: site.origin, focused: site.focused, title: site.title }, REQ_TIMEOUT);
+    } catch {
+      /* an older app without the op, or locked: the next change retries */
+    }
+    return true;
+  },
+  setTimer: (fn, ms) => setTimeout(fn, ms),
+  clearTimer: (t) => clearTimeout(t as ReturnType<typeof setTimeout>),
+});
+chrome.tabs.onActivated.addListener(() => siteReporter.schedule());
+chrome.tabs.onUpdated.addListener((_id, info, tab) => {
+  if (tab.active && (info.url !== undefined || info.title !== undefined || info.status === "complete")) siteReporter.schedule();
+});
+chrome.windows.onFocusChanged.addListener(() => siteReporter.schedule()); // WINDOW_ID_NONE reads back as focused:false
+
+/** The app asked to fill this login on the site it reported (menu bar "Fill in {browser}"). */
+async function onFillEvent(itemId: string, origin: string): Promise<void> {
+  try {
+    const site = await currentSite();
+    if (!site.focused || !site.origin || site.origin !== origin) return; // the tab moved on: ignore
+    const tab = await activeTab();
+    if (tab.origin !== origin) return;
+    const msg = await fillRequest(itemId, origin, origin, false);
+    await deliverFill(tab.id, 0, msg);
+  } catch {
+    /* nothing to fill into */
   }
 }
 
@@ -579,8 +649,14 @@ async function handleMenu(req: AnyRequest, sender: chrome.runtime.MessageSender)
   switch (req.type) {
     case "menuMatches": {
       const t = menuToken(req.token, sender);
-      const r = await request("matches", { origin: t.topOrigin });
-      return { items: r.items as MatchItem[] };
+      const [r, passkeys] = await Promise.all([request("matches", { origin: t.topOrigin }), passkeys_.menuPasskeys(t.tabId, t.frameId)]);
+      return { items: r.items as MatchItem[], passkeys };
+    }
+    case "menuPasskey": {
+      const t = menuToken(req.token, sender);
+      await passkeys_.menuChoose(t.tabId, t.frameId, str(req.id, 128));
+      menuTokens.delete(req.token);
+      return {};
     }
     case "menuFill": {
       const t = menuToken(req.token, sender);
@@ -649,6 +725,31 @@ async function handleContent(req: AnyRequest, sender: chrome.runtime.MessageSend
       await chrome.tabs.sendMessage(tab.id!, msg, { frameId: 0 }).catch(() => dropSave(token));
       return {};
     }
+    case "passkeyCreate":
+    case "passkeyGet":
+    case "passkeyAbort":
+      return passkeys_.content(req, tab.id!, sender.frameId ?? 0, frameOrigin, topOrigin);
+    default:
+      throw new BgError("bad_request");
+  }
+}
+
+async function handlePasskey(req: AnyRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  switch (req.type) {
+    case "pkInfo":
+      return passkeys_.info(passkeys_.prompt(req.token, sender.tab?.id, sender.frameId));
+    case "pkChoose":
+      return passkeys_.choose(passkeys_.prompt(req.token, sender.tab?.id, sender.frameId), req.id);
+    case "pkOther":
+      return passkeys_.other(passkeys_.prompt(req.token, sender.tab?.id, sender.frameId));
+    case "pkCancel":
+      return passkeys_.cancel(passkeys_.prompt(req.token, sender.tab?.id, sender.frameId));
+    case "pkUnlock":
+      passkeys_.prompt(req.token, sender.tab?.id, sender.frameId);
+      return passkeys_.unlock();
+    case "pkLaunch":
+      passkeys_.prompt(req.token, sender.tab?.id, sender.frameId);
+      return passkeys_.launch();
     default:
       throw new BgError("bad_request");
   }
@@ -681,8 +782,9 @@ async function handleSaveBar(req: AnyRequest, sender: chrome.runtime.MessageSend
 }
 
 const PAGE_TYPES = new Set(["getState", "pair", "launchApp", "unlock", "list", "item", "copy", "totp", "generate", "matchesForActiveTab", "fillActiveTab"]);
-const MENU_TYPES = new Set(["menuMatches", "menuFill", "menuUnlock", "menuLaunch"]);
-const CONTENT_TYPES = new Set(["openMenu", "saveOffer"]);
+const MENU_TYPES = new Set(["menuMatches", "menuFill", "menuPasskey", "menuUnlock", "menuLaunch"]);
+const CONTENT_TYPES = new Set(["openMenu", "saveOffer", "passkeyCreate", "passkeyGet", "passkeyAbort"]);
+const PASSKEY_TYPES = new Set(["pkInfo", "pkChoose", "pkOther", "pkCancel", "pkUnlock", "pkLaunch"]);
 const SAVEBAR_TYPES = new Set(["saveInfo", "saveCommit", "saveDismiss"]);
 
 chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse: (r: Response<unknown>) => void) => {
@@ -694,6 +796,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse: (r: Re
   else if (kind === "menu" && MENU_TYPES.has(req.type)) run = handleMenu(req, sender);
   else if (kind === "content" && CONTENT_TYPES.has(req.type)) run = handleContent(req, sender);
   else if (kind === "savebar" && SAVEBAR_TYPES.has(req.type)) run = handleSaveBar(req, sender);
+  else if (kind === "passkey" && PASSKEY_TYPES.has(req.type)) run = handlePasskey(req, sender);
   else if (req.type === ("stateChanged" as string)) return false; // our own broadcast
   if (!run) {
     sendResponse({ ok: false, err: "denied" });
@@ -701,7 +804,7 @@ chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse: (r: Re
   }
   run.then(
     (data) => sendResponse({ ok: true, data }),
-    (e) => sendResponse({ ok: false, err: e instanceof BgError ? e.code : "error" }),
+    (e) => sendResponse({ ok: false, err: e instanceof BgError || e instanceof PkError ? e.code : "error" }),
   );
   return true;
 });

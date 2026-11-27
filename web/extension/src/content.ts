@@ -140,6 +140,12 @@ function main(): void {
       ui.showSavebar(msg.token);
       sendResponse({ ok: true });
     }
+    if (msg.type === "showPasskey" && isTop && typeof msg.token === "string") {
+      ui.showPasskey(msg.token);
+      sendResponse({ ok: true });
+    } else if (msg.type === "closePasskey" && isTop && typeof msg.token === "string") {
+      ui.closePasskey(msg.token);
+    }
     return false;
   });
 

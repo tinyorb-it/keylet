@@ -140,7 +140,16 @@ private struct DismissPocketKey: EnvironmentKey {
     static let defaultValue: @MainActor () -> Void = {}
 }
 
+private struct ActivateBrowserKey: EnvironmentKey {
+    static let defaultValue: @MainActor (String) -> Void = { _ in }
+}
+
 extension EnvironmentValues {
+    /// Brings the named browser ("Yab") to the front after a fill from the site section. Set by the Mac app.
+    public var activateBrowser: @MainActor (String) -> Void {
+        get { self[ActivateBrowserKey.self] }
+        set { self[ActivateBrowserKey.self] = newValue }
+    }
     public var pocketPresentation: PocketPresentation {
         get { self[PocketPresentationKey.self] }
         set { self[PocketPresentationKey.self] = newValue }

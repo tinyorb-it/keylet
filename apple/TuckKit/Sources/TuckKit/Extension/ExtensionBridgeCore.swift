@@ -13,6 +13,26 @@ public protocol ExtensionHost: Sendable {
 
 public enum ExtensionCopyField: String, Sendable { case username, password, totp }
 
+/// The site a browser last reported through `active_site` (ADR 0006 §8).
+struct ActiveSite: Equatable, Sendable {
+    var origin: ExtensionOrigin?
+    var focused: Bool
+    var title: String
+    var reportedAt: Date
+}
+
+/// The site the user is on, as the Pocket sees it: one browser's current tab (ADR 0006 §8).
+public struct BrowserSite: Equatable, Sendable {
+    /// The bridge connection that reported it; `requestFill` goes back to the same one.
+    public let connectionID: Int
+    /// The paired browser's label ("Yab", "Chrome").
+    public let browserName: String
+    public let origin: ExtensionOrigin
+    /// The tab title, at most 120 characters. Display only.
+    public let title: String
+    public var host: String { origin.host }
+}
+
 /// One accepted connection, as the protocol sees it. Frames are unframed JSON; the transport adds the length.
 public protocol ExtensionConnection: Sendable {
     func send(_ json: Data)
@@ -34,12 +54,15 @@ public actor ExtensionBridgeCore {
         var extPub: String?
         /// The app unlocked before this session's first valid frame, so the event is owed after it.
         var owesUnlocked = false
+        /// What `active_site` last said (§8).
+        var site: ActiveSite?
     }
 
     private let service: VaultService
     private let store: ExtensionStore
     private let host: any ExtensionHost
     private let appVersion: String
+    private let usage: ItemUsageStore
     private let now: @Sendable () -> Date
     private let log = Logger(subsystem: "app.tuck.Tuck", category: "extension")
 
@@ -51,8 +74,9 @@ public actor ExtensionBridgeCore {
 
     init(
         service: VaultService, store: ExtensionStore, host: any ExtensionHost, appVersion: String,
-        now: @escaping @Sendable () -> Date = { Date() }
+        usage: ItemUsageStore = ItemUsageStore(), now: @escaping @Sendable () -> Date = { Date() }
     ) {
+        self.usage = usage
         self.service = service
         self.store = store
         self.host = host
@@ -101,6 +125,53 @@ public actor ExtensionBridgeCore {
     private func drop(_ id: Int) {
         guard let c = conns.removeValue(forKey: id) else { return }
         c.sink.close()
+    }
+
+    // MARK: The site you're on (§8)
+
+    /// A report older than this, from an unfocused window, no longer counts.
+    static let focusGrace: TimeInterval = 2
+
+    /// The site the Pocket should show now: among the connections whose latest report is `focused` or
+    /// lost focus less than 2 s ago, the most recently reported one. Nil when that report has no
+    /// http(s) origin (a private window, a browser page) or nothing qualifies.
+    public func currentSite() -> BrowserSite? {
+        let t = now()
+        var best: (id: Int, site: ActiveSite)?
+        for (id, c) in conns {
+            guard let s = c.site, s.focused || t.timeIntervalSince(s.reportedAt) < Self.focusGrace else { continue }
+            if let b = best, (b.site.reportedAt, b.id) >= (s.reportedAt, id) { continue }
+            best = (id, s)
+        }
+        guard let best, let origin = best.site.origin else { return nil }
+        let name = conns[best.id]?.extPub.flatMap { pub in store.paired().first { $0.pub == pub }?.name } ?? "Browser"
+        return BrowserSite(connectionID: best.id, browserName: name, origin: origin, title: best.site.title)
+    }
+
+    /// The Pocket's site section for `site`: exact host matches (core `matches_for_host` plus the §4 scheme
+    /// rule), then similar logins, each ordered by usage. Forgets usage of logins that no longer exist.
+    public func siteSections(for site: BrowserSite) async throws -> SiteSections {
+        guard !(await isLocked()) else { throw VaultError.locked }
+        let exact = Set(try await matches(site.origin).map(\.id))
+        let everything = try await service.items()
+        usage.prune(keeping: Set(everything.map(\.id)))
+        var candidates: [SiteCandidate] = []
+        for s in everything where !s.trashed {
+            let r = try await service.login(id: s.id)
+            candidates.append(SiteCandidate(summary: s, urls: r.urls, hasPasskey: r.passkey != nil))
+        }
+        return SiteRanking.sections(
+            host: site.host, exactIDs: exact, candidates: candidates, usage: usage.all, now: now())
+    }
+
+    /// Asks the browser behind `site` to fill `itemID` into its active tab (sealed `{"ev":"fill"}`). The
+    /// extension fills only if that tab's origin still equals `site.origin`, through the normal `fill` op.
+    /// False when the connection is gone.
+    @discardableResult
+    public func requestFill(itemID: String, site: BrowserSite) async -> Bool {
+        guard conns[site.connectionID] != nil, !(await isLocked()) else { return false }
+        sendSealed(site.connectionID, ["ev": "fill", "item_id": itemID, "origin": site.origin.string])
+        return true
     }
 
     // MARK: Frames
@@ -199,7 +270,7 @@ public actor ExtensionBridgeCore {
         let owed = conns[id]?.owesUnlocked ?? false
         conns[id]?.stage = .session(session, confirmed: true)
         conns[id]?.owesUnlocked = false
-        let response = await handle(req)
+        let response = await handle(req, conn: id)
         sendSealed(id, response)
         if owed, !locked { sendSealed(id, ["ev": "unlocked"]) }
     }
@@ -224,9 +295,13 @@ public actor ExtensionBridgeCore {
 
     // MARK: Requests (§4)
 
-    private func fail(_ id: Any, _ err: String) -> [String: Any] { ["id": id, "ok": false, "err": err] }
+    private func fail(_ id: Any, _ err: String, security: Bool = false) -> [String: Any] {
+        var r: [String: Any] = ["id": id, "ok": false, "err": err]
+        if security { r["security"] = true }
+        return r
+    }
 
-    private func handle(_ req: [String: Any]) async -> [String: Any] {
+    private func handle(_ req: [String: Any], conn: Int) async -> [String: Any] {
         let id: Any = req["id"] as? Int ?? NSNull()
         guard req["id"] is Int, let op = req["op"] as? String else { return fail(id, "bad_request") }
         do {
@@ -238,7 +313,7 @@ public actor ExtensionBridgeCore {
                 return ["id": id, "ok": true]
             }
             guard !(await isLocked()) else { return fail(id, "locked") }
-            var out = try await run(op, req)
+            var out = try await run(op, req, conn: conn)
             out["id"] = id
             out["ok"] = true
             return out
@@ -250,6 +325,11 @@ public actor ExtensionBridgeCore {
             case .notFound: return fail(id, "not_found")
             case .invalidInput: return fail(id, "bad_request")
             case .readOnly: return fail(id, "denied")
+            // The RP ID or origin check failed in core: the shim turns it into a SecurityError (§7).
+            case .passkeyNotAllowed: return fail(id, "bad_request", security: true)
+            case .passkeyExcluded: return fail(id, "exists")
+            case .passkeyUnsupported, .passkeyUserVerificationRequired: return fail(id, "bad_request")
+            case .passkeyOccupied: return fail(id, "denied")
             default: return fail(id, "busy")
             }
         } catch {
@@ -297,7 +377,7 @@ public actor ExtensionBridgeCore {
         return s
     }
 
-    private func run(_ op: String, _ req: [String: Any]) async throws -> [String: Any] {
+    private func run(_ op: String, _ req: [String: Any], conn: Int) async throws -> [String: Any] {
         switch op {
         case "matches":
             let o = try origin(req)
@@ -322,7 +402,7 @@ public actor ExtensionBridgeCore {
             // The response's own `id` is the request id, so the login's id goes in `item_id`.
             return [
                 "item_id": r.id, "title": r.title, "username": r.username, "urls": r.urls,
-                "has_totp": await hasTotp(r),
+                "has_totp": await hasTotp(r), "has_passkey": r.passkey != nil,
             ]
 
         case "fill":
@@ -340,6 +420,7 @@ public actor ExtensionBridgeCore {
             let r = try await service.login(id: id)
             var out: [String: Any] = ["username": r.username, "password": r.password]
             if let t = try await service.totp(id: id) { out["totp"] = t.code }
+            usage.record(id, at: now())
             return out
 
         case "copy":
@@ -354,6 +435,7 @@ public actor ExtensionBridgeCore {
             case .totp: if try await service.totp(id: id) == nil { throw RequestError.not_found }
             }
             await host.copy(field, itemID: id)
+            usage.record(id, at: now())
             return [:]
 
         case "totp":
@@ -401,9 +483,101 @@ public actor ExtensionBridgeCore {
                     totp: nil, favorite: false))
             return ["item_id": id]
 
+        case "active_site":
+            // An origin that is missing, null or not http(s) means "no site" (§8).
+            let origin = (req["origin"] as? String).flatMap(ExtensionOrigin.init)
+            let title = Self.cleanTitle(req["title"] as? String)
+            conns[conn]?.site = ActiveSite(
+                origin: origin, focused: req["focused"] as? Bool ?? false, title: title, reportedAt: now())
+            return [:]
+
+        case "passkey_candidates":
+            let caller = try passkeyCaller(req)
+            let rp = try str(req, "rp_id")
+            let allow = try binaries(req["allow_credentials"])
+            let found = try await service.passkeyCandidates(caller: caller, rpId: rp, allowCredentials: allow)
+            return ["items": found.map(Self.candidateRow)]
+
+        case "passkey_get":
+            let caller = try passkeyCaller(req)
+            let rp = try str(req, "rp_id")
+            let item = try str(req, "item_id")
+            let hash = try binary(req["client_data_hash"])
+            // The RP check runs inside the candidates call too, so a bad origin fails before anything else.
+            guard try await service.passkeyCandidates(caller: caller, rpId: rp).contains(where: { $0.itemId == item })
+            else { throw RequestError.no_match }
+            let a = try await service.passkeyAssert(
+                caller: caller, rpId: rp, itemId: item, clientDataHash: hash, userVerified: true,
+                userVerificationRequired: req["uv_required"] as? Bool ?? false)
+            usage.record(item, at: now())
+            return [
+                "credential_id": Base64URL.encode(a.credentialId),
+                "authenticator_data": Base64URL.encode(a.authenticatorData),
+                "signature": Base64URL.encode(a.signature),
+                "user_handle": Base64URL.encode(a.userHandle),
+            ]
+
+        case "passkey_create":
+            let caller = try passkeyCaller(req)
+            guard let rp = req["rp"] as? [String: Any], let user = req["user"] as? [String: Any],
+                let algs = req["algorithms"] as? [NSNumber]
+            else { throw RequestError.bad_request }
+            let rpID = try str(rp, "id")
+            let input = PasskeyCreateInput(
+                rpId: rpID, rpName: (rp["name"] as? String) ?? rpID,
+                userHandle: try binary(user["id"]), userName: try str(user, "name"),
+                userDisplayName: (user["display_name"] as? String) ?? "",
+                algorithms: algs.map(\.int64Value), clientDataHash: try binary(req["client_data_hash"]),
+                userVerified: true, userVerificationRequired: req["uv_required"] as? Bool ?? false,
+                excludeCredentials: try binaries(req["exclude_credentials"]), attachTo: nil)
+            let r = try await service.passkeyRegister(caller: caller, input)
+            return [
+                "item_id": r.itemId, "credential_id": Base64URL.encode(r.credentialId),
+                "authenticator_data": Base64URL.encode(r.authenticatorData),
+                "attestation_object": Base64URL.encode(r.attestationObject),
+                "public_key_spki_der": Base64URL.encode(r.publicKeySpkiDer), "algorithm": Int(r.algorithm),
+            ]
+
         default:
             throw RequestError.bad_request
         }
+    }
+
+    // MARK: Passkey helpers (§7)
+
+    /// The web caller for core: `origin` from the extension's sender, `top_origin` when it was sent. Both
+    /// must be http(s). Cross-origin use is never allowed, and core makes that call.
+    private func passkeyCaller(_ req: [String: Any]) throws -> PasskeyCaller {
+        let o = try origin(req)
+        var top: String?
+        if let t = req["top_origin"], !(t is NSNull) {
+            top = try origin(req, "top_origin").string
+        }
+        return .web(origin: o.string, topOrigin: top, crossOriginAllowed: false)
+    }
+
+    private func binary(_ v: Any?) throws -> Data {
+        guard let s = v as? String, let d = Base64URL.decode(s) else { throw RequestError.bad_request }
+        return d
+    }
+
+    private func binaries(_ v: Any?) throws -> [Data] {
+        guard let v, !(v is NSNull) else { return [] }
+        guard let list = v as? [String] else { throw RequestError.bad_request }
+        return try list.map { try binary($0) }
+    }
+
+    private static func candidateRow(_ c: PasskeyCandidate) -> [String: Any] {
+        [
+            "item_id": c.itemId, "credential_id": Base64URL.encode(c.credentialId), "title": c.title,
+            "user_name": c.userName,
+        ]
+    }
+
+    /// At most 120 characters, no control characters.
+    static func cleanTitle(_ raw: String?) -> String {
+        let kept = (raw ?? "").unicodeScalars.filter { $0.properties.generalCategory != .control }
+        return String(String(String.UnicodeScalarView(kept)).prefix(120))
     }
 
     private func hasTotp(_ r: LoginRecord) async -> Bool {

@@ -436,6 +436,9 @@
               {#each item.urls as u (u)}<dd class="trunc" title={u}>{u}</dd>{/each}
             </div>
           {/if}
+          {#if item.has_passkey}
+            <div class="field"><dt>Passkey</dt><dd><span class="chip">Passkey saved</span></dd></div>
+          {/if}
           {#if item.has_totp}
             <div class="field code-field">
               <div>
@@ -535,7 +538,7 @@
               <li id={`row-${i}`} role="option" aria-selected={i === sel} class="row" class:sel={i === sel} onmousemove={() => (sel = i)}>
                 <button class="row-main" tabindex={-1} onclick={() => openItem(r.id)}>
                   {@render mono(r.title, 32)}
-                  <span class="row-text"><span class="row-title trunc" title={r.title}>{r.title}</span></span>
+                  <span class="row-text"><span class="row-title trunc" title={r.title}>{r.title}</span>{#if r.has_passkey}<span class="row-sub">Passkey</span>{/if}</span>
                   <span class="row-chev">{@render icon("chev")}</span>
                 </button>
               </li>
@@ -560,7 +563,7 @@
           {@render mono(m.title, 32)}
           <span class="row-text">
             <span class="row-title trunc" title={m.title}>{m.title}</span>
-            <span class="row-sub trunc" title={m.username}>{m.username || "No username"}</span>
+            <span class="row-sub trunc" title={m.username}>{m.has_passkey ? "Passkey · " : ""}{m.username || "No username"}</span>
           </span>
         </button>
         <span class="row-actions" class:show={i === sel}>

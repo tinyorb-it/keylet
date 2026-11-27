@@ -41,6 +41,8 @@ export interface Ui {
   openMenu(field: HTMLInputElement, token: string): void;
   closeMenu(): void;
   showSavebar(token: string): void;
+  showPasskey(token: string): void;
+  closePasskey(token?: string): void;
 }
 
 export function createUi(): Ui {
@@ -230,5 +232,37 @@ export function createUi(): Ui {
     };
   };
 
-  return { syncIcons, openMenu, closeMenu, showSavebar };
+  // ---------------------------------------------------------------- passkey prompt (top frame only, centered card)
+  let prompt: { host: HTMLElement; frame: HTMLIFrameElement; token: string; off: () => void; timer: number } | null = null;
+  const closePasskey: Ui["closePasskey"] = (token) => {
+    if (!prompt || (token !== undefined && token !== prompt.token)) return;
+    prompt.off();
+    clearTimeout(prompt.timer);
+    prompt.host.remove();
+    prompt = null;
+  };
+  const showPasskey: Ui["showPasskey"] = (token) => {
+    closePasskey();
+    const { host, root } = shell(
+      "top:50% !important;left:50% !important;transform:translate(-50%,-50%) !important;width:min(380px,calc(100vw - 32px)) !important;",
+      "iframe{display:block;width:100%;height:160px;border:0;border-radius:16px;box-shadow:0 24px 60px -16px rgba(15,16,20,.45),0 0 0 .5px rgba(20,22,40,.2);background:transparent}",
+    );
+    const frame = document.createElement("iframe");
+    frame.src = frameUrl("passkey.html", token);
+    frame.setAttribute("title", "Keylet");
+    root.append(frame);
+    const frameOrigin = new URL(frame.src).origin;
+    const onMsg = (e: MessageEvent): void => {
+      if (!prompt || e.source !== frame.contentWindow || e.origin !== frameOrigin) return;
+      const m = parseFrameMsg(e.data);
+      if (!m) return;
+      if (m.type === "close") closePasskey();
+      else if (m.h) frame.style.height = `${m.h}px`;
+    };
+    addEventListener("message", onMsg);
+    frame.addEventListener("load", () => frame.focus());
+    prompt = { host, frame, token, off: () => removeEventListener("message", onMsg), timer: window.setTimeout(() => closePasskey(), 5 * 60_000 + 100) };
+  };
+
+  return { syncIcons, openMenu, closeMenu, showSavebar, showPasskey, closePasskey };
 }

@@ -8,7 +8,7 @@
     "build": "node build.mjs",
     "build:dev": "node build-dev.mjs",
     "typecheck": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json",
-    "test": "node --test",
+    "test": "node --test test/*.test.mjs",
     "ext-id": "node scripts/ext-id.mjs"
   },
   "devDependencies": {

@@ -176,6 +176,10 @@ private struct PocketMain: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.pocketPresentation) private var presentation
     @Environment(\.dismissPocket) private var dismissPocket
+    @Environment(\.activateBrowser) private var activateBrowser
+    /// The highlighted row of the site section (Return fills it).
+    @State private var siteSelection = 0
+    @State private var siteTicker = CodeTicker()
 
     private var isSearching: Bool { !query.trimmingCharacters(in: .whitespaces).isEmpty }
 
@@ -183,10 +187,23 @@ private struct PocketMain: View {
         PocketLayout.homeBody(content: homeBody, banner: model.canEdit ? nil : bannerHeight)
     }
 
+    /// The site section's rows in display order (exact, then similar).
+    private var siteRows: [SiteRow] { model.siteSections.exact + model.siteSections.similar }
+
+    /// The site section replaces the hero while the user is on a site with logins (ADR 0006 §8).
+    private var showsSite: Bool {
+        sheet == nil && !isSearching && model.currentSite != nil && !siteRows.isEmpty
+    }
+
     /// What the panel height should hug (see `PocketLayout`).
     private var fitKind: PocketFitKind {
         if sheet != nil { return .sheet }
-        guard isSearching else { return .home(bodyHeight: homeFitBody) }
+        guard isSearching else {
+            if showsSite {
+                return .results(count: siteRows.count, headings: model.siteSections.similar.isEmpty ? 1 : 2)
+            }
+            return .home(bodyHeight: homeFitBody)
+        }
         if !results.isEmpty { return .results(count: results.count, headings: groups.count) }
         return settled ? .empty : .home(bodyHeight: homeFitBody)
     }
@@ -201,6 +218,8 @@ private struct PocketMain: View {
                         .transition(sheetTransition)
                 } else if isSearching {
                     resultsList
+                } else if showsSite, let site = model.currentSite {
+                    siteList(site)
                 } else {
                     homeContent
                 }
@@ -216,8 +235,12 @@ private struct PocketMain: View {
             fitTrigger = .keyboard
             query = ""
             sheet = PocketSheet.debugInitial
+            siteSelection = 0
             searchFocused = true
         }
+        // Signed in while the Pocket was open or closed: the controller resolves the site before showing the panel.
+        .task { if model.currentSite == nil { await model.refreshCurrentSite() } }
+        .onChange(of: model.siteSections) { siteSelection = 0 }
         .onChange(of: model.findTick) {
             if sheet != nil { sheet = nil }
             searchFocused = true
@@ -313,6 +336,10 @@ private struct PocketMain: View {
     }
 
     private func move(_ delta: Int) {
+        if showsSite {
+            siteSelection = min(siteRows.count - 1, max(0, siteSelection + delta))
+            return
+        }
         guard sheet == nil, results.count > 1 else { return }
         selection = min(results.count - 1, max(0, selection + delta))
     }
@@ -320,6 +347,19 @@ private struct PocketMain: View {
     private func enter(_ modifiers: EventModifiers) {
         model.noteActivity()
         if sheet != nil { return }
+        if showsSite, !isSearching, siteRows.indices.contains(siteSelection) {
+            let row = siteRows[siteSelection]
+            if modifiers.contains(.option), row.item.hasTotp {
+                Task { await model.copy(.code, itemID: row.id) }
+            } else if modifiers.contains(.shift), !row.item.username.isEmpty {
+                Task { await model.copy(.username, itemID: row.id) }
+            } else if modifiers.contains(.command) {
+                Task { await model.copy(.password, itemID: row.id) }
+            } else {
+                fill(row)
+            }
+            return
+        }
         let kind: CopyKind = modifiers.contains(.option) ? .code : modifiers.contains(.shift) ? .username : .password
         if isSearching {
             guard results.indices.contains(selection) else { return }
@@ -337,6 +377,72 @@ private struct PocketMain: View {
         if isSearching { fitTrigger = .keyboard; query = ""; return .handled }
         dismissPocket()
         return .handled
+    }
+
+    // MARK: Site section (ADR 0006 §8)
+
+    /// Asks the browser to fill the login, closes the Pocket and brings the browser forward.
+    private func fill(_ row: SiteRow) {
+        guard let site = model.currentSite else { return }
+        Task {
+            let sent = await model.fillInBrowser(itemID: row.id)
+            dismissPocket()
+            if sent { activateBrowser(site.browserName) }
+        }
+    }
+
+    private func siteList(_ site: BrowserSite) -> some View {
+        let exact = model.siteSections.exact
+        let similar = model.siteSections.similar
+        return VStack(spacing: 0) {
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        SiteHeader(site: site)
+                        ForEach(Array(exact.enumerated()), id: \.element.id) { index, row in
+                            siteRow(row, index: index, site: site)
+                        }
+                        if !similar.isEmpty {
+                            Text("Similar")
+                                .tuckType(TuckTokens.Typography.label)
+                                .foregroundStyle(TuckInk2())
+                                .padding(.horizontal, TuckTokens.Spacing.md)
+                                .frame(maxWidth: .infinity, minHeight: PocketLayout.headingHeight, alignment: .bottomLeading)
+                                .accessibilityAddTraits(.isHeader)
+                            ForEach(Array(similar.enumerated()), id: \.element.id) { offset, row in
+                                siteRow(row, index: exact.count + offset, site: site)
+                            }
+                        }
+                    }
+                    .padding(.horizontal, TuckTokens.Spacing.sm)
+                    .padding(.vertical, PocketLayout.listVerticalPadding / 2)
+                }
+                .onChange(of: siteSelection) { proxy.scrollTo(siteRows[min(siteSelection, siteRows.count - 1)].id) }
+            }
+            siteKeysBar(browser: site.browserName)
+        }
+        .liveCodes(siteTicker, ids: siteRows.filter(\.item.hasTotp).map(\.id), model: model)
+    }
+
+    private func siteRow(_ row: SiteRow, index: Int, site: BrowserSite) -> some View {
+        SiteItemRow(
+            row: row, browser: site.browserName, selected: index == siteSelection,
+            code: siteTicker.codes[row.id], fill: { fill(row) },
+            copy: { kind in Task { await model.copy(kind, itemID: row.id) } })
+            .id(row.id)
+    }
+
+    private func siteKeysBar(browser: String) -> some View {
+        HStack(spacing: TuckTokens.Spacing.md) {
+            keyHint("⏎", "fill in \(browser)")
+            keyHint("⌘⏎", "password")
+            keyHint("⌥⏎", "code")
+            keyHint("↑↓", "move")
+        }
+        .tuckType(TuckTokens.Typography.body)
+        .foregroundStyle(TuckInk2())
+        .frame(height: PocketLayout.keysBarHeight)
+        .accessibilityHidden(true)
     }
 
     // MARK: Results
@@ -712,7 +818,7 @@ private extension HeroSelection.Reason {
 // MARK: - Shared bits
 
 /// A small keycap chip ("⏎") for the primary action and the selected row.
-private func keycap(_ key: String) -> some View {
+func keycap(_ key: String) -> some View {
     Text(key)
         .font(.system(size: 11, weight: .semibold))
         .padding(.horizontal, 6)
@@ -721,7 +827,7 @@ private func keycap(_ key: String) -> some View {
         .accessibilityHidden(true)
 }
 
-private extension View {
+extension View {
     /// Row-selected: fill 2 plus a hairline (DESIGN.md Rows); hover alone is the quieter fill 1.
     func selectedRowChrome(_ selected: Bool, hovering: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: TuckTokens.Radii.row)

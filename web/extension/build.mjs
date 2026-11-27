@@ -17,15 +17,16 @@ const common = {
 await Promise.all([
   build({ ...common, entryPoints: { background: "src/background.ts" }, outdir: "dist", format: "esm" }),
   build({ ...common, entryPoints: { content: "src/content.ts" }, outdir: "dist", format: "iife" }),
+  build({ ...common, entryPoints: { "passkey-shim": "src/passkey-shim.ts", "passkey-bridge": "src/passkey-bridge.ts" }, outdir: "dist", format: "iife" }),
   build({
     ...common,
-    entryPoints: { popup: "src/entries/popup.ts", menu: "src/entries/menu.ts", savebar: "src/entries/savebar.ts" },
+    entryPoints: { popup: "src/entries/popup.ts", menu: "src/entries/menu.ts", savebar: "src/entries/savebar.ts", passkey: "src/entries/passkey.ts" },
     outdir: "dist",
     format: "esm",
   }),
 ]);
 
-for (const f of ["manifest.json", "popup.html", "menu.html", "savebar.html"]) cpSync(f, `dist/${f}`);
+for (const f of ["manifest.json", "popup.html", "menu.html", "savebar.html", "passkey.html"]) cpSync(f, `dist/${f}`);
 cpSync("icons", "dist/icons", { recursive: true });
 cpSync("../ui/src/tokens.css", "dist/tokens.css");
 console.log("@tuck/extension: wrote dist/");

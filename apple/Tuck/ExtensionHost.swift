@@ -25,9 +25,9 @@ final class AppExtensionHost: ExtensionHost {
 
     func copy(_ field: ExtensionCopyField, itemID: String) async {
         switch field {
-        case .username: await model.copy(.username, itemID: itemID)
-        case .password: await model.copy(.password, itemID: itemID)
-        case .totp: await model.copy(.code, itemID: itemID)
+        case .username: await model.copy(.username, itemID: itemID, recordsUsage: false)
+        case .password: await model.copy(.password, itemID: itemID, recordsUsage: false)
+        case .totp: await model.copy(.code, itemID: itemID, recordsUsage: false)
         }
     }
 

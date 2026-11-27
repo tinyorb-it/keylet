@@ -83,4 +83,52 @@ Every op except `status`, `unlock` and pairing returns `locked` while locked. `s
 - The extension never auto-fills on page load. It fills on a click in the menu or popup, or on ⇧⌘L (the first match).
 
 ## 6. Not in this ADR
-Passkeys in the browser (PLAN 5.3), Windows/Linux transports (Phase 7) and the Web Store release.
+Windows/Linux transports (Phase 7) and the Web Store release.
+
+## 7. Passkeys in the browser (PLAN 5.3, added 2026-11-28)
+- **Shim:** a MAIN-world content script (`world: "MAIN"`, `document_start`, all frames) wraps `navigator.credentials.create/get`, but only for `publicKey` requests; everything else passes through untouched. It also makes `PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable` and `isConditionalMediationAvailable` resolve `true`. It talks to the ISOLATED content script through a `MessageChannel` port handed over once at `document_start`. Page script can reach the shim anyway: that is the same power it has over WebAuthn itself, and every check below happens outside the page.
+- **The background builds `clientDataJSON`:** `{"type":"webauthn.create"|"webauthn.get","challenge":b64u,"origin":<frame origin from sender>,"crossOrigin":<frame origin ≠ top origin>}`, plus `topOrigin` when it is cross-origin. It sends `SHA-256(clientDataJSON)` to the app. The origin never comes from the page.
+- **The RP ID check stays in core** (`PasskeyCaller::Web{origin, top_origin, cross_origin_allowed:false}`, CRYPTO §12): the RP ID must equal the origin's host or a registrable suffix of it, the scheme must be https (or http://localhost), and cross-origin iframes are refused.
+- **The user acts every time** in the extension's own passkey iframe (`passkey.html?t=token`, same token rules as the menu):
+  - Create: "Save a passkey for {rp name} ({rp id}) as {user}?" with Save in Keylet or Use another device.
+  - Get: a list of Keylet's candidates (title and user), plus Use another device.
+  - Use another device calls the page's original `navigator.credentials` function, so Chrome's own UI and phone passkeys still work.
+  - With no Keylet candidates for a modal `get`, the shim falls through to the browser straight away.
+  - With Keylet locked or closed, the iframe offers Unlock, Open Keylet or Use another device.
+- **Conditional mediation** (`mediation:"conditional"`, passkey autofill): the shim starts the browser's own conditional request and remembers ours. The inline menu (§5) lists Keylet's passkey candidates for the site above the passwords. Picking one aborts the browser's request and resolves the page's promise with Keylet's assertion. No passkey prompt opens on page load.
+- **User verification:** `user_verified = true`, because the vault is unlocked and the user clicked in Keylet's iframe (CRYPTO §12: UV after a local unlock). `user_verification_required` is passed through.
+- **The shim's returned objects:**
+  - `PublicKeyCredential`-shaped objects whose prototype is set to `PublicKeyCredential.prototype`.
+  - `authenticatorAttachment: "platform"`.
+  - `response.getTransports() → ["internal","hybrid"]`.
+  - On create: `getPublicKey` (SPKI DER), `getPublicKeyAlgorithm` and `getAuthenticatorData`.
+  - `getClientExtensionResults()` gives `{credProps:{rk:true}}` when credProps was asked, else `{}`.
+  - `toJSON()` follows WebAuthn L3.
+- **New ops:**
+
+| op | args | result | rule |
+|---|---|---|---|
+| `passkey_candidates` | `origin`, `top_origin`, `rp_id`, `allow_credentials:[b64u]` | `items:[{item_id,credential_id,title,user_name}]` | core `passkey_candidates` with the Web caller |
+| `passkey_get` | `origin`, `top_origin`, `rp_id`, `item_id`, `client_data_hash`, `uv_required` | `{credential_id,authenticator_data,signature,user_handle}` | core `passkey_assert`; the item must be among the candidates |
+| `passkey_create` | `origin`, `top_origin`, `rp:{id,name}`, `user:{id,name,display_name}`, `algorithms:[i64]`, `client_data_hash`, `exclude_credentials:[b64u]`, `uv_required` | `{item_id,credential_id,authenticator_data,attestation_object,public_key_spki_der,algorithm}` | core `passkey_register`. An excluded credential that already exists gives `err:"exists"` (→ `InvalidStateError`) |
+
+Binary fields are base64url. Errors map to DOMExceptions in the shim:
+- `not_found` / `no_match` → `NotAllowedError`.
+- `bad_request` → `SecurityError` when the RP check failed in core, else `NotSupportedError`.
+- `exists` → `InvalidStateError`.
+- A dismissed prompt → `NotAllowedError`.
+
+## 8. The site you're on, in the menu bar (added 2026-11-28)
+- **What the extension reports:** with a session open, it sends `{"op":"active_site","origin":<origin>|null,"focused":bool,"title":<tab title ≤ 120 chars>}` when:
+  - the active tab, its URL or the focused window changes
+  - the browser window gains or loses focus
+  
+  Reports are debounced (250 ms) and sent only when something changed. `origin` is null for non-http(s) tabs. Private/incognito windows report `origin:null`. The app keeps one current site per connection, plus the time it was reported.
+- **What the Pocket shows:** when the Pocket opens, the app takes the latest report that is `focused` or lost focus less than 2 s ago, from the most recently reported connection. If there is one, the Pocket opens on a **site section** headed with the host. The ranking:
+  1. Exact host matches (core `matches_for_host`, scheme rule of §4).
+  2. Logins whose title or URL contains the site's main label. The main label is the registrable domain minus its public suffix, e.g. `github` for `gist.github.com`, `amazon` for `amazon.de`. These are listed as "Similar".
+  3. Inside each group, the logins used most recently and most often come first. An item is "used" each time it is filled, copied or its passkey signs in; usage is kept in UserDefaults as item id → last-used ms and count, with no titles. Ties go to favourites, then title.
+  
+  Passkey-only items show a passkey badge, and items with a TOTP code show it inline with copy. Typing searches the whole vault as before.
+- **Fill from the menu bar:** a site row's primary action is **Fill in {browser}**. The app sends the sealed event `{"ev":"fill","item_id":…,"origin":…}` to that connection. The extension fills only if its active tab's origin still equals `origin`, using the normal `fill` op (all §4 checks apply). Then the Pocket closes and the browser is activated. Copy actions stay as they are.
+

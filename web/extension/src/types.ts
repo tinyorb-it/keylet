@@ -1,0 +1,95 @@
+// Shared types: UI state, the internal message API (extension pages <-> background), and app result shapes.
+
+/** What the UI shows. "pairing" carries the 6-digit code ("123 456"). */
+export type Phase = "noapp" | "unpaired" | "pairing" | "locked" | "ready";
+
+export interface UiState {
+  phase: Phase;
+  /** Only while phase === "pairing" and after pair2 arrived. */
+  sas?: string;
+  /** Last pairing failure: "denied" | "busy" | "timeout" | "noapp" | "error". Cleared on the next pair. */
+  pairError?: string;
+  appVersion?: string;
+  /** Label sent to the app's paired-browsers list. */
+  browserName: string;
+}
+
+export interface MatchItem {
+  id: string;
+  title: string;
+  username: string;
+  has_totp: boolean;
+}
+export interface ListItem {
+  id: string;
+  title: string;
+}
+export interface ItemInfo {
+  id: string;
+  title: string;
+  username: string;
+  urls: string[];
+  has_totp: boolean;
+}
+export interface TotpInfo {
+  code: string;
+  period: number;
+  remaining: number;
+}
+export type CopyField = "username" | "password" | "totp";
+
+export interface ActiveTabMatches {
+  /** null when the tab is not http(s). */
+  origin: string | null;
+  secure: boolean;
+  items: MatchItem[];
+}
+
+// ---- Requests from extension pages (popup) ----
+export type PageRequest =
+  | { type: "getState" }
+  | { type: "pair" }
+  | { type: "launchApp" }
+  | { type: "unlock" }
+  | { type: "list"; query?: string; cursor?: string }
+  | { type: "item"; id: string }
+  | { type: "copy"; id: string; field: CopyField }
+  | { type: "totp"; id: string }
+  | { type: "generate" }
+  | { type: "matchesForActiveTab" }
+  | { type: "fillActiveTab"; id: string; force?: boolean };
+
+// ---- Requests from the inline menu iframe ----
+export type MenuRequest = { type: "menuMatches"; token: string } | { type: "menuFill"; token: string; id: string };
+
+// ---- Requests from content scripts ----
+export type ContentRequest =
+  | { type: "openMenu" }
+  | { type: "saveOffer"; username: string; password: string };
+
+// ---- Requests from the save bar iframe ----
+export type SaveBarRequest =
+  | { type: "saveInfo"; token: string }
+  | { type: "saveCommit"; token: string }
+  | { type: "saveDismiss"; token: string };
+
+export type AnyRequest = PageRequest | MenuRequest | ContentRequest | SaveBarRequest;
+
+export type Response<T> = { ok: true; data: T } | { ok: false; err: string };
+
+/** Broadcast by the background to extension pages. */
+export interface StateChanged {
+  type: "stateChanged";
+  state: UiState;
+}
+
+/** Background -> content script. */
+export type ToContent =
+  | { type: "fill"; username: string; password: string; totp?: string }
+  | { type: "showSavebar"; token: string };
+
+export interface SaveInfo {
+  state: "new" | "changed";
+  username: string;
+  host: string;
+}

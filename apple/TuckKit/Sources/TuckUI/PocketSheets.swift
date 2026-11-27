@@ -279,6 +279,9 @@ struct SettingsSheet: View {
                 if model.phase == .unlocked {
                     QuickUnlockSection(model: model)
                 }
+                if model.extensionBridge != nil {
+                    BrowserSection(model: model)
+                }
                 #endif
 
                 VStack(alignment: .leading, spacing: TuckTokens.Spacing.sm) {

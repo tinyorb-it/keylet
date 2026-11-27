@@ -1,11 +1,55 @@
 {
   "manifest_version": 3,
   "name": "Keylet",
-  "version": "0.0.1",
-  "description": "Keylet password manager (not built yet).",
-  "permissions": ["nativeMessaging"],
+  "version": "0.1.0",
+  "description": "Fill logins from the Keylet app on your Mac. Nothing is stored in the browser.",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAzGG/w8bAqy7f0Zv+jf0Pikg6uoaFyxcKFhdjyFrVa5zTW2anfL8t/zrHkzq+jZoTmk3oaa/qftyoDMFWyWlx7z4tUZblwa7chH/esxfqVFBzaeCialbCg3cNEw60It0nxL04LaJAg5NrDDLWTsxt0NAiwB2JkJRBOamVCy7/7ByKVuE6vnnlgat9q3lGxkuqcMjM4IYrF2th+Jl5HoebbloFYhTPkaBFcXj5N+xuy87azskscGreae7+PHyMbcw8JvfGoDlpWk5Yl7RVZ8AUTmF32thWQNYsiI46wcJ7V8GUq6rhs19lc2Re2ojXZIZhyxgmnWh03kPzUmNK+xQSVwIDAQAB",
+  "minimum_chrome_version": "133",
+  "icons": {
+    "16": "icons/icon-16.png",
+    "32": "icons/icon-32.png",
+    "48": "icons/icon-48.png",
+    "128": "icons/icon-128.png"
+  },
+  "permissions": ["nativeMessaging", "storage", "tabs", "scripting", "activeTab"],
+  "host_permissions": ["<all_urls>"],
+  "background": {
+    "service_worker": "background.js",
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["<all_urls>"],
+      "js": ["content.js"],
+      "all_frames": true,
+      "match_about_blank": true,
+      "run_at": "document_idle"
+    }
+  ],
+  "commands": {
+    "fill": {
+      "suggested_key": { "default": "Ctrl+Shift+L", "mac": "Command+Shift+L" },
+      "description": "Fill the login for this site"
+    },
+    "_execute_action": {
+      "suggested_key": { "default": "Ctrl+Shift+Y", "mac": "Command+Shift+Y" }
+    }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": ["menu.html", "menu.js", "savebar.html", "savebar.js", "tokens.css"],
+      "matches": ["<all_urls>"],
+      "use_dynamic_url": true
+    }
+  ],
   "action": {
     "default_title": "Keylet",
-    "default_popup": "popup.html"
+    "default_popup": "popup.html",
+    "default_icon": {
+      "16": "icons/icon-16.png",
+      "32": "icons/icon-32.png",
+      "48": "icons/icon-48.png",
+      "128": "icons/icon-128.png"
+    }
   }
 }

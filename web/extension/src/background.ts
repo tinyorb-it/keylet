@@ -1,0 +1,713 @@
+// MV3 service worker. Owns the native port, pairing, the sealed session (ADR 0006) and the internal message API.
+// Secrets: only the fill/save paths touch them, in memory, and never log them.
+import {
+  Handshake, SessionError, b64u, beginHandshake, formatSas, loadStaticKey, openFrame, pairSas, randomBytes, sealFrame,
+  unb64u,
+} from "./crypto.ts";
+import type { Session, StaticKey } from "./crypto.ts";
+import type {
+  ActiveTabMatches, AnyRequest, CopyField, ListItem, MatchItem, Phase, Response, SaveInfo, StateChanged, ToContent,
+  UiState, ItemInfo, TotpInfo,
+} from "./types.ts";
+
+const HOST = "app.tuck.nm";
+const REQ_TIMEOUT = 10_000;
+const PAIR_TIMEOUT = 120_000;
+const TOKEN_TTL = 5 * 60_000;
+const APP_PK_KEY = "appPk";
+
+class BgError extends Error {
+  constructor(readonly code: string) {
+    super(code);
+  }
+}
+
+// ---------------------------------------------------------------- state
+let port: chrome.runtime.Port | null = null;
+let hostMissing = false;
+let appUp: boolean | null = null;
+let session: Session | null = null;
+let sessionPromise: Promise<Session> | null = null;
+let locked: boolean | null = null;
+let appVersion: string | undefined;
+let appPkCache: string | null | undefined; // undefined = not loaded
+let pairing = false;
+let pairSasText: string | undefined;
+let pairError: string | undefined;
+let lastBroadcast = "";
+
+function browserName(): string {
+  const brands = (navigator as unknown as { userAgentData?: { brands?: { brand: string }[] } }).userAgentData?.brands;
+  let name = "Browser";
+  if (Array.isArray(brands)) {
+    const real = brands.map((b) => b.brand).filter((b) => b && !/not.?a.?brand/i.test(b));
+    const specific = real.find((b) => !/^(chromium|google chrome)$/i.test(b));
+    name = specific ?? (real.includes("Google Chrome") ? "Chrome" : "Browser");
+  }
+  // eslint-disable-next-line no-control-regex
+  name = name.replace(/[\u0000-\u001f\u007f-\u009f]/g, "").trim().slice(0, 40);
+  return name || "Browser";
+}
+
+function phase(): Phase {
+  if (hostMissing || appUp === false || (appUp === null && locked === null && !pairing)) return "noapp";
+  if (pairing) return "pairing";
+  if (!appPkCache) return "unpaired";
+  return locked === false ? "ready" : "locked";
+}
+function uiState(): UiState {
+  const s: UiState = { phase: phase(), browserName: browserName() };
+  if (pairing && pairSasText) s.sas = pairSasText;
+  if (pairError) s.pairError = pairError;
+  if (appVersion) s.appVersion = appVersion;
+  return s;
+}
+function broadcast(): void {
+  const state = uiState();
+  const key = JSON.stringify(state);
+  if (key === lastBroadcast) return;
+  lastBroadcast = key;
+  const msg: StateChanged = { type: "stateChanged", state };
+  chrome.runtime.sendMessage(msg).catch(() => {}); // no listener open is normal
+}
+
+async function getAppPk(): Promise<string | null> {
+  if (appPkCache === undefined) {
+    const r = await chrome.storage.local.get(APP_PK_KEY);
+    appPkCache = typeof r[APP_PK_KEY] === "string" ? (r[APP_PK_KEY] as string) : null;
+  }
+  return appPkCache;
+}
+async function setAppPk(pk: string | null): Promise<void> {
+  appPkCache = pk;
+  if (pk) await chrome.storage.local.set({ [APP_PK_KEY]: pk });
+  else await chrome.storage.local.remove(APP_PK_KEY);
+}
+
+// ---------------------------------------------------------------- native port
+interface HostMsg {
+  t?: string;
+  [k: string]: unknown;
+}
+interface Waiter {
+  types: string[];
+  resolve: (m: HostMsg) => void;
+  reject: (e: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+const waiters: Waiter[] = [];
+const pendingReq = new Map<number, { resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void; timer: ReturnType<typeof setTimeout> }>();
+let nextId = 1;
+
+function failAll(err: BgError): void {
+  for (const w of waiters.splice(0)) {
+    clearTimeout(w.timer);
+    w.reject(err);
+  }
+  for (const [id, p] of pendingReq) {
+    clearTimeout(p.timer);
+    p.reject(err);
+    pendingReq.delete(id);
+  }
+}
+
+function expect(types: string[], ms: number): Promise<HostMsg> {
+  return new Promise((resolve, reject) => {
+    const w: Waiter = {
+      types,
+      resolve,
+      reject,
+      timer: setTimeout(() => {
+        const i = waiters.indexOf(w);
+        if (i >= 0) waiters.splice(i, 1);
+        reject(new BgError("timeout"));
+      }, ms),
+    };
+    waiters.push(w);
+  });
+}
+
+function dropConnection(): void {
+  const p = port;
+  port = null;
+  session = null;
+  sessionPromise = null;
+  appUp = null;
+  try {
+    p?.disconnect();
+  } catch {
+    /* already gone */
+  }
+}
+
+function ensurePort(): chrome.runtime.Port {
+  if (port) return port;
+  const p = chrome.runtime.connectNative(HOST);
+  port = p;
+  hostMissing = false;
+  p.onMessage.addListener((m: unknown) => onHostMessage(p, m));
+  p.onDisconnect.addListener(() => {
+    const err = chrome.runtime.lastError?.message ?? "";
+    if (port !== p) return;
+    const hadSession = session !== null;
+    port = null;
+    session = null;
+    sessionPromise = null;
+    appUp = null;
+    if (/not found|forbidden|not allowed/i.test(err)) hostMissing = true;
+    failAll(new BgError(hostMissing ? "noapp" : "disconnected"));
+    broadcast();
+    // The app closes sessions when it locks (and when it quits): reconnect once to learn which.
+    if (hadSession && !hostMissing) setTimeout(() => void refresh(), 500);
+  });
+  return p;
+}
+
+function send(msg: object): void {
+  ensurePort().postMessage(msg);
+}
+
+function onHostMessage(p: chrome.runtime.Port, raw: unknown): void {
+  if (p !== port || !raw || typeof raw !== "object") return;
+  const m = raw as HostMsg;
+  switch (m.t) {
+    case "noapp":
+      appUp = false;
+      session = null;
+      sessionPromise = null;
+      failAll(new BgError("noapp"));
+      broadcast();
+      return;
+    case "m":
+      void onFrame(m as unknown as { t: "m"; d: string });
+      return;
+    case "pong":
+    case "launched":
+    case "pair2":
+    case "pair3":
+    case "busy":
+    case "open2":
+    case "unpaired": {
+      const i = waiters.findIndex((w) => w.types.includes(m.t as string));
+      if (i >= 0) {
+        const [w] = waiters.splice(i, 1);
+        clearTimeout(w!.timer);
+        w!.resolve(m);
+      }
+      return;
+    }
+    default:
+      // Unknown t closes the connection (ADR 3).
+      dropConnection();
+      failAll(new BgError("disconnected"));
+      broadcast();
+  }
+}
+
+async function onFrame(frame: { t: "m"; d: string }): Promise<void> {
+  const s = session;
+  if (!s) return;
+  let msg: unknown;
+  try {
+    msg = await openFrame(s, frame);
+  } catch {
+    if (session === s) {
+      dropConnection();
+      failAll(new BgError("session"));
+      broadcast();
+    }
+    return;
+  }
+  if (!msg || typeof msg !== "object") return;
+  const o = msg as Record<string, unknown>;
+  if (typeof o.ev === "string") {
+    if (o.ev === "locked") locked = true;
+    else if (o.ev === "unlocked") locked = false;
+    broadcast();
+    return;
+  }
+  if (typeof o.id === "number") {
+    const p = pendingReq.get(o.id);
+    if (!p) return;
+    pendingReq.delete(o.id);
+    clearTimeout(p.timer);
+    if (o.ok === true) p.resolve(o);
+    else p.reject(new BgError(typeof o.err === "string" ? o.err : "error"));
+  }
+}
+
+// ---------------------------------------------------------------- app reachability, pairing, session
+async function ensureApp(): Promise<void> {
+  if (port && appUp === true) return;
+  ensurePort();
+  const reply = expect(["pong"], REQ_TIMEOUT);
+  send({ t: "ping" });
+  const m = await reply;
+  appUp = m.app === true;
+  broadcast();
+  if (!appUp) throw new BgError("noapp");
+}
+
+async function launchApp(): Promise<void> {
+  ensurePort();
+  const reply = expect(["launched"], REQ_TIMEOUT);
+  send({ t: "launch" });
+  await reply;
+  for (let i = 0; i < 20; i++) {
+    appUp = null;
+    try {
+      await ensureApp();
+      return;
+    } catch (e) {
+      if (!(e instanceof BgError) || (e.code !== "noapp" && e.code !== "timeout")) throw e;
+      await new Promise((r) => setTimeout(r, 500));
+    }
+  }
+}
+
+async function startPairing(): Promise<void> {
+  if (pairing) return;
+  pairError = undefined;
+  try {
+    await ensureApp();
+  } catch {
+    pairError = "noapp";
+    broadcast();
+    return;
+  }
+  pairing = true;
+  pairSasText = undefined;
+  broadcast();
+  void (async () => {
+    try {
+      const key: StaticKey = await loadStaticKey();
+      const nE = randomBytes(16);
+      const r2 = expect(["pair2", "busy"], REQ_TIMEOUT);
+      send({ t: "pair1", v: 1, ext_pk: b64u(key.publicRaw), n_e: b64u(nE), name: browserName() });
+      const m2 = await r2;
+      if (m2.t === "busy") throw new BgError("busy");
+      if (typeof m2.app_pk !== "string" || typeof m2.n_a !== "string") throw new BgError("error");
+      const aPk = unb64u(m2.app_pk);
+      const nA = unb64u(m2.n_a);
+      if (aPk.length !== 32 || nA.length !== 16) throw new BgError("error");
+      const sas = await pairSas(key.privateKey, key.publicRaw, aPk, nE, nA);
+      pairSasText = formatSas(sas);
+      broadcast();
+      const m3 = await expect(["pair3"], PAIR_TIMEOUT);
+      if (m3.ok !== true) throw new BgError("denied");
+      await setAppPk(m2.app_pk);
+      locked = null;
+    } catch (e) {
+      pairError = e instanceof BgError && e.code !== "disconnected" ? e.code : "error";
+    } finally {
+      pairing = false;
+      pairSasText = undefined;
+      broadcast();
+    }
+    if (!pairError) void refresh();
+  })();
+}
+
+function ensureSession(): Promise<Session> {
+  if (session && !session.poisoned) return Promise.resolve(session);
+  if (sessionPromise) return sessionPromise;
+  const p = (async () => {
+    await ensureApp();
+    const pk = await getAppPk();
+    if (!pk) {
+      broadcast();
+      throw new BgError("unpaired");
+    }
+    const key = await loadStaticKey();
+    const hs: Handshake = await beginHandshake(key, unb64u(pk));
+    const reply = expect(["open2", "unpaired"], REQ_TIMEOUT);
+    send(hs.message);
+    const m = await reply;
+    if (m.t === "unpaired") {
+      await setAppPk(null);
+      dropConnection();
+      broadcast();
+      throw new BgError("unpaired");
+    }
+    let s: Session;
+    try {
+      s = await hs.finish(m as unknown as { t: "open2"; eph: string; conf: string });
+    } catch (e) {
+      dropConnection();
+      throw new BgError(e instanceof SessionError ? "session" : "error");
+    }
+    session = s;
+    // First sealed message (counter 0) proves we hold e_s; ask for status.
+    const st = await sendRequest("status", {}, REQ_TIMEOUT);
+    locked = st.locked === true;
+    if (typeof st.app_version === "string") appVersion = st.app_version;
+    broadcast();
+    return s;
+  })();
+  sessionPromise = p;
+  const clear = () => {
+    if (sessionPromise === p) sessionPromise = null;
+  };
+  p.then(clear, clear);
+  return p;
+}
+
+async function sendRequest(op: string, args: Record<string, unknown>, timeout: number): Promise<Record<string, unknown>> {
+  const s = session;
+  if (!s) throw new BgError("disconnected");
+  const id = nextId++;
+  const result = new Promise<Record<string, unknown>>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      pendingReq.delete(id);
+      reject(new BgError("timeout"));
+    }, timeout);
+    pendingReq.set(id, { resolve, reject, timer });
+  });
+  result.catch(() => {});
+  try {
+    send({ ...(await sealFrame(s, { id, op, ...args })) });
+  } catch {
+    const p = pendingReq.get(id);
+    if (p) clearTimeout(p.timer);
+    pendingReq.delete(id);
+    dropConnection();
+    throw new BgError("session");
+  }
+  try {
+    return await result;
+  } catch (e) {
+    if (e instanceof BgError && e.code === "locked") {
+      locked = true;
+      broadcast();
+    }
+    throw e;
+  }
+}
+
+async function request(op: string, args: Record<string, unknown> = {}, timeout = REQ_TIMEOUT): Promise<Record<string, unknown>> {
+  await ensureSession();
+  return sendRequest(op, args, timeout);
+}
+
+let refreshing: Promise<void> | null = null;
+function refresh(): Promise<void> {
+  refreshing ??= (async () => {
+    try {
+      await ensureSession();
+    } catch {
+      /* the state says why */
+    }
+    broadcast();
+  })().finally(() => {
+    refreshing = null;
+  });
+  return refreshing;
+}
+
+// ---------------------------------------------------------------- origins and senders
+function originOf(url: string | undefined): string | null {
+  if (!url) return null;
+  try {
+    const u = new URL(url);
+    return u.protocol === "https:" || u.protocol === "http:" ? u.origin : null;
+  } catch {
+    return null;
+  }
+}
+const extBase = chrome.runtime.getURL("");
+function extPath(sender: chrome.runtime.MessageSender): string | null {
+  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(extBase)) return null;
+  try {
+    return new URL(sender.url).pathname;
+  } catch {
+    return null;
+  }
+}
+type Kind = "page" | "menu" | "savebar" | "content" | null;
+function senderKind(sender: chrome.runtime.MessageSender): Kind {
+  if (sender.id !== chrome.runtime.id) return null;
+  const path = extPath(sender);
+  if (path !== null) {
+    if (sender.tab) {
+      if (path === "/menu.html") return "menu";
+      if (path === "/savebar.html") return "savebar";
+      return null;
+    }
+    return "page";
+  }
+  if (sender.tab && typeof sender.tab.id === "number" && sender.url && !sender.url.startsWith(extBase)) return "content";
+  return null;
+}
+
+async function activeTab(): Promise<{ id: number; origin: string | null }> {
+  const [tab] = await chrome.tabs.query({ active: true, lastFocusedWindow: true });
+  if (!tab || typeof tab.id !== "number") throw new BgError("no_tab");
+  return { id: tab.id, origin: originOf(tab.url) };
+}
+
+function str(v: unknown, max = 4096): string {
+  if (typeof v !== "string" || v.length > max) throw new BgError("bad_request");
+  return v;
+}
+
+// ---------------------------------------------------------------- fill
+async function fillRequest(id: string, origin: string, frameOrigin: string, force: boolean): Promise<ToContent> {
+  const r = await request("fill", { item_id: id, origin, frame_origin: frameOrigin, ...(force ? { force: true } : {}) });
+  const out: ToContent = { type: "fill", username: String(r.username ?? ""), password: String(r.password ?? "") };
+  if (typeof r.totp === "string") out.totp = r.totp;
+  return out;
+}
+async function deliverFill(tabId: number, frameId: number, msg: ToContent): Promise<void> {
+  try {
+    await chrome.tabs.sendMessage(tabId, msg, { frameId });
+  } catch {
+    throw new BgError("no_page");
+  }
+}
+
+// ---------------------------------------------------------------- tokens
+interface MenuToken {
+  tabId: number;
+  frameId: number;
+  frameOrigin: string;
+  topOrigin: string;
+  expires: number;
+}
+interface SaveToken {
+  tabId: number;
+  origin: string;
+  username: string;
+  password: string;
+  state: "new" | "changed";
+  id?: string;
+  expires: number;
+}
+const menuTokens = new Map<string, MenuToken>();
+const saveTokens = new Map<string, SaveToken>();
+
+function sweep(): void {
+  const now = Date.now();
+  for (const [k, v] of menuTokens) if (v.expires < now) menuTokens.delete(k);
+  for (const [k, v] of saveTokens) if (v.expires < now) saveTokens.delete(k);
+}
+function newToken(): string {
+  return b64u(randomBytes(16));
+}
+function menuToken(token: string, sender: chrome.runtime.MessageSender): MenuToken {
+  sweep();
+  const t = menuTokens.get(str(token, 64));
+  if (!t || sender.tab?.id !== t.tabId) throw new BgError("denied");
+  return t;
+}
+function saveToken(token: string, sender: chrome.runtime.MessageSender): SaveToken {
+  sweep();
+  const t = saveTokens.get(str(token, 64));
+  if (!t || sender.tab?.id !== t.tabId) throw new BgError("denied");
+  return t;
+}
+
+// ---------------------------------------------------------------- handlers
+const FIELDS: CopyField[] = ["username", "password", "totp"];
+
+async function handlePage(req: AnyRequest): Promise<unknown> {
+  switch (req.type) {
+    case "getState":
+      await refresh();
+      return uiState();
+    case "pair":
+      await startPairing();
+      return uiState();
+    case "launchApp":
+      await launchApp().catch(() => {});
+      await refresh();
+      return uiState();
+    case "unlock":
+      await request("unlock");
+      return {};
+    case "list": {
+      const args: Record<string, unknown> = {};
+      if (req.query !== undefined) args.query = str(req.query, 256);
+      if (req.cursor !== undefined) args.cursor = str(req.cursor, 256);
+      const r = await request("list", args);
+      return { items: r.items as ListItem[], next: r.next as string | undefined };
+    }
+    case "item": {
+      const r = await request("item", { item_id: str(req.id, 128) });
+      const { id: _i, ok: _o, item_id: _x, ...rest } = r;
+      return { id: req.id, ...rest } as unknown as ItemInfo;
+    }
+    case "copy": {
+      if (!FIELDS.includes(req.field)) throw new BgError("bad_request");
+      await request("copy", { item_id: str(req.id, 128), field: req.field });
+      return {};
+    }
+    case "totp": {
+      const r = await request("totp", { item_id: str(req.id, 128) });
+      return { code: r.code, period: r.period, remaining: r.remaining } as TotpInfo;
+    }
+    case "generate": {
+      const r = await request("generate");
+      return { password: r.password as string };
+    }
+    case "matchesForActiveTab": {
+      const tab = await activeTab();
+      if (!tab.origin) return { origin: null, secure: false, items: [] } satisfies ActiveTabMatches;
+      const r = await request("matches", { origin: tab.origin });
+      return { origin: tab.origin, secure: tab.origin.startsWith("https:"), items: r.items as MatchItem[] } satisfies ActiveTabMatches;
+    }
+    case "fillActiveTab": {
+      const tab = await activeTab();
+      if (!tab.origin) throw new BgError("bad_request");
+      const force = req.force === true && tab.origin.startsWith("https:"); // http is never forced
+      const msg = await fillRequest(str(req.id, 128), tab.origin, tab.origin, force);
+      await deliverFill(tab.id, 0, msg);
+      return {};
+    }
+    default:
+      throw new BgError("bad_request");
+  }
+}
+
+async function handleMenu(req: AnyRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  switch (req.type) {
+    case "menuMatches": {
+      const t = menuToken(req.token, sender);
+      const r = await request("matches", { origin: t.topOrigin });
+      return { items: r.items as MatchItem[] };
+    }
+    case "menuFill": {
+      const t = menuToken(req.token, sender);
+      const msg = await fillRequest(str(req.id, 128), t.topOrigin, t.frameOrigin, false);
+      await deliverFill(t.tabId, t.frameId, msg);
+      menuTokens.delete(req.token);
+      return {};
+    }
+    default:
+      throw new BgError("bad_request");
+  }
+}
+
+async function handleContent(req: AnyRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  const tab = sender.tab!;
+  const topOrigin = originOf(tab.url);
+  const frameOrigin = originOf(sender.origin ?? sender.url);
+  if (!topOrigin || !frameOrigin) throw new BgError("bad_request");
+  switch (req.type) {
+    case "openMenu": {
+      sweep();
+      const token = newToken();
+      menuTokens.set(token, {
+        tabId: tab.id!,
+        frameId: sender.frameId ?? 0,
+        frameOrigin,
+        topOrigin,
+        expires: Date.now() + TOKEN_TTL,
+      });
+      return { token };
+    }
+    case "saveOffer": {
+      if (sender.origin !== topOrigin) throw new BgError("denied"); // top frame or a same-origin frame only
+      const username = str(req.username, 1024);
+      const password = str(req.password, 4096);
+      if (!password) throw new BgError("bad_request");
+      if (phase() !== "ready") return {};
+      const r = await request("save_check", { origin: topOrigin, username, password });
+      const state = r.state;
+      if (state !== "new" && state !== "changed") return {};
+      sweep();
+      for (const [k, v] of saveTokens) if (v.tabId === tab.id) saveTokens.delete(k); // one offer per tab
+      const token = newToken();
+      saveTokens.set(token, {
+        tabId: tab.id!,
+        origin: topOrigin,
+        username,
+        password,
+        state,
+        id: typeof r.item_id === "string" ? r.item_id : undefined,
+        expires: Date.now() + TOKEN_TTL,
+      });
+      const msg: ToContent = { type: "showSavebar", token };
+      await chrome.tabs.sendMessage(tab.id!, msg, { frameId: 0 }).catch(() => saveTokens.delete(token));
+      return {};
+    }
+    default:
+      throw new BgError("bad_request");
+  }
+}
+
+async function handleSaveBar(req: AnyRequest, sender: chrome.runtime.MessageSender): Promise<unknown> {
+  switch (req.type) {
+    case "saveInfo": {
+      const t = saveToken(req.token, sender);
+      return { state: t.state, username: t.username, host: new URL(t.origin).host } satisfies SaveInfo;
+    }
+    case "saveCommit": {
+      const t = saveToken(req.token, sender);
+      saveTokens.delete(req.token);
+      const args: Record<string, unknown> = { origin: t.origin, username: t.username, password: t.password };
+      if (t.state === "changed" && t.id) args.item_id = t.id;
+      const r = await request("save_commit", args);
+      t.password = "";
+      return { id: r.item_id as string };
+    }
+    case "saveDismiss": {
+      const t = saveToken(req.token, sender);
+      t.password = "";
+      saveTokens.delete(req.token);
+      return {};
+    }
+    default:
+      throw new BgError("bad_request");
+  }
+}
+
+const PAGE_TYPES = new Set(["getState", "pair", "launchApp", "unlock", "list", "item", "copy", "totp", "generate", "matchesForActiveTab", "fillActiveTab"]);
+const MENU_TYPES = new Set(["menuMatches", "menuFill"]);
+const CONTENT_TYPES = new Set(["openMenu", "saveOffer"]);
+const SAVEBAR_TYPES = new Set(["saveInfo", "saveCommit", "saveDismiss"]);
+
+chrome.runtime.onMessage.addListener((raw: unknown, sender, sendResponse: (r: Response<unknown>) => void) => {
+  if (!raw || typeof raw !== "object" || typeof (raw as { type?: unknown }).type !== "string") return false;
+  const req = raw as AnyRequest;
+  const kind = senderKind(sender);
+  let run: Promise<unknown> | null = null;
+  if (kind === "page" && PAGE_TYPES.has(req.type)) run = handlePage(req);
+  else if (kind === "menu" && MENU_TYPES.has(req.type)) run = handleMenu(req, sender);
+  else if (kind === "content" && CONTENT_TYPES.has(req.type)) run = handleContent(req, sender);
+  else if (kind === "savebar" && SAVEBAR_TYPES.has(req.type)) run = handleSaveBar(req, sender);
+  else if (req.type === ("stateChanged" as string)) return false; // our own broadcast
+  if (!run) {
+    sendResponse({ ok: false, err: "denied" });
+    return false;
+  }
+  run.then(
+    (data) => sendResponse({ ok: true, data }),
+    (e) => sendResponse({ ok: false, err: e instanceof BgError ? e.code : "error" }),
+  );
+  return true;
+});
+
+// ---------------------------------------------------------------- commands
+async function badge(text: string): Promise<void> {
+  await chrome.action.setBadgeText({ text });
+  setTimeout(() => void chrome.action.setBadgeText({ text: "" }), 1500);
+}
+chrome.commands.onCommand.addListener((command) => {
+  if (command !== "fill") return;
+  void (async () => {
+    try {
+      const tab = await activeTab();
+      if (!tab.origin) return;
+      const r = await request("matches", { origin: tab.origin });
+      const items = r.items as MatchItem[];
+      const first = items[0];
+      if (!first) return await badge("0");
+      const msg = await fillRequest(first.id, tab.origin, tab.origin, false);
+      await deliverFill(tab.id, 0, msg);
+    } catch {
+      await badge("!");
+    }
+  })();
+});
+
+chrome.runtime.onInstalled.addListener(() => void refresh());

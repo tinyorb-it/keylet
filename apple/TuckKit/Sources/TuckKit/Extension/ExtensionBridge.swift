@@ -1,0 +1,61 @@
+import Foundation
+import os
+
+/// The app's side of the browser extension channel (ADR 0006): the protocol core plus, on the Mac,
+/// the Unix-socket server in front of it.
+public final class ExtensionBridge: Sendable {
+    public let core: ExtensionBridgeCore
+    private let socketPath: String
+    #if os(macOS)
+    private let server: ExtensionSocketServer
+    #endif
+    private let log = Logger(subsystem: "app.tuck.Tuck", category: "extension")
+
+    /// - Parameters:
+    ///   - directory: Where `kx.sock`, `ext-key.bin` and `ext-paired.json` live. Defaults to Application Support.
+    public init(
+        service: VaultService, host: any ExtensionHost, appVersion: String, directory: URL? = nil
+    ) throws {
+        let dir = try directory ?? FileManager.default.url(
+            for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        core = ExtensionBridgeCore(
+            service: service, store: ExtensionStore(directory: dir), host: host, appVersion: appVersion)
+        socketPath = dir.appending(path: "kx.sock").path
+        #if os(macOS)
+        server = ExtensionSocketServer(core: core, path: socketPath)
+        #endif
+    }
+
+    /// Starts listening. Logs and returns false when the bridge can't run (path too long, or another
+    /// copy of the app already owns the socket); the app carries on without it.
+    @discardableResult
+    public func start() -> Bool {
+        #if os(macOS)
+        do {
+            try server.start()
+            return true
+        } catch {
+            log.error("browser bridge did not start: \(String(describing: error), privacy: .public)")
+            return false
+        }
+        #else
+        return false
+        #endif
+    }
+
+    public func stop() {
+        #if os(macOS)
+        server.stop()
+        #endif
+    }
+
+    /// Tell the bridge the vault locked (`true`) or unlocked (`false`).
+    public func lockChanged(locked: Bool) {
+        let core = core
+        Task { await core.lockChanged(locked: locked) }
+    }
+
+    public func pairedBrowsers() async -> [PairedBrowser] { await core.pairedBrowsers() }
+    public func removePaired(pub: String) async { await core.removePaired(pub: pub) }
+}

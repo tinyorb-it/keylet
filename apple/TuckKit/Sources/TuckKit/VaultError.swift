@@ -129,6 +129,7 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
             case .ArchiveWrongPassword: self = .archiveWrongPassword
             case .WeakExportPassword: self = .weakExportPassword
             case .FileExists: self = .fileExists
+            case .ExtChannel: self = .internalFailure("extension channel")
             }
         } else {
             self = .internalFailure(String(describing: type(of: error)))

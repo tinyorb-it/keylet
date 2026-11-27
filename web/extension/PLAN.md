@@ -27,12 +27,12 @@
   - It relays per §1: framing, limits, `ping`/`launch`/`noapp`, and the `argv[1]` check.
   - `apple/scripts/install-native-host.sh` writes `app.tuck.nm.json` (path = the installed app's helper, `allowed_origins` = the ID from `web/extension/extension-id.txt`) into each existing browser NMH folder. `install-mac-app.sh` calls it.
   - Done: the app builds; a Python test script pipes `ping` through the built host and gets `pong`.
-- [ ] **4 App bridge (sonnet).**
+- [x] **4 App bridge (sonnet).**
   - `TuckKit` / `TuckUI`: `ExtensionBridge`, a Unix-socket server (BSD sockets + DispatchSource) on the macOS app, started at launch. It runs pairing (§2), sessions (§3) and the request table (§4) through `VaultService`, and is wired to lock/unlock events.
   - Pairing alert with the SAS. Settings › Browser lists paired browsers with Remove.
   - A request-handler unit test with a temp vault covers `matches`, the `fill` origin and frame rules, `force`, `save_check`/`save_commit`, `locked`, and `list` paging.
   - Done: `swift test` in TuckKit, and the macOS build-for-testing.
-- [ ] **5 Extension core (sonnet).**
+- [x] **5 Extension core (sonnet).**
   - `web/extension`: esbuild + `esbuild-svelte` (Svelte 5) builds background, content, popup, inline-menu and save-bar into `dist/`. The manifest gets a `key` (generate an RSA key; keep the private PEM out of git in `~/.keylet/extension-key.pem`), and the derived ID goes in `extension-id.txt`.
   - Permissions: `nativeMessaging`, `storage`, `activeTab`, `scripting`, `tabs`, host `<all_urls>`. The command `fill` is `Ctrl+Shift+L` (⇧⌘L on macOS).
   - Background: native port, pairing, the §3 handshake in WebCrypto (X25519, HKDF, AES-GCM, with the static key non-extractable in IndexedDB), and a typed request API with reconnect.

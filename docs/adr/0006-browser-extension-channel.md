@@ -56,6 +56,7 @@
   - Request `{"id":n,"op":"…",…}`.
   - Response `{"id":n,"ok":true,…}` or `{"id":n,"ok":false,"err":"locked|not_found|no_match|bad_request|denied|busy"}`.
   - Events `{"ev":"locked"|"unlocked"}`.
+- **Login ids:** a login's id is `item_id` in arguments and results, because `id` is the request id. List entries (`matches`, `list`) carry it as `id` inside `items`.
 - **Origin rule:** the extension takes `origin` / `frame_origin` from `chrome.tabs` and `sender` (never from page script). Only `https:` and `http:` origins are accepted (http for routers and local dev, as Bitwarden does). Other schemes give `bad_request`. A fill on an `http:` origin is never forced, and the popup marks it "Not secure".
 
 | op | args | result | rule |

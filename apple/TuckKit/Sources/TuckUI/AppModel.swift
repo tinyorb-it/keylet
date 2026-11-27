@@ -58,7 +58,13 @@ public enum SyncStatus: Equatable, Sendable {
 public final class AppModel {
     public enum Phase: Equatable, Sendable { case starting, noVault, locked, unlocked }
 
-    public private(set) var phase: Phase = .starting
+    public private(set) var phase: Phase = .starting {
+        didSet { if phase != oldValue { onPhaseChange?(phase) } }
+    }
+    /// Called on every phase change (the browser bridge follows lock and unlock through it).
+    @ObservationIgnored public var onPhaseChange: ((Phase) -> Void)?
+    /// The browser extension channel (macOS app); Settings › Browser lists its paired browsers.
+    @ObservationIgnored public var extensionBridge: ExtensionBridge?
     /// Live items in display order (favourites first). Cleared on lock.
     public private(set) var items: [ItemSummary] = []
     public private(set) var trashedItems: [ItemSummary] = []

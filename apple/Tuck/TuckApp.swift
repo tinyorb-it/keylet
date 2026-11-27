@@ -26,12 +26,27 @@ final class TuckAppContext {
         AppModel.sweepExportLeftovers()
         self.model = model
         lockObserver = SystemLockObserver(model: model)
+        startExtensionBridge(service: service, model: model)
         Task {
             await model.start()
             #if DEBUG
             await DebugBootstrap.run(model: model, launch: LaunchOptions.current)
             #endif
         }
+    }
+}
+
+extension TuckAppContext {
+    /// The browser extension channel (ADR 0006): a socket in the app's container, locked and unlocked with the vault.
+    private func startExtensionBridge(service: VaultService, model: AppModel) {
+        let host = AppExtensionHost(model: model) {
+            if let pocket = TuckAppContext.shared.pocket, !pocket.isOpen { pocket.show(trigger: .keyboard) }
+        }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        guard let bridge = try? ExtensionBridge(service: service, host: host, appVersion: version) else { return }
+        model.extensionBridge = bridge
+        model.onPhaseChange = { phase in bridge.lockChanged(locked: phase != .unlocked) }
+        bridge.start()
     }
 }
 

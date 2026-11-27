@@ -79,3 +79,5 @@ if [ -d "$OLD_DEST" ]; then
   rm -rf "$OLD_DEST"
   echo "Removed the old $OLD_DEST."
 fi
+# Let the browser extension find the relay inside the installed app.
+"$SRC/apple/scripts/install-native-host.sh" "$DEST"

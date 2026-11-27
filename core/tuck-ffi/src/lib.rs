@@ -101,6 +101,9 @@ pub enum TuckError {
     /// The export destination already exists; nothing was written.
     #[error("the export file already exists")]
     FileExists,
+    /// A browser-extension channel frame failed authentication, or the session is closed.
+    #[error("extension channel failure")]
+    ExtChannel,
     /// The caller passed something invalid.
     #[error("invalid input: {message}")]
     InvalidInput { message: String },
@@ -1778,6 +1781,126 @@ impl TuckVault {
     }
 }
 
+// ---------------------------------------------------------------------------------------------
+// Browser-extension channel (ADR 0006)
+// ---------------------------------------------------------------------------------------------
+
+impl From<tuck_ext::Error> for TuckError {
+    fn from(e: tuck_ext::Error) -> Self {
+        match e {
+            tuck_ext::Error::LowOrderPoint => TuckError::InvalidInput {
+                message: "low-order public key".into(),
+            },
+            tuck_ext::Error::Authentication | tuck_ext::Error::Poisoned => TuckError::ExtChannel,
+            tuck_ext::Error::Random => internal("random source unavailable"),
+        }
+    }
+}
+
+fn ext_len<const N: usize>(b: &[u8], what: &str) -> Result<[u8; N], TuckError> {
+    b.try_into().map_err(|_| TuckError::InvalidInput {
+        message: format!("{what} must be {N} bytes"),
+    })
+}
+
+fn ext_static(secret: Vec<u8>) -> Result<tuck_ext::StaticKey, TuckError> {
+    let secret = Zeroizing::new(secret);
+    let arr = Zeroizing::new(ext_len::<32>(&secret, "key")?);
+    Ok(tuck_ext::StaticKey::from_bytes(&arr))
+}
+
+/// A fresh app static key for the extension channel: 32 secret bytes. The caller stores them.
+#[uniffi::export]
+pub fn ext_static_generate() -> Result<Vec<u8>, TuckError> {
+    Ok(tuck_ext::StaticKey::generate()?.to_bytes().to_vec())
+}
+
+/// The public key (`A_s`) for an app static key.
+#[uniffi::export]
+pub fn ext_static_public(secret: Vec<u8>) -> Result<Vec<u8>, TuckError> {
+    Ok(ext_static(secret)?.public().to_vec())
+}
+
+/// The pairing number, `0..1_000_000`, for the app's key, the extension's public key and the
+/// two 16-byte pairing nonces.
+#[uniffi::export]
+pub fn ext_pair_sas(
+    app_secret: Vec<u8>,
+    ext_pub: Vec<u8>,
+    n_e: Vec<u8>,
+    n_a: Vec<u8>,
+) -> Result<u32, TuckError> {
+    let app = ext_static(app_secret)?;
+    Ok(tuck_ext::pair_sas(
+        &app,
+        &ext_len(&ext_pub, "extension key")?,
+        &ext_len(&n_e, "n_e")?,
+        &ext_len(&n_a, "n_a")?,
+    )?)
+}
+
+/// An established extension session. `seal` and `open` serialise on one mutex.
+#[derive(uniffi::Object)]
+pub struct ExtSession {
+    inner: Mutex<tuck_ext::Session>,
+}
+
+#[uniffi::export]
+impl ExtSession {
+    /// Seals a message for the extension (counters from 1).
+    pub fn seal(&self, pt: Vec<u8>) -> Result<Vec<u8>, TuckError> {
+        let pt = Zeroizing::new(pt);
+        let mut s = self
+            .inner
+            .lock()
+            .map_err(|_| internal("session unavailable"))?;
+        Ok(s.seal(&pt)?)
+    }
+
+    /// Opens the extension's next message. Any failure closes the session for good.
+    pub fn open(&self, ct: Vec<u8>) -> Result<Vec<u8>, TuckError> {
+        let mut s = self
+            .inner
+            .lock()
+            .map_err(|_| internal("session unavailable"))?;
+        Ok(s.open(&ct)?)
+    }
+}
+
+/// The result of `ext_open`: the session, the app's ephemeral public key for `open2`, and the
+/// confirmation bytes (`ct || tag`).
+#[derive(uniffi::Record)]
+pub struct ExtOpenResult {
+    pub session: Arc<ExtSession>,
+    pub app_eph_pub: Vec<u8>,
+    pub conf: Vec<u8>,
+}
+
+/// Handles the extension's `open`: the app's static secret, the extension's `E_s`, its
+/// ephemeral `E_e` (32 bytes each) and the 16-byte session nonce.
+#[uniffi::export]
+pub fn ext_open(
+    app_secret: Vec<u8>,
+    ext_pub: Vec<u8>,
+    eph_pub: Vec<u8>,
+    n: Vec<u8>,
+) -> Result<ExtOpenResult, TuckError> {
+    let app = ext_static(app_secret)?;
+    let (session, app_eph_pub, conf) = tuck_ext::Responder::open(
+        &app,
+        &ext_len(&ext_pub, "extension key")?,
+        &ext_len(&eph_pub, "ephemeral key")?,
+        &ext_len(&n, "nonce")?,
+    )?;
+    Ok(ExtOpenResult {
+        session: Arc::new(ExtSession {
+            inner: Mutex::new(session),
+        }),
+        app_eph_pub: app_eph_pub.to_vec(),
+        conf,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2691,6 +2814,47 @@ mod tests {
         assert!(matches!(
             read_import_file(d.path().to_string_lossy().into_owned(), None),
             Err(TuckError::Io { .. })
+        ));
+    }
+
+    #[test]
+    fn ext_channel_round_trip_and_length_checks() {
+        use tuck_ext::{Initiator, StaticKey};
+        let app = ext_static_generate().unwrap();
+        let app_pub = ext_static_public(app.clone()).unwrap();
+        let ext = StaticKey::generate().unwrap();
+        let eph = StaticKey::generate().unwrap();
+        let n = [9u8; 16];
+        let r = ext_open(
+            app,
+            ext.public().to_vec(),
+            eph.public().to_vec(),
+            n.to_vec(),
+        )
+        .unwrap();
+        let mut i = Initiator::finish(
+            &ext,
+            &eph,
+            &app_pub.try_into().unwrap(),
+            &r.app_eph_pub.clone().try_into().unwrap(),
+            &n,
+            &r.conf,
+        )
+        .unwrap();
+        let ct = i.seal(b"ping").unwrap();
+        assert_eq!(r.session.open(ct.clone()).unwrap(), b"ping");
+        assert!(matches!(r.session.open(ct), Err(TuckError::ExtChannel)));
+        assert!(matches!(
+            r.session.seal(b"x".to_vec()),
+            Err(TuckError::ExtChannel)
+        ));
+        assert!(matches!(
+            ext_static_public(vec![0; 31]),
+            Err(TuckError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            ext_pair_sas(vec![1; 32], vec![0; 32], vec![0; 16], vec![0; 16]),
+            Err(TuckError::InvalidInput { .. })
         ));
     }
 }

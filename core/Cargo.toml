@@ -9,6 +9,7 @@ members = [
     "tuck-pair",
     "tuck-otp",
     "tuck-gen",
+    "tuck-ext",
     "tuck-import",
     "tuck-passkey",
     "tuck-ffi",

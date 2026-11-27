@@ -15,6 +15,16 @@ cargo test -p tuck-crypto --features test-vectors -- --ignored generate_vectors
 
 The normal test `vectors::tests::checked_in_vectors_match` fails if the checked-in files differ from what the code generates, so an accidental change is caught.
 
+## `ext-channel.json` (written by `tuck-ext`)
+
+The browser-extension channel of ADR 0006 sections 2 and 3: fixed secrets `a_s`, `e_s`, `a_e`, `e_e` and nonces `n_e`, `n_a`, `n`, then the public keys `A_s`, `E_s`, `A_e`, `E_e`, the pairing `sas` (a number, not hex), the transcript hash `th`, the two direction keys, the confirmation `conf` (a2e counter 0, empty plaintext) and four `frames` (e2a counters 0 and 1, a2e counters 1 and 2) with plaintext and ciphertext (`ct || tag`). The `description` gives the construction. The extension's WebCrypto code must reproduce every output from the inputs.
+
+```
+cd core
+cargo test -p tuck-ext -- --ignored generate_vectors
+```
+
+`tests::checked_in_vectors_match` in `tuck-ext` fails if the file differs from what the code generates.
 
 ## Who checks what
 

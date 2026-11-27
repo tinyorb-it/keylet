@@ -37,11 +37,11 @@
   - Permissions: `nativeMessaging`, `storage`, `activeTab`, `scripting`, `tabs`, host `<all_urls>`. The command `fill` is `Ctrl+Shift+L` (⇧⌘L on macOS).
   - Background: native port, pairing, the §3 handshake in WebCrypto (X25519, HKDF, AES-GCM, with the static key non-extractable in IndexedDB), and a typed request API with reconnect.
   - Done: `node --test` checks `core/vectors/ext-channel.json` against the JS crypto, and `pnpm -r run build` passes.
-- [ ] **6 Popup (sonnet + impeccable).** Svelte 5, on the Keylet tokens.
+- [x] **6 Popup (sonnet + impeccable).** Svelte 5, on the Keylet tokens.
   - States: no app (Open Keylet), unpaired (pairing + code), locked (Unlock), and unlocked: this site's matches with Fill and Copy ▾, search over all titles (paged), item view (username, code with countdown, copy buttons), and a generator with copy.
   - Keyboard-first, light and dark.
   - Done: the build passes, and screenshots of each state from a mock-port harness page in both themes.
-- [ ] **7 Page integration (sonnet).**
+- [x] **7 Page integration (sonnet).**
   - Content script: detect login forms (password inputs, username heuristics, `autocomplete`, one-time-code fields, shadow DOM, SPA mutations).
   - A field icon opens the inline-menu iframe; fill dispatches input/change events.
   - ⇧⌘L fills; the code goes into a one-time-code field when present.

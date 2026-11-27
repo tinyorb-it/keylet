@@ -60,7 +60,11 @@ export type PageRequest =
   | { type: "fillActiveTab"; id: string; force?: boolean };
 
 // ---- Requests from the inline menu iframe ----
-export type MenuRequest = { type: "menuMatches"; token: string } | { type: "menuFill"; token: string; id: string };
+export type MenuRequest =
+  | { type: "menuMatches"; token: string }
+  | { type: "menuFill"; token: string; id: string }
+  | { type: "menuUnlock"; token: string }
+  | { type: "menuLaunch"; token: string };
 
 // ---- Requests from content scripts ----
 export type ContentRequest =

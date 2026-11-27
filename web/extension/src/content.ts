@@ -1,42 +1,145 @@
-// Content script stub (step 7 builds the real one). Answers {type:"fill"} only.
-// It never reads page fields back to the background and never logs values.
+// Content script (one per frame). Detects login fields, shows the Keylet icon, fills on request from the
+// background (frame-targeted), and offers to save submitted logins. It never reads a password back to the
+// background except for a save offer from a top-frame or same-origin form, and never logs values.
 import type { ToContent } from "./types.ts";
+import { iconTargets, scan } from "./content/detect.ts";
+import type { Detection } from "./content/detect.ts";
+import { fillPage } from "./content/fill.ts";
+import { createOffers, looksLikeSubmit } from "./content/offer.ts";
+import { createUi } from "./content/ui.ts";
 
-function visible(el: HTMLInputElement): boolean {
-  const r = el.getBoundingClientRect();
-  return !el.disabled && !el.readOnly && r.width > 0 && r.height > 0;
-}
-function setValue(el: HTMLInputElement, value: string): void {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")?.set;
-  if (setter) setter.call(el, value);
-  else el.value = value;
-  el.dispatchEvent(new Event("input", { bubbles: true }));
-  el.dispatchEvent(new Event("change", { bubbles: true }));
-}
-
-function fill(username: string, password: string, totp?: string): boolean {
-  const pws = [...document.querySelectorAll<HTMLInputElement>('input[type="password"]')].filter(visible);
-  const active = document.activeElement;
-  const pw = (active instanceof HTMLInputElement && pws.includes(active) ? active : pws[0]) ?? null;
-  const scope: ParentNode = pw?.form ?? document;
-  const texts = [
-    ...scope.querySelectorAll<HTMLInputElement>('input:not([type]), input[type="text"], input[type="email"], input[type="tel"]'),
-  ].filter(visible);
-  let user: HTMLInputElement | null = null;
-  if (active instanceof HTMLInputElement && texts.includes(active)) user = active;
-  else if (pw) user = [...texts].reverse().find((t) => t.compareDocumentPosition(pw) & Node.DOCUMENT_POSITION_FOLLOWING) ?? null;
-  else user = texts[0] ?? null;
-  if (user && username) setValue(user, username);
-  if (pw) setValue(pw, password);
-  if (totp) {
-    const otp = [...document.querySelectorAll<HTMLInputElement>('input[autocomplete="one-time-code"]')].find(visible);
-    if (otp) setValue(otp, totp);
+/** Fill, icon and save offer only run where the frame shares the top frame's origin (ADR 0006 §5). */
+function sameOriginAsTop(): boolean {
+  if (window === window.top) return true;
+  try {
+    return window.top!.location.origin === location.origin;
+  } catch {
+    return false;
   }
-  return !!(user || pw);
 }
 
-chrome.runtime.onMessage.addListener((msg: ToContent, sender, sendResponse) => {
-  if (sender.id !== chrome.runtime.id || !msg || msg.type !== "fill") return false;
-  sendResponse({ ok: fill(String(msg.username ?? ""), String(msg.password ?? ""), msg.totp) });
-  return false;
-});
+function main(): void {
+  if (!sameOriginAsTop() || !/^https?:$/.test(location.protocol)) return;
+  const isTop = window === window.top;
+  const ui = createUi();
+  let detection: Detection = { forms: [], otps: [] };
+
+  // A salted, non-reversible fingerprint of the last password Keylet filled (crypto.subtle is absent on http).
+  const seed = crypto.getRandomValues(new Uint32Array(2));
+  const fp = (s: string): string => {
+    let h1 = 0xdeadbeef ^ (seed[0] ?? 0);
+    let h2 = 0x41c6ce57 ^ (seed[1] ?? 0);
+    for (let i = 0; i < s.length; i++) {
+      const c = s.charCodeAt(i);
+      h1 = Math.imul(h1 ^ c, 2654435761);
+      h2 = Math.imul(h2 ^ c, 1597334677);
+    }
+    h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
+    h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
+    return `${h1 >>> 0}:${h2 >>> 0}`;
+  };
+  let filledFp = "";
+
+  const offers = createOffers(
+    () => detection,
+    (c) => {
+      void chrome.runtime.sendMessage({ type: "saveOffer", username: c.username, password: c.password }).catch(() => {});
+    },
+    (pw) => Promise.resolve(filledFp !== "" && fp(pw) === filledFp),
+  );
+
+  const onIcon = (field: HTMLInputElement): void => {
+    void (async () => {
+      try {
+        const res = (await chrome.runtime.sendMessage({ type: "openMenu" })) as { ok: boolean; data?: { token: string } } | undefined;
+        if (res?.ok && res.data?.token) ui.openMenu(field, res.data.token);
+      } catch {
+        /* extension reloaded: the page keeps working */
+      }
+    })();
+  };
+
+  const rescan = (): void => {
+    detection = scan(document);
+    ui.syncIcons(iconTargets(detection), onIcon);
+    offers.onRescan();
+  };
+
+  let timer = 0;
+  let first = 0;
+  const schedule = (delay = 250): void => {
+    first ||= Date.now();
+    clearTimeout(timer);
+    const wait = Date.now() - first > 1000 ? 0 : delay; // never starve under constant mutation
+    timer = window.setTimeout(() => {
+      first = 0;
+      rescan();
+    }, wait);
+  };
+
+  new MutationObserver((records) => {
+    for (const r of records) {
+      const t = r.target as Node;
+      if (r.type === "attributes" && !(t as Element).querySelector?.("input") && (t as Element).localName !== "input") continue;
+      schedule();
+      return;
+    }
+  }).observe(document.documentElement, {
+    childList: true,
+    subtree: true,
+    attributes: true,
+    attributeFilter: ["type", "hidden", "disabled", "style", "class", "aria-hidden", "autocomplete"],
+  });
+  addEventListener("focusin", () => schedule(60), true);
+  addEventListener("pageshow", () => schedule(0));
+
+  const origin = (e: Event): Element | null => {
+    const t = e.composedPath()[0];
+    return t instanceof Element ? t : null;
+  };
+  addEventListener("input", (e) => {
+    const t = origin(e);
+    if (t) offers.onInput(t);
+  }, true);
+  addEventListener("submit", (e) => {
+    const t = origin(e);
+    if (t) offers.onSubmitLike(t);
+  }, true);
+  addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" || !e.isTrusted) return;
+    const t = origin(e);
+    if (t?.localName === "input") offers.onSubmitLike(t);
+  }, true);
+  addEventListener("click", (e) => {
+    if (!e.isTrusted) return;
+    const t = origin(e);
+    const btn = t && looksLikeSubmit(t);
+    if (btn) offers.onSubmitLike(btn);
+  }, true);
+
+  chrome.runtime.onMessage.addListener((msg: ToContent, sender, sendResponse) => {
+    if (sender.id !== chrome.runtime.id || sender.tab || !msg || typeof msg !== "object") return false;
+    if (msg.type === "fill") {
+      const data = { username: String(msg.username ?? ""), password: String(msg.password ?? ""), totp: typeof msg.totp === "string" ? msg.totp : undefined };
+      const ok = fillPage(document, data);
+      if (ok && data.password) filledFp = fp(data.password);
+      // Drop every reference we hold to the secrets (strings are immutable; this just lets them go).
+      data.password = "";
+      data.totp = undefined;
+      msg.password = "";
+      msg.totp = undefined;
+      ui.closeMenu();
+      sendResponse({ ok });
+      return false;
+    }
+    if (msg.type === "showSavebar" && isTop && typeof msg.token === "string") {
+      ui.showSavebar(msg.token);
+      sendResponse({ ok: true });
+    }
+    return false;
+  });
+
+  rescan();
+}
+
+main();

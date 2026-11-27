@@ -19,6 +19,7 @@ async function call<T>(req: AnyRequest): Promise<T> {
 
 /** Subscribes to state broadcasts. Returns an unsubscribe function. */
 export function onState(cb: (state: UiState) => void): () => void {
+  if (override) return override.onState(cb);
   const listener = (msg: unknown) => {
     if (msg && typeof msg === "object" && (msg as StateChanged).type === "stateChanged") cb((msg as StateChanged).state);
   };
@@ -26,7 +27,7 @@ export function onState(cb: (state: UiState) => void): () => void {
   return () => chrome.runtime.onMessage.removeListener(listener);
 }
 
-export const popup = {
+const realPopup = {
   getState: () => call<UiState>({ type: "getState" }),
   pair: () => call<UiState>({ type: "pair" }),
   launchApp: () => call<UiState>({ type: "launchApp" }),
@@ -41,10 +42,39 @@ export const popup = {
   fillActiveTab: (id: string, force = false) => call<Record<string, never>>({ type: "fillActiveTab", id, force }),
 };
 
+export type PopupApi = typeof realPopup;
+export interface TestClient {
+  popup: PopupApi;
+  onState: (cb: (state: UiState) => void) => () => void;
+}
+let override: TestClient | null = null;
+/** Used only by the dev harness bundle: swaps the background for a mock. */
+export function setClientForTests(c: TestClient | null): void {
+  override = c;
+}
+function through<K extends keyof PopupApi>(k: K): PopupApi[K] {
+  return ((...args: unknown[]) => ((override?.popup ?? realPopup)[k] as (...a: unknown[]) => unknown)(...args)) as PopupApi[K];
+}
+export const popup: PopupApi = {
+  getState: through("getState"),
+  pair: through("pair"),
+  launchApp: through("launchApp"),
+  unlock: through("unlock"),
+  list: through("list"),
+  item: through("item"),
+  copy: through("copy"),
+  totp: through("totp"),
+  generate: through("generate"),
+  matchesForActiveTab: through("matchesForActiveTab"),
+  fillActiveTab: through("fillActiveTab"),
+};
+
 export const menu = {
   token: () => new URLSearchParams(location.search).get("t") ?? "",
   matches: (token: string) => call<{ items: MatchItem[] }>({ type: "menuMatches", token }),
   fill: (token: string, id: string) => call<Record<string, never>>({ type: "menuFill", token, id }),
+  unlock: (token: string) => call<Record<string, never>>({ type: "menuUnlock", token }),
+  launch: (token: string) => call<Record<string, never>>({ type: "menuLaunch", token }),
 };
 
 export const savebar = {

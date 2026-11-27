@@ -582,6 +582,17 @@ async function handleMenu(req: AnyRequest, sender: chrome.runtime.MessageSender)
       menuTokens.delete(req.token);
       return {};
     }
+    case "menuUnlock": {
+      menuToken(req.token, sender);
+      await request("unlock");
+      return {};
+    }
+    case "menuLaunch": {
+      menuToken(req.token, sender);
+      await launchApp().catch(() => {});
+      await refresh();
+      return {};
+    }
     default:
       throw new BgError("bad_request");
   }
@@ -662,7 +673,7 @@ async function handleSaveBar(req: AnyRequest, sender: chrome.runtime.MessageSend
 }
 
 const PAGE_TYPES = new Set(["getState", "pair", "launchApp", "unlock", "list", "item", "copy", "totp", "generate", "matchesForActiveTab", "fillActiveTab"]);
-const MENU_TYPES = new Set(["menuMatches", "menuFill"]);
+const MENU_TYPES = new Set(["menuMatches", "menuFill", "menuUnlock", "menuLaunch"]);
 const CONTENT_TYPES = new Set(["openMenu", "saveOffer"]);
 const SAVEBAR_TYPES = new Set(["saveInfo", "saveCommit", "saveDismiss"]);
 

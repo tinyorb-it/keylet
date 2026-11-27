@@ -3,31 +3,218 @@
   import { ClientError, menu } from "./client.ts";
   import type { MatchItem } from "./types.ts";
 
+  type View = "loading" | "list" | "empty" | "locked" | "noapp" | "unpaired" | "error";
+
   const token = menu.token();
+  const MONO = ["rose", "orange", "amber", "green", "teal", "blue", "indigo", "purple"];
+
   let items = $state<MatchItem[]>([]);
-  let error = $state("");
-  onMount(async () => {
+  let view = $state<View>("loading");
+  let sel = $state(0);
+  let busy = $state(false);
+  let root: HTMLElement | undefined = $state();
+  let poll: number | undefined;
+
+  function tell(msg: { type: "close" } | { type: "size"; h: number }): void {
+    window.parent.postMessage({ keylet: 1, ...msg }, "*");
+  }
+  const close = (): void => tell({ type: "close" });
+
+  function tone(title: string): string {
+    let h = 0;
+    for (const ch of title) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
+    return `var(--tuck-mono-${MONO[h % MONO.length]})`;
+  }
+  const letter = (t: string): string => ([...t.trim()][0] ?? "?").toUpperCase();
+
+  function classify(e: unknown): View {
+    const code = e instanceof ClientError ? e.code : "error";
+    if (code === "locked") return "locked";
+    if (code === "unpaired") return "unpaired";
+    if (code === "noapp" || code === "disconnected" || code === "timeout" || code === "session") return "noapp";
+    return "error";
+  }
+
+  async function load(): Promise<void> {
     try {
       items = (await menu.matches(token)).items;
+      sel = 0;
+      view = items.length ? "list" : "empty";
+      stopPoll();
     } catch (e) {
-      error = e instanceof ClientError ? e.code : "error";
+      view = classify(e);
+      // Unlocking happens in the app: keep looking until it's open.
+      if ((view === "locked" || view === "noapp") && poll === undefined) poll = window.setInterval(load, 1500);
     }
+  }
+  function stopPoll(): void {
+    if (poll !== undefined) clearInterval(poll);
+    poll = undefined;
+  }
+
+  async function fill(item: MatchItem | undefined): Promise<void> {
+    if (!item || busy) return;
+    busy = true;
+    try {
+      await menu.fill(token, item.id);
+      close();
+    } catch (e) {
+      view = classify(e);
+      busy = false;
+    }
+  }
+
+  async function unlock(): Promise<void> {
+    try {
+      await menu.unlock(token);
+    } catch {
+      /* the poll keeps trying */
+    }
+  }
+  async function launch(): Promise<void> {
+    try {
+      await menu.launch(token);
+    } catch {
+      /* the poll keeps trying */
+    }
+  }
+
+  function onKey(e: KeyboardEvent): void {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      close();
+    } else if (view === "list") {
+      if (e.key === "ArrowDown") {
+        e.preventDefault();
+        sel = (sel + 1) % items.length;
+      } else if (e.key === "ArrowUp") {
+        e.preventDefault();
+        sel = (sel - 1 + items.length) % items.length;
+      } else if (e.key === "Enter") {
+        e.preventDefault();
+        void fill(items[sel]);
+      }
+    }
+  }
+
+  onMount(() => {
+    void load();
+    window.focus();
+    const ro = new ResizeObserver(() => root && tell({ type: "size", h: root.offsetHeight }));
+    if (root) ro.observe(root);
+    return () => {
+      ro.disconnect();
+      stopPoll();
+    };
+  });
+
+  $effect(() => {
+    // Keep the selected row in view.
+    root?.querySelector<HTMLElement>('[aria-selected="true"]')?.scrollIntoView({ block: "nearest" });
+    void sel;
   });
 </script>
 
-<main>
-  {#if error}
-    <p>{error}</p>
+<svelte:window onkeydown={onKey} />
+
+<main bind:this={root}>
+  {#if view === "loading"}
+    <p class="note" aria-live="polite">&nbsp;</p>
+  {:else if view === "list"}
+    <ul role="listbox" aria-label="Logins for this site">
+      {#each items as item, i (item.id)}
+        <li role="option" aria-selected={i === sel}>
+          <button class:on={i === sel} onmouseenter={() => (sel = i)} onclick={() => fill(item)} tabindex="-1">
+            <span class="mono" style:background={tone(item.title)} aria-hidden="true">{letter(item.title)}</span>
+            <span class="text">
+              <span class="title">{item.title}</span>
+              <span class="user">{item.username || "No username"}</span>
+            </span>
+          </button>
+        </li>
+      {/each}
+    </ul>
+  {:else if view === "locked"}
+    <div class="state">
+      <p class="head">Keylet is locked</p>
+      <p class="note">Unlock it to fill this login.</p>
+      <button class="primary" onclick={unlock}>Unlock</button>
+    </div>
+  {:else if view === "noapp"}
+    <div class="state">
+      <p class="head">Keylet isn't open</p>
+      <p class="note">Open the app to fill from your vault.</p>
+      <button class="primary" onclick={launch}>Open Keylet</button>
+    </div>
+  {:else if view === "unpaired"}
+    <div class="state">
+      <p class="head">Not connected yet</p>
+      <p class="note">Connect in the Keylet extension popup.</p>
+    </div>
+  {:else if view === "empty"}
+    <div class="state">
+      <p class="head">No logins for this site</p>
+    </div>
   {:else}
-    {#each items as item (item.id)}
-      <button onclick={() => menu.fill(token, item.id)}>{item.title} · {item.username}</button>
-    {:else}
-      <p>No logins</p>
-    {/each}
+    <div class="state">
+      <p class="head">Something went wrong</p>
+      <p class="note">Try again from the Keylet popup.</p>
+    </div>
   {/if}
 </main>
 
 <style>
-  main { padding: 8px; background: var(--tuck-paper); color: var(--tuck-ink); font: 13px/1.4 var(--tuck-font-ui); }
-  button { display: block; width: 100%; text-align: left; }
+  :global(html), :global(body) { margin: 0; background: var(--tuck-paper); overflow: hidden; }
+  main {
+    box-sizing: border-box;
+    color: var(--tuck-ink);
+    background: var(--tuck-paper);
+    font: 13px/1.35 var(--tuck-font-ui);
+    -webkit-font-smoothing: antialiased;
+    min-height: 40px;
+  }
+  ul { list-style: none; margin: 0; padding: var(--tuck-space-xs); max-height: 288px; overflow-y: auto; }
+  li { margin: 0; }
+  li button {
+    all: unset;
+    box-sizing: border-box;
+    display: flex;
+    align-items: center;
+    gap: var(--tuck-space-md);
+    width: 100%;
+    padding: 6px var(--tuck-space-sm);
+    border-radius: var(--tuck-radius-row);
+    cursor: pointer;
+  }
+  li button.on { background: var(--tuck-fill); }
+  li button:focus-visible { outline: 2px solid var(--tuck-lining); outline-offset: -2px; }
+  .mono {
+    flex: none;
+    display: grid;
+    place-items: center;
+    width: 32px;
+    height: 32px;
+    border-radius: calc(32px * var(--tuck-mono-radius-ratio));
+    color: var(--tuck-mono-text);
+    font: 600 14px/1 var(--tuck-font-display);
+  }
+  .text { display: flex; flex-direction: column; min-width: 0; }
+  .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .user { color: var(--tuck-ink-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .state { padding: var(--tuck-space-lg); display: flex; flex-direction: column; gap: var(--tuck-space-xs); }
+  .head { margin: 0; font-weight: 600; }
+  .note { margin: 0; color: var(--tuck-ink-2); font-size: 12px; }
+  .primary {
+    all: unset;
+    box-sizing: border-box;
+    margin-top: var(--tuck-space-sm);
+    align-self: flex-start;
+    padding: 7px var(--tuck-space-lg);
+    border-radius: var(--tuck-radius-button);
+    background: var(--tuck-lining);
+    color: var(--tuck-lining-on);
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .primary:focus-visible { outline: 2px solid var(--tuck-lining-ink); outline-offset: 2px; }
 </style>

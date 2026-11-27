@@ -27,3 +27,4 @@ apple/.build-core/
 apple/Tuck.xcodeproj/
 apple/Tuck/Info.plist
 apple/TuckiOS/Info.plist
+dist-dev/

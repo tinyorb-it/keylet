@@ -603,6 +603,32 @@ final class Client {
         #expect(try await c.err("matches") == "bad_request")
     }
 
+    @Test func httpOriginNeedsExplicitHttpUrl() async throws {
+        let rig = try await Rig()
+        let https = try await rig.add("Secure", password: "s3cret", url: "https://router.test")
+        let bare = try await rig.add("Bare", password: "b", url: "router2.test")
+        let plain = try await rig.add("Plain", password: "p", url: "http://Router3.test/admin")
+        let c = try await rig.client()
+
+        func ids(_ origin: String) async throws -> Set<String> {
+            let r = try await c.call("matches", ["origin": origin])
+            return Set((r["items"] as? [[String: Any]] ?? []).compactMap { $0["id"] as? String })
+        }
+        #expect(try await ids("http://router.test").isEmpty)
+        #expect(try await ids("http://router2.test").isEmpty)
+        #expect(try await ids("http://router3.test") == [plain])
+        #expect(try await ids("https://router.test") == [https])
+        #expect(try await ids("https://router2.test") == [bare])
+
+        let h = "http://router.test"
+        #expect(try await c.err("fill", ["item_id": https, "origin": h, "frame_origin": h]) == "no_match")
+        let p = "http://router3.test"
+        #expect(try await c.call("fill", ["item_id": plain, "origin": p, "frame_origin": p])["password"] as? String == "p")
+        let s = "https://router.test"
+        #expect(try await c.call("fill", ["item_id": https, "origin": s, "frame_origin": s])["password"] as? String == "s3cret")
+        #expect(try await c.err("save_commit", ["origin": h, "username": "u", "password": "x", "item_id": https]) == "no_match")
+    }
+
     @Test func fillRules() async throws {
         let rig = try await Rig()
         let id = try await rig.add("Example", password: "hunter2", url: "https://example.com", totp: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ")

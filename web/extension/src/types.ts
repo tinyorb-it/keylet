@@ -89,7 +89,7 @@ export interface StateChanged {
 
 /** Background -> content script. */
 export type ToContent =
-  | { type: "fill"; username: string; password: string; totp?: string }
+  | { type: "fill"; origin: string; username: string; password: string; totp?: string }
   | { type: "showSavebar"; token: string };
 
 export interface SaveInfo {

@@ -414,11 +414,12 @@ function originOf(url: string | undefined): string | null {
     return null;
   }
 }
-const extBase = chrome.runtime.getURL("");
+/** Extension pages are classified by sender id + scheme, never by a static host (use_dynamic_url gives per-load hosts). */
 function extPath(sender: chrome.runtime.MessageSender): string | null {
-  if (sender.id !== chrome.runtime.id || !sender.url?.startsWith(extBase)) return null;
+  if (sender.id !== chrome.runtime.id || !sender.url) return null;
   try {
-    return new URL(sender.url).pathname;
+    const u = new URL(sender.url);
+    return u.protocol === "chrome-extension:" ? u.pathname : null;
   } catch {
     return null;
   }
@@ -435,7 +436,7 @@ function senderKind(sender: chrome.runtime.MessageSender): Kind {
     }
     return "page";
   }
-  if (sender.tab && typeof sender.tab.id === "number" && sender.url && !sender.url.startsWith(extBase)) return "content";
+  if (sender.tab && typeof sender.tab.id === "number" && sender.url && originOf(sender.url)) return "content";
   return null;
 }
 
@@ -453,7 +454,7 @@ function str(v: unknown, max = 4096): string {
 // ---------------------------------------------------------------- fill
 async function fillRequest(id: string, origin: string, frameOrigin: string, force: boolean): Promise<ToContent> {
   const r = await request("fill", { item_id: id, origin, frame_origin: frameOrigin, ...(force ? { force: true } : {}) });
-  const out: ToContent = { type: "fill", username: String(r.username ?? ""), password: String(r.password ?? "") };
+  const out: ToContent = { type: "fill", origin: frameOrigin, username: String(r.username ?? ""), password: String(r.password ?? "") };
   if (typeof r.totp === "string") out.totp = r.totp;
   return out;
 }
@@ -488,7 +489,13 @@ const saveTokens = new Map<string, SaveToken>();
 function sweep(): void {
   const now = Date.now();
   for (const [k, v] of menuTokens) if (v.expires < now) menuTokens.delete(k);
-  for (const [k, v] of saveTokens) if (v.expires < now) saveTokens.delete(k);
+  for (const [k, v] of saveTokens) if (v.expires < now) dropSave(k);
+}
+/** Overwrites the held password before the token goes away. */
+function dropSave(k: string): void {
+  const v = saveTokens.get(k);
+  if (v) v.password = "";
+  saveTokens.delete(k);
 }
 function newToken(): string {
   return b64u(randomBytes(16));
@@ -626,7 +633,7 @@ async function handleContent(req: AnyRequest, sender: chrome.runtime.MessageSend
       const state = r.state;
       if (state !== "new" && state !== "changed") return {};
       sweep();
-      for (const [k, v] of saveTokens) if (v.tabId === tab.id) saveTokens.delete(k); // one offer per tab
+      for (const [k, v] of saveTokens) if (v.tabId === tab.id) dropSave(k); // one offer per tab
       const token = newToken();
       saveTokens.set(token, {
         tabId: tab.id!,
@@ -637,8 +644,9 @@ async function handleContent(req: AnyRequest, sender: chrome.runtime.MessageSend
         id: typeof r.item_id === "string" ? r.item_id : undefined,
         expires: Date.now() + TOKEN_TTL,
       });
+      setTimeout(() => dropSave(token), TOKEN_TTL + 50);
       const msg: ToContent = { type: "showSavebar", token };
-      await chrome.tabs.sendMessage(tab.id!, msg, { frameId: 0 }).catch(() => saveTokens.delete(token));
+      await chrome.tabs.sendMessage(tab.id!, msg, { frameId: 0 }).catch(() => dropSave(token));
       return {};
     }
     default:

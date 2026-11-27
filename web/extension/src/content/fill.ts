@@ -83,3 +83,8 @@ export function fillPage(doc: Document, data: FillData): boolean {
   }
   return did;
 }
+
+/** A fill is only applied in the frame whose origin it was approved for. */
+export function shouldAcceptFill(msg: { origin?: unknown }, origin: string): boolean {
+  return typeof msg.origin === "string" && msg.origin === origin;
+}

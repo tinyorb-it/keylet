@@ -58,6 +58,7 @@
   - Events `{"ev":"locked"|"unlocked"}`.
 - **Login ids:** a login's id is `item_id` in arguments and results, because `id` is the request id. List entries (`matches`, `list`) carry it as `id` inside `items`.
 - **Origin rule:** the extension takes `origin` / `frame_origin` from `chrome.tabs` and `sender` (never from page script). Only `https:` and `http:` origins are accepted (http for routers and local dev, as Bitwarden does). Other schemes give `bad_request`. A fill on an `http:` origin is never forced, and the popup marks it "Not secure".
+- **http origins:** `matches(origin)` for an `http:` origin keeps only items with a stored URL that is explicitly `http://` with that exact host (scheme-less stored URLs count as https), so an https-saved login is never offered or filled on a downgraded origin. https origins are unchanged.
 
 | op | args | result | rule |
 |---|---|---|---|

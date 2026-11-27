@@ -271,6 +271,27 @@ public actor ExtensionBridgeCore {
         return o
     }
 
+    /// Core host matches, narrowed for `http:` origins (ADR 0006 §4): only items with a stored URL that is
+    /// explicitly `http://` and has exactly this host. Scheme-less stored URLs count as https.
+    private func matches(_ o: ExtensionOrigin) async throws -> [ItemSummary] {
+        let all = try await service.matches(forHost: o.host)
+        if o.scheme != "http" { return all }
+        var out: [ItemSummary] = []
+        for item in all {
+            let urls = try await service.login(id: item.id).urls
+            if urls.contains(where: { Self.isHTTPURL($0, host: o.host) }) { out.append(item) }
+        }
+        return out
+    }
+
+    static func isHTTPURL(_ text: String, host: String) -> Bool {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard t.lowercased().hasPrefix("http://"), let c = URLComponents(string: t),
+            let h = c.host?.lowercased()
+        else { return false }
+        return h == host.lowercased()
+    }
+
     private func str(_ req: [String: Any], _ key: String) throws -> String {
         guard let s = req[key] as? String else { throw RequestError.bad_request }
         return s
@@ -280,7 +301,7 @@ public actor ExtensionBridgeCore {
         switch op {
         case "matches":
             let o = try origin(req)
-            return ["items": try await service.matches(forHost: o.host).map(Self.row)]
+            return ["items": try await matches(o).map(Self.row)]
 
         case "list":
             var offset = 0
@@ -312,7 +333,7 @@ public actor ExtensionBridgeCore {
             if force && !o.isSecure { throw RequestError.denied }
             let id = try str(req, "item_id")
             if !force {
-                guard try await service.matches(forHost: o.host).contains(where: { $0.id == id }) else {
+                guard try await matches(o).contains(where: { $0.id == id }) else {
                     throw RequestError.no_match
                 }
             }
@@ -346,7 +367,7 @@ public actor ExtensionBridgeCore {
             let o = try origin(req)
             let username = try str(req, "username")
             let password = try str(req, "password")
-            let same = try await service.matches(forHost: o.host).filter { $0.username == username }
+            let same = try await matches(o).filter { $0.username == username }
             guard !same.isEmpty else { return ["state": "new"] }
             for s in same {
                 if try await service.login(id: s.id).password == password {
@@ -361,7 +382,7 @@ public actor ExtensionBridgeCore {
             let password = try str(req, "password")
             guard !password.isEmpty else { throw RequestError.bad_request }
             if let id = req["item_id"] as? String {
-                guard try await service.matches(forHost: o.host).contains(where: { $0.id == id }) else {
+                guard try await matches(o).contains(where: { $0.id == id }) else {
                     throw RequestError.no_match
                 }
                 let r = try await service.login(id: id)

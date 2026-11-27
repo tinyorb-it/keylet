@@ -276,3 +276,11 @@ test("submit-like controls", () => {
   assert.ok(looksLikeSubmit($(rd, ".btn")));
   assert.equal(looksLikeSubmit($(rd, "h1")), null);
 });
+
+test("fill is only accepted for the origin it was approved for", async () => {
+  const { shouldAcceptFill } = await import("../src/content/fill.ts");
+  assert.equal(shouldAcceptFill({ origin: "https://example.com" }, "https://example.com"), true);
+  assert.equal(shouldAcceptFill({ origin: "https://evil.test" }, "https://example.com"), false);
+  assert.equal(shouldAcceptFill({}, "https://example.com"), false);
+  assert.equal(shouldAcceptFill({ origin: 5 }, "https://example.com"), false);
+});

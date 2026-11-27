@@ -44,7 +44,6 @@ export interface Ui {
 }
 
 export function createUi(): Ui {
-  const extOrigin = chrome.runtime.getURL("").slice(0, -1);
   const frameUrl = (page: string, token: string): string => chrome.runtime.getURL(page) + "?t=" + encodeURIComponent(token);
 
   // ---------------------------------------------------------------- field icons
@@ -155,6 +154,7 @@ export function createUi(): Ui {
     frame.setAttribute("title", "Keylet");
     frame.setAttribute("allowtransparency", "true");
     root.append(frame);
+    const frameOrigin = new URL(frame.src).origin;
     const onDown = (e: Event): void => {
       if (!e.isTrusted || e.composedPath().includes(host)) return;
       closeMenu();
@@ -163,7 +163,7 @@ export function createUi(): Ui {
       if (e.key === "Escape" && e.isTrusted) closeMenu();
     };
     const onMsg = (e: MessageEvent): void => {
-      if (!menu || e.source !== frame.contentWindow || e.origin !== extOrigin) return;
+      if (!menu || e.source !== frame.contentWindow || e.origin !== frameOrigin) return;
       const m = parseFrameMsg(e.data);
       if (!m) return;
       if (m.type === "close") closeMenu();
@@ -213,8 +213,9 @@ export function createUi(): Ui {
     frame.src = frameUrl("savebar.html", token);
     frame.setAttribute("title", "Keylet");
     root.append(frame);
+    const frameOrigin = new URL(frame.src).origin;
     const onMsg = (e: MessageEvent): void => {
-      if (!bar || e.source !== frame.contentWindow || e.origin !== extOrigin) return;
+      if (!bar || e.source !== frame.contentWindow || e.origin !== frameOrigin) return;
       const m = parseFrameMsg(e.data);
       if (!m) return;
       if (m.type === "close") closeBar();

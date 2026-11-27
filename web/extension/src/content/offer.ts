@@ -36,7 +36,7 @@ const TYPED_TTL = 60_000;
 export interface Offers {
   onInput(target: Element): void;
   /** A submit event, Enter in a field, or a click on a submit-like control. */
-  onSubmitLike(target: Element): void;
+  onSubmitLike(target: Element, trusted: boolean): void;
   /** After every rescan: catches SPA logins whose form vanished. */
   onRescan(): void;
 }
@@ -89,7 +89,8 @@ export function createOffers(
       if (t) Object.assign(t, c, { at: Date.now() });
       else typed.set(f.scope, { ...c, at: Date.now(), offeredKey: "" });
     },
-    onSubmitLike(target) {
+    onSubmitLike(target, trusted) {
+      if (!trusted) return; // page script can't trigger an offer
       const f = formFor(target);
       if (!f || f.step === "username") return;
       offer(f.scope, readCredentials(f) ?? snapshot(typed.get(f.scope)));

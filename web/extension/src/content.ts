@@ -4,7 +4,7 @@
 import type { ToContent } from "./types.ts";
 import { iconTargets, scan } from "./content/detect.ts";
 import type { Detection } from "./content/detect.ts";
-import { fillPage } from "./content/fill.ts";
+import { fillPage, shouldAcceptFill } from "./content/fill.ts";
 import { createOffers, looksLikeSubmit } from "./content/offer.ts";
 import { createUi } from "./content/ui.ts";
 
@@ -103,23 +103,27 @@ function main(): void {
   }, true);
   addEventListener("submit", (e) => {
     const t = origin(e);
-    if (t) offers.onSubmitLike(t);
+    if (t) offers.onSubmitLike(t, e.isTrusted);
   }, true);
   addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || !e.isTrusted) return;
     const t = origin(e);
-    if (t?.localName === "input") offers.onSubmitLike(t);
+    if (t?.localName === "input") offers.onSubmitLike(t, e.isTrusted);
   }, true);
   addEventListener("click", (e) => {
     if (!e.isTrusted) return;
     const t = origin(e);
     const btn = t && looksLikeSubmit(t);
-    if (btn) offers.onSubmitLike(btn);
+    if (btn) offers.onSubmitLike(btn, e.isTrusted);
   }, true);
 
   chrome.runtime.onMessage.addListener((msg: ToContent, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id || sender.tab || !msg || typeof msg !== "object") return false;
     if (msg.type === "fill") {
+      if (!shouldAcceptFill(msg, location.origin)) {
+        sendResponse({ ok: false });
+        return false;
+      }
       const data = { username: String(msg.username ?? ""), password: String(msg.password ?? ""), totp: typeof msg.totp === "string" ? msg.totp : undefined };
       const ok = fillPage(document, data);
       if (ok && data.password) filledFp = fp(data.password);

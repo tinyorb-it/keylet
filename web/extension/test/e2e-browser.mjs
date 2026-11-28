@@ -1,11 +1,13 @@
 // Real-browser end-to-end test of the Keylet extension: Playwright Chromium + a Debug Keylet on a demo vault,
-// in the `e2e` namespace (never the owner's kx.sock / ext files). Usage: node e2e-browser.mjs <workdir>
-// PLAYWRIGHT_CORE=<path to playwright-core/index.mjs> when it is not installed here.
-const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
-import { spawn, execFileSync } from "node:child_process";
+// in the `e2e` namespace (never the owner's kx.sock / ext files). Usage: node e2e-browser.mjs <empty workdir>
+// Needs the Debug app build and `pnpm run build`. Opens https://webauthn.io with a random throwaway user.
+// Afterwards delete e2e-kx.sock, e2e-ext-key.bin and e2e-ext-paired.json from the container's Application Support.
+// PLAYWRIGHT_CORE=<path to playwright-core/index.mjs> when playwright-core is not installed here.
+import { spawn } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import http from "node:http";
+const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
 
 const REPO = "/Users/glory/Documents/All-Projects/passwordManager";
 const APP = `${process.env.HOME}/Library/Developer/Xcode/DerivedData/Tuck-ekxjrzvhmtegoueebbfvmnqcxmft/Build/Products/Debug/Keylet.app`;

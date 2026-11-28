@@ -44,8 +44,10 @@ tuck-pair = { path = "../../../core/tuck-pair" }
 tuck-crypto = { path = "../../../core/tuck-crypto" }
 url = "=2.5.9"
 tuck-sync = { path = "../../../core/tuck-sync" }
-# Sync transport (ADR 0007 section 9): rustls only, no native-tls, no OS TLS stack.
-reqwest = { version = "=0.13.5", default-features = false, features = ["rustls", "blocking"] }
+# Sync transport (ADR 0007 section 9): rustls with the ring provider (no aws-lc, which needs cmake
+# and NASM on Windows) and the platform certificate verifier; no native-tls.
+reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "blocking"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
 
 [target.'cfg(windows)'.dependencies]
 window-vibrancy = "=0.8.1"

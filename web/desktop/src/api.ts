@@ -158,6 +158,10 @@ export const settingsSet = (patch: Partial<Settings>) => call<Settings>("setting
 // ---------------------------------------------------------------- additions beyond the Step 3 list (window plumbing)
 /** Answers a `pair-request` event. */
 export const extPairRespond = (id: string, accept: boolean) => call<void>("ext_pair_respond", { id, accept });
+/** Answers a `passkey-confirm` event (the Windows passkey plugin asks before using a passkey). */
+export const passkeyConfirmRespond = (id: string, accept: boolean) => call<void>("passkey_confirm_respond", { id, accept });
+/** Answers a `passkey-choose` event with one option's `credentialId`, or `null` to cancel. */
+export const passkeyChooseRespond = (id: string, credentialId: string | null) => call<void>("passkey_choose_respond", { id, credentialId });
 /** Hides the Pocket window (Esc, after copy). */
 export const hidePocket = () => call<void>("hide_pocket");
 /** Shows and focuses the full window, optionally on a route such as "#/main". */
@@ -165,6 +169,10 @@ export const openMain = () => call<void>("open_main");
 
 // ---------------------------------------------------------------- events
 export interface PairRequest { name: string; sas: string; id: string }
+export interface PasskeyConfirm { id: string; rpId: string; userName: string }
+export interface PasskeyChoose { id: string; rpId: string; options: { credentialId: string; userName: string }[] }
+export const onPasskeyConfirm = (fn: (r: PasskeyConfirm) => void): Promise<UnlistenFn> => listen<PasskeyConfirm>("passkey-confirm", (e) => fn(e.payload));
+export const onPasskeyChoose = (fn: (r: PasskeyChoose) => void): Promise<UnlistenFn> => listen<PasskeyChoose>("passkey-choose", (e) => fn(e.payload));
 export const onVaultLocked = (fn: () => void): Promise<UnlistenFn> => listen("vault-locked", () => fn());
 export const onVaultUnlocked = (fn: () => void): Promise<UnlistenFn> => listen("vault-unlocked", () => fn());
 export const onPairRequest = (fn: (r: PairRequest) => void): Promise<UnlistenFn> => listen<PairRequest>("pair-request", (e) => fn(e.payload));

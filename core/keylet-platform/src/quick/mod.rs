@@ -27,9 +27,15 @@ mod windows;
 #[cfg(target_os = "linux")]
 pub use linux::LinuxKeyring;
 #[cfg(windows)]
-pub use windows::{WinHello, WinSession};
+pub use windows::{WinHello, WinSession, verify_user};
 #[cfg(windows)]
 pub(crate) use windows::{dpapi_protect, dpapi_unprotect};
+
+/// A fresh user-verification prompt (Windows Hello). Only Windows has one.
+#[cfg(not(windows))]
+pub fn verify_user(_message: &str, _hwnd: Option<isize>) -> Result<bool> {
+    Err(Error::Unavailable)
+}
 
 pub const VERSION: u8 = 1;
 pub const POLKIT_ACTION: &str = "app.tuck.Tuck.unlock";

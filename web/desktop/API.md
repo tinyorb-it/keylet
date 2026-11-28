@@ -47,11 +47,14 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 
 ## Additions beyond Step 3's list (needed by the UI)
 - `ext_pair_respond(id, accept: bool) -> ()` answers a `pair-request`; unknown id errs `not_found`.
+- `passkey_confirm_respond(id, accept: bool) -> ()` answers a `passkey-confirm` event; `passkey_choose_respond(id, credentialId: string|null) -> ()` answers a `passkey-choose` event (`null` cancels). Unknown or expired ids err `not_found`.
 - `hide_pocket() -> ()`; `open_main() -> ()` shows and focuses `main` (the Pocket uses it for "Set up Keylet").
 
 ## Events (Rust `emit` to all windows)
 - `vault-locked`, `vault-unlocked` (no payload); on lock the UI drops all item state.
 - `pair-request {name, sas, id}`: also shows the `main` window. The UI answers with `ext_pair_respond`.
+- `passkey-confirm {id, rpId, userName}` (Windows passkey plugin; shows the Pocket): Windows Hello was not available, so the owner approves using the passkey. Answer with `passkey_confirm_respond`; no answer within 90 s is a refusal.
+- `passkey-choose {id, rpId, options: [{credentialId (hex), userName}]}` (shows the Pocket): the request named no credential and several match. Answer with `passkey_choose_respond`; no answer within 90 s cancels.
 - `sync-status {SyncStatus}` on every change of the sync state; `sync-changed` after a round that brought in records (reload lists).
 - `pair-progress {role: sponsor|joiner, phase: waiting|confirm|done|failed, sas: string[4]|null, peer, error}`; at `confirm` both screens show the same four emoji.
 - `pocket-shown`: emitted each time the Pocket becomes visible (UI refocuses search, reloads).

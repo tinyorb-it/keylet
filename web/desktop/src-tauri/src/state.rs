@@ -852,6 +852,24 @@ impl AppState {
         }
     }
 
+    /// Answers a `passkey-confirm` event.
+    pub fn passkey_confirm_respond(&self, id: &str, accept: bool) -> ApiResult<()> {
+        if self.0.hub.passkey_confirm_respond(id, accept) {
+            Ok(())
+        } else {
+            Err(ApiError::not_found())
+        }
+    }
+
+    /// Answers a `passkey-choose` event (`None` cancels).
+    pub fn passkey_choose_respond(&self, id: &str, credential_id: Option<String>) -> ApiResult<()> {
+        if self.0.hub.passkey_choose_respond(id, credential_id) {
+            Ok(())
+        } else {
+            Err(ApiError::not_found())
+        }
+    }
+
     // ------------------------------------------------------------ sync
 
     /// Starts the sync worker (a round after edits and unlocks, and every `interval` while the
@@ -1879,7 +1897,8 @@ mod tests {
         let backend = crate::passkeys::VaultBackend::with_wait(
             s.clone(),
             std::time::Duration::from_millis(50),
-        );
+        )
+        .with_verifier(Arc::new(|_, _| Ok(true)), std::time::Duration::from_secs(5));
         assert!(!backend.is_locked());
 
         let made = backend
@@ -1945,5 +1964,204 @@ mod tests {
             backend.get_assertion(get(Vec::new()), 0).unwrap_err(),
             CtapError::Locked
         );
+    }
+
+    fn make_req(user: &str, uv: bool) -> keylet_platform::win_passkey::ctap::MakeCredentialRequest {
+        keylet_platform::win_passkey::ctap::MakeCredentialRequest {
+            client_data_hash: vec![7; 32],
+            rp_id: "example.com".into(),
+            rp_name: "Example".into(),
+            user_id: user.as_bytes().to_vec(),
+            user_name: user.into(),
+            user_display_name: user.into(),
+            algorithms: vec![-7],
+            exclude_credentials: Vec::new(),
+            resident_key: true,
+            user_verification: uv,
+        }
+    }
+
+    /// The first event of this kind, once it arrives.
+    fn wait_event(shell: &Collect, name: &str) -> serde_json::Value {
+        let mut found = None;
+        wait_for(name, || {
+            found = shell
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .find(|(e, _)| e == name)
+                .map(|(_, p)| p.clone());
+            found.is_some()
+        });
+        found.unwrap()
+    }
+
+    #[test]
+    fn passkeys_need_a_fresh_check_of_the_user() {
+        use keylet_platform::win_passkey::ctap::{CtapError, PasskeyBackend};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let shell = Arc::new(Collect::default());
+        let (_d, s) = state_with(shell.clone());
+        s.create_vault("plugin pass".into()).unwrap();
+        let wait = std::time::Duration::from_secs(5);
+
+        // Hello says no (cancelled): refused, nothing stored.
+        let no = crate::passkeys::VaultBackend::with_wait(s.clone(), wait)
+            .with_verifier(Arc::new(|_, _| Ok(false)), wait);
+        assert_eq!(
+            no.make_credential(make_req("sam", false), 0).unwrap_err(),
+            CtapError::OperationDenied
+        );
+        // No Hello and the request requires UV: refused without asking.
+        let none = crate::passkeys::VaultBackend::with_wait(s.clone(), wait).with_verifier(
+            Arc::new(|_, _| Err(keylet_platform::Error::Unavailable)),
+            wait,
+        );
+        assert_eq!(
+            none.make_credential(make_req("sam", true), 0).unwrap_err(),
+            CtapError::OperationDenied
+        );
+        assert!(s.list(false, None, None).unwrap().items.is_empty());
+
+        // No Hello, no UV needed: the Pocket asks; "Continue" lets it through (not verified).
+        let answered = Arc::new(AtomicBool::new(false));
+        let (s2, shell2, answered2) = (s.clone(), shell.clone(), answered.clone());
+        let asker = std::thread::spawn(move || {
+            let ev = wait_event(&shell2, "passkey-confirm");
+            assert_eq!(ev["rpId"], "example.com");
+            assert_eq!(ev["userName"], "sam");
+            answered2.store(true, Ordering::SeqCst);
+            s2.passkey_confirm_respond(ev["id"].as_str().unwrap(), true)
+                .unwrap();
+        });
+        let presence = crate::passkeys::VaultBackend::with_wait(s.clone(), wait).with_verifier(
+            Arc::new(|_, _| Err(keylet_platform::Error::Unavailable)),
+            wait,
+        );
+        presence.make_credential(make_req("sam", false), 0).unwrap();
+        asker.join().unwrap();
+        assert!(answered.load(Ordering::SeqCst));
+        // A late answer finds nothing waiting.
+        assert_eq!(
+            s.passkey_confirm_respond("passkey-0", true)
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        // Declining (here: no answer in time) refuses.
+        let short = crate::passkeys::VaultBackend::with_wait(s.clone(), wait).with_verifier(
+            Arc::new(|_, _| Err(keylet_platform::Error::Unavailable)),
+            std::time::Duration::from_millis(50),
+        );
+        assert_eq!(
+            short
+                .make_credential(make_req("kim", false), 0)
+                .unwrap_err(),
+            CtapError::OperationDenied
+        );
+    }
+
+    #[test]
+    fn several_passkeys_make_the_owner_choose() {
+        use keylet_platform::win_passkey::ctap::{CtapError, GetAssertionRequest, PasskeyBackend};
+        let shell = Arc::new(Collect::default());
+        let (_d, s) = state_with(shell.clone());
+        s.create_vault("plugin pass".into()).unwrap();
+        let wait = std::time::Duration::from_secs(5);
+        let backend = Arc::new(
+            crate::passkeys::VaultBackend::with_wait(s.clone(), wait)
+                .with_verifier(Arc::new(|_, _| Ok(true)), wait),
+        );
+        let _sam = backend.make_credential(make_req("sam", false), 0).unwrap();
+        let kim = backend.make_credential(make_req("kim", false), 0).unwrap();
+        let req = || GetAssertionRequest {
+            rp_id: "example.com".into(),
+            client_data_hash: vec![9; 32],
+            allow_credentials: Vec::new(),
+            user_verification: true,
+        };
+
+        let b2 = backend.clone();
+        let call = std::thread::spawn(move || b2.get_assertion(req(), 0));
+        let ev = wait_event(&shell, "passkey-choose");
+        let options = ev["options"].as_array().unwrap();
+        assert_eq!(options.len(), 2);
+        let kim_hex = dto::hex(&kim.credential_id);
+        assert!(
+            options
+                .iter()
+                .any(|o| o["credentialId"] == kim_hex.as_str() && o["userName"] == "kim")
+        );
+        s.passkey_choose_respond(ev["id"].as_str().unwrap(), Some(kim_hex))
+            .unwrap();
+        let a = call.join().unwrap().unwrap();
+        assert_eq!(a.credential_id, kim.credential_id);
+
+        // Cancelling the chooser cancels the request.
+        shell.0.lock().unwrap().clear();
+        let b3 = backend.clone();
+        let call = std::thread::spawn(move || b3.get_assertion(req(), 0));
+        let ev = wait_event(&shell, "passkey-choose");
+        s.passkey_choose_respond(ev["id"].as_str().unwrap(), None)
+            .unwrap();
+        assert_eq!(
+            call.join().unwrap().unwrap_err(),
+            CtapError::OperationDenied
+        );
+    }
+
+    #[test]
+    fn junk_connections_do_not_end_the_pairing() {
+        use std::io::{Read, Write};
+        use std::net::{TcpStream, UdpSocket};
+        let sa = Arc::new(Collect::default());
+        let sb = Arc::new(Collect::default());
+        let (_da, a) = state_with(sa.clone());
+        let (_db, b) = state_with(sb.clone());
+        a.create_vault("shared pass".into()).unwrap();
+        let (code, port) = a.pair_start_net(0).unwrap();
+
+        // Ask the sponsor's UDP responder for its TCP port, like a joiner would.
+        let probe = {
+            let name = tuck_pair::code::lan_instance_name(&WordCode::parse(&code).unwrap());
+            [b"TUCKPAIR1".as_slice(), name.as_bytes()].concat()
+        };
+        let udp = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        udp.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        udp.send_to(&probe, ("127.0.0.1", port)).unwrap();
+        let mut buf = [0u8; 128];
+        let (n, _) = udp.recv_from(&mut buf).unwrap();
+        let tcp_port = u16::from_be_bytes([buf[n - 2], buf[n - 1]]);
+        // The same address asking again at once is not answered (rate limit).
+        udp.send_to(&probe, ("127.0.0.1", port)).unwrap();
+        udp.set_read_timeout(Some(std::time::Duration::from_millis(300)))
+            .unwrap();
+        assert!(udp.recv_from(&mut buf).is_err());
+
+        // Junk: not a frame at all, a frame of garbage, and a connection that just closes.
+        let mut c = TcpStream::connect(("127.0.0.1", tcp_port)).unwrap();
+        c.write_all(b"GET / HTTP/1.1\r\n\r\n").unwrap();
+        let mut sink = Vec::new();
+        let _ = c.read_to_end(&mut sink);
+        let mut c = TcpStream::connect(("127.0.0.1", tcp_port)).unwrap();
+        c.write_all(&[0, 0, 0, 4, 1, 2, 3, 4]).unwrap();
+        let _ = c.read_to_end(&mut sink);
+        drop(TcpStream::connect(("127.0.0.1", tcp_port)).unwrap());
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        assert_ne!(
+            sa.pair_phase().unwrap().0,
+            "failed",
+            "the session survives junk"
+        );
+
+        // The real joiner still gets through.
+        b.pair_join_net(&code, vec![([127, 0, 0, 1], port).into()])
+            .unwrap();
+        wait_for("both emoji screens", || {
+            sa.pair_phase().is_some_and(|(p, _)| p == "confirm")
+                && sb.pair_phase().is_some_and(|(p, _)| p == "confirm")
+        });
     }
 }

@@ -288,6 +288,9 @@ pub struct Hub {
     /// Mirrors `Settings::clipboard_clear_seconds`.
     pub clear_secs: AtomicU32,
     pending: Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+    /// Passkey dialogs (Windows plugin) waiting for the owner; the plugin thread blocks on these.
+    pk_confirm: Mutex<HashMap<String, std::sync::mpsc::Sender<bool>>>,
+    pk_choose: Mutex<HashMap<String, std::sync::mpsc::Sender<Option<String>>>>,
     next_id: AtomicU64,
 }
 
@@ -298,6 +301,8 @@ impl Hub {
             clip,
             clear_secs: AtomicU32::new(clear_secs),
             pending: Mutex::new(HashMap::new()),
+            pk_confirm: Mutex::new(HashMap::new()),
+            pk_choose: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
         }
     }
@@ -328,6 +333,79 @@ impl Hub {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(id);
+    }
+
+    /// Asks the owner in the Pocket to approve using a passkey (user presence when Windows Hello
+    /// is not there). Blocks up to `wait`; no answer is "no".
+    pub fn passkey_confirm(&self, rp_id: &str, user_name: &str, wait: Duration) -> bool {
+        let id = format!("passkey-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pk_confirm
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), tx);
+        self.shell.show_pocket();
+        self.shell.emit(
+            "passkey-confirm",
+            serde_json::json!({ "id": id, "rpId": rp_id, "userName": user_name }),
+        );
+        let answer = rx.recv_timeout(wait);
+        self.pk_confirm
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        answer == Ok(true)
+    }
+
+    /// The owner's answer to a `passkey-confirm`. `false` when nothing waits under `id`.
+    pub fn passkey_confirm_respond(&self, id: &str, accept: bool) -> bool {
+        let tx = self
+            .pk_confirm
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        tx.is_some_and(|tx| tx.send(accept).is_ok())
+    }
+
+    /// Asks the owner in the Pocket which passkey to use. `options` are `(credential id hex,
+    /// user name)`. `None` means cancelled or no answer within `wait`.
+    pub fn passkey_choose(
+        &self,
+        rp_id: &str,
+        options: &[(String, String)],
+        wait: Duration,
+    ) -> Option<String> {
+        let id = format!("passkey-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.pk_choose
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), tx);
+        let options: Vec<_> = options
+            .iter()
+            .map(|(c, u)| serde_json::json!({ "credentialId": c, "userName": u }))
+            .collect();
+        self.shell.show_pocket();
+        self.shell.emit(
+            "passkey-choose",
+            serde_json::json!({ "id": id, "rpId": rp_id, "options": options }),
+        );
+        let answer = rx.recv_timeout(wait).ok().flatten();
+        self.pk_choose
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        answer.filter(|c| options.iter().any(|o| o["credentialId"] == *c))
+    }
+
+    /// The owner's answer to a `passkey-choose` (`None` cancels). `false` when nothing waits.
+    pub fn passkey_choose_respond(&self, id: &str, credential_id: Option<String>) -> bool {
+        let tx = self
+            .pk_choose
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        tx.is_some_and(|tx| tx.send(credential_id).is_ok())
     }
 
     pub fn copy(&self, value: &str) {

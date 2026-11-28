@@ -274,6 +274,24 @@ pub async fn ext_pair_respond(
     state.ext_pair_respond(&id, accept)
 }
 
+#[tauri::command]
+pub async fn passkey_confirm_respond(
+    state: State<'_, AppState>,
+    id: String,
+    accept: bool,
+) -> ApiResult<()> {
+    state.passkey_confirm_respond(&id, accept)
+}
+
+#[tauri::command]
+pub async fn passkey_choose_respond(
+    state: State<'_, AppState>,
+    id: String,
+    credential_id: Option<String>,
+) -> ApiResult<()> {
+    state.passkey_choose_respond(&id, credential_id)
+}
+
 // ---------------------------------------------------------------- settings
 #[tauri::command]
 pub async fn settings_get(state: State<'_, AppState>) -> ApiResult<Settings> {

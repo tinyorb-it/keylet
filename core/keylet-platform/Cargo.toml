@@ -22,6 +22,7 @@ tuck-cbor = { path = "../tuck-cbor" }
 windows = { version = "=0.62.2", features = [
     "Foundation",
     "Security_Credentials",
+    "Security_Credentials_UI",
     "Security_Cryptography",
     "Storage_Streams",
     "Win32_Foundation",
@@ -38,6 +39,7 @@ windows = { version = "=0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 windows-core = "=0.62.2"
+windows-future = "=0.3.2"
 winreg = "=0.56.0"
 
 [target.'cfg(target_os = "linux")'.dependencies]

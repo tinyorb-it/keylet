@@ -1224,6 +1224,7 @@ dependencies = [
  "tuck-passkey",
  "windows",
  "windows-core",
+ "windows-future",
  "winreg",
  "zbus",
  "zeroize",

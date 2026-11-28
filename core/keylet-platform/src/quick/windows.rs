@@ -7,15 +7,20 @@ use super::{
 };
 use crate::{Error, Result};
 use std::path::PathBuf;
+use windows::Security::Credentials::UI::{
+    UserConsentVerificationResult, UserConsentVerifier, UserConsentVerifierAvailability,
+};
 use windows::Security::Credentials::{
     KeyCredential, KeyCredentialCreationOption, KeyCredentialManager, KeyCredentialStatus,
 };
 use windows::Security::Cryptography::CryptographicBuffer;
 use windows::Storage::Streams::IBuffer;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::Foundation::{HLOCAL, LocalFree};
 use windows::Win32::Security::Cryptography::{
     CRYPT_INTEGER_BLOB, CRYPTPROTECT_UI_FORBIDDEN, CryptProtectData, CryptUnprotectData,
 };
+use windows::Win32::System::WinRT::IUserConsentVerifierInterop;
 use windows::core::{Array, HSTRING, PCWSTR};
 use zeroize::Zeroizing;
 
@@ -232,4 +237,34 @@ impl QuickUnlock for WinSession {
         let _ = std::fs::remove_file(blob_path(&self.dir, Method::Session, vault_id)?);
         Ok(())
     }
+}
+
+/// A fresh Windows Hello check (PIN, face or fingerprint) through `UserConsentVerifier`, parented
+/// to `hwnd` when given. `Ok(true)` only for a verified user; `Ok(false)` when they cancelled or
+/// failed; `Err(Unavailable)` when Hello is not set up. Blocks: call from a worker thread.
+pub fn verify_user(message: &str, hwnd: Option<isize>) -> Result<bool> {
+    let avail = UserConsentVerifier::CheckAvailabilityAsync()
+        .and_then(|op| op.join())
+        .map_err(|_| Error::Unavailable)?;
+    if avail != UserConsentVerifierAvailability::Available {
+        return Err(Error::Unavailable);
+    }
+    let msg = HSTRING::from(message);
+    let result = match hwnd.filter(|h| *h != 0) {
+        Some(h) => {
+            let interop =
+                windows::core::factory::<UserConsentVerifier, IUserConsentVerifierInterop>()
+                    .map_err(|e| plat("verifier", e))?;
+            // SAFETY: `h` is a window handle owned by the caller; the call only reads it.
+            let op: windows_future::IAsyncOperation<UserConsentVerificationResult> =
+                unsafe { interop.RequestVerificationForWindowAsync(HWND(h as *mut _), &msg) }
+                    .map_err(|e| plat("verifier", e))?;
+            op.join().map_err(|e| plat("verifier", e))?
+        }
+        None => wait!(
+            UserConsentVerifier::RequestVerificationAsync(&msg),
+            "verifier"
+        ),
+    };
+    Ok(result == UserConsentVerificationResult::Verified)
 }

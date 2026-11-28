@@ -4,7 +4,7 @@
 //!
 //! - **Windows:** `<dir>/.tuck-device-keys-<vault_id>.bin` = `0x01 || u16be len || DPAPI(keys)`
 //!   (user scope, no UI), the same layout as the quick-unlock `session` blob. A raw 96-byte file
-//!   from an older build is read once and rewrapped.
+//!   is never accepted on Windows.
 //! - **Linux:** a Secret Service item `{app: "app.tuck.Tuck", vault, kind: "device-keys"}` (the
 //!   Secret portal in a Flatpak). With no Secret Service the keys fall back to a 0600 file at the
 //!   same path holding the raw keys; [`plain_file_in_use`] says so, and Settings warns.
@@ -46,8 +46,9 @@ pub fn load(dir: &Path, vault_id: &str) -> Result<Option<Zeroizing<Vec<u8>>>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let keys = if raw.len() == KEYS_LEN {
-        // A plain file: a development machine, a Linux box with no keyring, or an older build.
+    // On Windows a raw 96-byte file is never accepted (no old builds wrote one): only the DPAPI blob.
+    let keys = if cfg!(not(windows)) && raw.len() == KEYS_LEN {
+        // A plain file: a development machine or a Linux box with no keyring.
         let keys = raw;
         migrate(dir, vault_id, &keys);
         keys

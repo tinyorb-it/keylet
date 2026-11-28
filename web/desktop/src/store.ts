@@ -1,8 +1,10 @@
 import { writable } from "svelte/store";
-import { ApiError, vaultStatus, type PairRequest, type VaultStatus } from "./api.ts";
+import { ApiError, vaultStatus, type PairRequest, type PasskeyChoose, type PasskeyConfirm, type VaultStatus } from "./api.ts";
 
 export const status = writable<VaultStatus | null>(null);
 export const pairRequest = writable<PairRequest | null>(null);
+export const passkeyConfirm = writable<PasskeyConfirm | null>(null);
+export const passkeyChoose = writable<PasskeyChoose | null>(null);
 
 export async function refreshStatus(): Promise<VaultStatus | null> {
   try {

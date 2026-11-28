@@ -48,6 +48,8 @@
     "allow-settings-get",
     "allow-settings-set",
     "allow-ext-pair-respond",
+    "allow-passkey-confirm-respond",
+    "allow-passkey-choose-respond",
     "allow-hide-pocket",
     "allow-open-main",
     "allow-sync-status",

@@ -2,24 +2,36 @@
 //! `TuckVault`, plus the Windows-only start-up (`set_backend`, the COM class object).
 //!
 //! The backend itself compiles and is tested everywhere. Requests come from Windows already
-//! checked against the calling origin, so the caller is `PasskeyCaller::OsVerified`; the user
-//! picked Keylet in Windows' own dialog and the vault is unlocked, so `user_verified` is true (the
-//! same as the extension path).
+//! checked against the calling origin, so the caller is `PasskeyCaller::OsVerified`. The user
+//! picked Keylet in Windows' own dialog, but every request is still verified afresh: Windows Hello
+//! (`quick::verify_user`) sets `user_verified`; with no Hello the Pocket asks for a confirmation
+//! (user presence only), and a request that requires UV is then refused. A get-assertion that
+//! matches several passkeys asks the owner to choose in the Pocket.
 
 use crate::state::AppState;
 use keylet_platform::win_passkey::ctap::{
     CredentialMeta, CtapError, GetAssertionRequest, GetAssertionResponse, Hwnd,
     MakeCredentialRequest, MakeCredentialResponse, PasskeyBackend,
 };
+use std::sync::Arc;
 use std::time::Duration;
 use tuck_ffi::{PasskeyCaller, PasskeyCreateInput, TuckError};
 
 /// How long a request waits for the user to unlock.
 pub const UNLOCK_WAIT: Duration = Duration::from_secs(60);
 
+/// How long a Pocket confirmation or chooser waits for the owner.
+pub const UI_WAIT: Duration = Duration::from_secs(90);
+
+/// A fresh user verification: `Ok(true)` verified, `Ok(false)` refused or cancelled,
+/// `Err` when there is no way to verify.
+pub type Verifier = Arc<dyn Fn(&str, Hwnd) -> keylet_platform::Result<bool> + Send + Sync>;
+
 pub struct VaultBackend {
     state: AppState,
     unlock_wait: Duration,
+    ui_wait: Duration,
+    verifier: Verifier,
 }
 
 impl VaultBackend {
@@ -28,7 +40,49 @@ impl VaultBackend {
     }
 
     pub fn with_wait(state: AppState, unlock_wait: Duration) -> Self {
-        Self { state, unlock_wait }
+        Self {
+            state,
+            unlock_wait,
+            ui_wait: UI_WAIT,
+            verifier: Arc::new(|message, hwnd| {
+                keylet_platform::quick::verify_user(message, (hwnd != 0).then_some(hwnd))
+            }),
+        }
+    }
+
+    /// Replaces the Windows Hello check (tests) and the Pocket wait.
+    pub fn with_verifier(mut self, verifier: Verifier, ui_wait: Duration) -> Self {
+        self.verifier = verifier;
+        self.ui_wait = ui_wait;
+        self
+    }
+
+    /// Fresh user verification before answering. Returns whether the user was *verified* (for the
+    /// `UV` flag). A cancelled or failed Hello is a refusal. With no Hello, a request that requires
+    /// UV is refused; any other asks for presence in the Pocket (not verified).
+    fn check_user(
+        &self,
+        uv_required: bool,
+        rp_id: &str,
+        user_name: &str,
+        hwnd: Hwnd,
+    ) -> Result<bool, CtapError> {
+        match (self.verifier)(&format!("Use your passkey for {rp_id}"), hwnd) {
+            Ok(true) => Ok(true),
+            Ok(false) => Err(CtapError::OperationDenied),
+            Err(_) if uv_required => Err(CtapError::OperationDenied),
+            Err(_) => {
+                if self
+                    .state
+                    .hub()
+                    .passkey_confirm(rp_id, user_name, self.ui_wait)
+                {
+                    Ok(false)
+                } else {
+                    Err(CtapError::OperationDenied)
+                }
+            }
+        }
     }
 }
 
@@ -48,9 +102,10 @@ impl PasskeyBackend for VaultBackend {
     fn make_credential(
         &self,
         req: MakeCredentialRequest,
-        _hwnd: Hwnd,
+        hwnd: Hwnd,
     ) -> Result<MakeCredentialResponse, CtapError> {
         let v = self.state.plugin_vault(self.unlock_wait)?;
+        let verified = self.check_user(req.user_verification, &req.rp_id, &req.user_name, hwnd)?;
         let r = v
             .passkey_register(
                 PasskeyCaller::OsVerified,
@@ -62,7 +117,7 @@ impl PasskeyBackend for VaultBackend {
                     user_display_name: req.user_display_name,
                     algorithms: req.algorithms,
                     client_data_hash: req.client_data_hash,
-                    user_verified: true,
+                    user_verified: verified,
                     user_verification_required: req.user_verification,
                     exclude_credentials: req.exclude_credentials,
                     attach_to: None,
@@ -80,7 +135,7 @@ impl PasskeyBackend for VaultBackend {
     fn get_assertion(
         &self,
         req: GetAssertionRequest,
-        _hwnd: Hwnd,
+        hwnd: Hwnd,
     ) -> Result<GetAssertionResponse, CtapError> {
         let v = self.state.plugin_vault(self.unlock_wait)?;
         let found = v
@@ -92,15 +147,33 @@ impl PasskeyBackend for VaultBackend {
             .map_err(|e| ctap(&e))?;
         // Windows lists the passkeys itself (from the metadata we pushed) and passes the chosen
         // credential id in the allow list, so one candidate is the normal case. With several (an
-        // empty allow list) the first is used: there is no picker of our own yet.
-        let pick = found.first().ok_or(CtapError::NoCredentials)?;
+        // empty allow list) the owner chooses in the Pocket; no answer cancels.
+        let pick = match found.as_slice() {
+            [] => return Err(CtapError::NoCredentials),
+            [one] => one,
+            many => {
+                let options: Vec<(String, String)> = many
+                    .iter()
+                    .map(|c| (crate::dto::hex(&c.credential_id), c.user_name.clone()))
+                    .collect();
+                let chosen = self
+                    .state
+                    .hub()
+                    .passkey_choose(&req.rp_id, &options, self.ui_wait)
+                    .ok_or(CtapError::OperationDenied)?;
+                many.iter()
+                    .find(|c| crate::dto::hex(&c.credential_id) == chosen)
+                    .ok_or(CtapError::OperationDenied)?
+            }
+        };
+        let verified = self.check_user(req.user_verification, &req.rp_id, &pick.user_name, hwnd)?;
         let a = v
             .passkey_assert(
                 PasskeyCaller::OsVerified,
                 req.rp_id,
                 pick.item_id.clone(),
                 req.client_data_hash,
-                true,
+                verified,
                 req.user_verification,
             )
             .map_err(|e| ctap(&e))?;

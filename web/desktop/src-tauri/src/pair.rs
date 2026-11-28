@@ -22,8 +22,9 @@
 //! session and the user starts again with a new code.
 
 use serde::Serialize;
+use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -41,8 +42,13 @@ const PRE_AUTH_MAX: usize = 8 * 1024;
 const BULK_MAX: usize = 257 * 1024 * 1024;
 /// How long the sponsor waits for a joiner, and the joiner for a sponsor.
 const WAIT: Duration = Duration::from_secs(5 * 60);
-/// A silent peer ends the session after this.
+/// A silent peer ends the joiner's session after this.
 const IO_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+/// The sponsor's reads and writes: a connection that stalls this long is dropped, and the
+/// sponsor goes back to accepting others.
+const SPONSOR_IO_TIMEOUT: Duration = Duration::from_secs(10);
+/// The UDP responder answers each source address at most once per this.
+const PROBE_INTERVAL: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -347,12 +353,24 @@ fn instance(code: &WordCode) -> String {
 fn respond_to_probes(sock: UdpSocket, name: String, tcp_port: u16, stop: Arc<AtomicBool>) {
     let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
     let mut buf = [0u8; 128];
+    let mut last_answer: HashMap<IpAddr, Instant> = HashMap::new();
     while !stop.load(Ordering::SeqCst) {
         let Ok((n, from)) = sock.recv_from(&mut buf) else {
             continue;
         };
         let want = [MAGIC, name.as_bytes()].concat();
         if buf[..n] == want[..] {
+            let now = Instant::now();
+            if last_answer.len() > 1024 {
+                last_answer.retain(|_, t| now.duration_since(*t) < PROBE_INTERVAL);
+            }
+            if last_answer
+                .get(&from.ip())
+                .is_some_and(|t| now.duration_since(*t) < PROBE_INTERVAL)
+            {
+                continue;
+            }
+            last_answer.insert(from.ip(), now);
             let mut reply = want;
             reply.extend_from_slice(&tcp_port.to_be_bytes());
             let _ = sock.send_to(&reply, from);
@@ -417,9 +435,15 @@ pub fn start_sponsor(
     code: &WordCode,
     host: Arc<dyn PairHost>,
 ) -> Result<(Arc<Session>, u16), PairError> {
-    let keys = keys_from_blob(&cfg.keys).ok_or(PairError::Failed)?;
-    let fields = HelloFields::from_keys(&keys, cfg.device_id, &cfg.platform);
-    let hs = Handshake::displayer(code.prs(), true, &keys, fields);
+    // Every connection gets a fresh handshake, so one that fails early leaves nothing behind.
+    let prs = Zeroizing::new(code.prs().to_vec());
+    let (blob, device_id, platform) = (cfg.keys.clone(), cfg.device_id, cfg.platform.clone());
+    let make_hs = move || -> Option<Handshake> {
+        let keys = keys_from_blob(&blob)?;
+        let fields = HelloFields::from_keys(&keys, device_id, &platform);
+        Some(Handshake::displayer(&prs, true, &keys, fields))
+    };
+    let hs = make_hs().ok_or(PairError::Failed)?;
     let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|_| PairError::Failed)?;
     listener
         .set_nonblocking(true)
@@ -438,7 +462,7 @@ pub fn start_sponsor(
     }
     let s = Arc::clone(&session);
     std::thread::spawn(move || {
-        let result = sponsor_thread(&s, &listener);
+        let result = sponsor_thread(&s, &listener, &make_hs);
         stop.store(true, Ordering::SeqCst);
         if let Err(e) = result {
             s.fail(&e);
@@ -447,30 +471,53 @@ pub fn start_sponsor(
     Ok((session, udp_port))
 }
 
-fn sponsor_thread(s: &Arc<Session>, listener: &TcpListener) -> Result<(), PairError> {
+/// A new connection: reads the first (PAKE) frame within [`SPONSOR_IO_TIMEOUT`] and feeds it to a
+/// fresh handshake. `None` (bad framing, timeout, a first frame that is not a PAKE message) drops
+/// the connection and leaves the session as it was.
+fn first_contact(
+    s: &Arc<Session>,
+    mut stream: TcpStream,
+    make_hs: &dyn Fn() -> Option<Handshake>,
+) -> Option<TcpStream> {
+    stream.set_nonblocking(false).ok()?;
+    stream.set_read_timeout(Some(SPONSOR_IO_TIMEOUT)).ok()?;
+    stream.set_write_timeout(Some(SPONSOR_IO_TIMEOUT)).ok()?;
+    // So Cancel can close it while we wait.
+    s.lock().stream = stream.try_clone().ok();
+    let frame = read_frame(&mut stream, PRE_AUTH_MAX).ok()?;
+    let mut hs = make_hs()?;
+    let out = hs.handle(&frame).ok()?;
+    for f in out {
+        write_frame(&mut stream, &f).ok()?;
+    }
+    s.lock().hs = hs;
+    Some(stream)
+}
+
+fn sponsor_thread(
+    s: &Arc<Session>,
+    listener: &TcpListener,
+    make_hs: &dyn Fn() -> Option<Handshake>,
+) -> Result<(), PairError> {
     let deadline = Instant::now() + WAIT;
     let mut stream = loop {
         if s.cancelled.load(Ordering::SeqCst) {
             return Err(PairError::Cancelled);
         }
+        if Instant::now() > deadline {
+            return Err(PairError::Timeout);
+        }
         match listener.accept() {
-            Ok((st, _)) => break st,
-            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
-                if Instant::now() > deadline {
-                    return Err(PairError::Timeout);
+            Ok((st, _)) => {
+                if let Some(st) = first_contact(s, st, make_hs) {
+                    break st;
                 }
-                std::thread::sleep(Duration::from_millis(100));
+                s.lock().stream = None;
             }
-            Err(_) => return Err(PairError::Failed),
+            // Nothing waiting, or a connection that died before we took it: keep listening.
+            Err(_) => std::thread::sleep(Duration::from_millis(100)),
         }
     };
-    stream
-        .set_nonblocking(false)
-        .map_err(|_| PairError::Failed)?;
-    stream
-        .set_read_timeout(Some(IO_TIMEOUT))
-        .map_err(|_| PairError::Failed)?;
-    s.lock().stream = stream.try_clone().ok();
     s.run_handshake(&mut stream, None)?;
 
     // The joiner's record, checked against the signed Hello the emoji were derived from.

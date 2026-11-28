@@ -1854,8 +1854,35 @@ impl UnlockedVault {
         hits.into_iter().map(|(_, e)| summary(e)).collect()
     }
 
+    /// Logins for the menu bar's site section (ADR 0006 §8), in one pass: every live login that
+    /// matches `host` (any [`crate::index::host_match`] tier) or whose title or a URL host contains
+    /// `label` (lowercase; empty means host matches only). Each comes with its URLs and whether it
+    /// holds a passkey, so the caller never has to read whole records (passwords included) to rank.
+    pub fn site_candidates(
+        &self,
+        host: &str,
+        label: &str,
+    ) -> Vec<(ItemSummary, Vec<String>, bool)> {
+        let h = host_of(host);
+        let label = label.trim().to_lowercase();
+        self.items
+            .values()
+            .filter(|e| is_live(e))
+            .filter(|e| {
+                h.as_deref().is_some_and(|h| e.index.host_score(h) > 0)
+                    || (!label.is_empty()
+                        && (e.index.title_lc().contains(&label)
+                            || e.index.hosts.iter().any(|x| x.contains(&label))))
+            })
+            .map(|e| {
+                let ItemData::Login(l) = &e.item.data;
+                (summary(e), l.urls.clone(), l.passkey.is_some())
+            })
+            .collect()
+    }
+
     /// Non-trashed logins whose URLs match `host`: exact host first, then the same host ignoring
-    /// a leading `www.`. (Full public-suffix matching comes later.)
+    /// a leading `www.`, then the same registrable domain.
     pub fn matches_for_host(&self, host: &str) -> Vec<ItemSummary> {
         let Some(h) = host_of(host) else {
             return Vec::new();

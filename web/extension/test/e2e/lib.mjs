@@ -109,4 +109,4 @@ export async function pair(ctx) {
 }
 
 /** Frames whose URL contains `part` (frames inside closed shadow roots are still listed). */
-export const frameWith = (page, part, ms = 10000) => until(() => page.frames().find((f) => f.url().includes(part)), ms);
+export const frameWith = (page, part, ms = 10000) => until(() => page.frames().find((f) => f.url().includes(part)), ms, 5);

@@ -91,11 +91,15 @@ impl IndexEntry {
             .unwrap_or(0)
     }
 
-    /// Rank for a lowercased, trimmed, non-empty query: 4 exact host, 3 title prefix,
+    /// Rank for a lowercased, trimmed, non-empty query: 5 exact host (or `www.`), 4 same registrable domain, 3 title prefix,
     /// 2 word prefix, 1 substring, 0 no match.
     pub(crate) fn score(&self, q: &str, q_host: Option<&str>) -> u8 {
-        if q_host.is_some_and(|qh| self.host_score(qh) > 0) {
-            return 4;
+        // A typed host ranks its own logins first (exact or `www.`); the rest of the same site comes next,
+        // so searching one subdomain doesn't put the whole registrable domain on top.
+        match q_host.map(|qh| self.host_score(qh)) {
+            Some(3 | 2) => return 5,
+            Some(1) => return 4,
+            _ => {}
         }
         if self.title.starts_with(q) {
             return 3;

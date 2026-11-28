@@ -231,6 +231,27 @@ fn host_matching() {
         ["sub", "exact", "www"]
     );
     assert!(v.matches_for_host("").is_empty());
+    // Site candidates: everything matching the host plus logins that mention the label.
+    v.add(login(
+        "Example Mail (old)",
+        "u",
+        &["https://mail.other.net"],
+    ))
+    .unwrap();
+    let c = v.site_candidates("login.example.com", "example");
+    let mut got: Vec<&str> = c.iter().map(|(s, _, _)| s.title.as_str()).collect();
+    got.sort_unstable();
+    // "evil" mentions the label in its host, so it is a (Similar) candidate; filling it still needs a host match.
+    assert_eq!(got, ["Example Mail (old)", "evil", "exact", "sub", "www"]);
+    assert!(
+        c.iter()
+            .all(|(_, urls, passkey)| !urls.is_empty() && !passkey)
+    );
+    assert_eq!(v.site_candidates("login.example.com", "").len(), 3);
+    // Searching a host puts that host's login first; the rest of the site follows, lookalikes never.
+    let hits = titles(&v.search("login.example.com"));
+    assert_eq!(hits.first().map(String::as_str), Some("sub"));
+    assert!(!hits.iter().any(|t| t == "evil"));
 }
 
 #[test]

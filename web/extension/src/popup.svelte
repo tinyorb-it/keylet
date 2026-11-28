@@ -150,7 +150,8 @@
       return;
     }
     searching = true;
-    debounce = setTimeout(() => void runSearch(query), 140);
+    // A search is ~3 ms in the app: run it on every keystroke (one per frame at most); stale answers are dropped by seq.
+    debounce = setTimeout(() => void runSearch(query), 0);
   }
 
   // ---------------------------------------------------------------- actions

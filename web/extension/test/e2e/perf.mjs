@@ -67,14 +67,15 @@ try {
     const p = await ctx.newPage();
     const s = performance.now();
     await p.goto(`chrome-extension://${(await ctx.serviceWorkers()[0]).url().split("/")[2]}/popup.html`);
-    await p.getByPlaceholder(/search/i).waitFor({ timeout: 10000 });
+    await until(async () => (await p.evaluate(() => !!document.querySelector("input[placeholder]")).catch(() => false)), 10000, 5);
     out.popupReadyMs = out.popupReadyMs ?? ms(s);
+    const s2 = performance.now();
     await p.getByPlaceholder(/search/i).fill("netflix 1");
-    await p.getByText(/netflix 1\d*/).first().waitFor({ timeout: 10000 });
-    popupTimes.push(ms(s));
+    await until(async () => (await p.evaluate(() => /netflix 1\d/.test(document.body.innerText))), 10000, 5);
+    popupTimes.push(ms(s2));
     await p.close();
   }
-  out.popupToResultsMs = median(popupTimes);
+  out.typeToResultsMs = median(popupTimes);
 
   // Inline menu: icon click → rows in the menu.
   const page = await ctx.newPage();
@@ -91,7 +92,7 @@ try {
     const s = performance.now();
     await page.mouse.click(ic[0].x, ic[0].y);
     const menu = await frameWith(page, "menu.html", 10000);
-    await menu.getByText("perf0@x.test").waitFor({ timeout: 10000 });
+    await until(async () => (await menu.evaluate(() => document.body.innerText.includes("perf0@x.test")).catch(() => false)), 10000, 5);
     menuTimes.push(ms(s));
     await page.keyboard.press("Escape");
     await until(() => !page.frames().some((f) => f.url().includes("menu.html")), 3000, 20);
@@ -103,7 +104,7 @@ try {
   const menu = await frameWith(page, "menu.html");
   await menu.getByText("perf0@x.test").waitFor();
   const sf = performance.now();
-  await menu.getByText("perf0@x.test").click();
+  await menu.evaluate(() => [...document.querySelectorAll("button")].find((b) => b.innerText.includes("perf0@x.test"))?.click());
   await until(async () => (await page.inputValue("#p")) === "perf-0", 5000, 5);
   out.fillMs = ms(sf);
 

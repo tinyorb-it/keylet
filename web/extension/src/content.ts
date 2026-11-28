@@ -76,7 +76,7 @@ function main(): void {
 
   let timer = 0;
   let first = 0;
-  const schedule = (delay = 250): void => {
+  const schedule = (delay = 60): void => {
     first ||= Date.now();
     clearTimeout(timer);
     const wait = Date.now() - first > 1000 ? 0 : delay; // never starve under constant mutation

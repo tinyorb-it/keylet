@@ -11,7 +11,12 @@ const common = {
   platform: "browser",
   target: "chrome133",
   logLevel: "warning",
-  plugins: [sveltePlugin({ compilerOptions: { css: "injected" } })],
+  // Production: minified, no dev runtime (Svelte resolves its "production" export condition), no comments.
+  minify: true,
+  legalComments: "none",
+  conditions: ["svelte", "browser", "production"],
+  define: { "process.env.NODE_ENV": '"production"' },
+  plugins: [sveltePlugin({ compilerOptions: { css: "injected", dev: false } })],
 };
 
 await Promise.all([
@@ -23,6 +28,9 @@ await Promise.all([
     entryPoints: { popup: "src/entries/popup.ts", menu: "src/entries/menu.ts", savebar: "src/entries/savebar.ts", passkey: "src/entries/passkey.ts" },
     outdir: "dist",
     format: "esm",
+    // The four pages share one Svelte runtime chunk, so the menu reuses what the popup already compiled.
+    splitting: true,
+    chunkNames: "chunks/[name]-[hash]",
   }),
 ]);
 

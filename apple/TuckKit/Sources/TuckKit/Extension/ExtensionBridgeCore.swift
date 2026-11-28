@@ -78,6 +78,7 @@ public actor ExtensionBridgeCore {
     private var pairingPending = false
     /// Mirrors the app's lock state, set by the app on every change. Starts locked.
     private var locked = true
+    private var lastPrune = Date.distantPast
 
     init(
         service: VaultService, store: ExtensionStore, host: any ExtensionHost, appVersion: String,
@@ -160,12 +161,15 @@ public actor ExtensionBridgeCore {
     public func siteSections(for site: BrowserSite) async throws -> SiteSections {
         guard !(await isLocked()) else { throw VaultError.locked }
         let exact = Set(try await matches(site.origin).map(\.id))
-        let everything = try await service.items()
-        usage.prune(keeping: Set(everything.map(\.id)))
-        var candidates: [SiteCandidate] = []
-        for s in everything where !s.trashed {
-            let r = try await service.login(id: s.id)
-            candidates.append(SiteCandidate(summary: s, urls: r.urls, hasPasskey: r.passkey != nil))
+        // Forget usage of deleted logins now and then (not on every open: the list is the slow part).
+        if now().timeIntervalSince(lastPrune) > 60 {
+            lastPrune = now()
+            usage.prune(keeping: Set(try await service.items().map(\.id)))
+        }
+        // One core call filters in Rust and returns only what can rank here (no passwords cross over).
+        let label = SiteRanking.mainLabel(host: site.host) ?? ""
+        let candidates = try await service.siteCandidates(host: site.host, label: label).map {
+            SiteCandidate(summary: $0.summary, urls: $0.urls, hasPasskey: $0.hasPasskey)
         }
         return SiteRanking.sections(
             host: site.host, exactIDs: exact, candidates: candidates, usage: usage.all, now: now())

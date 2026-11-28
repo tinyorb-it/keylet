@@ -288,6 +288,10 @@ public actor VaultService {
 
     public func items() throws -> [ItemSummary] { try call { try $0.list() } }
     public func search(_ query: String) throws -> [ItemSummary] { try call { try $0.search(query: query) } }
+    /// One-pass candidates for the menu bar's site section (summaries, URLs, passkey flag; no passwords).
+    public func siteCandidates(host: String, label: String) throws -> [SiteCandidateRecord] {
+        try call { try $0.siteCandidates(host: host, label: label) }
+    }
     public func matches(forHost host: String) throws -> [ItemSummary] {
         try call { try $0.matchesForHost(host: host) }
     }

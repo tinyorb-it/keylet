@@ -381,6 +381,14 @@ impl From<DeviceSummary> for DeviceSummaryRecord {
     }
 }
 
+/// A login for the menu bar's site section: its summary, URLs and whether it holds a passkey.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SiteCandidateRecord {
+    pub summary: ItemSummary,
+    pub urls: Vec<String>,
+    pub has_passkey: bool,
+}
+
 /// A one-line view of an item for lists and search results.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ItemSummary {
@@ -1183,6 +1191,25 @@ impl TuckVault {
 
     pub fn search(&self, query: String) -> Result<Vec<ItemSummary>, TuckError> {
         self.with_unlocked(|v| Ok(v.search(&query).into_iter().map(Into::into).collect()))
+    }
+
+    /// Candidates for the menu bar's site section in one call (see `UnlockedVault::site_candidates`):
+    /// summaries with URLs and the passkey flag, never passwords.
+    pub fn site_candidates(
+        &self,
+        host: String,
+        label: String,
+    ) -> Result<Vec<SiteCandidateRecord>, TuckError> {
+        self.with_unlocked(|v| {
+            Ok(v.site_candidates(&host, &label)
+                .into_iter()
+                .map(|(summary, urls, has_passkey)| SiteCandidateRecord {
+                    summary: summary.into(),
+                    urls,
+                    has_passkey,
+                })
+                .collect())
+        })
     }
 
     pub fn matches_for_host(&self, host: String) -> Result<Vec<ItemSummary>, TuckError> {

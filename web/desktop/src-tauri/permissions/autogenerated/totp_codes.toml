@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-totp-codes"
+description = "Enables the totp_codes command without any pre-configured scope."
+commands.allow = ["totp_codes"]
+
+[[permission]]
+identifier = "deny-totp-codes"
+description = "Denies the totp_codes command without any pre-configured scope."
+commands.deny = ["totp_codes"]

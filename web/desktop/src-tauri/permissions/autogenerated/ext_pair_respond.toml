@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ext-pair-respond"
+description = "Enables the ext_pair_respond command without any pre-configured scope."
+commands.allow = ["ext_pair_respond"]
+
+[[permission]]
+identifier = "deny-ext-pair-respond"
+description = "Denies the ext_pair_respond command without any pre-configured scope."
+commands.deny = ["ext_pair_respond"]

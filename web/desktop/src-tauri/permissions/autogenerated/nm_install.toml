@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-nm-install"
+description = "Enables the nm_install command without any pre-configured scope."
+commands.allow = ["nm_install"]
+
+[[permission]]
+identifier = "deny-nm-install"
+description = "Denies the nm_install command without any pre-configured scope."
+commands.deny = ["nm_install"]

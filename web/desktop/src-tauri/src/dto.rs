@@ -1,0 +1,543 @@
+//! The JSON shapes of `web/desktop/API.md` / `src/api.ts` (camelCase), and the mapping from the
+//! core's records. The core crates stay serde-free (ADR 0007 section 1). No DTO carries a password.
+
+use serde::{Deserialize, Serialize};
+use tuck_ffi as core;
+
+// ---------------------------------------------------------------- quick unlock ids
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum QuickMethodId {
+    Hello,
+    Session,
+    Keyring,
+    Polkit,
+}
+
+impl QuickMethodId {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Hello => "hello",
+            Self::Session => "session",
+            Self::Keyring => "keyring",
+            Self::Polkit => "polkit",
+        }
+    }
+}
+
+// ---------------------------------------------------------------- vault
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum VaultState {
+    None,
+    Locked,
+    Unlocked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultStatus {
+    pub state: VaultState,
+    pub vault_id: Option<String>,
+    pub quick: Vec<QuickMethodId>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecoveryKit {
+    pub key: String,
+    pub vault_id: String,
+    pub created_at: String,
+}
+
+// ---------------------------------------------------------------- items
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ItemKind {
+    Login,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemSummary {
+    pub id: String,
+    pub title: String,
+    pub subtitle: String,
+    pub kind: ItemKind,
+    pub has_totp: bool,
+    pub has_passkey: bool,
+    pub updated_at: i64,
+}
+
+impl ItemSummary {
+    /// The list row: the user name, or the site when there is none.
+    pub fn from_core(s: &core::ItemSummary, has_passkey: bool) -> Self {
+        let subtitle = if s.username.is_empty() {
+            s.primary_host.clone().unwrap_or_default()
+        } else {
+            s.username.clone()
+        };
+        Self {
+            id: s.id.clone(),
+            title: s.title.clone(),
+            subtitle,
+            kind: ItemKind::Login,
+            has_totp: s.has_totp,
+            has_passkey,
+            updated_at: s.modified_ms,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemDetail {
+    #[serde(flatten)]
+    pub summary: ItemSummary,
+    pub username: String,
+    pub urls: Vec<String>,
+    pub notes: String,
+    pub has_password: bool,
+}
+
+impl ItemDetail {
+    /// Never copies the password: only whether one is set.
+    pub fn from_record(r: &core::LoginRecord) -> Self {
+        let subtitle = if r.username.is_empty() {
+            r.urls.first().cloned().unwrap_or_default()
+        } else {
+            r.username.clone()
+        };
+        Self {
+            summary: ItemSummary {
+                id: r.id.clone(),
+                title: r.title.clone(),
+                subtitle,
+                kind: ItemKind::Login,
+                has_totp: r.totp.as_deref().is_some_and(|t| !t.trim().is_empty()),
+                has_passkey: r.passkey.is_some(),
+                updated_at: r.modified_ms,
+            },
+            username: r.username.clone(),
+            urls: r.urls.clone(),
+            notes: r.notes.clone(),
+            has_password: !r.password.is_empty(),
+        }
+    }
+}
+
+/// Input for add/update. `password`/`totp_secret`: omitted = keep (update) / none (add); "" = clear.
+#[derive(Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemDraft {
+    pub title: String,
+    pub username: Option<String>,
+    pub urls: Option<Vec<String>>,
+    pub notes: Option<String>,
+    pub password: Option<String>,
+    pub totp_secret: Option<String>,
+}
+
+impl std::fmt::Debug for ItemDraft {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ItemDraft { [redacted] }")
+    }
+}
+
+impl ItemDraft {
+    /// The core input. `base` is the stored login for an update (omitted fields keep its values).
+    pub fn into_input(self, base: Option<&core::LoginRecord>) -> core::LoginInput {
+        let keep = |new: Option<String>, old: Option<&str>| {
+            new.unwrap_or_else(|| old.unwrap_or("").to_owned())
+        };
+        let totp = match self.totp_secret {
+            Some(s) => Some(s).filter(|s| !s.trim().is_empty()),
+            None => base.and_then(|b| b.totp.clone()),
+        };
+        core::LoginInput {
+            title: self.title.trim().to_owned(),
+            username: keep(self.username, base.map(|b| b.username.as_str())),
+            password: keep(self.password, base.map(|b| b.password.as_str())),
+            urls: self
+                .urls
+                .map(|u| {
+                    u.into_iter()
+                        .map(|s| s.trim().to_owned())
+                        .filter(|s| !s.is_empty())
+                        .collect()
+                })
+                .unwrap_or_else(|| base.map(|b| b.urls.clone()).unwrap_or_default()),
+            notes: keep(self.notes, base.map(|b| b.notes.as_str())),
+            totp,
+            favorite: base.is_some_and(|b| b.favorite),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Page<T> {
+    pub items: Vec<T>,
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TotpCode {
+    pub item_id: String,
+    pub title: String,
+    pub code: String,
+    pub remaining: u32,
+    pub period: u32,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Field {
+    Username,
+    Password,
+    Totp,
+    Url,
+    Notes,
+}
+
+// ---------------------------------------------------------------- generators
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PasswordOptions {
+    pub length: Option<u32>,
+    pub lower: Option<bool>,
+    pub upper: Option<bool>,
+    pub digits: Option<bool>,
+    pub symbols: Option<bool>,
+    pub avoid_ambiguous: Option<bool>,
+}
+
+impl PasswordOptions {
+    pub fn into_core(self) -> core::PasswordOptions {
+        core::PasswordOptions {
+            length: self.length.unwrap_or(20),
+            lowercase: self.lower.unwrap_or(true),
+            uppercase: self.upper.unwrap_or(true),
+            digits: self.digits.unwrap_or(true),
+            symbols: self.symbols.unwrap_or(true),
+            avoid_ambiguous: self.avoid_ambiguous.unwrap_or(false),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Deserialize, Default)]
+#[serde(rename_all = "camelCase", default)]
+pub struct PassphraseOptions {
+    pub words: Option<u32>,
+    pub separator: Option<String>,
+    pub capitalize: Option<bool>,
+    pub include_number: Option<bool>,
+}
+
+impl PassphraseOptions {
+    pub fn into_core(self) -> core::PassphraseOptions {
+        core::PassphraseOptions {
+            words: self.words.unwrap_or(5),
+            separator: self.separator.unwrap_or_else(|| "-".into()),
+            capitalize: self.capitalize.unwrap_or(false),
+            include_number: self.include_number.unwrap_or(false),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Strength {
+    pub score: u8,
+    pub label: &'static str,
+    pub crack_time: String,
+}
+
+impl Strength {
+    pub fn from_core(s: core::Strength) -> Self {
+        let score = s.score.min(4);
+        Self {
+            score,
+            label: ["Very weak", "Weak", "Fair", "Good", "Strong"][usize::from(score)],
+            crack_time: s.crack_time,
+        }
+    }
+}
+
+// ---------------------------------------------------------------- import / export
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportPreview {
+    pub import_id: String,
+    pub source: String,
+    pub count: u32,
+    pub duplicates: u32,
+    pub warnings: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ImportResult {
+    pub added: u32,
+    pub skipped: u32,
+}
+
+pub fn format_name(f: core::ImportFormat) -> &'static str {
+    use core::ImportFormat as F;
+    match f {
+        F::BitwardenJson | F::BitwardenJsonProtected => "Bitwarden (JSON)",
+        F::BitwardenCsv => "Bitwarden (CSV)",
+        F::ChromeCsv => "Chrome, Edge or Brave (CSV)",
+        F::FirefoxCsv => "Firefox (CSV)",
+        F::AppleCsv => "Apple Passwords (CSV)",
+        F::TuckArchive => "Keylet archive",
+    }
+}
+
+/// Plain-language notes for what the file held that Keylet does not import. Counts only.
+pub fn skip_warnings(s: &core::ImportSkipped) -> Vec<String> {
+    let rows = [
+        (s.notes, "secure note"),
+        (s.cards, "payment card"),
+        (s.identities, "identity"),
+        (s.ssh_keys, "SSH key"),
+        (s.other_types, "entry of another type"),
+        (s.empty, "empty entry"),
+        (s.too_large, "oversized entry"),
+        (s.passkeys_unsupported, "passkey Keylet can't use"),
+    ];
+    rows.iter()
+        .filter(|(n, _)| *n > 0)
+        .map(|(n, what)| {
+            let plural = if *n == 1 { "" } else { "s" };
+            format!("{n} {what}{plural} left out.")
+        })
+        .collect()
+}
+
+pub fn skip_total(s: &core::ImportSkipped) -> u32 {
+    s.notes
+        + s.cards
+        + s.identities
+        + s.ssh_keys
+        + s.other_types
+        + s.empty
+        + s.too_large
+        + s.passkeys_unsupported
+}
+
+// ---------------------------------------------------------------- quick unlock, extension, browsers
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct QuickMethodInfo {
+    pub method: QuickMethodId,
+    pub label: &'static str,
+    pub description: &'static str,
+    pub available: bool,
+    pub enabled: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExtDevice {
+    pub id: String,
+    pub name: String,
+    pub paired_at: i64,
+    pub last_seen: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct NmBrowser {
+    pub browser: String,
+    pub installed: bool,
+    pub detail: Option<String>,
+}
+
+// ---------------------------------------------------------------- time
+/// `2026-11-28T12:00:00Z` for a Unix time in seconds (UTC, no leap seconds).
+pub fn iso8601(secs: i64) -> String {
+    let days = secs.div_euclid(86_400);
+    let rem = secs.rem_euclid(86_400);
+    // Howard Hinnant's civil-from-days.
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = yoe + era * 400 + i64::from(m <= 2);
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+pub fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn summary(username: &str, host: Option<&str>) -> core::ItemSummary {
+        core::ItemSummary {
+            id: "ab".into(),
+            title: "Example".into(),
+            username: username.into(),
+            primary_host: host.map(Into::into),
+            has_totp: true,
+            favorite: false,
+            modified_ms: 42,
+            trashed: false,
+        }
+    }
+
+    fn record() -> core::LoginRecord {
+        core::LoginRecord {
+            id: "ab".into(),
+            title: "Example".into(),
+            username: "sam".into(),
+            password: "hunter2".into(),
+            urls: vec!["https://example.com".into()],
+            notes: "n".into(),
+            totp: Some("JBSWY3DPEHPK3PXP".into()),
+            favorite: true,
+            created_ms: 1,
+            modified_ms: 2,
+            trashed_ms: None,
+            passkey: None,
+        }
+    }
+
+    #[test]
+    fn summary_maps_and_serialises_camel_case() {
+        let s = ItemSummary::from_core(&summary("", Some("example.com")), true);
+        assert_eq!(s.subtitle, "example.com");
+        let v = serde_json::to_value(&s).unwrap();
+        assert_eq!(v["hasTotp"], true);
+        assert_eq!(v["hasPasskey"], true);
+        assert_eq!(v["updatedAt"], 42);
+        assert_eq!(v["kind"], "login");
+        assert_eq!(
+            ItemSummary::from_core(&summary("sam", None), false).subtitle,
+            "sam"
+        );
+    }
+
+    #[test]
+    fn detail_never_carries_the_password() {
+        let d = ItemDetail::from_record(&record());
+        let v = serde_json::to_value(&d).unwrap();
+        assert_eq!(v["hasPassword"], true);
+        assert_eq!(v["username"], "sam");
+        assert_eq!(v["id"], "ab", "summary fields are flattened");
+        assert!(!v.to_string().contains("hunter2"));
+        assert!(!v.to_string().contains("JBSWY3DPEHPK3PXP"));
+    }
+
+    #[test]
+    fn draft_keeps_clears_and_replaces() {
+        let base = record();
+        let keep = ItemDraft {
+            title: " T ".into(),
+            ..Default::default()
+        }
+        .into_input(Some(&base));
+        assert_eq!(keep.title, "T");
+        assert_eq!(keep.password, "hunter2");
+        assert_eq!(keep.totp.as_deref(), Some("JBSWY3DPEHPK3PXP"));
+        assert!(keep.favorite);
+
+        let clear = ItemDraft {
+            title: "T".into(),
+            password: Some(String::new()),
+            totp_secret: Some(String::new()),
+            urls: Some(vec![" https://a.test ".into(), " ".into()]),
+            ..Default::default()
+        }
+        .into_input(Some(&base));
+        assert_eq!(clear.password, "");
+        assert_eq!(clear.totp, None);
+        assert_eq!(clear.urls, vec!["https://a.test".to_string()]);
+
+        let add = ItemDraft {
+            title: "N".into(),
+            password: Some("p".into()),
+            ..Default::default()
+        }
+        .into_input(None);
+        assert_eq!(
+            (add.password.as_str(), add.username.as_str(), add.favorite),
+            ("p", "", false)
+        );
+    }
+
+    #[test]
+    fn draft_parses_from_the_ui_json() {
+        let d: ItemDraft =
+            serde_json::from_str(r#"{"title":"x","totpSecret":"ABC","urls":["u"]}"#).unwrap();
+        assert_eq!(d.totp_secret.as_deref(), Some("ABC"));
+        assert!(d.password.is_none());
+    }
+
+    #[test]
+    fn options_default_and_parse() {
+        let o: PasswordOptions =
+            serde_json::from_str(r#"{"length":12,"avoidAmbiguous":true}"#).unwrap();
+        let c = o.into_core();
+        assert_eq!((c.length, c.lowercase, c.avoid_ambiguous), (12, true, true));
+        let p = PassphraseOptions::default().into_core();
+        assert_eq!((p.words, p.separator.as_str()), (5, "-"));
+    }
+
+    #[test]
+    fn strength_labels() {
+        let s = Strength::from_core(core::Strength {
+            score: 9,
+            guesses_log10: 1.0,
+            crack_time: "x".into(),
+        });
+        assert_eq!((s.score, s.label), (4, "Strong"));
+    }
+
+    #[test]
+    fn warnings_and_totals() {
+        let s = core::ImportSkipped {
+            notes: 2,
+            cards: 1,
+            identities: 0,
+            ssh_keys: 0,
+            other_types: 0,
+            empty: 0,
+            too_large: 0,
+            passkeys_unsupported: 0,
+        };
+        assert_eq!(
+            skip_warnings(&s),
+            vec!["2 secure notes left out.", "1 payment card left out."]
+        );
+        assert_eq!(skip_total(&s), 3);
+    }
+
+    #[test]
+    fn iso_dates() {
+        assert_eq!(iso8601(0), "1970-01-01T00:00:00Z");
+        assert_eq!(iso8601(951_782_400), "2000-02-29T00:00:00Z");
+        assert_eq!(iso8601(1_800_000_000), "2027-01-15T08:00:00Z");
+    }
+
+    #[test]
+    fn quick_ids_are_lowercase() {
+        assert_eq!(
+            serde_json::to_string(&QuickMethodId::Polkit).unwrap(),
+            "\"polkit\""
+        );
+        let f: Field = serde_json::from_str("\"notes\"").unwrap();
+        assert_eq!(f, Field::Notes);
+    }
+}

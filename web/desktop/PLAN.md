@@ -46,7 +46,7 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
     - `cd core && cargo clippy -p keylet-platform --all-targets -- -D warnings && cargo test -p keylet-platform`
     - `rustup target add x86_64-pc-windows-msvc x86_64-unknown-linux-gnu` once
     - `cargo check -p keylet-platform --target x86_64-pc-windows-msvc && cargo check -p keylet-platform --target x86_64-unknown-linux-gnu`
-- [ ] **3 Tauri shell + backend (sonnet).** Needs 1 and 2.
+- [x] **3 Tauri shell + backend (sonnet).** Needs 1 and 2.
   - `web/desktop/src-tauri`: crate `keylet-desktop`, binary `keylet`, Tauri 2 with the plugins in ADR 0007 §2–§3 (single-instance, autostart, global-shortcut, positioner, dialog) and `window-vibrancy`. Its own Cargo workspace with path deps on core crates and `.cargo/config.toml` target-dir.
   - **`tauri.conf.json`:** identifier `app.tuck.Tuck`, productName Keylet, the two windows `main` and `pocket` (hidden, frameless, skipTaskbar, 360×560), the CSP from §2, and bundle targets `nsis`, `appimage`, `deb`.
   - **`capabilities/default.json`:** least privilege.

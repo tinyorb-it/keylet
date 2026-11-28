@@ -1,0 +1,243 @@
+//! Keylet for Windows and Linux: the Tauri 2 shell (docs/adr/0007-windows-linux-desktop.md).
+//!
+//! - `state`: every command's logic over `tuck_ffi::TuckVault`, with no window types.
+//! - `commands`: the thin Tauri wrappers (`web/desktop/API.md`).
+//! - `bridge`: the extension bridge's vault and UI plugs (`tuck-ext-host`).
+//! - `shell`: windows, Pocket placement, global shortcut, autostart.
+//! - `quick`, `clip`, `files`: thin glue to `keylet-platform`.
+#![deny(unsafe_code)]
+
+pub mod bridge;
+pub mod clip;
+pub mod commands;
+pub mod dto;
+pub mod error;
+pub mod files;
+pub mod quick;
+pub mod settings;
+pub mod shell;
+pub mod state;
+
+use shell::{Shell, TauriShell};
+use state::{AppState, Paths};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+use tauri_plugin_autostart::MacosLauncher;
+use tauri_plugin_global_shortcut::ShortcutState;
+
+/// `--vault-path <file>`: DEBUG builds only, so end-to-end tests never touch the real vault. A
+/// release build ignores it, as the Mac app does.
+fn debug_vault_path(args: &[String]) -> Option<PathBuf> {
+    if !cfg!(debug_assertions) {
+        return None;
+    }
+    let i = args.iter().position(|a| a == "--vault-path")?;
+    args.get(i + 1).map(PathBuf::from)
+}
+
+fn tray(app: &AppHandle) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Open Keylet", true, None::<&str>)?;
+    let lock = MenuItem::with_id(app, "lock", "Lock", true, None::<&str>)?;
+    let sep = PredefinedMenuItem::separator(app)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &lock, &sep, &quit])?;
+    let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
+    TrayIconBuilder::with_id("keylet")
+        .icon(icon)
+        .tooltip("Keylet")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            "open" => TauriShell(app.clone()).show_main(),
+            "lock" => {
+                if let Some(s) = app.try_state::<AppState>() {
+                    let _ = s.lock();
+                }
+            }
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            let app = tray.app_handle();
+            // The positioner needs every tray event to know where the icon is.
+            tauri_plugin_positioner::on_tray_event(app, &event);
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                TauriShell(app.clone()).toggle_pocket();
+            }
+        })
+        .build(app)?;
+    Ok(())
+}
+
+/// Mica on Windows 11, Acrylic on Windows 10. Errors are ignored: the window stays opaque.
+#[cfg(windows)]
+fn apply_material(app: &AppHandle) {
+    for label in ["main", "pocket"] {
+        if let Some(w) = app.get_webview_window(label)
+            && window_vibrancy::apply_mica(&w, None).is_err()
+        {
+            let _ = window_vibrancy::apply_acrylic(&w, Some((18, 18, 18, 125)));
+        }
+    }
+}
+
+fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    let vault_file = match debug_vault_path(args) {
+        Some(p) => p,
+        None => keylet_platform::paths::vault_dir()
+            .ok_or("no per-user data folder")?
+            .join("vault.tuckdb"),
+    };
+    let paths = Paths::new(vault_file, &app.path().app_config_dir()?);
+    std::fs::create_dir_all(&paths.dir)?;
+    let shell: Arc<dyn Shell> = Arc::new(TauriShell(handle.clone()));
+    let state = AppState::new(paths, Arc::clone(&shell));
+    app.manage(state.clone());
+
+    // step 7: if args contain keylet_platform::win_passkey::PLUGIN_ACTIVATE_ARG (`--plugin-activate`),
+    // start the COM plugin server here and answer the pending request with `state` (stays hidden).
+
+    state.start_ext();
+    {
+        let s = state.clone();
+        std::thread::spawn(move || {
+            s.nm_install();
+        });
+    }
+
+    tray(&handle)?;
+    let _ = shell.apply_shortcut("", &state.settings().shortcut);
+
+    match keylet_platform::session::SessionWatcher::start() {
+        Ok(watcher) => {
+            let s = state.clone();
+            std::thread::spawn(move || {
+                while watcher.events().recv().is_ok() {
+                    s.session_lock();
+                }
+            });
+        }
+        Err(e) => eprintln!("keylet: lock on screen lock is off: {e}"),
+    }
+    {
+        let s = state.clone();
+        std::thread::spawn(move || {
+            loop {
+                std::thread::sleep(Duration::from_secs(10));
+                s.idle_tick();
+            }
+        });
+    }
+
+    #[cfg(windows)]
+    apply_material(&handle);
+
+    if !args.iter().any(|a| a == "--hidden") {
+        shell.show_main();
+    }
+    Ok(())
+}
+
+pub fn run() {
+    let args: Vec<String> = std::env::args().collect();
+    let setup_args = args.clone();
+    let app = tauri::Builder::default()
+        // Registered first, as the plugin requires: a second launch shows the running app.
+        .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            TauriShell(app.clone()).show_main();
+        }))
+        .plugin(tauri_plugin_autostart::init(
+            MacosLauncher::LaunchAgent,
+            Some(vec!["--hidden"]),
+        ))
+        .plugin(
+            tauri_plugin_global_shortcut::Builder::new()
+                .with_handler(|app, _shortcut, event| {
+                    if event.state() == ShortcutState::Pressed {
+                        TauriShell(app.clone()).toggle_pocket();
+                    }
+                })
+                .build(),
+        )
+        .plugin(tauri_plugin_positioner::init())
+        .plugin(tauri_plugin_dialog::init())
+        .setup(move |app| setup(app, &setup_args))
+        .on_window_event(|window, event| match (window.label(), event) {
+            // Closing the full window keeps Keylet in the tray.
+            ("main", WindowEvent::CloseRequested { api, .. }) => {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+            ("pocket", WindowEvent::CloseRequested { api, .. }) => {
+                api.prevent_close();
+                TauriShell(window.app_handle().clone()).hide_pocket();
+            }
+            // Blur hides the Pocket.
+            ("pocket", WindowEvent::Focused(false)) => {
+                TauriShell(window.app_handle().clone()).hide_pocket();
+            }
+            _ => {}
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::vault_status,
+            commands::create_vault,
+            commands::unlock,
+            commands::unlock_quick,
+            commands::lock,
+            commands::recover,
+            commands::change_password,
+            commands::recovery_kit,
+            commands::verify_password,
+            commands::list,
+            commands::search,
+            commands::get_item,
+            commands::add_item,
+            commands::update_item,
+            commands::trash,
+            commands::restore,
+            commands::delete_forever,
+            commands::empty_trash,
+            commands::copy_field,
+            commands::reveal_field,
+            commands::totp_codes,
+            commands::generate_password,
+            commands::generate_passphrase,
+            commands::estimate_strength,
+            commands::import_begin,
+            commands::import_commit,
+            commands::export,
+            commands::quick_methods,
+            commands::quick_enable,
+            commands::quick_disable,
+            commands::ext_list,
+            commands::ext_remove,
+            commands::nm_install_status,
+            commands::nm_install,
+            commands::settings_get,
+            commands::settings_set,
+            commands::ext_pair_respond,
+            commands::hide_pocket,
+            commands::open_main,
+        ])
+        .build(tauri::generate_context!())
+        .expect("error while building Keylet");
+
+    app.run(|app, event| {
+        if let RunEvent::Exit = event
+            && let Some(s) = app.try_state::<AppState>()
+        {
+            let _ = s.lock();
+            s.stop_ext();
+        }
+    });
+}

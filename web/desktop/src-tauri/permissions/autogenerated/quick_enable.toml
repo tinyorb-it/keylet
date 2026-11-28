@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quick-enable"
+description = "Enables the quick_enable command without any pre-configured scope."
+commands.allow = ["quick_enable"]
+
+[[permission]]
+identifier = "deny-quick-enable"
+description = "Denies the quick_enable command without any pre-configured scope."
+commands.deny = ["quick_enable"]

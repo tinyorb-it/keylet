@@ -1,0 +1,294 @@
+//! The Tauri commands of `web/desktop/API.md`. Each is a thin async wrapper over `AppState`; the
+//! work runs on the blocking pool so Argon2 never stalls the UI thread. Arguments are never logged.
+
+use crate::dto::{
+    ExtDevice, Field, ImportPreview, ImportResult, ItemDetail, ItemDraft, ItemSummary, NmBrowser,
+    Page, PassphraseOptions, PasswordOptions, QuickMethodId, QuickMethodInfo, RecoveryKit,
+    Strength, TotpCode, VaultStatus,
+};
+use crate::error::{ApiError, ApiResult};
+use crate::settings::{Settings, SettingsPatch};
+use crate::state::AppState;
+use tauri::State;
+
+async fn run<T: Send + 'static>(
+    state: &State<'_, AppState>,
+    f: impl FnOnce(&AppState) -> ApiResult<T> + Send + 'static,
+) -> ApiResult<T> {
+    let s = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || f(&s))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))?
+}
+
+// ---------------------------------------------------------------- vault
+#[tauri::command]
+pub async fn vault_status(state: State<'_, AppState>) -> ApiResult<VaultStatus> {
+    run(&state, |s| s.status()).await
+}
+
+#[tauri::command]
+pub async fn create_vault(state: State<'_, AppState>, password: String) -> ApiResult<RecoveryKit> {
+    run(&state, move |s| s.create_vault(password)).await
+}
+
+#[tauri::command]
+pub async fn unlock(state: State<'_, AppState>, password: String) -> ApiResult<VaultStatus> {
+    run(&state, move |s| s.unlock(password)).await
+}
+
+#[tauri::command]
+pub async fn unlock_quick(
+    state: State<'_, AppState>,
+    method: QuickMethodId,
+) -> ApiResult<VaultStatus> {
+    run(&state, move |s| s.unlock_quick(method)).await
+}
+
+#[tauri::command]
+pub async fn lock(state: State<'_, AppState>) -> ApiResult<()> {
+    run(&state, |s| s.lock()).await
+}
+
+#[tauri::command]
+pub async fn recover(
+    state: State<'_, AppState>,
+    recovery_key: String,
+    new_password: String,
+) -> ApiResult<VaultStatus> {
+    run(&state, move |s| s.recover(recovery_key, new_password)).await
+}
+
+#[tauri::command]
+pub async fn change_password(
+    state: State<'_, AppState>,
+    current: String,
+    next: String,
+) -> ApiResult<()> {
+    run(&state, move |s| s.change_password(current, next)).await
+}
+
+#[tauri::command]
+pub async fn recovery_kit(state: State<'_, AppState>, password: String) -> ApiResult<RecoveryKit> {
+    run(&state, move |s| s.recovery_kit(password)).await
+}
+
+#[tauri::command]
+pub async fn verify_password(state: State<'_, AppState>, password: String) -> ApiResult<bool> {
+    run(&state, move |s| s.verify_password(password)).await
+}
+
+// ---------------------------------------------------------------- items
+#[tauri::command]
+pub async fn list(
+    state: State<'_, AppState>,
+    trashed: Option<bool>,
+    cursor: Option<String>,
+    limit: Option<u32>,
+) -> ApiResult<Page<ItemSummary>> {
+    run(&state, move |s| {
+        s.list(trashed.unwrap_or(false), cursor, limit)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn search(
+    state: State<'_, AppState>,
+    query: String,
+    limit: Option<u32>,
+) -> ApiResult<Vec<ItemSummary>> {
+    run(&state, move |s| s.search(query, limit)).await
+}
+
+#[tauri::command]
+pub async fn get_item(state: State<'_, AppState>, item_id: String) -> ApiResult<ItemDetail> {
+    run(&state, move |s| s.get_item(item_id)).await
+}
+
+#[tauri::command]
+pub async fn add_item(state: State<'_, AppState>, draft: ItemDraft) -> ApiResult<ItemDetail> {
+    run(&state, move |s| s.add_item(draft)).await
+}
+
+#[tauri::command]
+pub async fn update_item(
+    state: State<'_, AppState>,
+    item_id: String,
+    draft: ItemDraft,
+) -> ApiResult<ItemDetail> {
+    run(&state, move |s| s.update_item(item_id, draft)).await
+}
+
+#[tauri::command]
+pub async fn trash(state: State<'_, AppState>, item_id: String) -> ApiResult<()> {
+    run(&state, move |s| s.trash(item_id)).await
+}
+
+#[tauri::command]
+pub async fn restore(state: State<'_, AppState>, item_id: String) -> ApiResult<()> {
+    run(&state, move |s| s.restore(item_id)).await
+}
+
+#[tauri::command]
+pub async fn delete_forever(state: State<'_, AppState>, item_id: String) -> ApiResult<()> {
+    run(&state, move |s| s.delete_forever(item_id)).await
+}
+
+#[tauri::command]
+pub async fn empty_trash(state: State<'_, AppState>) -> ApiResult<u32> {
+    run(&state, |s| s.empty_trash()).await
+}
+
+#[tauri::command]
+pub async fn copy_field(
+    state: State<'_, AppState>,
+    item_id: String,
+    field: Field,
+) -> ApiResult<()> {
+    run(&state, move |s| s.copy_field(item_id, field)).await
+}
+
+#[tauri::command]
+pub async fn reveal_field(
+    state: State<'_, AppState>,
+    item_id: String,
+    field: Field,
+) -> ApiResult<String> {
+    run(&state, move |s| s.reveal_field(item_id, field)).await
+}
+
+#[tauri::command]
+pub async fn totp_codes(
+    state: State<'_, AppState>,
+    item_ids: Option<Vec<String>>,
+) -> ApiResult<Vec<TotpCode>> {
+    run(&state, move |s| s.totp_codes(item_ids)).await
+}
+
+#[tauri::command]
+pub async fn generate_password(opts: Option<PasswordOptions>) -> ApiResult<String> {
+    AppState::generate_password(opts.unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn generate_passphrase(opts: Option<PassphraseOptions>) -> ApiResult<String> {
+    AppState::generate_passphrase(opts.unwrap_or_default())
+}
+
+#[tauri::command]
+pub async fn estimate_strength(password: String) -> ApiResult<Strength> {
+    Ok(AppState::estimate_strength(&password))
+}
+
+// ---------------------------------------------------------------- import / export
+#[tauri::command]
+pub async fn import_begin(state: State<'_, AppState>, path: String) -> ApiResult<ImportPreview> {
+    run(&state, move |s| s.import_begin(path)).await
+}
+
+#[tauri::command]
+pub async fn import_commit(
+    state: State<'_, AppState>,
+    import_id: String,
+) -> ApiResult<ImportResult> {
+    run(&state, move |s| s.import_commit(&import_id)).await
+}
+
+#[tauri::command]
+pub async fn export(state: State<'_, AppState>, path: String, password: String) -> ApiResult<u32> {
+    run(&state, move |s| s.export(path, password)).await
+}
+
+// ---------------------------------------------------------------- quick unlock
+#[tauri::command]
+pub async fn quick_methods(state: State<'_, AppState>) -> ApiResult<Vec<QuickMethodInfo>> {
+    run(&state, |s| s.quick_methods()).await
+}
+
+#[tauri::command]
+pub async fn quick_enable(
+    state: State<'_, AppState>,
+    method: QuickMethodId,
+    password: String,
+) -> ApiResult<Vec<QuickMethodInfo>> {
+    run(&state, move |s| s.quick_enable(method, password)).await
+}
+
+#[tauri::command]
+pub async fn quick_disable(
+    state: State<'_, AppState>,
+    method: Option<QuickMethodId>,
+) -> ApiResult<Vec<QuickMethodInfo>> {
+    run(&state, move |s| s.quick_disable(method)).await
+}
+
+// ---------------------------------------------------------------- extension + browsers
+#[tauri::command]
+pub async fn ext_list(state: State<'_, AppState>) -> ApiResult<Vec<ExtDevice>> {
+    run(&state, |s| {
+        s.require_unlocked()?;
+        Ok(s.ext_list())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ext_remove(state: State<'_, AppState>, id: String) -> ApiResult<()> {
+    run(&state, move |s| {
+        s.require_unlocked()?;
+        s.ext_remove(&id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn nm_install_status(state: State<'_, AppState>) -> ApiResult<Vec<NmBrowser>> {
+    run(&state, |s| {
+        s.require_unlocked()?;
+        Ok(s.nm_status())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn nm_install(state: State<'_, AppState>) -> ApiResult<Vec<NmBrowser>> {
+    run(&state, |s| {
+        s.require_unlocked()?;
+        Ok(s.nm_install())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn ext_pair_respond(
+    state: State<'_, AppState>,
+    id: String,
+    accept: bool,
+) -> ApiResult<()> {
+    state.ext_pair_respond(&id, accept)
+}
+
+// ---------------------------------------------------------------- settings
+#[tauri::command]
+pub async fn settings_get(state: State<'_, AppState>) -> ApiResult<Settings> {
+    Ok(state.settings())
+}
+
+#[tauri::command]
+pub async fn settings_set(state: State<'_, AppState>, patch: SettingsPatch) -> ApiResult<Settings> {
+    run(&state, move |s| s.settings_set(&patch)).await
+}
+
+// ---------------------------------------------------------------- windows
+#[tauri::command]
+pub async fn hide_pocket(state: State<'_, AppState>) -> ApiResult<()> {
+    state.shell().hide_pocket();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn open_main(state: State<'_, AppState>) -> ApiResult<()> {
+    state.shell().show_main();
+    Ok(())
+}

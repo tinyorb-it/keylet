@@ -1,0 +1,141 @@
+//! Errors as the UI sees them: `{code, message}` (API.md). Messages never hold secrets.
+
+use keylet_platform::Error as PlatformError;
+use serde::Serialize;
+use tuck_ffi::TuckError;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ApiError {
+    pub code: &'static str,
+    pub message: String,
+}
+
+pub type ApiResult<T> = Result<T, ApiError>;
+
+impl ApiError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self {
+            code,
+            message: message.into(),
+        }
+    }
+    pub fn locked() -> Self {
+        Self::new("locked", "Keylet is locked.")
+    }
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self::new("bad_request", message)
+    }
+    pub fn not_found() -> Self {
+        Self::new("not_found", "Not found.")
+    }
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self::new("unsupported", message)
+    }
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self::new("internal", message)
+    }
+}
+
+impl From<TuckError> for ApiError {
+    fn from(e: TuckError) -> Self {
+        let msg = e.to_string();
+        match e {
+            TuckError::WrongPassword => Self::new("wrong_password", "Wrong password."),
+            TuckError::TooManyAttempts { retry_after_ms } => Self::new(
+                "rate_limited",
+                format!(
+                    "Too many wrong passwords. Try again in {} seconds.",
+                    retry_after_ms.div_ceil(1000)
+                ),
+            ),
+            TuckError::Locked => Self::locked(),
+            TuckError::NotFound => Self::not_found(),
+            TuckError::WrongRecoveryKey | TuckError::InvalidRecoveryKey | TuckError::NoRecovery => {
+                Self::new("bad_recovery_key", msg)
+            }
+            // A migrating vault needs the password once; the UI falls back to the password field.
+            TuckError::PasswordRequired => Self::new("wrong_password", msg),
+            TuckError::ReadOnly => Self::unsupported(msg),
+            TuckError::Io { .. } => Self::new("io", msg),
+            TuckError::NoPendingRecovery
+            | TuckError::InvalidInput { .. }
+            | TuckError::PasskeyNotAllowed
+            | TuckError::PasskeyUnsupported
+            | TuckError::PasskeyUserVerificationRequired
+            | TuckError::PasskeyExcluded
+            | TuckError::PasskeyOccupied
+            | TuckError::ImportTooLarge
+            | TuckError::ImportUnrecognized
+            | TuckError::ImportMalformed { .. }
+            | TuckError::ImportEncryptedBitwarden { .. }
+            | TuckError::ArchivePasswordRequired
+            | TuckError::ArchiveWrongPassword
+            | TuckError::WeakExportPassword
+            | TuckError::FileExists => Self::bad_request(msg),
+            TuckError::Corrupt | TuckError::ExtChannel | TuckError::Internal { .. } => {
+                Self::internal(msg)
+            }
+        }
+    }
+}
+
+impl From<PlatformError> for ApiError {
+    fn from(e: PlatformError) -> Self {
+        match e {
+            PlatformError::Unavailable | PlatformError::NotSet => {
+                Self::unsupported("Quick unlock is not available.")
+            }
+            PlatformError::Cancelled => Self::new("cancelled", "Cancelled."),
+            PlatformError::Invalidated => Self::new(
+                "wrong_password",
+                "Quick unlock is no longer valid. Use your password.",
+            ),
+            PlatformError::Io(_) => Self::new("io", "A file could not be read or written."),
+            PlatformError::InvalidVaultId | PlatformError::Platform(_) => {
+                Self::internal(e.to_string())
+            }
+        }
+    }
+}
+
+impl From<std::io::Error> for ApiError {
+    fn from(e: std::io::Error) -> Self {
+        Self::new("io", e.kind().to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn maps_core_errors_to_codes() {
+        assert_eq!(
+            ApiError::from(TuckError::WrongPassword).code,
+            "wrong_password"
+        );
+        assert_eq!(ApiError::from(TuckError::Locked).code, "locked");
+        assert_eq!(
+            ApiError::from(TuckError::WrongRecoveryKey).code,
+            "bad_recovery_key"
+        );
+        let r = ApiError::from(TuckError::TooManyAttempts {
+            retry_after_ms: 1500,
+        });
+        assert_eq!(r.code, "rate_limited");
+        assert!(r.message.contains("2 seconds"));
+        assert_eq!(ApiError::from(TuckError::FileExists).code, "bad_request");
+        assert_eq!(ApiError::from(PlatformError::Cancelled).code, "cancelled");
+        assert_eq!(
+            ApiError::from(PlatformError::Invalidated).code,
+            "wrong_password"
+        );
+    }
+
+    #[test]
+    fn serialises_as_code_and_message() {
+        let v = serde_json::to_value(ApiError::not_found()).unwrap();
+        assert_eq!(v["code"], "not_found");
+        assert!(v["message"].is_string());
+    }
+}

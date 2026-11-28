@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-quick-methods"
+description = "Enables the quick_methods command without any pre-configured scope."
+commands.allow = ["quick_methods"]
+
+[[permission]]
+identifier = "deny-quick-methods"
+description = "Denies the quick_methods command without any pre-configured scope."
+commands.deny = ["quick_methods"]

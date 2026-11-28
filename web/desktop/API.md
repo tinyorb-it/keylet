@@ -43,3 +43,14 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 - `vault-locked`, `vault-unlocked` (no payload); on lock the UI drops all item state.
 - `pair-request {name, sas, id}`: also shows the `main` window. The UI answers with `ext_pair_respond`.
 - `pocket-shown`: emitted each time the Pocket becomes visible (UI refocuses search, reloads).
+
+## Backend behaviour the UI can rely on (step 3)
+- `copy_field(totp)` copies the current code; `reveal_field(totp)` returns the stored secret (for the editor). Other fields are the same in both.
+- `export(path, password)` picks the format from the file extension: `.csv` (default), `.json` (Bitwarden JSON), `.tuck` (encrypted archive; the master password is its password). It never overwrites a file (`bad_request`).
+- `import_begin` reads CSV/JSON files. An encrypted `.tuck` / protected Bitwarden file errs `bad_request` (no password prompt yet). `duplicates` is always 0 (the core dedups passkeys only). `import_commit.skipped` is the count of entries the file held that Keylet does not import.
+- `recovery_kit(password)` rotates the Recovery Key and returns the new one (the old kit stops working). Changing the master password, or recovering, turns every quick-unlock method off.
+- `quick_methods()` lists only what the OS offers: Windows `hello` + `session`; Linux `keyring` (+ `polkit` when the policy file is installed). It is empty on macOS dev builds. `keyring` and `polkit` share one keyring item, so enabling one disables the other.
+- `nm_install_status()` returns what the last install (at startup or `nm_install`) found; it does not touch disk itself.
+- `ext_list` ids are the extension's public key (pass them back to `ext_remove`); `lastSeen` is always `null` for now.
+- A pairing request that nobody answers within 90 s is refused; a late `ext_pair_respond` errs `not_found`.
+- Closing the main window hides it to the tray. `--hidden` (used by Open at login) starts without showing it.

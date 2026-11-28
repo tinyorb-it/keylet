@@ -1,0 +1,3 @@
+# Share the core workspace's build directory (disk is tight). Never `cargo clean` it whole.
+[build]
+target-dir = "../../../core/target"

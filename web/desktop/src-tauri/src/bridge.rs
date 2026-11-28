@@ -1,0 +1,433 @@
+//! The extension bridge's two plugs: [`BridgeVault`] over the shared vault handle, and [`BridgeUi`]
+//! over the app's windows and clipboard (ADR 0007 section 4).
+
+use crate::clip::Clip;
+use crate::shell::Shell;
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::Duration;
+use tuck_ext_host as host;
+use tuck_ext_host::{BridgeError, BridgeUi, BridgeVault, CopyField, VaultResult};
+use tuck_ffi::{self as core, TuckError, TuckVault};
+use zeroize::Zeroizing;
+
+/// How long a pairing dialog waits for the owner.
+pub const PAIR_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The one vault handle, shared by the commands and the bridge. `None` until a vault exists.
+#[derive(Default)]
+pub struct VaultSlot(RwLock<Option<Arc<TuckVault>>>);
+
+impl VaultSlot {
+    pub fn handle(&self) -> Option<Arc<TuckVault>> {
+        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    pub fn set(&self, v: Arc<TuckVault>) {
+        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Some(v);
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&TuckVault) -> Result<T, TuckError>) -> VaultResult<T> {
+        let v = self.handle().ok_or(BridgeError::Locked)?;
+        f(&v).map_err(|e| map_err(&e))
+    }
+}
+
+pub fn map_err(e: &TuckError) -> BridgeError {
+    match e {
+        TuckError::Locked => BridgeError::Locked,
+        TuckError::NotFound => BridgeError::NotFound,
+        TuckError::InvalidInput { .. } => BridgeError::InvalidInput,
+        TuckError::ReadOnly => BridgeError::ReadOnly,
+        TuckError::PasskeyNotAllowed => BridgeError::PasskeyNotAllowed,
+        TuckError::PasskeyExcluded => BridgeError::PasskeyExcluded,
+        TuckError::PasskeyUnsupported => BridgeError::PasskeyUnsupported,
+        TuckError::PasskeyUserVerificationRequired => BridgeError::PasskeyUserVerificationRequired,
+        TuckError::PasskeyOccupied => BridgeError::PasskeyOccupied,
+        _ => BridgeError::Other,
+    }
+}
+
+fn summary(s: core::ItemSummary) -> host::ItemSummary {
+    host::ItemSummary {
+        id: s.id,
+        title: s.title,
+        username: s.username,
+        has_totp: s.has_totp,
+        favorite: s.favorite,
+        trashed: s.trashed,
+    }
+}
+
+fn caller(c: &host::PasskeyCaller) -> core::PasskeyCaller {
+    core::PasskeyCaller::Web {
+        origin: c.origin.clone(),
+        top_origin: c.top_origin.clone(),
+        cross_origin_allowed: false,
+    }
+}
+
+impl BridgeVault for VaultSlot {
+    fn is_unlocked(&self) -> bool {
+        self.handle().is_some_and(|v| v.is_unlocked())
+    }
+
+    fn list(&self) -> VaultResult<Vec<host::ItemSummary>> {
+        self.with(|v| v.list().map(|l| l.into_iter().map(summary).collect()))
+    }
+
+    fn search(&self, query: &str) -> VaultResult<Vec<host::ItemSummary>> {
+        self.with(|v| {
+            v.search(query.to_owned())
+                .map(|l| l.into_iter().map(summary).collect())
+        })
+    }
+
+    fn matches_for_host(&self, h: &str) -> VaultResult<Vec<host::ItemSummary>> {
+        self.with(|v| {
+            v.matches_for_host(h.to_owned())
+                .map(|l| l.into_iter().map(summary).collect())
+        })
+    }
+
+    fn site_candidates(&self, h: &str, label: &str) -> VaultResult<Vec<host::SiteCandidate>> {
+        self.with(|v| {
+            v.site_candidates(h.to_owned(), label.to_owned()).map(|l| {
+                l.into_iter()
+                    .map(|c| host::SiteCandidate {
+                        summary: summary(c.summary),
+                        urls: c.urls,
+                        has_passkey: c.has_passkey,
+                    })
+                    .collect()
+            })
+        })
+    }
+
+    fn get(&self, id: &str) -> VaultResult<host::LoginRecord> {
+        self.with(|v| {
+            v.get(id.to_owned()).map(|r| host::LoginRecord {
+                id: r.id,
+                title: r.title,
+                username: r.username,
+                password: Zeroizing::new(r.password),
+                urls: r.urls,
+                notes: r.notes,
+                totp: r.totp,
+                favorite: r.favorite,
+                has_passkey: r.passkey.is_some(),
+            })
+        })
+    }
+
+    fn totp(&self, id: &str, unix_secs: u64) -> VaultResult<Option<host::TotpCode>> {
+        self.with(|v| {
+            v.totp(id.to_owned(), unix_secs).map(|c| {
+                c.map(|c| host::TotpCode {
+                    code: c.code,
+                    seconds_remaining: c.seconds_remaining,
+                    period: c.period,
+                })
+            })
+        })
+    }
+
+    fn add(&self, i: host::LoginInput) -> VaultResult<String> {
+        self.with(|v| v.add(login_input(i)))
+    }
+
+    fn update(&self, id: &str, i: host::LoginInput) -> VaultResult<()> {
+        self.with(|v| v.update(id.to_owned(), login_input(i)))
+    }
+
+    fn generate_password(&self) -> VaultResult<Zeroizing<String>> {
+        let g = core::generate_password(core::PasswordOptions {
+            length: 20,
+            lowercase: true,
+            uppercase: true,
+            digits: true,
+            symbols: true,
+            avoid_ambiguous: false,
+        })
+        .map_err(|e| map_err(&e))?;
+        Ok(Zeroizing::new(g.text))
+    }
+
+    fn passkey_candidates(
+        &self,
+        c: &host::PasskeyCaller,
+        rp_id: &str,
+        allow: &[Vec<u8>],
+    ) -> VaultResult<Vec<host::PasskeyCandidate>> {
+        self.with(|v| {
+            v.passkey_candidates(caller(c), rp_id.to_owned(), allow.to_vec())
+                .map(|l| {
+                    l.into_iter()
+                        .map(|p| host::PasskeyCandidate {
+                            item_id: p.item_id,
+                            credential_id: p.credential_id,
+                            title: p.title,
+                            user_name: p.user_name,
+                            user_display_name: p.user_display_name,
+                        })
+                        .collect()
+                })
+        })
+    }
+
+    fn passkey_register(
+        &self,
+        c: &host::PasskeyCaller,
+        i: host::PasskeyCreateInput,
+    ) -> VaultResult<host::PasskeyRegistration> {
+        self.with(|v| {
+            v.passkey_register(
+                caller(c),
+                core::PasskeyCreateInput {
+                    rp_id: i.rp_id,
+                    rp_name: i.rp_name,
+                    user_handle: i.user_handle,
+                    user_name: i.user_name,
+                    user_display_name: i.user_display_name,
+                    algorithms: i.algorithms,
+                    client_data_hash: i.client_data_hash,
+                    user_verified: i.user_verified,
+                    user_verification_required: i.user_verification_required,
+                    exclude_credentials: i.exclude_credentials,
+                    attach_to: None,
+                },
+            )
+            .map(|r| host::PasskeyRegistration {
+                item_id: r.item_id,
+                credential_id: r.credential_id,
+                authenticator_data: r.authenticator_data,
+                attestation_object: r.attestation_object,
+                public_key_spki_der: r.public_key_spki_der,
+                algorithm: r.algorithm,
+            })
+        })
+    }
+
+    fn passkey_assert(
+        &self,
+        c: &host::PasskeyCaller,
+        rp_id: &str,
+        item_id: &str,
+        client_data_hash: &[u8],
+        user_verified: bool,
+        user_verification_required: bool,
+    ) -> VaultResult<host::PasskeyAssertion> {
+        self.with(|v| {
+            v.passkey_assert(
+                caller(c),
+                rp_id.to_owned(),
+                item_id.to_owned(),
+                client_data_hash.to_vec(),
+                user_verified,
+                user_verification_required,
+            )
+            .map(|a| host::PasskeyAssertion {
+                credential_id: a.credential_id,
+                authenticator_data: a.authenticator_data,
+                signature: a.signature,
+                user_handle: a.user_handle,
+            })
+        })
+    }
+}
+
+fn login_input(i: host::LoginInput) -> core::LoginInput {
+    core::LoginInput {
+        title: i.title,
+        username: i.username,
+        password: (*i.password).clone(),
+        urls: i.urls,
+        notes: i.notes,
+        totp: i.totp,
+        favorite: i.favorite,
+    }
+}
+
+/// What the bridge asks of the windows and the clipboard, plus the pairing dialogs in flight.
+pub struct Hub {
+    shell: Arc<dyn Shell>,
+    clip: Arc<Clip>,
+    /// Mirrors `Settings::clipboard_clear_seconds`.
+    pub clear_secs: AtomicU32,
+    pending: Mutex<HashMap<String, tokio::sync::oneshot::Sender<bool>>>,
+    next_id: AtomicU64,
+}
+
+impl Hub {
+    pub fn new(shell: Arc<dyn Shell>, clip: Arc<Clip>, clear_secs: u32) -> Self {
+        Self {
+            shell,
+            clip,
+            clear_secs: AtomicU32::new(clear_secs),
+            pending: Mutex::new(HashMap::new()),
+            next_id: AtomicU64::new(1),
+        }
+    }
+
+    /// The owner's answer to a `pair-request`. `false` when nothing is waiting under `id`.
+    pub fn respond(&self, id: &str, accept: bool) -> bool {
+        let tx = self
+            .pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+        tx.is_some_and(|tx| tx.send(accept).is_ok())
+    }
+
+    /// Opens a pairing request and returns its id and the answer channel.
+    fn open_request(&self) -> (String, tokio::sync::oneshot::Receiver<bool>) {
+        let id = format!("pair-{}", self.next_id.fetch_add(1, Ordering::Relaxed));
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id.clone(), tx);
+        (id, rx)
+    }
+
+    fn drop_request(&self, id: &str) {
+        self.pending
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(id);
+    }
+
+    pub fn copy(&self, value: &str) {
+        let secs = self.clear_secs.load(Ordering::Relaxed);
+        let _ = self.clip.copy(value, secs);
+    }
+}
+
+/// `BridgeUi` for the app.
+pub struct HubUi(pub Arc<Hub>);
+
+impl BridgeUi for HubUi {
+    async fn confirm_pairing(&self, name: String, sas: String) -> bool {
+        let hub = &self.0;
+        let (id, rx) = hub.open_request();
+        hub.shell.emit(
+            "pair-request",
+            serde_json::json!({ "name": name, "sas": sas, "id": id }),
+        );
+        hub.shell.show_main();
+        let answer = tokio::time::timeout(PAIR_TIMEOUT, rx).await;
+        hub.drop_request(&id);
+        matches!(answer, Ok(Ok(true)))
+    }
+
+    fn copy(&self, _field: CopyField, value: Zeroizing<String>) {
+        self.0.copy(&value);
+    }
+
+    fn show_unlock(&self) {
+        self.0.shell.show_pocket();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::shell::NullShell;
+    use tuck_ffi::KdfClass;
+
+    fn slot_with_vault() -> (tempfile::TempDir, Arc<VaultSlot>, Arc<TuckVault>) {
+        let dir = tempfile::tempdir().unwrap();
+        let keys = core::generate_device_keys().unwrap();
+        let v = TuckVault::create(
+            dir.path().join("v.tuckdb").to_string_lossy().into_owned(),
+            "bridge pass".into(),
+            KdfClass::Constrained,
+            keys,
+            core::new_vault_id().unwrap(),
+            None,
+        )
+        .unwrap();
+        let slot = Arc::new(VaultSlot::default());
+        slot.set(Arc::clone(&v));
+        (dir, slot, v)
+    }
+
+    fn input(title: &str, pw: &str, url: &str) -> host::LoginInput {
+        host::LoginInput {
+            title: title.into(),
+            username: "sam".into(),
+            password: Zeroizing::new(pw.into()),
+            urls: vec![url.into()],
+            notes: String::new(),
+            totp: None,
+            favorite: false,
+        }
+    }
+
+    #[test]
+    fn adapter_maps_vault_calls_and_errors() {
+        let (_d, slot, vault) = slot_with_vault();
+        assert!(slot.is_unlocked());
+        let id = slot
+            .add(input("Example", "pw-1", "https://example.com/"))
+            .unwrap();
+        let rec = slot.get(&id).unwrap();
+        assert_eq!(&*rec.password, "pw-1");
+        assert!(!rec.has_passkey);
+        assert_eq!(slot.list().unwrap().len(), 1);
+        assert_eq!(slot.search("exam").unwrap()[0].id, id);
+        assert_eq!(slot.matches_for_host("example.com").unwrap().len(), 1);
+        let cands = slot.site_candidates("example.com", "Example").unwrap();
+        assert_eq!(cands[0].summary.id, id);
+        slot.update(&id, input("Example", "pw-2", "https://example.com/"))
+            .unwrap();
+        assert_eq!(&*slot.get(&id).unwrap().password, "pw-2");
+        assert_eq!(slot.totp(&id, 0).unwrap(), None);
+        assert_eq!(slot.generate_password().unwrap().len(), 20);
+        assert_eq!(slot.get("zz").unwrap_err(), BridgeError::InvalidInput);
+        assert_eq!(
+            slot.get(&"00".repeat(16)).unwrap_err(),
+            BridgeError::NotFound
+        );
+
+        vault.lock().unwrap();
+        assert!(!slot.is_unlocked());
+        assert_eq!(slot.list().unwrap_err(), BridgeError::Locked);
+        assert_eq!(
+            VaultSlot::default().list().unwrap_err(),
+            BridgeError::Locked
+        );
+    }
+
+    #[test]
+    fn pairing_waits_for_the_owner_and_refuses_unknown_ids() {
+        let hub = Arc::new(Hub::new(Arc::new(NullShell), Arc::new(Clip::default()), 90));
+        assert!(!hub.respond("pair-1", true), "nothing is waiting yet");
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let (a, b) =
+            rt.block_on(async {
+                let ui = HubUi(Arc::clone(&hub));
+                let t = tokio::spawn(async move {
+                    ui.confirm_pairing("Chrome".into(), "123 456".into()).await
+                });
+                while !hub.respond("pair-1", true) {
+                    tokio::task::yield_now().await;
+                }
+                let yes = t.await.unwrap();
+                let ui = HubUi(Arc::clone(&hub));
+                let t = tokio::spawn(async move {
+                    ui.confirm_pairing("Edge".into(), "654 321".into()).await
+                });
+                while !hub.respond("pair-2", false) {
+                    tokio::task::yield_now().await;
+                }
+                (yes, t.await.unwrap())
+            });
+        assert!(a);
+        assert!(!b);
+    }
+}

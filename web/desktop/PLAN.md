@@ -90,7 +90,7 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
   - `--plugin-activate` startup path.
   - The sparse package `AppxManifest.xml` + register/unregister code.
   - Done: `cargo check -p keylet-platform --target x86_64-pc-windows-msvc` and CBOR round-trip unit tests (they run on the Mac).
-- [ ] **8 Packaging (sonnet).**
+- [x] **8 Packaging (sonnet).**
   - NSIS per-user config that bundles `keylet-nm.exe` as a resource and registers the sparse package when signed.
   - Linux AppImage + deb with deps and `app.tuck.Tuck.policy`, a `.desktop` file and icons.
   - `web/desktop/flatpak/app.tuck.Tuck.yml` per ADR 0007 §8.

@@ -59,8 +59,14 @@
       "icons/icon.ico"
     ],
     "windows": {
+      "webviewInstallMode": {
+        "type": "downloadBootstrapper",
+        "silent": true
+      },
       "nsis": {
-        "installMode": "currentUser"
+        "installMode": "currentUser",
+        "installerHooks": "../packaging/windows/installer-hooks.nsh",
+        "displayLanguageSelector": false
       }
     },
     "linux": {
@@ -68,8 +74,20 @@
         "depends": [
           "libayatana-appindicator3-1",
           "libwebkit2gtk-4.1-0"
-        ]
+        ],
+        "section": "utils",
+        "desktopTemplate": "../packaging/linux/keylet.desktop.hbs",
+        "files": {
+          "/usr/share/polkit-1/actions/app.tuck.Tuck.policy": "../packaging/linux/app.tuck.Tuck.policy"
+        }
+      },
+      "appimage": {
+        "bundleMediaFramework": false
       }
-    }
+    },
+    "externalBin": [
+      "binaries/keylet-nm"
+    ],
+    "longDescription": "Keylet keeps your passwords and passkeys in an encrypted vault on your own devices."
   }
 }

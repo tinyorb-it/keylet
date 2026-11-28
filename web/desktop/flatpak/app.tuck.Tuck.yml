@@ -1,0 +1,50 @@
+# Flatpak manifest (ADR 0007 section 8). Not built in CI; see the TODOs.
+app-id: app.tuck.Tuck
+runtime: org.gnome.Platform
+runtime-version: '49'
+sdk: org.gnome.Sdk
+sdk-extensions:
+  - org.freedesktop.Sdk.Extension.rust-stable
+  - org.freedesktop.Sdk.Extension.node22
+command: keylet
+finish-args:
+  - --share=ipc
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  - --share=network                                  # sync
+  - --talk-name=org.freedesktop.secrets              # quick unlock (Secret Service / portal)
+  - --talk-name=org.kde.StatusNotifierWatcher        # tray icon
+  - --system-talk-name=org.freedesktop.login1        # lock on screen lock and sleep
+build-options:
+  append-path: /usr/lib/sdk/rust-stable/bin:/usr/lib/sdk/node22/bin
+  env:
+    CARGO_HOME: /run/build/keylet/cargo
+    # Build into one tree so the sidecar and app share artifacts.
+    CARGO_TARGET_DIR: /run/build/keylet/target
+modules:
+  - name: keylet
+    buildsystem: simple
+    build-options:
+      # TODO: offline build. Generate cargo-sources.json and node-sources.json with
+      # flatpak-cargo-generator.py (core/Cargo.lock, web/desktop/src-tauri/Cargo.lock) and
+      # flatpak-node-generator (pnpm lockfile), add them to `sources`, and drop --share=network here.
+      build-args:
+        - --share=network
+    build-commands:
+      - corepack enable && pnpm install --frozen-lockfile --filter @tuck/desktop...
+      - pnpm --filter @tuck/desktop run build
+      - cd core && cargo build --release -p keylet-nm
+      - mkdir -p web/desktop/src-tauri/binaries
+      - cp /run/build/keylet/target/release/keylet-nm web/desktop/src-tauri/binaries/keylet-nm-x86_64-unknown-linux-gnu
+      - cd web/desktop/src-tauri && cargo build --release --features custom-protocol
+      - install -Dm755 /run/build/keylet/target/release/keylet /app/bin/keylet
+      - install -Dm755 /run/build/keylet/target/release/keylet-nm /app/bin/keylet-nm
+      - install -Dm644 web/desktop/packaging/linux/app.tuck.Tuck.desktop /app/share/applications/app.tuck.Tuck.desktop
+      - install -Dm644 web/desktop/packaging/linux/app.tuck.Tuck.metainfo.xml /app/share/metainfo/app.tuck.Tuck.metainfo.xml
+      - install -Dm644 web/desktop/src-tauri/icons/128x128.png /app/share/icons/hicolor/128x128/apps/app.tuck.Tuck.png
+      - install -Dm644 web/desktop/src-tauri/icons/48x48.png /app/share/icons/hicolor/48x48/apps/app.tuck.Tuck.png
+    sources:
+      - type: dir
+        path: ../../..
+        # TODO: pin to a git tag (type: git, url, tag, commit) for a release build.

@@ -1,0 +1,8 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "bundle": {
+    "resources": {
+      "../packaging/windows/out/keylet-sparse.msix": "keylet-sparse.msix"
+    }
+  }
+}

@@ -34,7 +34,7 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 - `quick_methods() -> QuickMethodInfo[] {method, label, description, available, enabled}`; `quick_enable(method, password)` and `quick_disable(method?)` (none = all) return the new list. Enable errs `wrong_password`, `unsupported`.
 - `ext_list() -> ExtDevice[] {id, name, pairedAt, lastSeen}`; `ext_remove(id)`.
 - `nm_install_status() -> NmBrowser[] {browser, installed, detail}`; `nm_install() -> NmBrowser[]`.
-- `settings_get() -> Settings`; `settings_set(patch: Partial<Settings>) -> Settings` {autoLockMinutes, lockOnScreenLock, clipboardClearSeconds, shortcut, openAtLogin, theme}.
+- `settings_get() -> Settings`; `settings_set(patch: Partial<Settings>) -> Settings` {autoLockMinutes, lockOnScreenLock, clipboardClearSeconds, shortcut, openAtLogin, theme, windowsPasskeys}.
 
 ## Sync, devices, adding a device (step 6)
 - `sync_status() -> SyncStatus {configured, server, syncing, lastSyncedAt (unix ms), lastError, recordsReceived, segmentsUploaded}`.
@@ -69,3 +69,4 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 - Sync runs on a worker thread: after an edit made through these commands (2 s debounce), after an unlock, and every 5 minutes while the vault is unlocked. Edits saved by the browser extension wait for the next round. The server address is kept in `sync.json` next to the settings. The transport is reqwest over rustls; redirects are never followed and nothing is logged.
 - Device keys live in the platform secure store (`keylet-platform::devkeys`: DPAPI blob, Secret Service item, or a 0600 file where there is no keyring). This device's name and platform are sealed into the vault for the Devices list.
 - Pairing uses the LAN only: the joiner broadcasts a UDP probe on port 47831 (the first word of the code, hashed), the sponsor answers with a TCP port, and the `tuck-pair` handshake runs over it. Bluetooth is not used yet.
+- `windowsPasskeys` (Windows only; the UI shows the switch only there): `settings_set({windowsPasskeys: true})` registers Keylet as a passkey provider in Windows (`add_authenticator`), `false` unregisters it. It errs `unsupported` (message shown to the user) without package identity or off Windows 11, and then saves nothing. While on, Keylet pushes passkey metadata (rp id, user name, credential id; never keys) to Windows after each unlock and each passkey add or delete (the app, the extension, an import, trash or delete). Windows asks Keylet for passkeys through COM (`--plugin-activate` starts the app hidden); a locked vault tries Windows Hello, else shows the Pocket unlock and waits up to 60 s.

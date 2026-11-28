@@ -17,15 +17,35 @@ pub const PAIR_TIMEOUT: Duration = Duration::from_secs(90);
 
 /// The one vault handle, shared by the commands and the bridge. `None` until a vault exists.
 #[derive(Default)]
-pub struct VaultSlot(RwLock<Option<Arc<TuckVault>>>);
+pub struct VaultSlot {
+    vault: RwLock<Option<Arc<TuckVault>>>,
+    /// Called after the extension wrote to the vault (a login or a passkey), so the app can sync
+    /// and refresh what Windows knows about the passkeys.
+    on_write: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
+}
 
 impl VaultSlot {
+    pub fn set_on_write(&self, f: Arc<dyn Fn() + Send + Sync>) {
+        *self.on_write.write().unwrap_or_else(|e| e.into_inner()) = Some(f);
+    }
+
+    fn wrote(&self) {
+        let f = self
+            .on_write
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        if let Some(f) = f {
+            f();
+        }
+    }
+
     pub fn handle(&self) -> Option<Arc<TuckVault>> {
-        self.0.read().unwrap_or_else(|e| e.into_inner()).clone()
+        self.vault.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn set(&self, v: Arc<TuckVault>) {
-        *self.0.write().unwrap_or_else(|e| e.into_inner()) = Some(v);
+        *self.vault.write().unwrap_or_else(|e| e.into_inner()) = Some(v);
     }
 
     fn with<T>(&self, f: impl FnOnce(&TuckVault) -> Result<T, TuckError>) -> VaultResult<T> {
@@ -134,11 +154,19 @@ impl BridgeVault for VaultSlot {
     }
 
     fn add(&self, i: host::LoginInput) -> VaultResult<String> {
-        self.with(|v| v.add(login_input(i)))
+        let r = self.with(|v| v.add(login_input(i)));
+        if r.is_ok() {
+            self.wrote();
+        }
+        r
     }
 
     fn update(&self, id: &str, i: host::LoginInput) -> VaultResult<()> {
-        self.with(|v| v.update(id.to_owned(), login_input(i)))
+        let r = self.with(|v| v.update(id.to_owned(), login_input(i)));
+        if r.is_ok() {
+            self.wrote();
+        }
+        r
     }
 
     fn generate_password(&self) -> VaultResult<Zeroizing<String>> {
@@ -181,7 +209,7 @@ impl BridgeVault for VaultSlot {
         c: &host::PasskeyCaller,
         i: host::PasskeyCreateInput,
     ) -> VaultResult<host::PasskeyRegistration> {
-        self.with(|v| {
+        let r = self.with(|v| {
             v.passkey_register(
                 caller(c),
                 core::PasskeyCreateInput {
@@ -206,7 +234,11 @@ impl BridgeVault for VaultSlot {
                 public_key_spki_der: r.public_key_spki_der,
                 algorithm: r.algorithm,
             })
-        })
+        });
+        if r.is_ok() {
+            self.wrote();
+        }
+        r
     }
 
     fn passkey_assert(

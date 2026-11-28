@@ -82,6 +82,8 @@ export interface PairProgress {
 export interface Settings {
   autoLockMinutes: number; lockOnScreenLock: boolean; clipboardClearSeconds: number;
   shortcut: string; openAtLogin: boolean; theme: "system" | "light" | "dark";
+  /** Windows only: Keylet is a passkey provider in Windows. Turning it on can reject `unsupported` (not installed, not Windows 11). */
+  windowsPasskeys: boolean;
 }
 
 // ---------------------------------------------------------------- vault

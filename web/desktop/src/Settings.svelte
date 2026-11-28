@@ -24,6 +24,7 @@
   let enabling = $state<QuickMethodInfo | null>(null);
   let removing = $state<ExtDevice | null>(null);
   let installing = $state(false);
+  const isWindows = /Windows/.test(navigator.userAgent);
 
   async function guard(fn: () => Promise<void>) {
     error = "";
@@ -49,6 +50,8 @@
       shortcut = s.shortcut;
       if (p.theme) applyTheme(s.theme);
     });
+    // A refused change (a switch that can't be turned on) puts the controls back.
+    if (error) s = await settingsGet().catch(() => s);
   }
   async function saveShortcut(e: Event) {
     e.preventDefault();
@@ -159,6 +162,10 @@
     {:else if tab === "general"}
       {#if s}
         <div class="s-group">
+          {#if isWindows}
+            <label class="check"><input type="checkbox" checked={s.windowsPasskeys} onchange={(e) => patch({ windowsPasskeys: e.currentTarget.checked })} />Use Keylet for passkeys in Windows</label>
+            <p class="muted">Windows offers Keylet whenever a website or app asks for a passkey. Needs Windows 11 and Keylet installed with its installer.</p>
+          {/if}
           <label class="check"><input type="checkbox" checked={s.openAtLogin} onchange={(e) => patch({ openAtLogin: e.currentTarget.checked })} />Open Keylet when I sign in</label>
           <form onsubmit={saveShortcut} class="s-short">
             <label for="s-sc">Pocket shortcut</label>

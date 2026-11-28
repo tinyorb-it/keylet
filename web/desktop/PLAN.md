@@ -78,7 +78,7 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
   - Settings tabs: Unlock (quick methods, auto-lock, lock on sleep/screen lock), Browser (paired extensions, manifest status + "Install for browsers"), General (open at login, shortcut, clipboard clear), Vault (change master password, Recovery Kit, import, export).
   - Ctrl shortcuts mirroring the Mac menu commands (HANDOFF: View/Item/Vault) with Ctrl for ⌘.
   - Done: same as step 4, plus `pnpm -C ../extension run typecheck` still passes (no shared-file breakage).
-- [ ] **6 Sync + devices (sonnet; opus reviews).**
+- [x] **6 Sync + devices (sonnet; opus reviews).**
   - Port the Mac sync driver (`apple/TuckKit/Sources/TuckKit/{VaultService,HTTPTransport,Devices,DeviceKeyStore,SyncSettings}.swift`) to `src-tauri/src/sync.rs` using `reqwest` (rustls, no native-tls) over `TuckVault`'s join/sponsor/begin_sync/`SyncSession`.
   - Event-driven: after an edit, on unlock, and on a 5-minute timer only while unlocked.
   - Add a Devices view in the window (list, remove with re-auth, add a device / join with the 6-word code).

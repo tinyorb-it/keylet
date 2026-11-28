@@ -30,7 +30,7 @@ const MESSAGES: Record<string, string> = {
 };
 export function friendly(e: unknown): string {
   // bad_request messages are written for people (the core never puts a secret in one).
-  if (e instanceof ApiError && e.code === "bad_request" && e.message) return e.message;
+  if (e instanceof ApiError && (e.code === "bad_request" || e.code === "unsupported") && e.message) return e.message;
   if (e instanceof ApiError) return MESSAGES[e.code] ?? "Something went wrong. Try again.";
   return "Something went wrong. Try again.";
 }

@@ -4,6 +4,7 @@
 //! - `commands`: the thin Tauri wrappers (`web/desktop/API.md`).
 //! - `bridge`: the extension bridge's vault and UI plugs (`tuck-ext-host`).
 //! - `shell`: windows, Pocket placement, global shortcut, autostart.
+//! - `passkeys`, `plugin`: the Windows passkey plugin's vault backend and its registration calls.
 //! - `sync`, `pair`: the sync driver (reqwest over the core's sans-IO rounds) and adding a device
 //!   with the 6-word code over the LAN.
 //! - `quick`, `clip`, `files`: thin glue to `keylet-platform`.
@@ -16,6 +17,8 @@ pub mod dto;
 pub mod error;
 pub mod files;
 pub mod pair;
+pub mod passkeys;
+pub mod plugin;
 pub mod quick;
 pub mod settings;
 pub mod shell;
@@ -108,8 +111,14 @@ fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error
     let state = AppState::new(paths, Arc::clone(&shell));
     app.manage(state.clone());
 
-    // step 7: if args contain keylet_platform::win_passkey::PLUGIN_ACTIVATE_ARG (`--plugin-activate`),
-    // start the COM plugin server here and answer the pending request with `state` (stays hidden).
+    // Windows starts the app with `--plugin-activate` to serve a passkey request. It stays hidden;
+    // a locked vault shows the Pocket unlock (`AppState::plugin_vault`). The class object is
+    // registered on every Windows start, so a running Keylet answers Windows itself.
+    let plugin_activate = args
+        .iter()
+        .any(|a| a == keylet_platform::win_passkey::PLUGIN_ACTIVATE_ARG);
+    #[cfg(windows)]
+    passkeys::start_com(&state);
 
     state.start_ext();
     match sync::ReqwestTransport::new() {
@@ -150,7 +159,7 @@ fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error
     #[cfg(windows)]
     apply_material(&handle);
 
-    if !args.iter().any(|a| a == "--hidden") {
+    if !plugin_activate && !args.iter().any(|a| a == "--hidden") {
         shell.show_main();
     }
     Ok(())

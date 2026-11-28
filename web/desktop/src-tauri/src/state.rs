@@ -11,6 +11,7 @@ use crate::dto::{
 use crate::error::{ApiError, ApiResult};
 use crate::files;
 use crate::pair::{self, PairHost};
+use crate::plugin::{PluginRegistry, SystemRegistry};
 use crate::quick;
 use crate::settings::{Settings, SettingsPatch};
 use crate::shell::Shell;
@@ -128,6 +129,9 @@ struct Inner {
     nm: Mutex<Option<Vec<NmBrowser>>>,
     sync: Mutex<Option<Arc<Driver>>>,
     pair: Mutex<Option<Arc<pair::Session>>>,
+    plugin: Mutex<Arc<dyn PluginRegistry>>,
+    /// One push of passkey metadata to Windows at a time.
+    plugin_sync: Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -141,7 +145,7 @@ impl AppState {
             Arc::new(Clip::default()),
             settings.clipboard_clear_seconds,
         ));
-        Self(Arc::new(Inner {
+        let state = Self(Arc::new(Inner {
             paths,
             slot: Arc::new(VaultSlot::default()),
             shell,
@@ -154,7 +158,19 @@ impl AppState {
             nm: Mutex::new(None),
             sync: Mutex::new(None),
             pair: Mutex::new(None),
-        }))
+            plugin: Mutex::new(Arc::new(SystemRegistry)),
+            plugin_sync: Mutex::new(()),
+        }));
+        // Logins and passkeys the extension writes sync and reach Windows' passkey list too.
+        let weak = Arc::downgrade(&state.0);
+        state.0.slot.set_on_write(Arc::new(move || {
+            if let Some(i) = weak.upgrade() {
+                let s = AppState(i);
+                s.kick_sync();
+                s.sync_passkeys_async();
+            }
+        }));
+        state
     }
 
     pub fn shell(&self) -> &Arc<dyn Shell> {
@@ -213,6 +229,7 @@ impl AppState {
 
     fn unlocked_event(&self) {
         self.touch();
+        self.sync_passkeys_async();
         self.invalidate_sync();
         self.kick_sync();
         if let Some(ext) = self
@@ -482,25 +499,25 @@ impl AppState {
         let v = self.open_vault()?;
         let base = v.get(id.clone())?;
         v.update(id.clone(), draft.into_input(Some(&base)))?;
-        self.kick_sync();
+        self.passkeys_changed();
         Ok(ItemDetail::from_record(&v.get(id)?))
     }
 
     pub fn trash(&self, id: String) -> ApiResult<()> {
         self.open_vault()?.trash(id)?;
-        self.kick_sync();
+        self.passkeys_changed();
         Ok(())
     }
 
     pub fn restore(&self, id: String) -> ApiResult<()> {
         self.open_vault()?.restore(id)?;
-        self.kick_sync();
+        self.passkeys_changed();
         Ok(())
     }
 
     pub fn delete_forever(&self, id: String) -> ApiResult<()> {
         self.open_vault()?.delete_forever(id)?;
-        self.kick_sync();
+        self.passkeys_changed();
         Ok(())
     }
 
@@ -511,7 +528,7 @@ impl AppState {
             v.delete_forever(r.id)?;
             n += 1;
         }
-        self.kick_sync();
+        self.passkeys_changed();
         Ok(n)
     }
 
@@ -649,7 +666,7 @@ impl AppState {
             .remove(import_id)
             .ok_or_else(ApiError::not_found)?;
         let r = v.import_commit(p.import)?;
-        self.kick_sync();
+        self.passkeys_changed();
         Ok(ImportResult {
             added: r.added,
             skipped: p.skipped,
@@ -1094,6 +1111,74 @@ impl AppState {
         self.cancel_pair();
     }
 
+    // ------------------------------------------------------------ Windows passkey plugin
+
+    /// Swaps the Windows registration calls (tests).
+    pub fn set_plugin_registry(&self, r: Arc<dyn PluginRegistry>) {
+        *self.0.plugin.lock().unwrap_or_else(|e| e.into_inner()) = r;
+    }
+
+    fn plugin(&self) -> Arc<dyn PluginRegistry> {
+        Arc::clone(&self.0.plugin.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// A passkey was added or deleted: sync, and tell Windows.
+    pub fn passkeys_changed(&self) {
+        self.kick_sync();
+        self.sync_passkeys_async();
+    }
+
+    /// Pushes passkey metadata to Windows (rp id, user name, credential id) when the plugin is
+    /// on and the vault is unlocked, off the calling thread.
+    pub fn sync_passkeys_async(&self) {
+        if !self.settings().windows_passkeys {
+            return;
+        }
+        let s = self.clone();
+        std::thread::spawn(move || {
+            let _ = s.sync_passkeys_now();
+        });
+    }
+
+    pub fn sync_passkeys_now(&self) -> ApiResult<()> {
+        let _one = self.0.plugin_sync.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(v) = self.0.slot.handle().filter(|v| v.is_unlocked()) else {
+            return Ok(());
+        };
+        self.plugin().sync(&crate::passkeys::credential_meta(&v))
+    }
+
+    /// The unlocked vault for a request from Windows. A locked vault tries Windows Hello when it is
+    /// on, then shows the Pocket unlock and waits up to `wait` for the user.
+    pub fn plugin_vault(
+        &self,
+        wait: Duration,
+    ) -> Result<Arc<TuckVault>, keylet_platform::win_passkey::ctap::CtapError> {
+        use keylet_platform::win_passkey::ctap::CtapError;
+        let v = self
+            .handle()
+            .map_err(|_| CtapError::Other)?
+            .ok_or(CtapError::Locked)?;
+        if !v.is_unlocked() {
+            let hello_on = v.vault_id().is_ok_and(|id| {
+                files::enabled_quick(&self.0.paths.dir, &id).contains(&QuickMethodId::Hello)
+            });
+            if hello_on && self.unlock_quick(QuickMethodId::Hello).is_ok() {
+                return Ok(v);
+            }
+            self.0.shell.show_pocket();
+            let deadline = std::time::Instant::now() + wait;
+            while !v.is_unlocked() {
+                if std::time::Instant::now() >= deadline {
+                    return Err(CtapError::Locked);
+                }
+                std::thread::sleep(Duration::from_millis(200));
+            }
+        }
+        self.touch();
+        Ok(v)
+    }
+
     // ------------------------------------------------------------ browser manifests
 
     /// Writes the native-messaging manifests for the browsers that exist (idempotent).
@@ -1121,6 +1206,10 @@ impl AppState {
                 .apply_shortcut(&old.shortcut, &new.shortcut)
                 .map_err(ApiError::bad_request)?;
         }
+        if new.windows_passkeys != old.windows_passkeys {
+            // Registering can fail (no package identity, not Windows 11): nothing is saved then.
+            self.plugin().set_registered(new.windows_passkeys)?;
+        }
         if new.open_at_login != old.open_at_login {
             self.0.shell.set_autostart(new.open_at_login);
         }
@@ -1130,6 +1219,9 @@ impl AppState {
             .clear_secs
             .store(new.clipboard_clear_seconds, Ordering::Relaxed);
         *self.0.settings.lock().unwrap_or_else(|e| e.into_inner()) = new.clone();
+        if new.windows_passkeys && !old.windows_passkeys {
+            self.sync_passkeys_async();
+        }
         Ok(new)
     }
 
@@ -1714,6 +1806,144 @@ mod tests {
         assert_eq!(
             a.pair_confirm(true, "pass".into()).unwrap_err().code,
             "pair_failed"
+        );
+    }
+
+    /// Records what the app tells Windows about its passkey plugin.
+    #[derive(Default)]
+    struct FakeRegistry {
+        registered: StdMutex<Vec<bool>>,
+        synced: StdMutex<Vec<Vec<keylet_platform::win_passkey::ctap::CredentialMeta>>>,
+        refuse: bool,
+    }
+    impl crate::plugin::PluginRegistry for FakeRegistry {
+        fn set_registered(&self, on: bool) -> ApiResult<()> {
+            if self.refuse {
+                return Err(ApiError::unsupported("not packaged"));
+            }
+            self.registered.lock().unwrap().push(on);
+            Ok(())
+        }
+        fn sync(
+            &self,
+            items: &[keylet_platform::win_passkey::ctap::CredentialMeta],
+        ) -> ApiResult<()> {
+            self.synced.lock().unwrap().push(items.to_vec());
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn the_windows_passkey_toggle_registers_and_a_refusal_changes_nothing() {
+        let (_d, s) = state_with(Arc::new(NullShell));
+        let reg = Arc::new(FakeRegistry::default());
+        s.set_plugin_registry(reg.clone());
+        let on = SettingsPatch {
+            windows_passkeys: Some(true),
+            ..Default::default()
+        };
+        assert!(s.settings_set(&on).unwrap().windows_passkeys);
+        let off = SettingsPatch {
+            windows_passkeys: Some(false),
+            ..Default::default()
+        };
+        assert!(!s.settings_set(&off).unwrap().windows_passkeys);
+        assert_eq!(*reg.registered.lock().unwrap(), [true, false]);
+
+        let refusing = Arc::new(FakeRegistry {
+            refuse: true,
+            ..Default::default()
+        });
+        s.set_plugin_registry(refusing);
+        assert_eq!(s.settings_set(&on).unwrap_err().code, "unsupported");
+        assert!(
+            !s.settings().windows_passkeys,
+            "a refused change is not saved"
+        );
+    }
+
+    #[test]
+    fn the_passkey_backend_creates_signs_and_tells_windows() {
+        use keylet_platform::win_passkey::ctap::{
+            CtapError, GetAssertionRequest, MakeCredentialRequest, PasskeyBackend,
+        };
+        let (_d, s) = state_with(Arc::new(NullShell));
+        let reg = Arc::new(FakeRegistry::default());
+        s.set_plugin_registry(reg.clone());
+        s.create_vault("plugin pass".into()).unwrap();
+        s.settings_set(&SettingsPatch {
+            windows_passkeys: Some(true),
+            ..Default::default()
+        })
+        .unwrap();
+        let backend = crate::passkeys::VaultBackend::with_wait(
+            s.clone(),
+            std::time::Duration::from_millis(50),
+        );
+        assert!(!backend.is_locked());
+
+        let made = backend
+            .make_credential(
+                MakeCredentialRequest {
+                    client_data_hash: vec![7; 32],
+                    rp_id: "example.com".into(),
+                    rp_name: "Example".into(),
+                    user_id: vec![1, 2, 3],
+                    user_name: "sam".into(),
+                    user_display_name: "Sam".into(),
+                    algorithms: vec![-7],
+                    exclude_credentials: Vec::new(),
+                    resident_key: true,
+                    user_verification: true,
+                },
+                0,
+            )
+            .unwrap();
+        assert!(!made.credential_id.is_empty());
+        assert!(!made.attestation_object.is_empty());
+        wait_for("the passkey list for Windows", || {
+            reg.synced.lock().unwrap().last().is_some_and(|l| {
+                l.len() == 1 && l[0].rp_id == "example.com" && l[0].user_name == "sam"
+            })
+        });
+
+        let get = |allow: Vec<Vec<u8>>| GetAssertionRequest {
+            rp_id: "example.com".into(),
+            client_data_hash: vec![9; 32],
+            allow_credentials: allow,
+            user_verification: true,
+        };
+        let a = backend.get_assertion(get(Vec::new()), 0).unwrap();
+        assert_eq!(a.credential_id, made.credential_id);
+        assert!(!a.signature.is_empty());
+        assert_eq!(
+            backend
+                .get_assertion(get(vec![vec![0xee; 16]]), 0)
+                .unwrap_err(),
+            CtapError::NoCredentials
+        );
+        let other = GetAssertionRequest {
+            rp_id: "other.example".into(),
+            ..get(Vec::new())
+        };
+        assert_eq!(
+            backend.get_assertion(other, 0).unwrap_err(),
+            CtapError::NoCredentials
+        );
+
+        // Deleting the login tells Windows again.
+        let id = s.list(false, None, None).unwrap().items[0].id.clone();
+        s.trash(id).unwrap();
+        wait_for("the list after the delete", || {
+            reg.synced.lock().unwrap().last().is_some_and(Vec::is_empty)
+        });
+
+        // Locked: the request waits for the unlock, then gives up.
+        s.lock().unwrap();
+        assert!(backend.is_locked());
+        assert_eq!(
+            backend.get_assertion(get(Vec::new()), 0).unwrap_err(),
+            CtapError::Locked
         );
     }
 }

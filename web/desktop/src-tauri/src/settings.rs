@@ -24,6 +24,8 @@ pub struct Settings {
     pub shortcut: String,
     pub open_at_login: bool,
     pub theme: Theme,
+    /// Windows only: Keylet is registered as a passkey provider in Windows (ADR 0007 section 7).
+    pub windows_passkeys: bool,
 }
 
 impl Default for Settings {
@@ -35,6 +37,7 @@ impl Default for Settings {
             shortcut: DEFAULT_SHORTCUT.into(),
             open_at_login: false,
             theme: Theme::System,
+            windows_passkeys: false,
         }
     }
 }
@@ -49,6 +52,7 @@ pub struct SettingsPatch {
     pub shortcut: Option<String>,
     pub open_at_login: Option<bool>,
     pub theme: Option<Theme>,
+    pub windows_passkeys: Option<bool>,
 }
 
 impl Settings {
@@ -102,6 +106,9 @@ impl Settings {
         }
         if let Some(v) = patch.theme {
             s.theme = v;
+        }
+        if let Some(v) = patch.windows_passkeys {
+            s.windows_passkeys = v;
         }
         Ok(s)
     }

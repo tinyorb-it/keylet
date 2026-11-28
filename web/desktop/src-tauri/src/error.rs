@@ -48,6 +48,13 @@ impl From<TuckError> for ApiError {
                     retry_after_ms.div_ceil(1000)
                 ),
             ),
+            // Their own codes (CRYPTO section 11): a wrong archive password must never reach the
+            // master-password back-off, so it is not `wrong_password`.
+            TuckError::ArchivePasswordRequired
+            | TuckError::ImportEncryptedBitwarden {
+                password_protected: true,
+            } => Self::new("archive_password_required", msg),
+            TuckError::ArchiveWrongPassword => Self::new("archive_wrong_password", msg),
             TuckError::Locked => Self::locked(),
             TuckError::NotFound => Self::not_found(),
             TuckError::WrongRecoveryKey | TuckError::InvalidRecoveryKey | TuckError::NoRecovery => {
@@ -68,8 +75,6 @@ impl From<TuckError> for ApiError {
             | TuckError::ImportUnrecognized
             | TuckError::ImportMalformed { .. }
             | TuckError::ImportEncryptedBitwarden { .. }
-            | TuckError::ArchivePasswordRequired
-            | TuckError::ArchiveWrongPassword
             | TuckError::WeakExportPassword
             | TuckError::FileExists => Self::bad_request(msg),
             TuckError::Corrupt | TuckError::ExtChannel | TuckError::Internal { .. } => {
@@ -125,6 +130,14 @@ mod tests {
         assert_eq!(r.code, "rate_limited");
         assert!(r.message.contains("2 seconds"));
         assert_eq!(ApiError::from(TuckError::FileExists).code, "bad_request");
+        assert_eq!(
+            ApiError::from(TuckError::ArchiveWrongPassword).code,
+            "archive_wrong_password"
+        );
+        assert_eq!(
+            ApiError::from(TuckError::ArchivePasswordRequired).code,
+            "archive_password_required"
+        );
         assert_eq!(ApiError::from(PlatformError::Cancelled).code, "cancelled");
         assert_eq!(
             ApiError::from(PlatformError::Invalidated).code,

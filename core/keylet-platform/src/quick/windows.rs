@@ -33,7 +33,7 @@ macro_rules! wait {
 }
 
 /// DPAPI, user scope, no UI.
-fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
+pub(crate) fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: data.len() as u32,
         pbData: data.as_ptr().cast_mut(),
@@ -58,7 +58,7 @@ fn dpapi_protect(data: &[u8]) -> Result<Vec<u8>> {
     }
 }
 
-fn dpapi_unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
+pub(crate) fn dpapi_unprotect(data: &[u8]) -> Result<Zeroizing<Vec<u8>>> {
     let input = CRYPT_INTEGER_BLOB {
         cbData: data.len() as u32,
         pbData: data.as_ptr().cast_mut(),

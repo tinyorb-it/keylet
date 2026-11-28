@@ -4,22 +4,27 @@
 use crate::bridge::{Hub, HubUi, VaultSlot};
 use crate::clip::Clip;
 use crate::dto::{
-    self, ExtDevice, Field, ImportPreview, ImportResult, ItemDetail, ItemDraft, ItemSummary,
-    NmBrowser, Page, PassphraseOptions, PasswordOptions, QuickMethodId, QuickMethodInfo,
-    RecoveryKit, Strength, TotpCode, VaultState, VaultStatus,
+    self, DeviceInfo, ExtDevice, Field, ImportPreview, ImportResult, ItemDetail, ItemDraft,
+    ItemSummary, NmBrowser, Page, PassphraseOptions, PasswordOptions, QuickMethodId,
+    QuickMethodInfo, RecoveryKit, Strength, TotpCode, VaultState, VaultStatus,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::files;
+use crate::pair::{self, PairHost};
 use crate::quick;
 use crate::settings::{Settings, SettingsPatch};
 use crate::shell::Shell;
+use crate::sync::{self, Driver, SyncHost, SyncStatus, Transport};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex, Weak};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tuck_ext_host::{BridgeCore, ExtStore, ServerConfig, ServerHandle, UsageStore};
-use tuck_ffi::{self as core, ExportFormat, KdfClass, PendingImport, TuckError, TuckVault};
+use tuck_ffi::{
+    self as core, DeviceMetaRecord, ExportFormat, KdfClass, PendingImport, TuckError, TuckVault,
+};
+use tuck_pair::code::WordCode;
 use zeroize::Zeroizing;
 
 /// The browser extension's fixed ID (same file the extension build and `keylet-nm` read).
@@ -31,6 +36,41 @@ fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
+/// The Argon2 class this device uses (the cheapest in tests).
+fn kdf_class() -> KdfClass {
+    if cfg!(test) {
+        KdfClass::Constrained
+    } else {
+        KdfClass::Desktop
+    }
+}
+
+fn platform_label() -> &'static str {
+    if cfg!(windows) {
+        "Windows"
+    } else if cfg!(target_os = "linux") {
+        "Linux"
+    } else {
+        "macOS"
+    }
+}
+
+/// What this device tells the vault about itself (sealed under the vault key before it syncs).
+fn device_meta() -> DeviceMetaRecord {
+    let name = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .ok()
+        .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "Computer".to_owned());
+    DeviceMetaRecord {
+        name,
+        platform: platform_label().to_owned(),
+        model: "PC".to_owned(),
+    }
 }
 
 fn unix_secs() -> u64 {
@@ -56,6 +96,8 @@ pub struct Paths {
     /// The vault file's folder: device keys, quick-unlock blobs and state, extension key and pairs.
     pub dir: PathBuf,
     pub settings_file: PathBuf,
+    /// The sync server address (`sync.json`, next to the settings).
+    pub sync_file: PathBuf,
 }
 
 impl Paths {
@@ -67,6 +109,7 @@ impl Paths {
             vault_file,
             dir,
             settings_file: config_dir.join("settings.json"),
+            sync_file: config_dir.join("sync.json"),
         }
     }
 }
@@ -83,6 +126,8 @@ struct Inner {
     /// Unix ms of the last command that needed the vault; the idle lock reads it.
     last_activity: AtomicI64,
     nm: Mutex<Option<Vec<NmBrowser>>>,
+    sync: Mutex<Option<Arc<Driver>>>,
+    pair: Mutex<Option<Arc<pair::Session>>>,
 }
 
 #[derive(Clone)]
@@ -107,6 +152,8 @@ impl AppState {
             next_import: AtomicU64::new(1),
             last_activity: AtomicI64::new(now_ms()),
             nm: Mutex::new(None),
+            sync: Mutex::new(None),
+            pair: Mutex::new(None),
         }))
     }
 
@@ -166,6 +213,8 @@ impl AppState {
 
     fn unlocked_event(&self) {
         self.touch();
+        self.invalidate_sync();
+        self.kick_sync();
         if let Some(ext) = self
             .0
             .ext
@@ -186,6 +235,7 @@ impl AppState {
                 state: VaultState::None,
                 vault_id: None,
                 quick: Vec::new(),
+                keyring_warning: false,
             });
         };
         let id = v.vault_id()?;
@@ -196,6 +246,7 @@ impl AppState {
             } else {
                 VaultState::Locked
             },
+            keyring_warning: files::device_keys_in_file(&self.0.paths.dir, &id),
             vault_id: Some(id),
             quick,
         })
@@ -216,14 +267,10 @@ impl AppState {
         let v = TuckVault::create(
             self.0.paths.vault_file.to_string_lossy().into_owned(),
             (*password).clone(),
-            if cfg!(test) {
-                KdfClass::Constrained
-            } else {
-                KdfClass::Desktop
-            },
+            kdf_class(),
             keys.to_vec(),
             id.clone(),
-            None,
+            Some(device_meta()),
         )?;
         let kit = v
             .take_recovery_kit()
@@ -284,6 +331,8 @@ impl AppState {
 
     /// Locks the vault, drops pending imports, tells the extension sessions and the windows.
     pub fn lock(&self) -> ApiResult<()> {
+        self.invalidate_sync();
+        self.cancel_pair();
         if let Some(v) = self.0.slot.handle() {
             v.lock()?;
         }
@@ -336,6 +385,7 @@ impl AppState {
         let v = self.open_vault()?;
         v.change_password((*current).clone(), (*next).clone())?;
         self.wipe_quick(&v.vault_id()?);
+        self.kick_sync();
         Ok(())
     }
 
@@ -424,6 +474,7 @@ impl AppState {
     pub fn add_item(&self, draft: ItemDraft) -> ApiResult<ItemDetail> {
         let v = self.open_vault()?;
         let id = v.add(draft.into_input(None))?;
+        self.kick_sync();
         Ok(ItemDetail::from_record(&v.get(id)?))
     }
 
@@ -431,19 +482,26 @@ impl AppState {
         let v = self.open_vault()?;
         let base = v.get(id.clone())?;
         v.update(id.clone(), draft.into_input(Some(&base)))?;
+        self.kick_sync();
         Ok(ItemDetail::from_record(&v.get(id)?))
     }
 
     pub fn trash(&self, id: String) -> ApiResult<()> {
-        Ok(self.open_vault()?.trash(id)?)
+        self.open_vault()?.trash(id)?;
+        self.kick_sync();
+        Ok(())
     }
 
     pub fn restore(&self, id: String) -> ApiResult<()> {
-        Ok(self.open_vault()?.restore(id)?)
+        self.open_vault()?.restore(id)?;
+        self.kick_sync();
+        Ok(())
     }
 
     pub fn delete_forever(&self, id: String) -> ApiResult<()> {
-        Ok(self.open_vault()?.delete_forever(id)?)
+        self.open_vault()?.delete_forever(id)?;
+        self.kick_sync();
+        Ok(())
     }
 
     pub fn empty_trash(&self) -> ApiResult<u32> {
@@ -453,6 +511,7 @@ impl AppState {
             v.delete_forever(r.id)?;
             n += 1;
         }
+        self.kick_sync();
         Ok(n)
     }
 
@@ -547,9 +606,13 @@ impl AppState {
 
     // ------------------------------------------------------------ import / export
 
-    pub fn import_begin(&self, path: String) -> ApiResult<ImportPreview> {
+    /// `password` opens an encrypted `.tuck` archive or a password-protected Bitwarden file. Without
+    /// it those fail `archive_password_required`; a wrong one fails `archive_wrong_password`, which
+    /// is a different code from `wrong_password` so the UI never treats it as an unlock attempt.
+    pub fn import_begin(&self, path: String, password: Option<String>) -> ApiResult<ImportPreview> {
         self.open_vault()?;
-        let pending = core::read_import_file(path, None)?;
+        let password = password.filter(|p| !p.is_empty());
+        let pending = core::read_import_file(path, password)?;
         let skipped = pending.skipped();
         let id = format!(
             "import-{}",
@@ -586,6 +649,7 @@ impl AppState {
             .remove(import_id)
             .ok_or_else(ApiError::not_found)?;
         let r = v.import_commit(p.import)?;
+        self.kick_sync();
         Ok(ImportResult {
             added: r.added,
             skipped: p.skipped,
@@ -771,6 +835,265 @@ impl AppState {
         }
     }
 
+    // ------------------------------------------------------------ sync
+
+    /// Starts the sync worker (a round after edits and unlocks, and every `interval` while the
+    /// vault is unlocked). The app calls this once at startup.
+    pub fn start_sync(
+        &self,
+        transport: Arc<dyn Transport>,
+        interval: Duration,
+        debounce: Duration,
+    ) {
+        let host = Arc::new(SyncHostImpl(Arc::downgrade(&self.0)));
+        let driver = Driver::new(host, transport);
+        driver.start(interval, debounce);
+        *self.0.sync.lock().unwrap_or_else(|e| e.into_inner()) = Some(driver);
+    }
+
+    pub fn stop_sync(&self) {
+        if let Some(d) = self.driver() {
+            d.stop();
+        }
+    }
+
+    fn driver(&self) -> Option<Arc<Driver>> {
+        self.0
+            .sync
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+    }
+
+    fn kick_sync(&self) {
+        if let Some(d) = self.driver() {
+            d.kick();
+        }
+    }
+
+    fn invalidate_sync(&self) {
+        if let Some(d) = self.driver() {
+            d.invalidate();
+        }
+    }
+
+    fn server(&self) -> Option<String> {
+        sync::load_server(&self.0.paths.sync_file)
+    }
+
+    pub fn sync_status(&self) -> SyncStatus {
+        match self.driver() {
+            Some(d) => d.status(),
+            None => {
+                let server = self.server();
+                SyncStatus {
+                    configured: server.is_some(),
+                    server,
+                    ..SyncStatus::default()
+                }
+            }
+        }
+    }
+
+    /// Sets (or, with `None` or empty, clears) the sync server. Only `https`, or `http` on the
+    /// user's own network, is accepted.
+    pub fn sync_set_server(&self, url: Option<String>) -> ApiResult<SyncStatus> {
+        let url = url.map(|u| u.trim().to_owned()).filter(|u| !u.is_empty());
+        match url {
+            None => sync::save_server(&self.0.paths.sync_file, None)?,
+            Some(u) => {
+                let parsed = sync::parse_server(&u)?;
+                sync::save_server(&self.0.paths.sync_file, Some(parsed.as_str()))?;
+            }
+        }
+        self.kick_sync();
+        Ok(self.sync_status())
+    }
+
+    /// One round now. Needs the unlocked vault; a failure shows in `lastError`.
+    pub fn sync_now(&self) -> ApiResult<SyncStatus> {
+        self.open_vault()?;
+        match self.driver() {
+            Some(d) => Ok(d.run_now()),
+            None => Err(ApiError::unsupported("Sync is not running.")),
+        }
+    }
+
+    // ------------------------------------------------------------ devices
+
+    pub fn devices(&self) -> ApiResult<Vec<DeviceInfo>> {
+        Ok(self
+            .open_vault()?
+            .devices()?
+            .into_iter()
+            .map(DeviceInfo::from_core)
+            .collect())
+    }
+
+    /// Removes a device (`lost` marks it lost) and rotates the vault key. Re-authenticates with
+    /// the master password in the core (`wrong_password`).
+    pub fn device_remove(&self, id: &str, password: String, lost: bool) -> ApiResult<()> {
+        let password = Zeroizing::new(password);
+        let id = dto::unhex(id).ok_or_else(|| ApiError::bad_request("Bad device id."))?;
+        self.open_vault()?
+            .remove_device((*password).clone(), id, lost)?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    // ------------------------------------------------------------ pairing (6-word code, LAN)
+
+    fn pair_host(&self) -> Arc<dyn PairHost> {
+        Arc::new(PairEmit(Arc::clone(&self.0.shell)))
+    }
+
+    fn cancel_pair(&self) {
+        if let Some(s) = self.0.pair.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            s.cancel();
+        }
+    }
+
+    fn set_pair(&self, s: Arc<pair::Session>) {
+        *self.0.pair.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+    }
+
+    /// Sponsor: shows a new 6-word code and waits for the new device on this network.
+    pub fn pair_start(&self) -> ApiResult<String> {
+        self.pair_start_net(pair::DISCOVERY_PORT)
+            .map(|(code, _)| code)
+    }
+
+    fn pair_start_net(&self, discovery_port: u16) -> ApiResult<(String, u16)> {
+        let v = self.open_vault()?;
+        let id = v.vault_id()?;
+        let keys = self.device_keys(&id)?;
+        let device_id: [u8; 16] = v
+            .devices()?
+            .into_iter()
+            .find(|d| d.this_device)
+            .and_then(|d| d.id.try_into().ok())
+            .ok_or_else(|| ApiError::internal("This device is not in the vault."))?;
+        self.cancel_pair();
+        let code = WordCode::generate().map_err(|_| ApiError::internal("No random source."))?;
+        let cfg = pair::SponsorConfig {
+            keys,
+            device_id,
+            platform: platform_label().to_owned(),
+            discovery_port,
+        };
+        let (session, port) = pair::start_sponsor(cfg, &code, self.pair_host())
+            .map_err(|e| ApiError::new("pair_failed", e.to_string()))?;
+        self.set_pair(session);
+        Ok((code.as_str().to_owned(), port))
+    }
+
+    /// Joiner (a device with no vault yet): looks for the sponsor that shows `code`.
+    pub fn pair_join(&self, code: &str) -> ApiResult<()> {
+        self.pair_join_net(code, pair::default_targets())
+    }
+
+    fn pair_join_net(&self, code: &str, targets: Vec<std::net::SocketAddr>) -> ApiResult<()> {
+        if self.handle()?.is_some() || self.0.paths.vault_file.exists() {
+            return Err(ApiError::new("vault_exists", "A vault already exists."));
+        }
+        let code = WordCode::parse(code)
+            .map_err(|_| ApiError::bad_request("Check the six words and try again."))?;
+        self.cancel_pair();
+        let keys = Zeroizing::new(core::generate_device_keys()?);
+        let record = core::joiner_record(keys.to_vec(), kdf_class(), Some(device_meta()))?;
+        let session = pair::start_joiner(
+            keys,
+            record,
+            platform_label(),
+            &code,
+            targets,
+            self.pair_host(),
+        )
+        .map_err(|e| ApiError::new("pair_failed", e.to_string()))?;
+        self.set_pair(session);
+        Ok(())
+    }
+
+    /// "They match" (`accept`) or "They don't match". Both sides give the master password: the
+    /// sponsor to admit the device, the joiner to open the vault it receives. A wrong password
+    /// (`wrong_password`) leaves the pairing open for another try.
+    pub fn pair_confirm(&self, accept: bool, password: String) -> ApiResult<()> {
+        let password = Zeroizing::new(password);
+        let session = self
+            .0
+            .pair
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+            .filter(|s| !s.is_over())
+            .ok_or_else(|| ApiError::new("pair_failed", "There is no pairing in progress."))?;
+        if !accept {
+            self.cancel_pair();
+            return Ok(());
+        }
+        match session.role {
+            pair::Role::Sponsor => self.confirm_sponsor(&session, &password),
+            pair::Role::Joiner => self.confirm_joiner(&session, &password),
+        }
+    }
+
+    fn confirm_sponsor(&self, session: &Arc<pair::Session>, password: &str) -> ApiResult<()> {
+        let v = self.open_vault()?;
+        let record = session
+            .joiner_record()
+            .ok_or_else(|| ApiError::new("pair_failed", "The other device isn't ready yet."))?;
+        // Re-checks the master password in the core, admits the device, builds the Welcome.
+        let bundle = v.sponsor(password.to_owned(), record)?;
+        session
+            .deliver(&bundle.welcome, &bundle.export)
+            .map_err(|e| ApiError::new("pair_failed", e.to_string()))?;
+        self.0.pair.lock().unwrap_or_else(|e| e.into_inner()).take();
+        self.kick_sync();
+        Ok(())
+    }
+
+    fn confirm_joiner(&self, session: &Arc<pair::Session>, password: &str) -> ApiResult<()> {
+        let (welcome, export) = session
+            .take_artifacts(Duration::from_secs(60))
+            .map_err(|e| ApiError::new("pair_failed", e.to_string()))?;
+        if !core::welcome_check_password(welcome.clone(), password.to_owned())? {
+            return Err(TuckError::WrongPassword.into());
+        }
+        let id = dto::hex(&core::welcome_vault_id(welcome.clone())?);
+        let keys = session
+            .take_joiner_keys()
+            .ok_or_else(|| ApiError::new("pair_failed", "The pairing was already used."))?;
+        // The keys first, as in `create_vault`: a crash never leaves a vault whose keys were lost.
+        std::fs::create_dir_all(&self.0.paths.dir)?;
+        keylet_platform::devkeys::save(&self.0.paths.dir, &id, &keys)
+            .map_err(|_| ApiError::internal("The device keys could not be saved."))?;
+        let joined = TuckVault::join(
+            self.0.paths.vault_file.to_string_lossy().into_owned(),
+            welcome,
+            password.to_owned(),
+            kdf_class(),
+            keys.to_vec(),
+            export,
+        );
+        let v = match joined {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = keylet_platform::devkeys::delete(&self.0.paths.dir, &id);
+                session.cancel();
+                return Err(e.into());
+            }
+        };
+        self.0.slot.set(v);
+        self.0.pair.lock().unwrap_or_else(|e| e.into_inner()).take();
+        session.done();
+        self.unlocked_event();
+        Ok(())
+    }
+
+    pub fn pair_cancel(&self) {
+        self.cancel_pair();
+    }
+
     // ------------------------------------------------------------ browser manifests
 
     /// Writes the native-messaging manifests for the browsers that exist (idempotent).
@@ -826,6 +1149,38 @@ impl AppState {
     pub fn session_lock(&self) {
         if self.settings().lock_on_screen_lock && self.is_unlocked() {
             let _ = self.lock();
+        }
+    }
+}
+
+/// The sync driver's view of the app. A weak handle, so the worker never keeps the app alive.
+struct SyncHostImpl(Weak<Inner>);
+
+impl SyncHost for SyncHostImpl {
+    fn vault(&self) -> Option<Arc<TuckVault>> {
+        self.0.upgrade()?.slot.handle()
+    }
+    fn server(&self) -> Option<String> {
+        sync::load_server(&self.0.upgrade()?.paths.sync_file)
+    }
+    fn publish(&self, status: &SyncStatus) {
+        if let (Some(i), Ok(v)) = (self.0.upgrade(), serde_json::to_value(status)) {
+            i.shell.emit("sync-status", v);
+        }
+    }
+    fn changed(&self) {
+        if let Some(i) = self.0.upgrade() {
+            i.shell.emit("sync-changed", serde_json::Value::Null);
+        }
+    }
+}
+
+struct PairEmit(Arc<dyn Shell>);
+
+impl PairHost for PairEmit {
+    fn progress(&self, p: &pair::Progress) {
+        if let Ok(v) = serde_json::to_value(p) {
+            self.0.emit("pair-progress", v);
         }
     }
 }
@@ -1052,7 +1407,7 @@ mod tests {
             "bad_request",
             "never overwrites"
         );
-        let preview = s.import_begin(out.to_string_lossy().into()).unwrap();
+        let preview = s.import_begin(out.to_string_lossy().into(), None).unwrap();
         assert_eq!(preview.count, 1);
         let r = s.import_commit(&preview.import_id).unwrap();
         assert_eq!(r.added, 1);
@@ -1136,6 +1491,229 @@ mod tests {
             } else {
                 "unsupported"
             }
+        );
+    }
+
+    /// A shell that keeps every event with its payload.
+    #[derive(Default)]
+    struct Collect(StdMutex<Vec<(String, serde_json::Value)>>);
+    impl Shell for Collect {
+        fn emit(&self, event: &str, p: serde_json::Value) {
+            self.0.lock().unwrap().push((event.to_owned(), p));
+        }
+        fn show_main(&self) {}
+        fn show_pocket(&self) {}
+        fn hide_pocket(&self) {}
+        fn main_hwnd(&self) -> Option<isize> {
+            None
+        }
+        fn apply_shortcut(&self, _o: &str, _n: &str) -> Result<(), String> {
+            Ok(())
+        }
+        fn set_autostart(&self, _on: bool) {}
+    }
+    impl Collect {
+        /// The last `pair-progress` payload.
+        fn pair_phase(&self) -> Option<(String, serde_json::Value)> {
+            self.0
+                .lock()
+                .unwrap()
+                .iter()
+                .rev()
+                .find(|(e, _)| e == "pair-progress")
+                .map(|(_, p)| {
+                    (
+                        p["phase"].as_str().unwrap_or_default().to_owned(),
+                        p.clone(),
+                    )
+                })
+        }
+    }
+
+    fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
+        for _ in 0..400 {
+            if f() {
+                return;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    #[test]
+    fn sync_settings_status_and_a_round_over_a_fake_transport() {
+        let shell = Arc::new(Collect::default());
+        let (_d, s) = state_with(shell.clone());
+        s.start_sync(
+            Arc::new(sync::tests::FakeServer::default()),
+            Duration::from_secs(3600),
+            Duration::from_millis(10),
+        );
+        assert!(!s.sync_status().configured);
+        s.create_vault("sync pass".into()).unwrap();
+        assert_eq!(s.sync_now().unwrap().last_synced_at, None, "no server yet");
+
+        assert_eq!(
+            s.sync_set_server(Some("http://example.com".into()))
+                .unwrap_err()
+                .code,
+            "bad_request"
+        );
+        let st = s
+            .sync_set_server(Some(" http://localhost:9 ".into()))
+            .unwrap();
+        assert!(st.configured);
+        let st = s.sync_now().unwrap();
+        assert!(st.last_synced_at.is_some());
+        assert_eq!(st.last_error, None);
+        assert!(
+            shell
+                .0
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(e, _)| e == "sync-status"),
+            "the status is emitted"
+        );
+        assert!(!s.sync_set_server(None).unwrap().configured);
+
+        s.lock().unwrap();
+        assert_eq!(s.sync_now().unwrap_err().code, "locked");
+        s.stop_sync();
+    }
+
+    #[test]
+    fn an_edit_kicks_a_round_on_the_worker() {
+        let (_d, s) = state_with(Arc::new(NullShell));
+        s.start_sync(
+            Arc::new(sync::tests::FakeServer::default()),
+            Duration::from_secs(3600),
+            Duration::from_millis(10),
+        );
+        s.create_vault("kick pass".into()).unwrap();
+        s.sync_set_server(Some("http://localhost:9".into()))
+            .unwrap();
+        s.add_item(draft("Edited", "pw")).unwrap();
+        wait_for("the round after the edit", || {
+            s.sync_status().last_synced_at.is_some()
+        });
+        s.stop_sync();
+    }
+
+    #[test]
+    fn devices_list_and_removal_need_the_master_password() {
+        let (_d, s) = state_with(Arc::new(NullShell));
+        s.create_vault("dev pass".into()).unwrap();
+        let list = s.devices().unwrap();
+        assert_eq!(list.len(), 1);
+        assert!(list[0].this_device);
+        assert!(list[0].name.is_some(), "this device names itself");
+        assert_eq!(
+            s.device_remove(&list[0].id, "dev pass".into(), false)
+                .unwrap_err()
+                .code,
+            "bad_request",
+            "this device can't remove itself"
+        );
+        assert_eq!(
+            s.device_remove("zz", "dev pass".into(), false)
+                .unwrap_err()
+                .code,
+            "bad_request"
+        );
+    }
+
+    #[test]
+    fn a_device_joins_with_the_six_word_code() {
+        let sa = Arc::new(Collect::default());
+        let sb = Arc::new(Collect::default());
+        let (_da, a) = state_with(sa.clone());
+        let (_db, b) = state_with(sb.clone());
+        a.create_vault("shared pass".into()).unwrap();
+        a.add_item(draft("From A", "pw-a")).unwrap();
+
+        let (code, port) = a.pair_start_net(0).unwrap();
+        assert_eq!(code.split(' ').count(), 6);
+        // A wrong word count never starts anything.
+        assert_eq!(b.pair_join("one two").unwrap_err().code, "bad_request");
+        b.pair_join_net(&code, vec![([127, 0, 0, 1], port).into()])
+            .unwrap();
+        wait_for("both emoji screens", || {
+            sa.pair_phase().is_some_and(|(p, _)| p == "confirm")
+                && sb.pair_phase().is_some_and(|(p, _)| p == "confirm")
+        });
+        let (sas_a, sas_b) = (
+            sa.pair_phase().unwrap().1["sas"].clone(),
+            sb.pair_phase().unwrap().1["sas"].clone(),
+        );
+        assert_eq!(sas_a, sas_b, "both screens show the same four emoji");
+        assert_eq!(sas_a.as_array().unwrap().len(), 4);
+
+        // The joiner waits for the Welcome, so it confirms on its own thread.
+        let b2 = b.clone();
+        let joiner = std::thread::spawn(move || {
+            // A wrong master password leaves the pairing open.
+            let first = b2.pair_confirm(true, "not it".into());
+            assert!(first.is_err());
+            b2
+        });
+        // The sponsor needs the right password; a wrong one is refused and can be retried.
+        assert_eq!(
+            a.pair_confirm(true, "wrong".into()).unwrap_err().code,
+            "wrong_password"
+        );
+        a.pair_confirm(true, "shared pass".into()).unwrap();
+        let b = joiner.join().unwrap();
+        assert_eq!(
+            b.status().unwrap().state,
+            VaultState::None,
+            "still not joined"
+        );
+        assert_eq!(
+            b.pair_confirm(true, "not it".into()).unwrap_err().code,
+            "wrong_password"
+        );
+        b.pair_confirm(true, "shared pass".into()).unwrap();
+
+        assert_eq!(b.status().unwrap().state, VaultState::Unlocked);
+        let titles: Vec<_> = b
+            .list(false, None, None)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| i.title)
+            .collect();
+        assert_eq!(titles, ["From A"]);
+        assert_eq!(a.devices().unwrap().len(), 2);
+        assert_eq!(b.devices().unwrap().len(), 2);
+        assert_eq!(sb.pair_phase().unwrap().0, "done");
+        assert_eq!(sa.pair_phase().unwrap().0, "done");
+        // The joiner's vault opens again with the same keys.
+        b.lock().unwrap();
+        b.unlock("shared pass".into()).unwrap();
+    }
+
+    #[test]
+    fn a_wrong_code_ends_the_pairing_for_good() {
+        let sa = Arc::new(Collect::default());
+        let sb = Arc::new(Collect::default());
+        let (_da, a) = state_with(sa.clone());
+        let (_db, b) = state_with(sb.clone());
+        a.create_vault("pass".into()).unwrap();
+        let (_code, port) = a.pair_start_net(0).unwrap();
+        // Another code: the instance name differs, so the sponsor never answers; the joiner keeps
+        // looking until it is cancelled.
+        let other = WordCode::generate().unwrap();
+        b.pair_join_net(other.as_str(), vec![([127, 0, 0, 1], port).into()])
+            .unwrap();
+        b.pair_cancel();
+        wait_for("the cancel", || {
+            sb.pair_phase().is_some_and(|(p, _)| p == "failed")
+        });
+        a.pair_cancel();
+        assert_eq!(
+            a.pair_confirm(true, "pass".into()).unwrap_err().code,
+            "pair_failed"
         );
     }
 }

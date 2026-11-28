@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-pair-join"
+description = "Enables the pair_join command without any pre-configured scope."
+commands.allow = ["pair_join"]
+
+[[permission]]
+identifier = "deny-pair-join"
+description = "Denies the pair_join command without any pre-configured scope."
+commands.deny = ["pair_join"]

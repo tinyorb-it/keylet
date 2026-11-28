@@ -40,6 +40,15 @@ const COMMANDS: &[&str] = &[
     "ext_pair_respond",
     "hide_pocket",
     "open_main",
+    "sync_status",
+    "sync_set_server",
+    "sync_now",
+    "devices",
+    "device_remove",
+    "pair_start",
+    "pair_join",
+    "pair_confirm",
+    "pair_cancel",
 ];
 
 fn main() {

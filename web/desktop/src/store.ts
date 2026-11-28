@@ -22,9 +22,15 @@ const MESSAGES: Record<string, string> = {
   bad_recovery_key: "That Recovery Key doesn't look right. Check it and try again.",
   vault_exists: "A vault already exists on this computer.",
   unsupported: "That isn't available on this computer.",
+  archive_wrong_password: "That password doesn't open this file, or the file is damaged.",
+  archive_password_required: "Enter the password this file was exported with.",
+  network: "Couldn't reach the sync server. Check the address and your connection.",
+  pair_failed: "Pairing didn't work. Start again with a new code.",
   io: "Couldn't read or write the vault. Check the disk and try again.",
 };
 export function friendly(e: unknown): string {
+  // bad_request messages are written for people (the core never puts a secret in one).
+  if (e instanceof ApiError && e.code === "bad_request" && e.message) return e.message;
   if (e instanceof ApiError) return MESSAGES[e.code] ?? "Something went wrong. Try again.";
   return "Something went wrong. Try again.";
 }

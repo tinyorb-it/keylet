@@ -4,7 +4,7 @@
     extList, extRemove, nmInstall, nmInstallStatus, quickDisable, quickEnable, quickMethods, settingsGet, settingsSet, verifyPassword,
     ApiError, type ExtDevice, type NmBrowser, type QuickMethodInfo, type Settings,
   } from "./api.ts";
-  import { applyTheme, friendly, refreshStatus } from "./store.ts";
+  import { applyTheme, friendly, refreshStatus, status } from "./store.ts";
   import Reauth from "./Reauth.svelte";
 
   let { onaction }: { onaction: (k: "change" | "kit" | "import" | "export") => void } = $props();
@@ -186,6 +186,9 @@
         <button class="secondary" onclick={() => onaction("export")}>Export…</button>
       </div>
       <p class="muted">Change password, Recovery Kit and Export ask for your master password.</p>
+      {#if $status?.keyringWarning}
+        <p class="notice" role="note">Your system has no keyring; device keys are stored in a private file.</p>
+      {/if}
     {/if}
   </div>
 </section>

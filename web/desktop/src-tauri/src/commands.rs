@@ -2,13 +2,14 @@
 //! work runs on the blocking pool so Argon2 never stalls the UI thread. Arguments are never logged.
 
 use crate::dto::{
-    ExtDevice, Field, ImportPreview, ImportResult, ItemDetail, ItemDraft, ItemSummary, NmBrowser,
-    Page, PassphraseOptions, PasswordOptions, QuickMethodId, QuickMethodInfo, RecoveryKit,
-    Strength, TotpCode, VaultStatus,
+    DeviceInfo, ExtDevice, Field, ImportPreview, ImportResult, ItemDetail, ItemDraft, ItemSummary,
+    NmBrowser, Page, PassphraseOptions, PasswordOptions, QuickMethodId, QuickMethodInfo,
+    RecoveryKit, Strength, TotpCode, VaultStatus,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::settings::{Settings, SettingsPatch};
 use crate::state::AppState;
+use crate::sync::SyncStatus;
 use tauri::State;
 
 async fn run<T: Send + 'static>(
@@ -183,8 +184,12 @@ pub async fn estimate_strength(password: String) -> ApiResult<Strength> {
 
 // ---------------------------------------------------------------- import / export
 #[tauri::command]
-pub async fn import_begin(state: State<'_, AppState>, path: String) -> ApiResult<ImportPreview> {
-    run(&state, move |s| s.import_begin(path)).await
+pub async fn import_begin(
+    state: State<'_, AppState>,
+    path: String,
+    password: Option<String>,
+) -> ApiResult<ImportPreview> {
+    run(&state, move |s| s.import_begin(path, password)).await
 }
 
 #[tauri::command]
@@ -291,4 +296,66 @@ pub async fn hide_pocket(state: State<'_, AppState>) -> ApiResult<()> {
 pub async fn open_main(state: State<'_, AppState>) -> ApiResult<()> {
     state.shell().show_main();
     Ok(())
+}
+
+// ---------------------------------------------------------------- sync, devices, pairing
+#[tauri::command]
+pub async fn sync_status(state: State<'_, AppState>) -> ApiResult<SyncStatus> {
+    run(&state, |s| Ok(s.sync_status())).await
+}
+
+#[tauri::command]
+pub async fn sync_set_server(
+    state: State<'_, AppState>,
+    url: Option<String>,
+) -> ApiResult<SyncStatus> {
+    run(&state, move |s| s.sync_set_server(url)).await
+}
+
+#[tauri::command]
+pub async fn sync_now(state: State<'_, AppState>) -> ApiResult<SyncStatus> {
+    run(&state, |s| s.sync_now()).await
+}
+
+#[tauri::command]
+pub async fn devices(state: State<'_, AppState>) -> ApiResult<Vec<DeviceInfo>> {
+    run(&state, |s| s.devices()).await
+}
+
+#[tauri::command]
+pub async fn device_remove(
+    state: State<'_, AppState>,
+    id: String,
+    password: String,
+    lost: bool,
+) -> ApiResult<()> {
+    run(&state, move |s| s.device_remove(&id, password, lost)).await
+}
+
+#[tauri::command]
+pub async fn pair_start(state: State<'_, AppState>) -> ApiResult<String> {
+    run(&state, |s| s.pair_start()).await
+}
+
+#[tauri::command]
+pub async fn pair_join(state: State<'_, AppState>, code: String) -> ApiResult<()> {
+    run(&state, move |s| s.pair_join(&code)).await
+}
+
+#[tauri::command]
+pub async fn pair_confirm(
+    state: State<'_, AppState>,
+    accept: bool,
+    password: String,
+) -> ApiResult<()> {
+    run(&state, move |s| s.pair_confirm(accept, password)).await
+}
+
+#[tauri::command]
+pub async fn pair_cancel(state: State<'_, AppState>) -> ApiResult<()> {
+    run(&state, |s| {
+        s.pair_cancel();
+        Ok(())
+    })
+    .await
 }

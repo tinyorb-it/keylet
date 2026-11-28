@@ -2,6 +2,7 @@
   import { createVault, estimateStrength, type RecoveryKit, type Strength } from "./api.ts";
   import { friendly, refreshStatus } from "./store.ts";
   import Icon from "./Icon.svelte";
+  import PairDialog from "./PairDialog.svelte";
 
   let step = $state<"welcome" | "password" | "kit" | "join">("welcome");
   let pw = $state("");
@@ -71,9 +72,10 @@
   <section class="center">
     <div class="hero-icon"><Icon name="refresh" /></div>
     <h1>Join from another device</h1>
-    <p class="muted">Connecting to your other devices is coming soon. For now, create a vault here.</p>
+    <p class="muted">Your other device shows six words in Devices › Add a device. Type them here, on the same network.</p>
     <button class="secondary" onclick={() => (step = "welcome")}>Back</button>
   </section>
+  <PairDialog role="joiner" onclose={() => (step = "welcome")} ondone={() => void refreshStatus()} />
 {:else if step === "password"}
   <section class="center">
     <h1>Choose a master password</h1>

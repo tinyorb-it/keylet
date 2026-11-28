@@ -5,7 +5,7 @@
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import {
-    changePassword, estimateStrength, exportVault, importBegin, importCommit, recoveryKit,
+    ApiError, changePassword, estimateStrength, exportVault, importBegin, importCommit, recoveryKit,
     type ImportPreview, type ImportResult, type RecoveryKit, type Strength,
   } from "./api.ts";
   import { friendly } from "./store.ts";
@@ -74,17 +74,45 @@
   // ---- import
   let preview = $state<ImportPreview | null>(null);
   let result = $state<ImportResult | null>(null);
+  let importPath = $state<string | null>(null);
+  let importPw = $state("");
+  let needPw = $state(false);
   async function pickImport() {
     error = "";
     try {
       const path = await open({ multiple: false, directory: false, title: "Import logins" });
       if (typeof path !== "string") return;
-      busy = true;
-      preview = await importBegin(path);
+      importPath = path;
+      importPw = "";
+      needPw = false;
+      await readImport();
     } catch (err) {
       error = friendly(err);
     }
+  }
+  /** Reads the chosen file; an encrypted one asks for its own password (not the master password). */
+  async function readImport() {
+    if (!importPath) return;
+    busy = true;
+    error = "";
+    try {
+      preview = await importBegin(importPath, needPw ? importPw : undefined);
+      needPw = false;
+      importPw = "";
+    } catch (err) {
+      if (err instanceof ApiError && (err.code === "archive_password_required" || err.code === "archive_wrong_password")) {
+        needPw = true;
+        // The first ask is not a mistake: only a wrong password shows the message.
+        error = err.code === "archive_wrong_password" ? friendly(err) : "";
+      } else {
+        error = friendly(err);
+      }
+    }
     busy = false;
+  }
+  function submitImportPw(e: Event) {
+    e.preventDefault();
+    if (importPw && !busy) void readImport();
   }
   async function commitImport() {
     if (!preview) return;
@@ -187,6 +215,17 @@
           <button class="secondary" onclick={onclose}>Cancel</button>
           <button class="primary" onclick={commitImport} disabled={busy || preview.count === 0}>Import</button>
         </div>
+      {:else if needPw}
+        <form class="mform" onsubmit={submitImportPw}>
+          <p class="muted">This file is encrypted. Enter the password it was exported with. This is not your Keylet master password.</p>
+          <label for="imp-pw">File password</label>
+          <input id="imp-pw" class="field-in" type="password" autocomplete="off" bind:value={importPw} />
+          {#if error}<p class="notice" role="alert">{error}</p>{/if}
+          <div class="confirm-actions">
+            <button class="secondary" type="button" onclick={onclose}>Cancel</button>
+            <button class="primary" type="submit" disabled={!importPw || busy}>Open file</button>
+          </div>
+        </form>
       {:else}
         <p class="muted">Choose a file exported from another password manager, such as a CSV from your browser, 1Password or Bitwarden.</p>
         {#if error}<p class="notice" role="alert">{error}</p>{/if}

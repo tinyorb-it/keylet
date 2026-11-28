@@ -6,7 +6,8 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 // ---------------------------------------------------------------- errors
 export type ErrorCode =
   | "locked" | "wrong_password" | "no_vault" | "vault_exists" | "not_found" | "bad_request"
-  | "bad_recovery_key" | "rate_limited" | "unsupported" | "cancelled" | "io" | "internal";
+  | "bad_recovery_key" | "rate_limited" | "unsupported" | "cancelled" | "io" | "internal"
+  | "archive_password_required" | "archive_wrong_password" | "network" | "sync_failed" | "pair_failed";
 
 export class ApiError extends Error {
   constructor(readonly code: ErrorCode, message: string) {
@@ -33,6 +34,8 @@ export interface VaultStatus {
   vaultId: string | null;
   /** Quick-unlock methods that are enabled for this vault (shown as buttons on the unlock screen). */
   quick: QuickMethodId[];
+  /** Linux with no keyring: device keys are in a private file (Settings shows a warning). */
+  keyringWarning: boolean;
 }
 export interface RecoveryKit { key: string; vaultId: string; createdAt: string }
 export interface ItemSummary {
@@ -56,6 +59,26 @@ export interface ImportResult { added: number; skipped: number }
 export interface QuickMethodInfo { method: QuickMethodId; label: string; description: string; available: boolean; enabled: boolean }
 export interface ExtDevice { id: string; name: string; pairedAt: number; lastSeen: number | null }
 export interface NmBrowser { browser: string; installed: boolean; detail: string | null }
+export interface SyncStatus {
+  configured: boolean; server: string | null; syncing: boolean;
+  /** Unix ms of the last round that finished. */
+  lastSyncedAt: number | null;
+  /** Short, secret-free reason the last round failed; null after a good round. */
+  lastError: string | null;
+  recordsReceived: number; segmentsUploaded: number;
+}
+export type DeviceState = "active" | "removed" | "lost";
+export interface DeviceInfo {
+  /** 16-byte device id, hex. */
+  id: string; thisDevice: boolean; status: DeviceState; trusted: boolean;
+  name: string | null; platform: string | null; model: string | null;
+  clockDrift: boolean; equivocation: boolean; upToDate: boolean;
+}
+export interface PairProgress {
+  role: "sponsor" | "joiner"; phase: "waiting" | "confirm" | "done" | "failed";
+  /** The four emoji, once both devices have them (phase "confirm"). */
+  sas: string[] | null; peer: string | null; error: string | null;
+}
 export interface Settings {
   autoLockMinutes: number; lockOnScreenLock: boolean; clipboardClearSeconds: number;
   shortcut: string; openAtLogin: boolean; theme: "system" | "light" | "dark";
@@ -94,7 +117,8 @@ export const generatePassphrase = (opts: PassphraseOptions = {}) => call<string>
 export const estimateStrength = (password: string) => call<Strength>("estimate_strength", { password });
 
 // ---------------------------------------------------------------- import / export
-export const importBegin = (path: string) => call<ImportPreview>("import_begin", { path });
+/** `password` opens an encrypted `.tuck` / protected Bitwarden file. A wrong one rejects `archive_wrong_password` (never `wrong_password`). */
+export const importBegin = (path: string, password?: string) => call<ImportPreview>("import_begin", { path, password });
 export const importCommit = (importId: string) => call<ImportResult>("import_commit", { importId });
 export const exportVault = (path: string, password: string) => call<number>("export", { path, password });
 
@@ -108,6 +132,22 @@ export const extList = () => call<ExtDevice[]>("ext_list");
 export const extRemove = (id: string) => call<void>("ext_remove", { id });
 export const nmInstallStatus = () => call<NmBrowser[]>("nm_install_status");
 export const nmInstall = () => call<NmBrowser[]>("nm_install");
+
+// ---------------------------------------------------------------- sync + devices
+export const syncStatus = () => call<SyncStatus>("sync_status");
+/** `null` or "" clears it. Only https, or http on the user's own network, is accepted (`bad_request`). */
+export const syncSetServer = (url: string | null) => call<SyncStatus>("sync_set_server", { url });
+export const syncNow = () => call<SyncStatus>("sync_now");
+export const devices = () => call<DeviceInfo[]>("devices");
+/** Re-authenticates with the master password in the core (`wrong_password`). `lost` marks the device lost. */
+export const deviceRemove = (id: string, password: string, lost: boolean) => call<void>("device_remove", { id, password, lost });
+/** Sponsor: returns the 6-word code to show. Progress arrives as `pair-progress` events. */
+export const pairStart = () => call<string>("pair_start");
+/** Joiner (no vault yet): looks for the sponsor showing `code`. */
+export const pairJoin = (code: string) => call<void>("pair_join", { code });
+/** "They match" (accept) with the master password, or "They don't match". `wrong_password` leaves the pairing open. */
+export const pairConfirm = (accept: boolean, password: string) => call<void>("pair_confirm", { accept, password });
+export const pairCancel = () => call<void>("pair_cancel");
 
 // ---------------------------------------------------------------- settings
 export const settingsGet = () => call<Settings>("settings_get");
@@ -126,4 +166,8 @@ export interface PairRequest { name: string; sas: string; id: string }
 export const onVaultLocked = (fn: () => void): Promise<UnlistenFn> => listen("vault-locked", () => fn());
 export const onVaultUnlocked = (fn: () => void): Promise<UnlistenFn> => listen("vault-unlocked", () => fn());
 export const onPairRequest = (fn: (r: PairRequest) => void): Promise<UnlistenFn> => listen<PairRequest>("pair-request", (e) => fn(e.payload));
+export const onSyncStatus = (fn: (s: SyncStatus) => void): Promise<UnlistenFn> => listen<SyncStatus>("sync-status", (e) => fn(e.payload));
+/** A sync round brought in changes: reload the lists. */
+export const onSyncChanged = (fn: () => void): Promise<UnlistenFn> => listen("sync-changed", () => fn());
+export const onPairProgress = (fn: (p: PairProgress) => void): Promise<UnlistenFn> => listen<PairProgress>("pair-progress", (e) => fn(e.payload));
 export const onPocketShown = (fn: () => void): Promise<UnlistenFn> => listen("pocket-shown", () => fn());

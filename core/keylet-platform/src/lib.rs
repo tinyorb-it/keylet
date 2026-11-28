@@ -7,12 +7,14 @@
 //! - [`clipboard`]: copy that stays out of clipboard history, and auto-clear by hash compare.
 //! - [`session`]: a stream of "lock now" events (screen lock, sleep).
 //! - [`nmhost`]: installs the browser native-messaging manifests.
+//! - [`devkeys`]: this device's keys for a vault (DPAPI blob, Secret Service item, or a 0600 file).
 //! - [`quick`]: quick unlock (Windows Hello, DPAPI session, Linux keyring) and its blob format.
 //! - [`win_passkey`]: the Windows 11 passkey plugin. `win_passkey::ctap` (CTAP2 bridge) builds everywhere;
 //!   the COM server and `webauthn.dll` bindings are Windows only.
 #![deny(unsafe_code)]
 
 pub mod clipboard;
+pub mod devkeys;
 pub mod nmhost;
 pub mod paths;
 pub mod quick;

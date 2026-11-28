@@ -40,6 +40,75 @@ pub struct VaultStatus {
     pub state: VaultState,
     pub vault_id: Option<String>,
     pub quick: Vec<QuickMethodId>,
+    /// Linux with no keyring: the device keys are in a private file (Settings warns).
+    pub keyring_warning: bool,
+}
+
+/// One device of the vault (the Devices view).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DeviceInfo {
+    /// The 16-byte device id, hex. Pass it back to `device_remove`.
+    pub id: String,
+    pub this_device: bool,
+    pub status: DeviceStatus,
+    pub trusted: bool,
+    pub name: Option<String>,
+    pub platform: Option<String>,
+    pub model: Option<String>,
+    /// The device sent a clock more than 24 hours ahead of this one.
+    pub clock_drift: bool,
+    /// The device signed two different records for one position; it may be compromised.
+    pub equivocation: bool,
+    /// This device holds everything the other device has acknowledged.
+    pub up_to_date: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum DeviceStatus {
+    Active,
+    Removed,
+    Lost,
+}
+
+pub fn hex(bytes: &[u8]) -> String {
+    use std::fmt::Write;
+    bytes.iter().fold(String::new(), |mut s, b| {
+        let _ = write!(s, "{b:02x}");
+        s
+    })
+}
+
+pub fn unhex(text: &str) -> Option<Vec<u8>> {
+    if !text.len().is_multiple_of(2) || !text.is_ascii() {
+        return None;
+    }
+    (0..text.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).ok())
+        .collect()
+}
+
+impl DeviceInfo {
+    pub fn from_core(d: core::DeviceSummaryRecord) -> Self {
+        Self {
+            id: hex(&d.id),
+            this_device: d.this_device,
+            status: match d.status {
+                core::DeviceStatusRecord::Active => DeviceStatus::Active,
+                core::DeviceStatusRecord::Removed => DeviceStatus::Removed,
+                core::DeviceStatusRecord::Lost => DeviceStatus::Lost,
+            },
+            trusted: d.trusted,
+            name: d.meta.as_ref().map(|m| m.name.clone()),
+            platform: d.meta.as_ref().map(|m| m.platform.clone()),
+            model: d.meta.map(|m| m.model),
+            clock_drift: d.clock_drift,
+            equivocation: d.equivocation,
+            up_to_date: d.up_to_date,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

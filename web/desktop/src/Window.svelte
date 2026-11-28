@@ -1,12 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import {
-    ApiError, deleteForever, emptyTrash, list, lock, restore, search, settingsGet, trash,
+    ApiError, deleteForever, onSyncChanged, emptyTrash, list, lock, restore, search, settingsGet, trash,
     type Field, type ItemDetail, type ItemSummary,
   } from "./api.ts";
   import { applyTheme, friendly, refreshStatus } from "./store.ts";
   import Codes from "./Codes.svelte";
   import Detail from "./Detail.svelte";
+  import Devices from "./Devices.svelte";
   import Dialogs, { type Kind } from "./Dialogs.svelte";
   import Editor from "./Editor.svelte";
   import Generator from "./Generator.svelte";
@@ -204,10 +205,15 @@
   }
 
   onMount(() => {
+    // A sync round that brought changes reloads the open list.
+    const offSync = onSyncChanged(() => { if (listy) void load(selId); });
     void settingsGet().then((s) => applyTheme(s.theme)).catch(() => {});
     void load();
     window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      void offSync.then((f) => f());
+    };
   });
 </script>
 
@@ -284,12 +290,7 @@
   {:else if view === "settings"}
     <div class="widepane"><Settings onaction={(k) => (dlg = k)} /></div>
   {:else}
-    <div class="widepane">
-      <section aria-label="Devices">
-        <header class="pane-head"><h2 class="dlg-title">Devices</h2></header>
-        <div class="empty"><p class="empty-title">Coming in step 6</p><p class="muted">Sync and your other devices will live here.</p></div>
-      </section>
-    </div>
+    <div class="widepane"><Devices /></div>
   {/if}
 </div>
 

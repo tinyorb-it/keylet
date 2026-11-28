@@ -28,6 +28,8 @@ mod windows;
 pub use linux::LinuxKeyring;
 #[cfg(windows)]
 pub use windows::{WinHello, WinSession};
+#[cfg(windows)]
+pub(crate) use windows::{dpapi_protect, dpapi_unprotect};
 
 pub const VERSION: u8 = 1;
 pub const POLKIT_ACTION: &str = "app.tuck.Tuck.unlock";

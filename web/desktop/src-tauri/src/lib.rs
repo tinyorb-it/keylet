@@ -4,6 +4,8 @@
 //! - `commands`: the thin Tauri wrappers (`web/desktop/API.md`).
 //! - `bridge`: the extension bridge's vault and UI plugs (`tuck-ext-host`).
 //! - `shell`: windows, Pocket placement, global shortcut, autostart.
+//! - `sync`, `pair`: the sync driver (reqwest over the core's sans-IO rounds) and adding a device
+//!   with the 6-word code over the LAN.
 //! - `quick`, `clip`, `files`: thin glue to `keylet-platform`.
 #![deny(unsafe_code)]
 
@@ -13,10 +15,12 @@ pub mod commands;
 pub mod dto;
 pub mod error;
 pub mod files;
+pub mod pair;
 pub mod quick;
 pub mod settings;
 pub mod shell;
 pub mod state;
+pub mod sync;
 
 use shell::{Shell, TauriShell};
 use state::{AppState, Paths};
@@ -108,6 +112,10 @@ fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error
     // start the COM plugin server here and answer the pending request with `state` (stays hidden).
 
     state.start_ext();
+    match sync::ReqwestTransport::new() {
+        Ok(t) => state.start_sync(Arc::new(t), sync::ROUND_INTERVAL, sync::DEBOUNCE),
+        Err(e) => eprintln!("keylet: sync is off: {}", e.message),
+    }
     {
         let s = state.clone();
         std::thread::spawn(move || {
@@ -228,6 +236,15 @@ pub fn run() {
             commands::ext_pair_respond,
             commands::hide_pocket,
             commands::open_main,
+            commands::sync_status,
+            commands::sync_set_server,
+            commands::sync_now,
+            commands::devices,
+            commands::device_remove,
+            commands::pair_start,
+            commands::pair_join,
+            commands::pair_confirm,
+            commands::pair_cancel,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Keylet");
@@ -238,6 +255,7 @@ pub fn run() {
         {
             let _ = s.lock();
             s.stop_ext();
+            s.stop_sync();
         }
     });
 }

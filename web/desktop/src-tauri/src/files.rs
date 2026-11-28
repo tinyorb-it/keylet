@@ -3,37 +3,41 @@
 
 use crate::dto::QuickMethodId;
 use crate::error::{ApiError, ApiResult};
+use keylet_platform::devkeys;
 use keylet_platform::quick::{validate_vault_id, write_atomic};
 use std::path::{Path, PathBuf};
 use zeroize::Zeroizing;
-
-const DEVICE_KEYS_LEN: usize = 96;
 
 fn checked(vault_id: &str) -> ApiResult<()> {
     validate_vault_id(vault_id).map_err(|_| ApiError::internal("bad vault id"))
 }
 
-pub fn device_keys_path(dir: &Path, vault_id: &str) -> ApiResult<PathBuf> {
-    checked(vault_id)?;
-    Ok(dir.join(format!(".tuck-device-keys-{vault_id}.bin")))
+fn keys_error(e: keylet_platform::Error) -> ApiError {
+    match e {
+        keylet_platform::Error::Invalidated => {
+            ApiError::internal("The device key store is damaged or cannot be opened.")
+        }
+        other => other.into(),
+    }
 }
 
-/// This device's 96-byte key blob for the vault, made and saved on first use (0600, atomic).
-///
-/// TODO(device-keys): wrap this file with DPAPI / the Secret Service like the quick-unlock blobs.
-/// Today it is a plain 0600 file in the vault folder, as the ADRs leave the desktop storage open.
+/// This device's 96-byte key blob for the vault, made and saved on first use. It lives in the
+/// platform's secure store (ADR 0007 section 5a): DPAPI on Windows, the Secret Service on Linux
+/// (0600 file when none answers), a 0600 file elsewhere (development).
 pub fn load_or_create_device_keys(dir: &Path, vault_id: &str) -> ApiResult<Zeroizing<Vec<u8>>> {
-    let path = device_keys_path(dir, vault_id)?;
-    match std::fs::read(&path) {
-        Ok(b) if b.len() == DEVICE_KEYS_LEN => return Ok(Zeroizing::new(b)),
-        Ok(_) => return Err(ApiError::internal("The device key file is damaged.")),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e.into()),
+    checked(vault_id)?;
+    if let Some(k) = devkeys::load(dir, vault_id).map_err(keys_error)? {
+        return Ok(k);
     }
     let keys = Zeroizing::new(tuck_ffi::generate_device_keys()?);
     std::fs::create_dir_all(dir)?;
-    write_atomic(&path, &keys)?;
+    devkeys::save(dir, vault_id, &keys).map_err(keys_error)?;
     Ok(keys)
+}
+
+/// True when the keys sit in the private-file fallback because this system has no keyring.
+pub fn device_keys_in_file(dir: &Path, vault_id: &str) -> bool {
+    devkeys::plain_file_in_use(dir, vault_id)
 }
 
 fn quick_state_path(dir: &Path, vault_id: &str) -> ApiResult<PathBuf> {

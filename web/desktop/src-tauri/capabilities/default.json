@@ -49,6 +49,15 @@
     "allow-settings-set",
     "allow-ext-pair-respond",
     "allow-hide-pocket",
-    "allow-open-main"
+    "allow-open-main",
+    "allow-sync-status",
+    "allow-sync-set-server",
+    "allow-sync-now",
+    "allow-devices",
+    "allow-device-remove",
+    "allow-pair-start",
+    "allow-pair-join",
+    "allow-pair-confirm",
+    "allow-pair-cancel"
   ]
 }

@@ -1769,6 +1769,7 @@ impl TuckVault {
         export_password: Option<String>,
     ) -> Result<ExportSummary, TuckError> {
         use std::io::Write;
+        #[cfg(unix)]
         use std::os::unix::fs::OpenOptionsExt;
         let master_password = Zeroizing::new(master_password);
         let export_password = export_password.map(Zeroizing::new);
@@ -1804,15 +1805,15 @@ impl TuckVault {
         };
         drop(logins);
 
-        let mut file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&path)
-            .map_err(|e| match e.kind() {
-                std::io::ErrorKind::AlreadyExists => TuckError::FileExists,
-                _ => io_error("could not create the export file"),
-            })?;
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        // Windows: the file inherits the per-user folder's ACL (ADR 0007 §5).
+        #[cfg(unix)]
+        opts.mode(0o600);
+        let mut file = opts.open(&path).map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => TuckError::FileExists,
+            _ => io_error("could not create the export file"),
+        })?;
         let written = file.write_all(&data).and_then(|()| file.sync_all());
         drop(file);
         if written.is_err() {
@@ -2689,6 +2690,7 @@ mod tests {
         v.export_to_file(path.into(), f, "correct horse".into(), pw.map(Into::into))
     }
 
+    #[cfg(unix)]
     #[test]
     fn csv_export_is_private_once_only_and_password_gated() {
         use std::os::unix::fs::PermissionsExt;

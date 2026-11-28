@@ -20,8 +20,30 @@ enum DebugBootstrap {
             await model.save(login(title, "\(title.lowercased().filter(\.isLetter)).example.com", user: "sam@example.com"), id: nil)
             print("DEBUG added login")
         }
+        if let url = launch.seedLoginsURL, model.phase == .unlocked {
+            await seedLogins(model: model, from: url)
+        }
         await seedDevices(model: model, launch: launch)
         await pair(model: model, launch: launch)
+    }
+
+    /// `--seed-logins FILE`: adds each `{title, username, password, urls, totp?, favorite?}` from a JSON array, once
+    /// per vault (titles already present are skipped). For extension tests against many real sites.
+    @MainActor private static func seedLogins(model: AppModel, from url: URL) async {
+        struct Entry: Decodable { let title: String; let username: String; let password: String; let urls: [String]
+            let totp: String?; let favorite: Bool? }
+        guard let data = try? Data(contentsOf: url), let entries = try? JSONDecoder().decode([Entry].self, from: data) else {
+            print("DEBUG --seed-logins: can't read \(url.path)")
+            return
+        }
+        let have = Set(model.items.map(\.title))
+        var added = 0
+        for e in entries where !have.contains(e.title) {
+            await model.save(LoginInput(title: e.title, username: e.username, password: e.password, urls: e.urls,
+                                        notes: "", totp: e.totp, favorite: e.favorite ?? false), id: nil)
+            added += 1
+        }
+        print("DEBUG seeded \(added) logins")
     }
 
     /// Two devices that were sponsored but never join (no Welcome is handed over). They show "Waiting to sync" once

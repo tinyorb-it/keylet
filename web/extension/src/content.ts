@@ -7,19 +7,28 @@ import type { Detection } from "./content/detect.ts";
 import { fillPage, shouldAcceptFill } from "./content/fill.ts";
 import { createOffers, looksLikeSubmit } from "./content/offer.ts";
 import { createUi } from "./content/ui.ts";
+import { sameSite } from "./site.ts";
 
-/** Fill, icon and save offer only run where the frame shares the top frame's origin (ADR 0006 §5). */
-function sameOriginAsTop(): boolean {
+/**
+ * Fill, icon and save offer run in the top frame and in frames on the same site as it (Apple's sign-in frame on
+ * idmsa.apple.com inside account.apple.com). Every ancestor must be on that site too. The app re-checks the
+ * frame against the real public suffix list before any fill (ADR 0006 §4).
+ */
+function sameSiteAsTop(): boolean {
   if (window === window.top) return true;
   try {
-    return window.top!.location.origin === location.origin;
+    if (window.top!.location.origin === location.origin) return true;
   } catch {
-    return false;
+    /* cross-origin: use the ancestor list */
   }
+  const anc = location.ancestorOrigins;
+  if (!anc || anc.length === 0) return false;
+  for (let i = 0; i < anc.length; i++) if (!sameSite(anc[i]!, location.origin)) return false;
+  return true;
 }
 
 function main(): void {
-  if (!sameOriginAsTop() || !/^https?:$/.test(location.protocol)) return;
+  if (!sameSiteAsTop() || !/^https?:$/.test(location.protocol)) return;
   const isTop = window === window.top;
   const ui = createUi();
   let detection: Detection = { forms: [], otps: [] };

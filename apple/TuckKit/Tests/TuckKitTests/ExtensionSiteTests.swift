@@ -312,7 +312,7 @@ import Testing
             ("github.com", "github"), ("gist.github.com", "github"), ("amazon.de", "amazon"),
             ("www.amazon.co.uk", "amazon"), ("news.bbc.co.uk", "bbc"), ("shop.example.com.au", "example"),
             ("mysite.github.io", "mysite"), ("a.b.c.example.org", "example"), ("EXAMPLE.COM", "example"),
-            ("localhost", nil), ("192.168.1.1", nil), ("[::1]", nil), ("", nil), ("co.uk", "co"),
+            ("localhost", nil), ("192.168.1.1", nil), ("[::1]", nil), ("", nil), ("co.uk", nil), ("web.facebook.com", "facebook"),
         ]
         for (host, label) in cases { #expect(SiteRanking.mainLabel(host: host) == label, "\(host)") }
     }

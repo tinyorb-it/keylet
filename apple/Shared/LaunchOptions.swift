@@ -1,6 +1,6 @@
 import Foundation
 
-/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-demo, --seed-demo-devices, --show-recovery-kit, --pocket-open, --import-path PATH, --export-path PATH, --appearance light|dark, --ext-namespace NAME, --ext-auto-allow, --pocket-site URL, --pocket-site-browser NAME; TuckUI also reads --pocket-sheet NAME), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
+/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-logins FILE, --seed-demo, --seed-demo-devices, --show-recovery-kit, --pocket-open, --import-path PATH, --export-path PATH, --appearance light|dark, --ext-namespace NAME, --ext-auto-allow, --pocket-site URL, --pocket-site-browser NAME; TuckUI also reads --pocket-sheet NAME), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
 struct LaunchOptions {
     var vaultURL: URL?
     var seedDemo = false
@@ -17,6 +17,8 @@ struct LaunchOptions {
     var pairRole: PairRole?
     /// `--add-login TITLE`: after the demo unlock, add one login with this title (sync tests).
     var addLogin: String?
+    /// `--seed-logins FILE`: a JSON array of logins to add after the demo unlock (extension tests).
+    var seedLoginsURL: URL?
     /// `--import-path PATH`: the Import screen reads this file instead of showing the file picker.
     var importURL: URL?
     /// `--export-path PATH`: the Export screen writes here instead of a temp file and the save panel.
@@ -62,6 +64,8 @@ struct LaunchOptions {
                 if i + 1 < args.count { options.syncServer = URL(string: args[i + 1]); i += 1 }
             case "--pair-dir":
                 if i + 1 < args.count { options.pairDir = URL(fileURLWithPath: args[i + 1], isDirectory: true); i += 1 }
+            case "--seed-logins":
+                if i + 1 < args.count { options.seedLoginsURL = URL(fileURLWithPath: args[i + 1]); i += 1 }
             case "--add-login":
                 if i + 1 < args.count { options.addLogin = args[i + 1]; i += 1 }
             case "--pair-role":

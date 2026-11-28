@@ -1,4 +1,5 @@
 import Foundation
+import TuckCore
 
 /// A web origin as the browser extension reports it (ADR 0006 §4): `http` or `https` only.
 public struct ExtensionOrigin: Equatable, Sendable {
@@ -14,6 +15,12 @@ public struct ExtensionOrigin: Equatable, Sendable {
     }
 
     public var isSecure: Bool { scheme == "https" }
+
+    /// Same scheme and the same registrable domain (core public suffix list), never for IPs or single labels.
+    public func isSameSite(as other: ExtensionOrigin) -> Bool {
+        guard scheme == other.scheme, let a = registrableDomain(host: host) else { return false }
+        return a == registrableDomain(host: other.host)
+    }
 
     /// Nil unless `text` is an http or https URL with a host and no credentials. A path, query or
     /// fragment is dropped. The scheme's default port is dropped.

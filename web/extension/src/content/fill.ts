@@ -15,8 +15,8 @@ export function deepActive(doc: Document): Element | null {
   return a;
 }
 
-function mk(win: Window & typeof globalThis, type: string, init: EventInit & { inputType?: string }): Event {
-  const Ctor = type === "input" && typeof win.InputEvent === "function" ? win.InputEvent : null;
+function mk(win: Window & typeof globalThis, type: string, init: EventInit & { inputType?: string; data?: string }): Event {
+  const Ctor = (type === "input" || type === "beforeinput") && typeof win.InputEvent === "function" ? win.InputEvent : null;
   return Ctor ? new Ctor(type, init) : new win.Event(type, init);
 }
 
@@ -26,10 +26,20 @@ export function setValue(el: HTMLInputElement, value: string): void {
   const setter = Object.getOwnPropertyDescriptor(win.HTMLInputElement.prototype, "value")?.set;
   const base = { bubbles: true, composed: true } as const;
   const key = (type: string): Event => new win.KeyboardEvent(type, { ...base, key: "Unidentified", code: "" });
+  // Frameworks (Apple's, Angular, some React forms) only take a value typed into a focused field: focus it,
+  // then send the events a paste would (beforeinput/input carry the text), then change.
+  if (el.ownerDocument.activeElement !== el) {
+    try {
+      el.focus({ preventScroll: true });
+    } catch {
+      /* detached or not focusable */
+    }
+  }
   el.dispatchEvent(key("keydown"));
+  el.dispatchEvent(mk(win, "beforeinput", { ...base, cancelable: true, inputType: "insertReplacementText", data: value }));
   if (setter) setter.call(el, value);
   else el.value = value;
-  el.dispatchEvent(mk(win, "input", { ...base, inputType: "insertText" }));
+  el.dispatchEvent(mk(win, "input", { ...base, inputType: "insertReplacementText", data: value }));
   el.dispatchEvent(key("keyup"));
   el.dispatchEvent(new win.Event("change", base));
 }

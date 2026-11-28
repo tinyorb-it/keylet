@@ -31,18 +31,31 @@ fn strip_www(h: &str) -> &str {
     h.strip_prefix("www.").unwrap_or(h)
 }
 
-/// Host match used for AutoFill: exact host, else the same host ignoring a leading `www.`.
-/// Returns 2 for an exact match, 1 for a `www.`-insensitive match, 0 for none.
-///
-/// Full public-suffix-list (registrable domain) matching is deliberately left for later.
+/// Host match used for AutoFill and the browser extension:
+/// 3 exact host, 2 the same host ignoring a leading `www.`, 1 the same registrable domain
+/// (public suffix list, private section included, so `a.github.io` and `b.github.io` never match), 0 none.
+/// IP addresses and single-label hosts (`localhost`) only match exactly.
 pub fn host_match(item_host: &str, query_host: &str) -> u8 {
     if item_host == query_host {
-        2
+        3
     } else if strip_www(item_host) == strip_www(query_host) {
+        2
+    } else if registrable_domain(item_host)
+        .is_some_and(|d| Some(d) == registrable_domain(query_host))
+    {
         1
     } else {
         0
     }
+}
+
+/// The registrable domain ("eTLD+1") of a lowercased host, or `None` for IPs, single labels and bare suffixes.
+pub fn registrable_domain(host: &str) -> Option<&str> {
+    if host.parse::<std::net::IpAddr>().is_ok() || host.starts_with('[') || !host.contains('.') {
+        return None;
+    }
+    let d = psl::domain(host.as_bytes())?;
+    std::str::from_utf8(d.as_bytes()).ok()
 }
 
 fn words(s: &str) -> impl Iterator<Item = &str> {
@@ -116,9 +129,17 @@ mod tests {
         assert_eq!(host_of("http://[::1]:80/").as_deref(), Some("::1"));
         assert_eq!(host_of("  "), None);
         assert_eq!(host_of("https:///x"), None);
-        assert_eq!(host_match("www.a.com", "a.com"), 1);
-        assert_eq!(host_match("a.com", "a.com"), 2);
+        assert_eq!(host_match("www.a.com", "a.com"), 2);
+        assert_eq!(host_match("a.com", "a.com"), 3);
         assert_eq!(host_match("evil-a.com", "a.com"), 0);
-        assert_eq!(host_match("login.a.com", "a.com"), 0);
+        assert_eq!(host_match("login.a.com", "a.com"), 1);
+        assert_eq!(host_match("web.facebook.com", "www.facebook.com"), 1);
+        assert_eq!(host_match("a.co.uk", "b.co.uk"), 0);
+        assert_eq!(host_match("x.a.co.uk", "a.co.uk"), 1);
+        assert_eq!(host_match("alice.github.io", "bob.github.io"), 0);
+        assert_eq!(host_match("10.0.0.1", "10.0.0.2"), 0);
+        assert_eq!(host_match("localhost", "other"), 0);
+        assert_eq!(registrable_domain("gist.github.com"), Some("github.com"));
+        assert_eq!(registrable_domain("co.uk"), None);
     }
 }

@@ -415,12 +415,14 @@ public actor ExtensionBridgeCore {
         case "fill":
             let o = try origin(req)
             let frame = try origin(req, "frame_origin")
-            guard frame == o else { throw RequestError.denied }
+            // The top page, or a frame on the same site (e.g. Apple's sign-in frame on idmsa.apple.com inside
+            // account.apple.com): same scheme and registrable domain. The login must match the frame's host.
+            guard frame == o || o.isSameSite(as: frame) else { throw RequestError.denied }
             let force = req["force"] as? Bool ?? false
-            if force && !o.isSecure { throw RequestError.denied }
+            if force && (!o.isSecure || frame != o) { throw RequestError.denied }
             let id = try str(req, "item_id")
             if !force {
-                guard try await matches(o).contains(where: { $0.id == id }) else {
+                guard try await matches(frame).contains(where: { $0.id == id }) else {
                     throw RequestError.no_match
                 }
             }

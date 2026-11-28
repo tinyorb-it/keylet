@@ -663,6 +663,14 @@ final class Client {
         // A cross-origin frame is refused, even for a matching item or with force.
         #expect(try await c.err("fill", ["item_id": id, "origin": o, "frame_origin": "https://ads.test"]) == "denied")
         #expect(try await c.err("fill", ["item_id": id, "origin": o, "frame_origin": "https://ads.test", "force": true]) == "denied")
+        // A frame on the same site (Apple's idmsa.apple.com inside account.apple.com) is allowed, never forced;
+        // a lookalike or an http frame is not.
+        let sub = "https://login.example.com"
+        #expect(try await c.call("fill", ["item_id": id, "origin": o, "frame_origin": sub])["password"] as? String == "hunter2")
+        #expect(try await c.call("fill", ["item_id": id, "origin": sub, "frame_origin": sub])["password"] as? String == "hunter2")
+        #expect(try await c.err("fill", ["item_id": id, "origin": o, "frame_origin": sub, "force": true]) == "denied")
+        #expect(try await c.err("fill", ["item_id": id, "origin": o, "frame_origin": "http://login.example.com"]) == "denied")
+        #expect(try await c.err("fill", ["item_id": id, "origin": o, "frame_origin": "https://example.com.evil.test"]) == "denied")
         // Bad inputs.
         #expect(try await c.err("fill", ["item_id": id, "origin": o]) == "bad_request")
         #expect(try await c.err("fill", ["item_id": id, "origin": "data:text/html,x", "frame_origin": "data:text/html,x"]) == "bad_request")

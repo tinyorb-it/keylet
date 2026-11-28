@@ -812,6 +812,14 @@ fn gen_err(e: tuck_gen::GenError) -> TuckError {
     }
 }
 
+/// The registrable domain ("eTLD+1", public suffix list) of a host, e.g. `github.com` for `gist.github.com`.
+/// `None` for IP addresses, single-label hosts and bare public suffixes. The host is lowercased first.
+#[uniffi::export]
+pub fn registrable_domain(host: String) -> Option<String> {
+    let h = host.trim().trim_end_matches('.').to_lowercase();
+    tuck_vault::registrable_domain(&h).map(str::to_owned)
+}
+
 /// Generate a random password.
 #[uniffi::export]
 pub fn generate_password(options: PasswordOptions) -> Result<Generated, TuckError> {

@@ -8,6 +8,7 @@ import type { Session, StaticKey } from "./crypto.ts";
 import { PkError, createPasskeyBg } from "./passkey-bg.ts";
 import { createActiveSiteReporter, siteTitle } from "./activesite.ts";
 import type { Site } from "./activesite.ts";
+import { sameSite } from "./site.ts";
 import type {
   ActiveTabMatches, AnyRequest, CopyField, ListItem, MatchItem, Phase, Response, SaveInfo, StateChanged, ToContent,
   UiState, ItemInfo, TotpInfo,
@@ -579,7 +580,7 @@ chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
   const now = Date.now();
   for (const [k, v] of saveTokens) {
     if (v.tabId !== tabId || now > v.reshowUntil) continue;
-    if (origin !== v.origin) {
+    if (!origin || !sameSite(origin, v.origin)) {
       dropSave(k); // left the site: no offer on another origin
       continue;
     }
@@ -670,7 +671,7 @@ async function handleMenu(req: AnyRequest, sender: chrome.runtime.MessageSender)
   switch (req.type) {
     case "menuMatches": {
       const t = menuToken(req.token, sender);
-      const [r, passkeys] = await Promise.all([request("matches", { origin: t.topOrigin }), passkeys_.menuPasskeys(t.tabId, t.frameId)]);
+      const [r, passkeys] = await Promise.all([request("matches", { origin: t.frameOrigin }), passkeys_.menuPasskeys(t.tabId, t.frameId)]);
       return { items: r.items as MatchItem[], passkeys };
     }
     case "menuPasskey": {
@@ -721,12 +722,12 @@ async function handleContent(req: AnyRequest, sender: chrome.runtime.MessageSend
       return { token };
     }
     case "saveOffer": {
-      if (sender.origin !== topOrigin) throw new BgError("denied"); // top frame or a same-origin frame only
+      if (!sameSite(frameOrigin, topOrigin)) throw new BgError("denied"); // the top frame or a same-site frame only
       const username = str(req.username, 1024);
       const password = str(req.password, 4096);
       if (!password) throw new BgError("bad_request");
       if (phase() !== "ready") return {};
-      const r = await request("save_check", { origin: topOrigin, username, password });
+      const r = await request("save_check", { origin: frameOrigin, username, password });
       const state = r.state;
       if (state !== "new" && state !== "changed") return {};
       sweep();
@@ -734,7 +735,7 @@ async function handleContent(req: AnyRequest, sender: chrome.runtime.MessageSend
       const token = newToken();
       saveTokens.set(token, {
         tabId: tab.id!,
-        origin: topOrigin,
+        origin: frameOrigin,
         username,
         password,
         state,

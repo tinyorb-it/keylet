@@ -213,14 +213,22 @@ fn host_matching() {
         .unwrap();
     v.add(login("evil", "u", &["https://example.com.evil.net"]))
         .unwrap();
-    assert_eq!(titles(&v.matches_for_host("example.com")), ["exact", "www"]);
+    // Exact, then `www.`, then the same registrable domain; never a lookalike.
+    assert_eq!(
+        titles(&v.matches_for_host("example.com")),
+        ["exact", "www", "sub"]
+    );
     assert_eq!(
         titles(&v.matches_for_host("www.example.com")),
-        ["www", "exact"]
+        ["www", "exact", "sub"]
     );
     assert_eq!(
         titles(&v.matches_for_host("https://EXAMPLE.com:8080/x")),
-        ["exact", "www"]
+        ["exact", "www", "sub"]
+    );
+    assert_eq!(
+        titles(&v.matches_for_host("login.example.com")),
+        ["sub", "exact", "www"]
     );
     assert!(v.matches_for_host("").is_empty());
 }

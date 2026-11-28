@@ -1,4 +1,5 @@
 import Foundation
+import TuckCore
 
 /// What the ranking needs to know about one login beyond its summary.
 public struct SiteCandidate: Equatable, Sendable {
@@ -38,46 +39,14 @@ public enum SiteRanking {
     /// Labels shorter than this never match by similarity ("x", "ft", ...).
     public static let minLabelLength = 3
 
-    /// Multi-part public suffixes the label extraction knows. There is no public-suffix helper in the core
-    /// FFI, so this is a deliberately small built-in list of the common ones; every other host falls back to
-    /// "the last label is the suffix". A wrong guess only changes what counts as "similar", never what is filled.
-    static let multiPartSuffixes: Set<String> = [
-        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "ltd.uk", "plc.uk", "net.uk", "sch.uk",
-        "com.au", "net.au", "org.au", "edu.au", "gov.au", "id.au",
-        "co.nz", "org.nz", "net.nz", "govt.nz", "ac.nz",
-        "co.jp", "or.jp", "ne.jp", "ac.jp", "go.jp",
-        "com.br", "net.br", "org.br", "gov.br", "edu.br",
-        "com.cn", "net.cn", "org.cn", "gov.cn", "edu.cn",
-        "com.hk", "com.tw", "com.sg", "com.my", "com.ph", "com.vn", "com.tr", "com.mx", "com.ar",
-        "com.co", "com.pe", "com.ua", "com.pl", "com.eg", "com.sa", "com.pk", "com.ng", "com.bd",
-        "co.in", "net.in", "org.in", "firm.in", "gen.in", "ind.in", "ac.in", "gov.in",
-        "co.kr", "or.kr", "ne.kr", "go.kr", "ac.kr",
-        "co.za", "org.za", "net.za", "gov.za",
-        "co.il", "org.il", "ac.il", "co.id", "or.id", "co.th", "in.th", "ac.th",
-        "co.ke", "co.tz", "co.ug", "co.zw", "co.ve", "co.cr", "com.ec", "com.uy", "com.py",
-        "github.io", "gitlab.io", "pages.dev", "netlify.app", "vercel.app", "herokuapp.com",
-        "blogspot.com", "appspot.com", "web.app", "firebaseapp.com", "azurewebsites.net",
-        "cloudfront.net", "s3.amazonaws.com",
-    ]
-
     /// The registrable domain minus its public suffix, lowercased: `github` for `gist.github.com`,
     /// `amazon` for `amazon.de`, `bbc` for `news.bbc.co.uk`. Nil for IP addresses, single labels and
     /// anything with no label left.
     public static func mainLabel(host: String) -> String? {
         let h = host.lowercased().trimmingCharacters(in: CharacterSet(charactersIn: ". "))
-        if h.hasPrefix("[") || h.contains(":") { return nil }  // IPv6
-        let labels = h.split(separator: ".", omittingEmptySubsequences: false).map(String.init)
-        guard labels.count >= 2, !labels.contains("") else { return nil }
-        if labels.allSatisfy({ Int($0) != nil }) { return nil }  // IPv4
-        // The longest known suffix wins; otherwise the last label.
-        var suffixLen = 1
-        for n in stride(from: min(3, labels.count - 1), through: 2, by: -1)
-        where multiPartSuffixes.contains(labels.suffix(n).joined(separator: ".")) {
-            suffixLen = n
-            break
-        }
-        guard labels.count > suffixLen else { return nil }
-        return labels[labels.count - suffixLen - 1]
+        // The core's public suffix list (private section too, so `alice.github.io` gives `alice`).
+        guard let domain = registrableDomain(host: h), let label = domain.split(separator: ".").first else { return nil }
+        return String(label)
     }
 
     /// Does the login mention `label` in its title or in any stored URL?

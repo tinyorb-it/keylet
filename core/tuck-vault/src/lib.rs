@@ -19,7 +19,7 @@ mod vault;
 mod welcome;
 
 pub use devices::{DeviceMeta, DeviceStatus, DeviceSummary};
-pub use index::host_of;
+pub use index::{host_of, registrable_domain};
 pub use model::{Item, ItemData, ItemKind, Login};
 pub use passkeys::PasskeyCandidate;
 pub use sync_round::{HttpMethod, HttpRequest, HttpResponse, SyncReport, SyncRound};

@@ -57,8 +57,26 @@ export function createUi(): Ui {
   let raf = 0;
   let poll = 0;
 
-  const place = (field: HTMLInputElement, icon: Icon): void => {
+  /**
+   * The box the user sees as the field. Some sites (Yahoo) draw the border on a wrapper around a short bare
+   * input; then the icon belongs inside the wrapper's right edge. Only a close wrapper holding no other field counts.
+   */
+  const visualRect = (field: HTMLInputElement): DOMRect => {
     const r = field.getBoundingClientRect();
+    if (r.height >= 26) return r;
+    let el = field.parentElement;
+    for (let i = 0; el && i < 3; el = el.parentElement, i++) {
+      const w = el.getBoundingClientRect();
+      if (w.height < r.height || w.height > 64 || w.width > r.width + 160 || w.width < r.width) break;
+      const others = [...el.querySelectorAll("input, textarea, select")].filter((x) => x !== field && (x as HTMLInputElement).type !== "hidden");
+      if (others.length) break;
+      if (w.height >= 26) return w;
+    }
+    return r;
+  };
+
+  const place = (field: HTMLInputElement, icon: Icon): void => {
+    const r = visualRect(field);
     const vw = document.documentElement.clientWidth;
     const vh = document.documentElement.clientHeight;
     const size = Math.min(20, Math.floor(r.height) - 6);

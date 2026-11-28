@@ -38,6 +38,7 @@ const COMMANDS: &[&str] = &[
     "settings_get",
     "settings_set",
     "ext_pair_respond",
+    "pending_prompts",
     "passkey_confirm_respond",
     "passkey_choose_respond",
     "hide_pocket",

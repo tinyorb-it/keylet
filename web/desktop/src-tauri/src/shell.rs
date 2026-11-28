@@ -2,8 +2,8 @@
 //! without a window system. `TauriShell` is the real one.
 
 use std::sync::atomic::{AtomicI64, Ordering};
-use std::time::{SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, Manager};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub trait Shell: Send + Sync + 'static {
     /// Emits an event to every window.
@@ -47,9 +47,67 @@ fn now_ms() -> i64 {
 static POCKET_HIDDEN_MS: AtomicI64 = AtomicI64::new(0);
 const REOPEN_GUARD_MS: i64 = 300;
 
+/// A hidden Pocket is destroyed after this long, so idle Keylet holds no WebView2 processes
+/// (~180 MB private on Windows). Reopening within it stays instant.
+const POCKET_KEEP: Duration = Duration::from_secs(60);
+
+/// Builds a window. Neither exists at startup: each is created on first show (see [`POCKET_KEEP`]
+/// and the main window's close handler in `lib.rs`).
+fn build_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
+    let w = if label == "pocket" {
+        WebviewWindowBuilder::new(app, "pocket", WebviewUrl::App("index.html#/pocket".into()))
+            .title("Keylet Pocket")
+            .inner_size(360.0, 560.0)
+            .resizable(false)
+            .decorations(false)
+            .skip_taskbar(true)
+            .always_on_top(true)
+            .shadow(true)
+            .maximizable(false)
+            .minimizable(false)
+            .visible(false)
+            .build()?
+    } else {
+        WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html#/main".into()))
+            .title("Keylet")
+            .inner_size(1100.0, 720.0)
+            .min_inner_size(760.0, 520.0)
+            .center()
+            .visible(false)
+            .build()?
+    };
+    apply_material(&w);
+    Ok(w)
+}
+
+/// Mica on Windows 11, Acrylic on Windows 10. Errors are ignored: the window stays opaque.
+#[cfg(windows)]
+fn apply_material(w: &WebviewWindow) {
+    if window_vibrancy::apply_mica(w, None).is_err() {
+        let _ = window_vibrancy::apply_acrylic(w, Some((18, 18, 18, 125)));
+    }
+}
+
+#[cfg(not(windows))]
+fn apply_material(_w: &WebviewWindow) {}
+
 pub struct TauriShell(pub AppHandle);
 
 impl TauriShell {
+    /// The window, created if it does not exist yet.
+    fn window(&self, label: &str) -> Option<WebviewWindow> {
+        if let Some(w) = self.0.get_webview_window(label) {
+            return Some(w);
+        }
+        match build_window(&self.0, label) {
+            Ok(w) => Some(w),
+            Err(e) => {
+                eprintln!("keylet: could not open the {label} window: {e}");
+                None
+            }
+        }
+    }
+
     fn pocket_visible(&self) -> bool {
         self.0
             .get_webview_window("pocket")
@@ -88,7 +146,7 @@ impl Shell for TauriShell {
 
     fn show_main(&self) {
         self.hide_pocket();
-        if let Some(w) = self.0.get_webview_window("main") {
+        if let Some(w) = self.window("main") {
             let _ = w.unminimize();
             let _ = w.show();
             let _ = w.set_focus();
@@ -96,8 +154,9 @@ impl Shell for TauriShell {
     }
 
     fn show_pocket(&self) {
-        if let Some(w) = self.0.get_webview_window("pocket") {
+        if let Some(w) = self.window("pocket") {
             self.position_pocket(&w);
+            POCKET_HIDDEN_MS.store(now_ms(), Ordering::Relaxed);
             let _ = w.show();
             let _ = w.set_focus();
             let _ = self.0.emit("pocket-shown", ());
@@ -105,16 +164,34 @@ impl Shell for TauriShell {
     }
 
     fn hide_pocket(&self) {
-        if let Some(w) = self.0.get_webview_window("pocket") {
-            let _ = w.hide();
-        }
-        POCKET_HIDDEN_MS.store(now_ms(), Ordering::Relaxed);
+        let Some(w) = self.0.get_webview_window("pocket") else {
+            return;
+        };
+        let _ = w.hide();
+        let hidden_at = now_ms();
+        POCKET_HIDDEN_MS.store(hidden_at, Ordering::Relaxed);
+        // Destroy it if it stays hidden (no later hide or show in between).
+        let app = self.0.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(POCKET_KEEP);
+            if POCKET_HIDDEN_MS.load(Ordering::Relaxed) != hidden_at {
+                return;
+            }
+            if let Some(w) = app.get_webview_window("pocket")
+                && !w.is_visible().unwrap_or(true)
+            {
+                let _ = w.destroy();
+            }
+        });
     }
 
     #[cfg(windows)]
     fn main_hwnd(&self) -> Option<isize> {
-        self.0
-            .get_webview_window("main")
+        // The window the owner is looking at: the main window if it is open, else the Pocket.
+        ["main", "pocket"]
+            .into_iter()
+            .filter_map(|l| self.0.get_webview_window(l))
+            .find(|w| w.is_visible().unwrap_or(false))
             .and_then(|w| w.hwnd().ok())
             .map(|h| h.0 as isize)
     }

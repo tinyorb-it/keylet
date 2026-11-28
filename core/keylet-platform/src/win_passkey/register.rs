@@ -19,7 +19,7 @@ use super::{PLUGIN_CLSID_U128, com};
 use crate::{Error, Result};
 use windows::Win32::System::Com::{
     CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED, CoInitializeEx, CoRegisterClassObject,
-    CoRevokeClassObject, REGCLS_MULTIPLEUSE,
+    CoRevokeClassObject, CoUninitialize, REGCLS_MULTIPLEUSE,
 };
 use windows::core::{GUID, HSTRING, PCWSTR};
 
@@ -170,34 +170,77 @@ pub fn sync_credentials(items: &[CredentialMeta]) -> Result<()> {
 }
 
 /// The live class registration for `--plugin-activate`. Dropping it revokes the class object.
+///
+/// The class object lives on its own thread in the multithreaded apartment (MTA), so Windows
+/// calls `IPluginAuthenticator` on COM worker threads. It must never be registered on the UI
+/// thread: `CoInitializeEx(MTA)` there makes WebView2's `OleInitialize` fail
+/// (`RPC_E_CHANGED_MODE`) when a window is created later, and an STA registration would send
+/// every passkey call through the UI message loop while the handler waits for that same UI.
 pub struct ComRegistration {
-    cookie: u32,
+    stop: Option<std::sync::mpsc::Sender<()>>,
+    thread: Option<std::thread::JoinHandle<()>>,
 }
 
 impl ComRegistration {
-    /// Initializes COM (MTA) and registers the class factory for [`super::PLUGIN_CLSID`]. Call
+    /// Starts the COM thread and registers the class factory for [`super::PLUGIN_CLSID`]. Call
     /// [`com::set_backend`] first.
     ///
     /// # Errors
     /// [`Error::Platform`] with the OS error.
     pub fn register() -> Result<Self> {
-        let id = clsid();
-        let factory = com::class_factory();
-        // SAFETY: COM calls with a valid CLSID and factory; the cookie is revoked in `Drop`.
-        // `CoInitializeEx` may report S_FALSE if COM is already initialised, which is fine.
-        unsafe {
-            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-            let cookie =
-                CoRegisterClassObject(&id, &factory, CLSCTX_LOCAL_SERVER, REGCLS_MULTIPLEUSE)
-                    .map_err(|e| plat("register class object", e))?;
-            Ok(Self { cookie })
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel::<windows::core::Result<()>>();
+        let (stop_tx, stop_rx) = std::sync::mpsc::channel::<()>();
+        let thread = std::thread::Builder::new()
+            .name("keylet-com".into())
+            .spawn(move || {
+                let id = clsid();
+                let factory = com::class_factory();
+                // SAFETY: COM calls on this thread only, with a valid CLSID and factory; the
+                // cookie is revoked and COM uninitialised on this same thread before it ends.
+                unsafe {
+                    if let Err(e) = CoInitializeEx(None, COINIT_MULTITHREADED).ok() {
+                        let _ = ready_tx.send(Err(e));
+                        return;
+                    }
+                    match CoRegisterClassObject(
+                        &id,
+                        &factory,
+                        CLSCTX_LOCAL_SERVER,
+                        REGCLS_MULTIPLEUSE,
+                    ) {
+                        Ok(cookie) => {
+                            let _ = ready_tx.send(Ok(()));
+                            // Keeps the MTA alive until the registration is dropped.
+                            let _ = stop_rx.recv();
+                            let _ = CoRevokeClassObject(cookie);
+                        }
+                        Err(e) => {
+                            let _ = ready_tx.send(Err(e));
+                        }
+                    }
+                    CoUninitialize();
+                }
+            })
+            .map_err(|e| Error::Platform(format!("COM thread: {e}")))?;
+        match ready_rx.recv() {
+            Ok(Ok(())) => Ok(Self {
+                stop: Some(stop_tx),
+                thread: Some(thread),
+            }),
+            Ok(Err(e)) => {
+                let _ = thread.join();
+                Err(plat("register class object", e))
+            }
+            Err(_) => Err(Error::Platform("COM thread ended".into())),
         }
     }
 }
 
 impl Drop for ComRegistration {
     fn drop(&mut self) {
-        // SAFETY: the cookie came from `CoRegisterClassObject`.
-        let _ = unsafe { CoRevokeClassObject(self.cookie) };
+        drop(self.stop.take());
+        if let Some(t) = self.thread.take() {
+            let _ = t.join();
+        }
     }
 }

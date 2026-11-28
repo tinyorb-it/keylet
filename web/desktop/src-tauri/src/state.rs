@@ -852,6 +852,11 @@ impl AppState {
         }
     }
 
+    /// Prompts (pairing, passkey confirm/choose) still waiting, for a window that just loaded.
+    pub fn pending_prompts(&self) -> Vec<serde_json::Value> {
+        self.0.hub.pending_prompts()
+    }
+
     /// Answers a `passkey-confirm` event.
     pub fn passkey_confirm_respond(&self, id: &str, accept: bool) -> ApiResult<()> {
         if self.0.hub.passkey_confirm_respond(id, accept) {

@@ -274,6 +274,12 @@ pub async fn ext_pair_respond(
     state.ext_pair_respond(&id, accept)
 }
 
+/// Prompts still waiting (`{event, payload}`): a window created after they were sent replays them.
+#[tauri::command]
+pub async fn pending_prompts(state: State<'_, AppState>) -> ApiResult<Vec<serde_json::Value>> {
+    Ok(state.pending_prompts())
+}
+
 #[tauri::command]
 pub async fn passkey_confirm_respond(
     state: State<'_, AppState>,

@@ -291,6 +291,9 @@ pub struct Hub {
     /// Passkey dialogs (Windows plugin) waiting for the owner; the plugin thread blocks on these.
     pk_confirm: Mutex<HashMap<String, std::sync::mpsc::Sender<bool>>>,
     pk_choose: Mutex<HashMap<String, std::sync::mpsc::Sender<Option<String>>>>,
+    /// Every prompt event still waiting for an answer, as `(id, event, payload)`. Windows are
+    /// created on demand, so a page that loads after the event was sent asks for these.
+    prompts: Mutex<Vec<(String, &'static str, serde_json::Value)>>,
     next_id: AtomicU64,
 }
 
@@ -303,8 +306,35 @@ impl Hub {
             pending: Mutex::new(HashMap::new()),
             pk_confirm: Mutex::new(HashMap::new()),
             pk_choose: Mutex::new(HashMap::new()),
+            prompts: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(1),
         }
+    }
+
+    /// Records a prompt, then sends it to the windows that are already loaded.
+    fn post(&self, id: &str, event: &'static str, payload: serde_json::Value) {
+        self.prompts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push((id.to_owned(), event, payload.clone()));
+        self.shell.emit(event, payload);
+    }
+
+    fn unpost(&self, id: &str) {
+        self.prompts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .retain(|(i, _, _)| i != id);
+    }
+
+    /// Prompts still waiting, oldest first, as `{event, payload}`; for a page that just loaded.
+    pub fn pending_prompts(&self) -> Vec<serde_json::Value> {
+        self.prompts
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .map(|(_, event, payload)| serde_json::json!({ "event": event, "payload": payload }))
+            .collect()
     }
 
     /// The owner's answer to a `pair-request`. `false` when nothing is waiting under `id`.
@@ -329,6 +359,7 @@ impl Hub {
     }
 
     fn drop_request(&self, id: &str) {
+        self.unpost(id);
         self.pending
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -344,12 +375,14 @@ impl Hub {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .insert(id.clone(), tx);
-        self.shell.show_pocket();
-        self.shell.emit(
+        self.post(
+            &id,
             "passkey-confirm",
             serde_json::json!({ "id": id, "rpId": rp_id, "userName": user_name }),
         );
+        self.shell.show_pocket();
         let answer = rx.recv_timeout(wait);
+        self.unpost(&id);
         self.pk_confirm
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -385,12 +418,14 @@ impl Hub {
             .iter()
             .map(|(c, u)| serde_json::json!({ "credentialId": c, "userName": u }))
             .collect();
-        self.shell.show_pocket();
-        self.shell.emit(
+        self.post(
+            &id,
             "passkey-choose",
             serde_json::json!({ "id": id, "rpId": rp_id, "options": options }),
         );
+        self.shell.show_pocket();
         let answer = rx.recv_timeout(wait).ok().flatten();
+        self.unpost(&id);
         self.pk_choose
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -421,7 +456,8 @@ impl BridgeUi for HubUi {
     async fn confirm_pairing(&self, name: String, sas: String) -> bool {
         let hub = &self.0;
         let (id, rx) = hub.open_request();
-        hub.shell.emit(
+        hub.post(
+            &id,
             "pair-request",
             serde_json::json!({ "name": name, "sas": sas, "id": id }),
         );
@@ -507,6 +543,34 @@ mod tests {
         assert_eq!(
             VaultSlot::default().list().unwrap_err(),
             BridgeError::Locked
+        );
+    }
+
+    #[test]
+    fn open_prompts_are_kept_for_late_windows_until_answered() {
+        let hub = Arc::new(Hub::new(Arc::new(NullShell), Arc::new(Clip::default()), 90));
+        assert!(hub.pending_prompts().is_empty());
+        let h = Arc::clone(&hub);
+        let t = std::thread::spawn(move || {
+            h.passkey_confirm("example.com", "sam", Duration::from_secs(10))
+        });
+        let mut list = Vec::new();
+        for _ in 0..200 {
+            list = hub.pending_prompts();
+            if !list.is_empty() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0]["event"], "passkey-confirm");
+        assert_eq!(list[0]["payload"]["rpId"], "example.com");
+        let id = list[0]["payload"]["id"].as_str().unwrap().to_owned();
+        assert!(hub.passkey_confirm_respond(&id, true));
+        assert!(t.join().unwrap());
+        assert!(
+            hub.pending_prompts().is_empty(),
+            "answered prompts are dropped"
         );
     }
 

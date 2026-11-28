@@ -85,18 +85,6 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
-/// Mica on Windows 11, Acrylic on Windows 10. Errors are ignored: the window stays opaque.
-#[cfg(windows)]
-fn apply_material(app: &AppHandle) {
-    for label in ["main", "pocket"] {
-        if let Some(w) = app.get_webview_window(label)
-            && window_vibrancy::apply_mica(&w, None).is_err()
-        {
-            let _ = window_vibrancy::apply_acrylic(&w, Some((18, 18, 18, 125)));
-        }
-    }
-}
-
 fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error::Error>> {
     let handle = app.handle().clone();
     let vault_file = match debug_vault_path(args) {
@@ -156,9 +144,6 @@ fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error
         });
     }
 
-    #[cfg(windows)]
-    apply_material(&handle);
-
     if !plugin_activate && !args.iter().any(|a| a == "--hidden") {
         shell.show_main();
     }
@@ -192,11 +177,8 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| setup(app, &setup_args))
         .on_window_event(|window, event| match (window.label(), event) {
-            // Closing the full window keeps Keylet in the tray.
-            ("main", WindowEvent::CloseRequested { api, .. }) => {
-                api.prevent_close();
-                let _ = window.hide();
-            }
+            // Closing the full window destroys it (its WebView2 processes go too); Keylet stays
+            // in the tray because `ExitRequested` without a code is refused below.
             ("pocket", WindowEvent::CloseRequested { api, .. }) => {
                 api.prevent_close();
                 TauriShell(window.app_handle().clone()).hide_pocket();
@@ -245,6 +227,7 @@ pub fn run() {
             commands::settings_get,
             commands::settings_set,
             commands::ext_pair_respond,
+            commands::pending_prompts,
             commands::passkey_confirm_respond,
             commands::passkey_choose_respond,
             commands::hide_pocket,
@@ -263,6 +246,14 @@ pub fn run() {
         .expect("error while building Keylet");
 
     app.run(|app, event| {
+        // The last window closing asks to exit with no code; only Quit (`app.exit`) has one.
+        if let RunEvent::ExitRequested {
+            code: None, api, ..
+        } = &event
+        {
+            api.prevent_exit();
+            return;
+        }
         if let RunEvent::Exit = event
             && let Some(s) = app.try_state::<AppState>()
         {

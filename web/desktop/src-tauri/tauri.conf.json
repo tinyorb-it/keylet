@@ -9,34 +9,7 @@
   },
   "app": {
     "withGlobalTauri": false,
-    "windows": [
-      {
-        "label": "main",
-        "title": "Keylet",
-        "url": "index.html#/main",
-        "width": 1100,
-        "height": 720,
-        "minWidth": 760,
-        "minHeight": 520,
-        "center": true,
-        "visible": false
-      },
-      {
-        "label": "pocket",
-        "title": "Keylet Pocket",
-        "url": "index.html#/pocket",
-        "width": 360,
-        "height": 560,
-        "resizable": false,
-        "decorations": false,
-        "skipTaskbar": true,
-        "alwaysOnTop": true,
-        "visible": false,
-        "shadow": true,
-        "maximizable": false,
-        "minimizable": false
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src ipc: http://ipc.localhost; object-src 'none'; frame-ancestors 'none'; base-uri 'none'",
       "dangerousDisableAssetCspModification": false

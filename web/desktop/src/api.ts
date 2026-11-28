@@ -158,6 +158,9 @@ export const settingsSet = (patch: Partial<Settings>) => call<Settings>("setting
 // ---------------------------------------------------------------- additions beyond the Step 3 list (window plumbing)
 /** Answers a `pair-request` event. */
 export const extPairRespond = (id: string, accept: boolean) => call<void>("ext_pair_respond", { id, accept });
+/** Prompt events still waiting for an answer. A window is created when first shown, so it may load
+ * after its prompt was sent: it replays these once its listeners are in place. */
+export const pendingPrompts = () => call<{ event: string; payload: unknown }[]>("pending_prompts");
 /** Answers a `passkey-confirm` event (the Windows passkey plugin asks before using a passkey). */
 export const passkeyConfirmRespond = (id: string, accept: boolean) => call<void>("passkey_confirm_respond", { id, accept });
 /** Answers a `passkey-choose` event with one option's `credentialId`, or `null` to cancel. */

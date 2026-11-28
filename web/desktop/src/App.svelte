@@ -2,6 +2,7 @@
   import { onMount } from "svelte";
   import {
     extPairRespond, onPairRequest, onPasskeyChoose, onPasskeyConfirm, onVaultLocked, onVaultUnlocked, passkeyChooseRespond, passkeyConfirmRespond,
+    pendingPrompts, type PairRequest, type PasskeyChoose, type PasskeyConfirm,
   } from "./api.ts";
   import { pairRequest, passkeyChoose, passkeyConfirm, refreshStatus, status } from "./store.ts";
   import Main from "./Main.svelte";
@@ -38,6 +39,17 @@
       onPasskeyConfirm((r) => passkeyConfirm.set(r)),
       onPasskeyChoose((r) => passkeyChoose.set(r)),
     ];
+    // This window may have been created for a prompt sent before it loaded: replay what's open.
+    void Promise.all(offs)
+      .then(() => pendingPrompts())
+      .then((list) => {
+        for (const { event, payload } of list) {
+          if (event === "pair-request") pairRequest.set(payload as PairRequest);
+          else if (event === "passkey-confirm") passkeyConfirm.set(payload as PasskeyConfirm);
+          else if (event === "passkey-choose") passkeyChoose.set(payload as PasskeyChoose);
+        }
+      })
+      .catch(() => {});
     return () => {
       window.removeEventListener("hashchange", onHash);
       for (const o of offs) void o.then((f) => f());

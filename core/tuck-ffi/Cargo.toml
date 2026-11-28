@@ -11,6 +11,7 @@ description = "The UniFFI boundary that exposes the core to Swift and Kotlin"
 crate-type = ["lib", "staticlib"]
 
 [dependencies]
+libc = "=0.2.191"
 tuck-crypto = { path = "../tuck-crypto" }
 tuck-vault = { path = "../tuck-vault" }
 tuck-otp = { path = "../tuck-otp" }

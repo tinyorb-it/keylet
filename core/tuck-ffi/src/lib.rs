@@ -8,6 +8,13 @@
 // hand-written here may use `unsafe`.
 #![deny(unsafe_code)]
 
+#[cfg(unix)]
+mod big_alloc;
+/// Large blocks (Argon2's working memory) go straight to mmap/munmap so they are returned to the OS at once.
+#[cfg(unix)]
+#[global_allocator]
+static GLOBAL: big_alloc::BigAlloc = big_alloc::BigAlloc;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 

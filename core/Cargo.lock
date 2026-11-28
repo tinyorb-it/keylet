@@ -1935,6 +1935,7 @@ dependencies = [
 name = "tuck-ffi"
 version = "0.0.0"
 dependencies = [
+ "libc",
  "p256",
  "tempfile",
  "thiserror",

@@ -2,6 +2,20 @@
 
 **Status (2026-11-21, later):** work continues on `phase-3` (includes the `android` branch through round 5a). This session: `8600960` Mac menu commands (2.3a) + Swift shared-vector checks (1.1), `db5630d` Codes section + Password Generator in the Mac window (2.3b), `573685f` cargo-fuzz for `tuck-import` (1 h, no crashes → **1.5 done**). PLAN 1.3, 1.6, 3.1 ticked (Done checks already met). `main` = `17c8a5c` (not moved this session); `milestone-a` = `ff4bef2`. No remote; never push. Commits on `phase-3` are pre-authorized at each green round. No Apple developer account yet. The owner declined a real Bitwarden-exported test file (Node fixtures suffice).
 
+**2026-11-28 (Phase 7: Windows + Linux, code only, never run):** `9f7350a..b7d1477`.
+- **Layout:** one Tauri 2 app in `web/desktop` (spec `docs/adr/0007-windows-linux-desktop.md`, steps `web/desktop/PLAN.md`, all ticked).
+  - Rust: `src-tauri/` (bin `keylet`, own workspace, builds into `core/target`).
+  - Svelte UI: `src/`, with its contract in `API.md` and `api.ts`.
+  - New core crates: `tuck-ext-host` (Rust port of the Swift extension bridge), `keylet-nm` (Rust native-messaging host) and `keylet-platform` (C-free). `keylet-platform` holds Windows Hello/DPAPI/Secret Service quick unlock, device keys, clipboard exclusion, session lock, browser manifests and the Windows 11 passkey plugin.
+- **Checks on the Mac (green):**
+  - `node web/desktop/scripts/stage-sidecar.mjs` must run first, or `tauri-build` fails.
+  - `cd web/desktop && pnpm run typecheck && pnpm run build`.
+  - `cd web/desktop/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test` (46 tests).
+  - `cd core && cargo test -p tuck-ext-host -p keylet-nm -p keylet-platform` and `cargo check -p keylet-platform --target x86_64-pc-windows-msvc|x86_64-unknown-linux-gnu`.
+- **Not done:** nothing ran on Windows or Linux. `src-tauri` and `tuck-ext-host` were never compiled for Windows, because bundled SQLite needs a C toolchain. The next round runs on the owner's PC (T3 linked env `DESKTOP-9UEH4F5`, auto-accept-edits), following the first-run checklist in `web/desktop/README.md`.
+- **Riskiest code:** every `// UNVERIFIED:` in `keylet-platform/src/win_passkey/sys.rs`. The plugin API is hand-declared and must be checked against the SDK's `webauthnplugin.h`. Also unverified: the Hello prompt window parenting at unlock, the LAN pairing UDP discovery (port 47831) through firewalls, and the Linux tray on GNOME.
+- **Disk:** 7.5 GB free after this round. `core/target` is large; ask before cleaning.
+
 **2026-11-26:** `0e2b27b` renamed the product to **Keylet** (keylet.app). The rename is user-facing only (ADR 0005 §6). The bundle ids `app.tuck.*`, the crate, module and type names, the defaults keys, the crypto labels and `.tuck` all stay. The daily driver is now `/Applications/Keylet.app`, with the same container and vault, and the old Tuck.app was removed. **Mac quick unlock (ADR 0005)** adds Touch ID, a PIN, "Unlock when I unlock my Mac" and Open at login, under Settings › Unlock. It uses a Secure Enclave key and no keychain. `QuickUnlockStore` has 8 tests and `QuickUnlockModelTests` covers the model. Never run yet: Mac UI tests and the iOS UI suite (the renamed strings changed their expectations), a real Touch ID prompt, the screen-unlock auto-unlock, and Login Items approval. The owner should try these. The xcodeproj project and scheme are still named Tuck.
 - **Machine (07:45):** load 100–280 because **CleanMyMac 5's Menu + HealthMonitor helpers crash-loop** (Swift fatal error, App Group container) and ReportCrash symbolicates each crash. Not ours; never touch other apps. Hold UI runs until load is normal (< ~20). 65 GB free; `core/target` ~22 GB, `core/fuzz/target` ~1 GB.
 - **Simulators:** the owner's iPhone 17 (`EC865BE8…`) holds their locked vault, and an old agent-device session (`t3-28722d…`) holds it: never touch either. Tests and device tools use **"Tuck Tests (iPhone 17)" `0619A60F-599A-4F4F-8050-4A790BC5EFD3`**. Always launch with `--vault-path /private/tmp/tuck<x>.XXXX/...`.

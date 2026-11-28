@@ -97,7 +97,7 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
   - `.github/workflows/desktop.yml` (windows-latest + ubuntu-24.04: pnpm build, `cargo tauri build`, upload artifacts).
   - `web/desktop/README.md` with build steps per OS and the first-run checklist for the testing round.
   - Done: `tauri.conf.json` validates (`pnpm tauri info` or a schema check), the YAML lints (`python3 -c 'import yaml…'`), and the README lists the Windows + Linux first-run checks.
-- [ ] **9 Verify (checker).** Run every done-check above from a clean shell, read the diff against ADR 0007 (secrets never reach JS, CSP, capabilities, pipe DACL, `SO_PEERCRED`, quick-unlock labels) and report.
+- [x] **9 Verify (checker).** Run every done-check above from a clean shell, read the diff against ADR 0007 (secrets never reach JS, CSP, capabilities, pipe DACL, `SO_PEERCRED`, quick-unlock labels) and report.
 
 ## Decisions
 - One Tauri app for both systems. The platform code sits in a C-free crate, so both targets type-check from the Mac.

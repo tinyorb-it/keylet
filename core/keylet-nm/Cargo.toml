@@ -1,0 +1,16 @@
+[package]
+name = "keylet-nm"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Native-messaging host: relays the browser extension (stdio) to the Keylet app (local socket), ADR 0006 and 0007"
+
+[dependencies]
+tuck-ext-host = { path = "../tuck-ext-host" }
+interprocess = "=2.4.3"
+serde_json = "=1.0.154"
+
+[dev-dependencies]
+tempfile = "=3.27.0"

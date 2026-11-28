@@ -22,7 +22,7 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
 - Don't touch `apple/`, `android/` or the owner's apps. Commit after each green step (pre-authorised), with the attribution line.
 
 ## Steps
-- [ ] **1 `core/tuck-ext-host` + `core/keylet-nm` (sonnet).** These are Rust ports of the Mac bridge, per ADR 0007 §4.
+- [x] **1 `core/tuck-ext-host` + `core/keylet-nm` (sonnet).** These are Rust ports of the Mac bridge, per ADR 0007 §4.
   - **`tuck-ext-host`:**
     - It ports `apple/TuckKit/Sources/TuckKit/Extension/{ExtensionBridgeCore,ExtensionStore,ExtensionSocketServer,ExtensionOrigin}.swift`. It has the same ops (`status matches list item fill copy totp generate save_check save_commit active_site passkey_candidates passkey_get passkey_create`), pairing (`pair1/2/3`, `busy`), `open`/session, and the `ev` pushes (`locked unlocked fill`), byte for byte the same JSON.
     - Vault access goes through `trait BridgeVault`, implemented in step 3. UI hooks go through `trait BridgeUi`: `confirm_pairing(name, sas) -> bool` async, `copy(value)`, `active_site()`.

@@ -1,15 +1,27 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { copyField, getItem, revealField, totpCodes, type Field, type ItemDetail, type TotpCode } from "./api.ts";
+  import { copyField, getItem, revealField, totpCodes, updateItem, type Field, type ItemDetail, type TotpCode } from "./api.ts";
   import { friendly, groupCode } from "./store.ts";
   import Icon from "./Icon.svelte";
   import Mono from "./Mono.svelte";
   import Ring from "./Ring.svelte";
 
-  let { id, trashed, rev, onedit, ontrash, onrestore, ondelete, ongone }: {
+  let { id, trashed, rev, onedit, ontrash, onrestore, ondelete, ongone, onchanged = () => {} }: {
     id: string; trashed: boolean; rev: number;
     onedit: (d: ItemDetail) => void; ontrash: () => void; onrestore: () => void; ondelete: () => void; ongone: () => void;
+    onchanged?: () => void;
   } = $props();
+
+  export async function toggleFavorite() {
+    if (!item || trashed) return;
+    error = "";
+    try {
+      item = await updateItem(item.id, { title: item.title, favorite: !item.favorite });
+      onchanged();
+    } catch (e) {
+      error = friendly(e);
+    }
+  }
 
   let item = $state<ItemDetail | null>(null);
   let shown = $state<string | null>(null);
@@ -84,7 +96,7 @@
     };
   });
 
-  const when = (s: number) => new Date(s * 1000).toLocaleString();
+  const when = (ms: number) => new Date(ms).toLocaleString();
 </script>
 
 <section class="detail" aria-label="Login details">
@@ -100,6 +112,7 @@
           <button class="secondary" onclick={onrestore}>Restore</button>
           <button class="secondary danger" onclick={ondelete}>Delete forever…</button>
         {:else}
+          <button class="icon-btn fav" class:on={item.favorite} aria-pressed={item.favorite} aria-label={item.favorite ? "Remove from favorites" : "Add to favorites"} title={item.favorite ? "Favorite (Ctrl+D)" : "Add to favorites (Ctrl+D)"} onclick={toggleFavorite}><Icon name={item.favorite ? "star-fill" : "star"} /></button>
           <button class="secondary" onclick={() => item && onedit(item)}>Edit</button>
           <button class="icon-btn" aria-label="Move to Trash" title="Move to Trash" onclick={ontrash}>
             <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6" /></svg>

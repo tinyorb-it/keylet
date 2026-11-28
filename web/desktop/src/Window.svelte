@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import {
-    ApiError, deleteForever, onSyncChanged, emptyTrash, list, lock, restore, search, settingsGet, trash,
+    ApiError, deleteForever, onItemsChanged, onSyncChanged, emptyTrash, list, lock, restore, search, settingsGet, trash,
     type Field, type ItemDetail, type ItemSummary,
   } from "./api.ts";
   import { applyTheme, friendly, refreshStatus } from "./store.ts";
@@ -185,6 +185,7 @@
     else if (c === "Digit3" && !e.shiftKey && !e.altKey) go("trash");
     else if (c === "Comma") go("settings");
     else if (c === "KeyN" && !e.altKey) startNew();
+    else if (c === "KeyD" && !e.altKey && !e.shiftKey && !typing && mode === "view" && !trashed) void detailEl?.toggleFavorite();
     else if (c === "KeyF" && !e.altKey) void focusSearch();
     else if (c === "KeyL" && !e.altKey) void lock();
     else if (c === "KeyE" && !e.altKey && !e.shiftKey) {
@@ -207,12 +208,15 @@
   onMount(() => {
     // A sync round that brought changes reloads the open list.
     const offSync = onSyncChanged(() => { if (listy) void load(selId); });
+    // The browser extension saved something while this window is open.
+    const offItems = onItemsChanged(() => { if (listy) void load(selId); });
     void settingsGet().then((s) => applyTheme(s.theme)).catch(() => {});
     void load();
     window.addEventListener("keydown", onKey);
     return () => {
       window.removeEventListener("keydown", onKey);
       void offSync.then((f) => f());
+      void offItems.then((f) => f());
     };
   });
 </script>
@@ -264,6 +268,7 @@
                 <button id="r-{r.id}" class="row-main" aria-current={r.id === selId ? "true" : undefined} onclick={() => select(r.id)} onkeydown={(e) => onRowKey(e, i)}>
                   <Mono title={r.title} size={32} />
                   <span class="row-text"><span class="row-title trunc">{r.title}</span><span class="row-sub trunc">{r.subtitle}</span></span>
+                  {#if r.favorite}<span class="row-fav" title="Favorite"><Icon name="star-fill" size={13} /><span class="sr-only">Favorite</span></span>{/if}
                   {#if r.hasTotp}<span class="chip">Code</span>{/if}
                 </button>
               </li>
@@ -280,7 +285,7 @@
         {#key editTarget.id}<Editor item={editTarget} onsaved={saved} oncancel={() => (mode = "view")} ongenerator={() => (genOpen = true)} />{/key}
       {:else if sel}
         <Detail bind:this={detailEl} id={sel.id} {trashed} {rev} onedit={startEdit} ontrash={doTrash} onrestore={doRestore}
-          ondelete={() => (confirmDel = sel.id)} ongone={() => void load()} />
+          ondelete={() => (confirmDel = sel.id)} ongone={() => void load()} onchanged={() => void load(selId)} />
       {:else}
         <div class="empty detail-empty"><p class="muted">{loaded ? "Select a login to see it here." : ""}</p></div>
       {/if}

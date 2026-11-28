@@ -16,6 +16,8 @@
   {:else if name === "copy"}<rect x="7" y="7" width="9" height="9" rx="2.4" /><path d="M13 7V5.6A1.6 1.6 0 0 0 11.4 4H5.6A1.6 1.6 0 0 0 4 5.6v5.8A1.6 1.6 0 0 0 5.6 13H7" />
   {:else if name === "eye"}<path d="M2.5 10S5.2 4.8 10 4.8 17.5 10 17.5 10 14.8 15.2 10 15.2 2.5 10 2.5 10Z" /><circle cx="10" cy="10" r="2.3" />
   {:else if name === "close"}<path d="m5 5 10 10M15 5 5 15" />
+  {:else if name === "star"}<path d="m10 3.2 2.1 4.3 4.7.7-3.4 3.3.8 4.7L10 14l-4.2 2.2.8-4.7-3.4-3.3 4.7-.7L10 3.2Z" />
+  {:else if name === "star-fill"}<path fill="currentColor" d="m10 3.2 2.1 4.3 4.7.7-3.4 3.3.8 4.7L10 14l-4.2 2.2.8-4.7-3.4-3.3 4.7-.7L10 3.2Z" />
   {:else if name === "shield"}<path d="M10 3 4.5 5v4.6c0 3.4 2.3 5.8 5.5 7.4 3.2-1.6 5.5-4 5.5-7.4V5L10 3Z" /><path d="m7.6 10 1.7 1.7 3.2-3.4" />
   {/if}
 </svg>

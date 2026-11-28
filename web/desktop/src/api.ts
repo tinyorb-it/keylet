@@ -40,7 +40,7 @@ export interface VaultStatus {
 export interface RecoveryKit { key: string; vaultId: string; createdAt: string }
 export interface ItemSummary {
   id: string; title: string; subtitle: string; kind: ItemKind;
-  hasTotp: boolean; hasPasskey: boolean; updatedAt: number;
+  hasTotp: boolean; hasPasskey: boolean; favorite: boolean; /** Unix ms. */ updatedAt: number;
 }
 export interface ItemDetail extends ItemSummary {
   username: string; urls: string[]; notes: string; hasPassword: boolean;
@@ -48,6 +48,8 @@ export interface ItemDetail extends ItemSummary {
 /** Input for add/update. `password`/`totpSecret`: omitted = keep (update) / none (add); "" = clear. */
 export interface ItemDraft {
   title: string; username?: string; urls?: string[]; notes?: string; password?: string; totpSecret?: string;
+  /** Omitted = keep (update) / not a favorite (add). */
+  favorite?: boolean;
 }
 export interface Page<T> { items: T[]; next: string | null }
 export interface TotpCode { itemId: string; title: string; code: string; remaining: number; period: number }
@@ -55,8 +57,10 @@ export interface PasswordOptions { length?: number; lower?: boolean; upper?: boo
 export interface PassphraseOptions { words?: number; separator?: string; capitalize?: boolean; includeNumber?: boolean }
 export interface Strength { score: 0 | 1 | 2 | 3 | 4; label: string; crackTime: string }
 export interface ImportPreview { importId: string; source: string; count: number; duplicates: number; warnings: string[] }
-export interface ImportResult { added: number; skipped: number }
+/** `skipped`: entries Keylet doesn't import. `duplicates`: logins already in Keylet, exactly. */
+export interface ImportResult { added: number; skipped: number; duplicates: number }
 export interface QuickMethodInfo { method: QuickMethodId; label: string; description: string; available: boolean; enabled: boolean }
+/** `pairedAt`, `lastSeen`: Unix ms. */
 export interface ExtDevice { id: string; name: string; pairedAt: number; lastSeen: number | null }
 export interface NmBrowser { browser: string; installed: boolean; detail: string | null }
 export interface SyncStatus {
@@ -114,6 +118,9 @@ export const copyField = (itemId: string, field: Field) => call<void>("copy_fiel
 export const revealField = (itemId: string, field: Field) => call<string>("reveal_field", { itemId, field });
 /** Current codes. No ids = every item that has a code. Codes are short-lived, not vault secrets. */
 export const totpCodes = (itemIds?: string[]) => call<TotpCode[]>("totp_codes", { itemIds });
+/** Copies a value the page holds (generated password, Recovery Key) through the protected
+ * clipboard: excluded from history and cloud sync, cleared after the timeout. */
+export const copySecret = (value: string) => call<void>("copy_secret", { value });
 export const generatePassword = (opts: PasswordOptions = {}) => call<string>("generate_password", { opts });
 export const generatePassphrase = (opts: PassphraseOptions = {}) => call<string>("generate_passphrase", { opts });
 export const estimateStrength = (password: string) => call<Strength>("estimate_strength", { password });
@@ -182,5 +189,7 @@ export const onPairRequest = (fn: (r: PairRequest) => void): Promise<UnlistenFn>
 export const onSyncStatus = (fn: (s: SyncStatus) => void): Promise<UnlistenFn> => listen<SyncStatus>("sync-status", (e) => fn(e.payload));
 /** A sync round brought in changes: reload the lists. */
 export const onSyncChanged = (fn: () => void): Promise<UnlistenFn> => listen("sync-changed", () => fn());
+/** The browser extension added or changed a login or passkey: reload the lists. */
+export const onItemsChanged = (fn: () => void): Promise<UnlistenFn> => listen("items-changed", () => fn());
 export const onPairProgress = (fn: (p: PairProgress) => void): Promise<UnlistenFn> => listen<PairProgress>("pair-progress", (e) => fn(e.payload));
 export const onPocketShown = (fn: () => void): Promise<UnlistenFn> => listen("pocket-shown", () => fn());

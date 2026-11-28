@@ -30,6 +30,7 @@
     "allow-delete-forever",
     "allow-empty-trash",
     "allow-copy-field",
+    "allow-copy-secret",
     "allow-reveal-field",
     "allow-totp-codes",
     "allow-generate-password",

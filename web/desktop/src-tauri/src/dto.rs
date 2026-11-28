@@ -135,6 +135,7 @@ pub struct ItemSummary {
     pub kind: ItemKind,
     pub has_totp: bool,
     pub has_passkey: bool,
+    pub favorite: bool,
     pub updated_at: i64,
 }
 
@@ -153,6 +154,7 @@ impl ItemSummary {
             kind: ItemKind::Login,
             has_totp: s.has_totp,
             has_passkey,
+            favorite: s.favorite,
             updated_at: s.modified_ms,
         }
     }
@@ -185,6 +187,7 @@ impl ItemDetail {
                 kind: ItemKind::Login,
                 has_totp: r.totp.as_deref().is_some_and(|t| !t.trim().is_empty()),
                 has_passkey: r.passkey.is_some(),
+                favorite: r.favorite,
                 updated_at: r.modified_ms,
             },
             username: r.username.clone(),
@@ -205,6 +208,8 @@ pub struct ItemDraft {
     pub notes: Option<String>,
     pub password: Option<String>,
     pub totp_secret: Option<String>,
+    /// Omitted = keep (update) / not a favorite (add).
+    pub favorite: Option<bool>,
 }
 
 impl std::fmt::Debug for ItemDraft {
@@ -238,7 +243,9 @@ impl ItemDraft {
                 .unwrap_or_else(|| base.map(|b| b.urls.clone()).unwrap_or_default()),
             notes: keep(self.notes, base.map(|b| b.notes.as_str())),
             totp,
-            favorite: base.is_some_and(|b| b.favorite),
+            favorite: self
+                .favorite
+                .unwrap_or_else(|| base.is_some_and(|b| b.favorite)),
         }
     }
 }
@@ -347,7 +354,10 @@ pub struct ImportPreview {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ImportResult {
     pub added: u32,
+    /// Entries in the file that Keylet doesn't import (not logins).
     pub skipped: u32,
+    /// Logins not added because Keylet already holds an exact copy.
+    pub duplicates: u32,
 }
 
 pub fn format_name(f: core::ImportFormat) -> &'static str {
@@ -544,6 +554,24 @@ mod tests {
             (add.password.as_str(), add.username.as_str(), add.favorite),
             ("p", "", false)
         );
+
+        let unfav = ItemDraft {
+            title: "T".into(),
+            favorite: Some(false),
+            ..Default::default()
+        }
+        .into_input(Some(&base));
+        assert!(
+            !unfav.favorite,
+            "an explicit favorite wins over the stored one"
+        );
+        let fav = ItemDraft {
+            title: "N".into(),
+            favorite: Some(true),
+            ..Default::default()
+        }
+        .into_input(None);
+        assert!(fav.favorite);
     }
 
     #[test]

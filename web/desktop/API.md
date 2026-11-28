@@ -2,8 +2,8 @@
 
 Invoke names are snake_case; JS args are camelCase (Tauri converts). DTO fields are camelCase JSON (`#[serde(rename_all = "camelCase")]`). Types live in `src/api.ts`.
 Errors reject with `{code, message}`; codes: `locked wrong_password no_vault vault_exists not_found bad_request bad_recovery_key rate_limited unsupported cancelled io internal archive_password_required archive_wrong_password network sync_failed pair_failed`. Messages hold no secrets.
-**Secrets:** only `reveal_field` returns a password. `copy_field` copies in Rust (history-excluded, auto-clear). `create_vault`/`recovery_kit` return the Recovery Key once (shown to the user, never stored in JS). Never log args.
-Every command except `vault_status create_vault unlock unlock_quick recover settings_* generate_* estimate_strength open_main hide_pocket` fails `locked` while the vault is locked.
+**Secrets:** only `reveal_field` returns a password. `copy_field` copies in Rust (history-excluded, auto-clear); `copy_secret(value)` does the same for a value the page holds (a generated password, the Recovery Key). The page never writes the clipboard itself. `create_vault`/`recovery_kit` return the Recovery Key once (shown to the user, never stored in JS). Never log args.
+Every command except `vault_status create_vault unlock unlock_quick recover settings_* generate_* estimate_strength copy_secret open_main hide_pocket pending_prompts` fails `locked` while the vault is locked.
 
 ## Vault
 - `vault_status() -> VaultStatus {state: none|locked|unlocked, vaultId, quick: QuickMethodId[], keyringWarning}`; `keyringWarning` is true on Linux when no keyring answered and the device keys sit in a 0600 file (Settings › Vault warns).
@@ -26,7 +26,7 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 - `generate_password({length?, lower?, upper?, digits?, symbols?, avoidAmbiguous?}) -> string`; `generate_passphrase({words?, separator?, capitalize?, includeNumber?}) -> string`; `estimate_strength(password) -> Strength {score 0-4, label, crackTime}`.
 
 ## Import / export (UI picks the path with the dialog plugin)
-- `import_begin(path, password?) -> ImportPreview {importId, source, count, duplicates, warnings}`; `import_commit(importId) -> {added, skipped}`.
+- `import_begin(path, password?) -> ImportPreview {importId, source, count, duplicates, warnings}`; `import_commit(importId) -> {added, skipped, duplicates}`.
   - An encrypted `.tuck` / password-protected Bitwarden file needs `password` (the file's own, not the master password): without it `import_begin` errs `archive_password_required`; a wrong one errs `archive_wrong_password`. Neither is `wrong_password`, so they never reach the unlock back-off (CRYPTO §11).
 - `export(path, password) -> count` (re-auths with the master password; errs `wrong_password`).
 
@@ -56,6 +56,7 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 - `pair-request {name, sas, id}`: also shows the `main` window. The UI answers with `ext_pair_respond`.
 - `passkey-confirm {id, rpId, userName}` (Windows passkey plugin; shows the Pocket): Windows Hello was not available, so the owner approves using the passkey. Answer with `passkey_confirm_respond`; no answer within 90 s is a refusal.
 - `passkey-choose {id, rpId, options: [{credentialId (hex), userName}]}` (shows the Pocket): the request named no credential and several match. Answer with `passkey_choose_respond`; no answer within 90 s cancels.
+- `items-changed` (no payload): the browser extension added or changed a login or passkey; reload the lists.
 - `sync-status {SyncStatus}` on every change of the sync state; `sync-changed` after a round that brought in records (reload lists).
 - `pair-progress {role: sponsor|joiner, phase: waiting|confirm|done|failed, sas: string[4]|null, peer, error}`; at `confirm` both screens show the same four emoji.
 - `pocket-shown`: emitted each time the Pocket becomes visible (UI refocuses search, reloads).
@@ -63,7 +64,7 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 ## Backend behaviour the UI can rely on (step 3)
 - `copy_field(totp)` copies the current code; `reveal_field(totp)` returns the stored secret (for the editor). Other fields are the same in both.
 - `export(path, password)` picks the format from the file extension: `.csv` (default), `.json` (Bitwarden JSON), `.tuck` (encrypted archive; the master password is its password). It never overwrites a file (`bad_request`).
-- `import_begin` reads CSV/JSON files. `duplicates` is always 0 (the core dedups passkeys only). `import_commit.skipped` is the count of entries the file held that Keylet does not import.
+- `import_begin` reads CSV/JSON files. The preview's `duplicates` is always 0. At commit the core skips any login that is an exact copy of a live one (title, username, password, URLs, one-time code, notes), and passkeys for an account it already holds: `import_commit.duplicates` counts the skipped logins, `skipped` the entries the file held that Keylet does not import. Importing the same file twice adds nothing the second time.
 - `recovery_kit(password)` rotates the Recovery Key and returns the new one (the old kit stops working). Changing the master password, or recovering, turns every quick-unlock method off.
 - `quick_methods()` lists only what the OS offers: Windows `hello` + `session`; Linux `keyring` (+ `polkit` when the policy file is installed). It is empty on macOS dev builds. `keyring` and `polkit` share one keyring item, so enabling one disables the other.
 - `nm_install_status()` returns what the last install (at startup or `nm_install`) found; it does not touch disk itself.

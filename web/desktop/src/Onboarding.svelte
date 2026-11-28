@@ -1,8 +1,9 @@
 <script lang="ts">
-  import { createVault, estimateStrength, type RecoveryKit, type Strength } from "./api.ts";
-  import { friendly, refreshStatus } from "./store.ts";
+  import { copySecret, createVault, estimateStrength, type RecoveryKit, type Strength } from "./api.ts";
+  import { friendly, onboarding, refreshStatus } from "./store.ts";
   import Icon from "./Icon.svelte";
   import PairDialog from "./PairDialog.svelte";
+  import KitPrint from "./KitPrint.svelte";
 
   let step = $state<"welcome" | "password" | "kit" | "join">("welcome");
   let pw = $state("");
@@ -33,6 +34,7 @@
   async function create() {
     busy = true;
     error = "";
+    onboarding.set(true); // before the call: `vault-unlocked` may arrive before it returns
     try {
       kit = await createVault(pw);
       pw = "";
@@ -40,6 +42,7 @@
       step = "kit";
     } catch (e) {
       error = friendly(e);
+      onboarding.set(false);
     } finally {
       busy = false;
     }
@@ -47,7 +50,7 @@
   async function copyKit() {
     if (!kit) return;
     try {
-      await navigator.clipboard.writeText(kit.key);
+      await copySecret(kit.key);
       copied = true;
       setTimeout(() => (copied = false), 1600);
     } catch {
@@ -56,6 +59,7 @@
   }
   async function finish() {
     kit = null; // drop the key from memory; the vault is already unlocked
+    onboarding.set(false);
     await refreshStatus();
   }
 </script>
@@ -103,6 +107,7 @@
     <div class="form">
       <p class="kit" aria-label="Recovery Key">{kit.key}</p>
       <button class="secondary" type="button" onclick={copyKit}><Icon name={copied ? "check" : "copy"} />{copied ? "Copied" : "Copy key"}</button>
+      <KitPrint keyText={kit.key} vaultId={kit.vaultId} />
       <label class="check" style="text-transform:none;letter-spacing:0;font-size:13px;color:var(--tuck-ink)">
         <input type="checkbox" bind:checked={saved} />I saved my Recovery Key somewhere safe.
       </label>

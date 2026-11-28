@@ -5,11 +5,12 @@
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import {
-    ApiError, changePassword, estimateStrength, exportVault, importBegin, importCommit, recoveryKit,
+    ApiError, changePassword, copySecret, estimateStrength, exportVault, importBegin, importCommit, recoveryKit,
     type ImportPreview, type ImportResult, type RecoveryKit, type Strength,
   } from "./api.ts";
   import { friendly } from "./store.ts";
   import Icon from "./Icon.svelte";
+  import KitPrint from "./KitPrint.svelte";
   import Modal from "./Modal.svelte";
   import Reauth from "./Reauth.svelte";
 
@@ -60,7 +61,7 @@
   async function copyKit() {
     if (!kit) return;
     try {
-      await navigator.clipboard.writeText(kit.key);
+      await copySecret(kit.key);
       kitCopied = true;
     } catch {
       error = "Couldn't copy. Select the key and copy it by hand.";
@@ -192,6 +193,7 @@
       <div class="mform">
         <p class="muted">Keep this key somewhere safe and offline. With it you can get back in if you forget your master password. Anyone with it can too.</p>
         <p class="kit" aria-label="Recovery Key">{kit.key}</p>
+        <KitPrint keyText={kit.key} vaultId={kit.vaultId} />
         {#if error}<p class="notice" role="alert">{error}</p>{/if}
         <div class="confirm-actions">
           <button class="secondary" onclick={copyKit}><Icon name={kitCopied ? "check" : "copy"} />{kitCopied ? "Copied" : "Copy"}</button>
@@ -204,7 +206,9 @@
   <Modal title="Import logins" {onclose}>
     <div class="mform">
       {#if result}
-        <p>Added {result.added} {result.added === 1 ? "login" : "logins"}{result.skipped ? `, skipped ${result.skipped} that were already here` : ""}.</p>
+        <p>Added {result.added} {result.added === 1 ? "login" : "logins"}.</p>
+        {#if result.duplicates}<p class="muted">{result.duplicates} {result.duplicates === 1 ? "was" : "were"} already in Keylet, so {result.duplicates === 1 ? "it wasn't" : "they weren't"} added again.</p>{/if}
+        {#if result.skipped}<p class="muted">{result.skipped} {result.skipped === 1 ? "entry" : "entries"} in the file {result.skipped === 1 ? "isn't a login" : "aren't logins"} and {result.skipped === 1 ? "was" : "were"} left out.</p>{/if}
         <div class="confirm-actions"><button class="primary" onclick={onclose}>Done</button></div>
       {:else if preview}
         <p><strong>{preview.count}</strong> {preview.count === 1 ? "login" : "logins"} found in a {preview.source} file{preview.duplicates ? `, ${preview.duplicates} already in Keylet` : ""}.</p>

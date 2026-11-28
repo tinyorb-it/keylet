@@ -2,6 +2,9 @@ import { writable } from "svelte/store";
 import { ApiError, vaultStatus, type PairRequest, type PasskeyChoose, type PasskeyConfirm, type VaultStatus } from "./api.ts";
 
 export const status = writable<VaultStatus | null>(null);
+/** True from "Create vault" until the Recovery Kit is acknowledged. `create_vault` unlocks the
+ * vault (and emits `vault-unlocked`) before the kit is shown, so `Main` must keep onboarding up. */
+export const onboarding = writable(false);
 export const pairRequest = writable<PairRequest | null>(null);
 export const passkeyConfirm = writable<PasskeyConfirm | null>(null);
 export const passkeyChoose = writable<PasskeyChoose | null>(null);

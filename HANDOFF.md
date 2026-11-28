@@ -16,6 +16,20 @@
 - **Riskiest code:** every `// UNVERIFIED:` in `keylet-platform/src/win_passkey/sys.rs`. The plugin API is hand-declared and must be checked against the SDK's `webauthnplugin.h`. Also unverified: the Hello prompt window parenting at unlock, the LAN pairing UDP discovery (port 47831) through firewalls, and the Linux tray on GNOME.
 - **Disk:** 7.5 GB free after this round. `core/target` is large; ask before cleaning.
 
+**2026-11-29 (Windows round 2: UI driven on the real app):** `web/desktop/test/e2e`, 56 checks, all pass on Windows 10. Run it with `npm test` there; see the README.
+- **Fixed:**
+  - The Recovery Kit was never shown after Create vault. `vault-unlocked` swapped the screen; the new `onboarding` store flag keeps it up.
+  - The generator had no Esc.
+  - The generator, the Recovery Kit and Settings › Recovery Kit copied through `navigator.clipboard`, so the copies landed in Win+V history and cloud clipboard without auto-clear. New `copy_secret` command.
+  - Dates: "Updated" and the browser "paired" time multiplied ms by 1000.
+  - Pocket footer wrapping.
+  - Edits from the extension didn't refresh an open window. New `items-changed` event.
+- **Added:**
+  - Favorites: DTO `favorite`, a star in detail and rows, Ctrl+D.
+  - A printable Recovery Kit: `KitPrint`, `window.print`, which includes Print to PDF.
+  - Core import skips exact duplicate logins (`ImportOutcome/ImportResult.duplicates_skipped`; the Swift UI only reads the result). Re-importing a file adds nothing.
+- **Still manual:** tray menu, a real Hello prompt (Hello isn't set up on this PC), Win+L/sleep lock, native file dialogs, extension pairing in Chrome/Edge, the installer, the Windows 11 passkey plugin, Linux.
+
 **2026-11-28 (Windows round 1, on the owner's PC `DESKTOP-9UEH4F5`):** `f64412e`, `5517e99`. The PC runs **Windows 10 Pro 19045**, not Windows 11, so the passkey plugin can't run here. It has Build Tools 2026 and SDK 10.0.26100.
 - **Builds and passes on Windows:** `src-tauri` cargo build, test (50) and clippy `-D warnings`; keylet-platform (30), tuck-ext-host (52), keylet-nm, tuck-vault passkeys; UI typecheck and build. The app starts, renders onboarding, and creates `\\.\pipe\keylet-kx-<SID>` with a current-user-only DACL.
 - **Passkey bindings checked against `webauthnplugin.h` + `pluginauthenticator.idl`.** Fixed three things:

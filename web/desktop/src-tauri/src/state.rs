@@ -166,6 +166,7 @@ impl AppState {
         state.0.slot.set_on_write(Arc::new(move || {
             if let Some(i) = weak.upgrade() {
                 let s = AppState(i);
+                s.0.shell.emit("items-changed", serde_json::Value::Null);
                 s.kick_sync();
                 s.sync_passkeys_async();
             }
@@ -566,6 +567,17 @@ impl AppState {
         Ok(())
     }
 
+    /// Copies a value the UI already holds (a generated password, the Recovery Key) the same
+    /// way as `copy_field`: kept out of clipboard history and cloud sync, cleared after the
+    /// timeout. Works while locked (onboarding shows the Recovery Key before any unlock UI).
+    pub fn copy_secret(&self, value: &str) -> ApiResult<()> {
+        if value.is_empty() || value.len() > 4096 {
+            return Err(ApiError::bad_request("Nothing to copy."));
+        }
+        self.0.hub.copy(value);
+        Ok(())
+    }
+
     pub fn reveal_field(&self, id: String, field: Field) -> ApiResult<String> {
         let v = self.open_vault()?;
         Ok(Self::field_value(&v, &id, field, true)?.to_string())
@@ -670,6 +682,7 @@ impl AppState {
         Ok(ImportResult {
             added: r.added,
             skipped: p.skipped,
+            duplicates: r.duplicates_skipped,
         })
     }
 
@@ -1525,7 +1538,8 @@ mod tests {
         let preview = s.import_begin(out.to_string_lossy().into(), None).unwrap();
         assert_eq!(preview.count, 1);
         let r = s.import_commit(&preview.import_id).unwrap();
-        assert_eq!(r.added, 1);
+        // The file is this vault's own export: its one login is already here, exactly.
+        assert_eq!((r.added, r.duplicates), (0, 1));
         assert_eq!(
             s.import_commit(&preview.import_id).unwrap_err().code,
             "not_found"

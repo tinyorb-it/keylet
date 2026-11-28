@@ -123,9 +123,12 @@ fn duplicate_passkey_accounts_are_dropped_and_counted() {
         passkey_login("other.org", 1),
     ];
     let out = v.import_logins(batch).unwrap();
-    assert_eq!(out.added, 4);
+    // The two whose passkey is already present are otherwise exact copies, so they are skipped
+    // rather than added as empty duplicates.
+    assert_eq!(out.added, 2);
     assert_eq!(out.passkeys_already_present, 2);
-    assert_eq!(v.list().len(), 5);
+    assert_eq!(out.duplicates_skipped, 2);
+    assert_eq!(v.list().len(), 3);
     assert_eq!(passkey_count(&v), 3);
     drop(v.lock());
     assert_eq!(passkey_count(&unlock(&path)), 3);
@@ -197,4 +200,30 @@ fn export_excludes_trashed_and_is_sorted() {
     let out = v.logins_for_export(PW).unwrap();
     let titles: Vec<&str> = out.iter().map(|l| l.title.as_str()).collect();
     assert_eq!(titles, ["a", "b"]);
+}
+
+#[test]
+fn importing_the_same_logins_twice_adds_them_once() {
+    let (_d, _p, mut v) = new_vault();
+    let mut a = Login::new("Mail", "sam", "pw-1");
+    a.urls = vec!["https://mail.example".into()];
+    a.totp = Some("JBSWY3DPEHPK3PXP".into());
+    let b = Login::new("Bank", "sam", "pw-2");
+    let first = v.import_logins(vec![a.clone(), b.clone()]).unwrap();
+    assert_eq!((first.added, first.duplicates_skipped), (2, 0));
+    let again = v.import_logins(vec![a.clone(), b.clone()]).unwrap();
+    assert_eq!((again.added, again.duplicates_skipped), (0, 2));
+    assert_eq!(v.list().len(), 2);
+
+    // Any visible difference is a different login; a copy inside one batch counts too.
+    let mut changed = a.clone();
+    changed.password = "pw-1b".into();
+    let out = v.import_logins(vec![changed.clone(), changed]).unwrap();
+    assert_eq!((out.added, out.duplicates_skipped), (1, 1));
+
+    // A trashed copy doesn't count: the import brings it back as a live login.
+    let id = v.list().into_iter().find(|s| s.title == "Bank").unwrap().id;
+    v.trash(&id).unwrap();
+    let out = v.import_logins(vec![b]).unwrap();
+    assert_eq!((out.added, out.duplicates_skipped), (1, 0));
 }

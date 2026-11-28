@@ -20,6 +20,7 @@ const COMMANDS: &[&str] = &[
     "delete_forever",
     "empty_trash",
     "copy_field",
+    "copy_secret",
     "reveal_field",
     "totp_codes",
     "generate_password",

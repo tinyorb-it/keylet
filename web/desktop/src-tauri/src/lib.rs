@@ -209,6 +209,7 @@ pub fn run() {
             commands::delete_forever,
             commands::empty_trash,
             commands::copy_field,
+            commands::copy_secret,
             commands::reveal_field,
             commands::totp_codes,
             commands::generate_password,

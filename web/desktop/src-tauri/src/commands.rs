@@ -151,6 +151,12 @@ pub async fn copy_field(
 }
 
 #[tauri::command]
+pub async fn copy_secret(state: State<'_, AppState>, value: String) -> ApiResult<()> {
+    let value = zeroize::Zeroizing::new(value);
+    run(&state, move |s| s.copy_secret(&value)).await
+}
+
+#[tauri::command]
 pub async fn reveal_field(
     state: State<'_, AppState>,
     item_id: String,

@@ -86,7 +86,7 @@
     });
     installing = false;
   }
-  const seen = (t: number | null) => (t ? new Date(t * 1000).toLocaleString() : "Never");
+  const seen = (ms: number | null) => (ms ? new Date(ms).toLocaleString() : "Never");
   const LOCKS = [[0, "Never"], [1, "1 minute"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"]] as const;
   const CLEARS = [[0, "Never"], [10, "10 seconds"], [30, "30 seconds"], [60, "1 minute"], [120, "2 minutes"]] as const;
 

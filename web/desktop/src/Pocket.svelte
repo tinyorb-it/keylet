@@ -327,8 +327,9 @@
     </div>
 
     <footer class="foot">
-      <span class="brand">Keylet</span>
-      <span class="hints"><kbd>↵</kbd>password<kbd>⇧↵</kbd>user<kbd>Alt ↵</kbd>code</span>
+      <span class="hints" aria-label="Enter copies the password, Shift+Enter the username, Alt+Enter the code">
+        <span class="hint"><kbd>↵</kbd>password</span><span class="hint"><kbd>⇧↵</kbd>user</span><span class="hint"><kbd>Alt↵</kbd>code</span>
+      </span>
       <button class="icon-btn" aria-label="Open password generator (Ctrl+G)" title="Generator (Ctrl+G)" onclick={() => (genOpen = true)}><Icon name="spark" /></button>
       <button class="icon-btn" aria-label="Open Keylet window" title="Open Keylet" onclick={() => openMain()}><Icon name="shield" /></button>
       <button class="icon-btn" aria-label="Lock Keylet" title="Lock" onclick={() => lock()}><Icon name="lock" /></button>

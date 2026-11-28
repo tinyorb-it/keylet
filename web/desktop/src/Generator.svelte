@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { estimateStrength, generatePassphrase, generatePassword, type Strength } from "./api.ts";
+  import { copySecret, estimateStrength, generatePassphrase, generatePassword, type Strength } from "./api.ts";
   import { friendly } from "./store.ts";
   import Icon from "./Icon.svelte";
 
@@ -40,9 +40,9 @@
     }
   }
   async function copy() {
-    // A generated password is not a vault secret, so the page clipboard is acceptable here.
+    // A generated password usually becomes a real one: same protected clipboard as the vault.
     try {
-      await navigator.clipboard.writeText(out);
+      await copySecret(out);
       copied = true;
       setTimeout(() => (copied = false), 1600);
     } catch {
@@ -52,6 +52,15 @@
   onMount(() => {
     void regenerate();
     closeBtn?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopPropagation();
+        onclose();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
   });
 </script>
 

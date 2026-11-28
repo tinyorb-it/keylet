@@ -46,6 +46,9 @@
   .icon-btn { width: var(--tuck-hit-desktop); height: var(--tuck-hit-desktop); display: grid; place-items: center; border-radius: 9px; color: var(--tuck-ink-2); transition: background var(--tuck-dur-color), color var(--tuck-dur-color); }
   .icon-btn:hover { background: var(--tuck-fill-2); color: var(--tuck-ink); }
   .icon-btn.done { color: var(--tuck-ok); }
+  .icon-btn.fav.on, .row-fav { color: var(--tuck-mono-amber); }
+  .row-fav { display: inline-flex; flex: none; }
+  .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }
 
   .notice { margin: 10px 12px 0; padding: 9px 12px; border-radius: var(--tuck-radius-chip); background: var(--tuck-fill); box-shadow: inset 0 0 0 1px var(--tuck-hairline); color: var(--tuck-danger); font-weight: 500; text-align: left; }
   .center .notice { margin: 8px 0 0; }
@@ -87,7 +90,8 @@
   /* ---- footer */
   .foot { display: flex; align-items: center; gap: 10px; height: 48px; padding: 0 10px 0 16px; border-top: 1px solid var(--tuck-hairline); flex: none; }
   .brand { font: 700 14px / 1 var(--tuck-font-display); letter-spacing: -0.01em; }
-  .hints { flex: 1; color: var(--tuck-ink-2); font-size: 11.5px; text-align: right; }
+  .hints { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; justify-content: flex-start; gap: 2px 8px; color: var(--tuck-ink-2); font-size: 11.5px; }
+  .hint { white-space: nowrap; }
   kbd { font: 600 11px / 1 var(--tuck-font-ui); padding: 2px 5px; margin: 0 2px 0 4px; border-radius: 5px; background: var(--tuck-fill); box-shadow: inset 0 0 0 1px var(--tuck-hairline); }
 
   /* ---- item view */
@@ -255,3 +259,23 @@ select.field-in { appearance: auto; }
 .gen-host .scrim { position: fixed; }
 .gen-host .gen { position: fixed; z-index: 25; }
 @media (max-width: 760px) { .win { grid-template-columns: 168px minmax(200px, 280px) minmax(0, 1fr); } }
+
+/* ---------------------------------------------------------------- printable Recovery Kit */
+.kit-print { display: none; }
+@media print {
+  @page { margin: 18mm; }
+  html, body { background: #fff !important; }
+  body * { visibility: hidden !important; }
+  .kit-print, .kit-print * { visibility: visible !important; }
+  .kit-print {
+    display: block; position: absolute; inset: 0; color: #111; background: #fff;
+    font: 12pt/1.5 system-ui, "Segoe UI", sans-serif;
+  }
+  .kit-print h1 { font-size: 20pt; margin: 0 0 4pt; }
+  .kit-print .kp-date { color: #555; margin: 0 0 14pt; }
+  .kit-print .kp-key {
+    font: 600 17pt/1.6 ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: 0.06em;
+    border: 1.5pt solid #111; border-radius: 6pt; padding: 12pt 14pt; margin: 14pt 0; word-break: break-all;
+  }
+  .kit-print ul { padding-left: 16pt; }
+}

@@ -1682,6 +1682,8 @@ pub struct ImportResult {
     pub added: u32,
     /// Imported passkeys dropped because the vault already had one for that account.
     pub passkeys_already_present: u32,
+    /// Logins not added because the vault already holds an exact copy.
+    pub duplicates_skipped: u32,
 }
 
 /// A format Tuck can export to.
@@ -1780,6 +1782,7 @@ impl TuckVault {
         Ok(ImportResult {
             added: out.added,
             passkeys_already_present: out.passkeys_already_present,
+            duplicates_skipped: out.duplicates_skipped,
         })
     }
 
@@ -2799,10 +2802,14 @@ mod tests {
         assert!(rec.passkey.is_some());
         let _ = reg;
 
-        // Importing the same file into the first vault keeps its one passkey per account.
+        // Importing the same file into the first vault adds nothing: every login is an exact
+        // copy, and its one passkey per account stays the only one.
         let again = read_import_file(out, Some(STRONG.into())).unwrap();
         let r = v.import_commit(again).unwrap();
-        assert_eq!((r.added, r.passkeys_already_present), (3, 1));
+        assert_eq!(
+            (r.added, r.passkeys_already_present, r.duplicates_skipped),
+            (0, 1, 3)
+        );
     }
 
     #[test]

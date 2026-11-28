@@ -109,6 +109,31 @@ importers:
 
   .: {}
 
+  desktop:
+    dependencies:
+      '@tauri-apps/api':
+        specifier: 2.9.1
+        version: 2.9.1
+    devDependencies:
+      '@types/node':
+        specifier: 24.19.4
+        version: 24.19.4
+      esbuild:
+        specifier: 0.28.2
+        version: 0.28.2
+      esbuild-svelte:
+        specifier: 0.9.5
+        version: 0.9.5(esbuild@0.28.2)(svelte@5.59.2)
+      svelte:
+        specifier: 5.59.2
+        version: 5.59.2
+      svelte-check:
+        specifier: 4.7.8
+        version: 4.7.8(svelte@5.59.2)(typescript@5.9.3)
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
   extension:
     devDependencies:
       '@types/chrome':
@@ -320,6 +345,9 @@ packages:
   '@sveltejs/load-config@0.2.3':
     resolution: {integrity: sha512-VT3qmUb8pRV2QrZjd8iAmtg8lf4W0TIjZbvXtz5MKei/q96teWZgGJyyidJzOjzZzvdq616eSRVeMYIQChUTAQ==}
     engines: {node: '>= 18.0.0'}
+
+  '@tauri-apps/api@2.9.1':
+    resolution: {integrity: sha512-IGlhP6EivjXHepbBic618GOmiWe4URJiIeZFlB7x3czM0yDHHYviH1Xvoiv4FefdkQtn6v7TuwWCRfOGdnVUGw==}
 
   '@types/chrome@0.3.9':
     resolution: {integrity: sha512-zZP3RKBKKMOid/kHMdZ2y86bufkh4MGGXa9PE/prbqZGWW4jp+2dFVf8ztUVO9QhwCz6Dy2VYQst3pgFjy2HzQ==}
@@ -575,6 +603,8 @@ snapshots:
       acorn: 8.19.0
 
   '@sveltejs/load-config@0.2.3': {}
+
+  '@tauri-apps/api@2.9.1': {}
 
   '@types/chrome@0.3.9':
     dependencies:

@@ -16,6 +16,23 @@
 - **Riskiest code:** every `// UNVERIFIED:` in `keylet-platform/src/win_passkey/sys.rs`. The plugin API is hand-declared and must be checked against the SDK's `webauthnplugin.h`. Also unverified: the Hello prompt window parenting at unlock, the LAN pairing UDP discovery (port 47831) through firewalls, and the Linux tray on GNOME.
 - **Disk:** 7.5 GB free after this round. `core/target` is large; ask before cleaning.
 
+**2026-11-28 (Windows round 1, on the owner's PC `DESKTOP-9UEH4F5`):** `f64412e`, `5517e99`. The PC runs **Windows 10 Pro 19045**, not Windows 11, so the passkey plugin can't run here. It has Build Tools 2026 and SDK 10.0.26100.
+- **Builds and passes on Windows:** `src-tauri` cargo build, test (50) and clippy `-D warnings`; keylet-platform (30), tuck-ext-host (52), keylet-nm, tuck-vault passkeys; UI typecheck and build. The app starts, renders onboarding, and creates `\.\pipe\keylet-kx-<SID>` with a current-user-only DACL.
+- **Passkey bindings checked against `webauthnplugin.h` + `pluginauthenticator.idl`.** Fixed three things:
+  - The CLSID field is a pointer.
+  - `OPERATION_REQUEST.requestType` was missing.
+  - The plugin functions now load at run time with `GetProcAddress`, because `webauthn.lib` doesn't export them.
+  - Also: `pbUserId` is required, so the new core `passkey_directory` supplies it.
+  - Still unverified: the `com3` manifest markup (the docs page is 404 and the SDK has no schema) and the cancel/not-found HRESULTs.
+- **Idle memory 370 → 20 MB.** Windows are created on demand; `pending_prompts` replays prompts to a late-loading window. COM registration moved to its own MTA thread; on the UI thread it broke WebView2 (`RPC_E_CHANGED_MODE`).
+- **Build env:** set `CARGO_PROFILE_DEV_DEBUG=0` and `CARGO_PROFILE_TEST_DEBUG=0` (disk). Run cargo from PowerShell (Git Bash's `link.exe` shadows MSVC's). pnpm uses `--store-dir %LOCALAPPDATA%\pnpm\store-b` (or `npm_config_store_dir`), because the default store has an NTFS-corrupt folder.
+- **Owner's PC health:** C: has had 24 NTFS corruption events (event 55) since 11/25. The disks report Healthy. The owner should run `chkdsk C: /scan` as admin. About 2 GB free; `core/target` ~3 GB.
+- **Left on the PC:** HKCU `NativeMessagingHostspp.tuck.nm` for Chrome, Edge, Brave and Chromium. It points at `%LOCALAPPDATA%\Keyletpp.tuck.nm.json` → the **debug** `core	arget\debug\keylet-nm.exe`. The app writes it on every start. Keep it for extension tests; remove it (or reinstall from the installer) afterwards.
+- **Next on this PC:**
+  - Click-through of the checklist: create vault, items, Pocket, Hello (not set up on this PC), DPAPI, clipboard history, Win+L lock, extension pairing in Chrome/Edge. Computer use was not available to the agent.
+  - The NSIS installer (`cargo tauri build`, needs `cargo install tauri-cli` and disk).
+  - A Linux `cargo check` of src-tauri, after the shell.rs changes.
+
 **2026-11-26:** `0e2b27b` renamed the product to **Keylet** (keylet.app). The rename is user-facing only (ADR 0005 §6). The bundle ids `app.tuck.*`, the crate, module and type names, the defaults keys, the crypto labels and `.tuck` all stay. The daily driver is now `/Applications/Keylet.app`, with the same container and vault, and the old Tuck.app was removed. **Mac quick unlock (ADR 0005)** adds Touch ID, a PIN, "Unlock when I unlock my Mac" and Open at login, under Settings › Unlock. It uses a Secure Enclave key and no keychain. `QuickUnlockStore` has 8 tests and `QuickUnlockModelTests` covers the model. Never run yet: Mac UI tests and the iOS UI suite (the renamed strings changed their expectations), a real Touch ID prompt, the screen-unlock auto-unlock, and Login Items approval. The owner should try these. The xcodeproj project and scheme are still named Tuck.
 - **Machine (07:45):** load 100–280 because **CleanMyMac 5's Menu + HealthMonitor helpers crash-loop** (Swift fatal error, App Group container) and ReportCrash symbolicates each crash. Not ours; never touch other apps. Hold UI runs until load is normal (< ~20). 65 GB free; `core/target` ~22 GB, `core/fuzz/target` ~1 GB.
 - **Simulators:** the owner's iPhone 17 (`EC865BE8…`) holds their locked vault, and an old agent-device session (`t3-28722d…`) holds it: never touch either. Tests and device tools use **"Tuck Tests (iPhone 17)" `0619A60F-599A-4F4F-8050-4A790BC5EFD3`**. Always launch with `--vault-path /private/tmp/tuck<x>.XXXX/...`.

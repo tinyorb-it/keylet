@@ -65,10 +65,10 @@
 |---|---|---|---|
 | `status` | – | `locked`, `app_version` | works while locked |
 | `unlock` | – | `{}` | brings the app's unlock UI forward (Pocket, Touch ID if on). `ev:"unlocked"` follows |
-| `matches` | `origin` | `items:[{id,title,username,has_totp}]` | host from `origin`, core `matches_for_host` |
+| `matches` | `origin` | `items:[{id,title,username,has_totp}]` | host from `origin`, core `matches_for_host`: exact host, then the same host ignoring `www.`, then the same registrable domain (public suffix list, private section included; amended 2026-11-28) |
 | `list` | `query?`, `cursor?` | `items:[{id,title}]`, `next?` | 50 per page, titles only (CRYPTO §10) |
 | `item` | `id` | `{id,title,username,urls,has_totp}` | no password: the user opened it in the popup |
-| `fill` | `id`, `origin`, `frame_origin`, `force?` | `{username,password,totp?}` | `frame_origin` must equal `origin` (cross-origin iframes refused). The item must be in `matches(origin)` unless `force` (only sent after the user confirmed "This login is for x.com. Fill on y.com?"). `totp` is the current code if the item has one |
+| `fill` | `id`, `origin`, `frame_origin`, `force?` | `{username,password,totp?}` | `frame_origin` must equal `origin` or be on the same site (same scheme and registrable domain, e.g. Apple's idmsa.apple.com frame in account.apple.com; amended 2026-11-28). Other cross-origin iframes are refused. The item must be in `matches(frame_origin)` unless `force` (never for a frame other than the top page) (only sent after the user confirmed "This login is for x.com. Fill on y.com?"). `totp` is the current code if the item has one |
 | `copy` | `id`, `field: username|password|totp` | `{}` | the app copies through its own path (concealed, auto-clear). The secret never enters the extension |
 | `totp` | `id` | `{code, period, remaining}` | for display in the popup |
 | `generate` | – | `{password}` | the generator's saved default options |
@@ -80,7 +80,7 @@ Every op except `status`, `unlock` and pairing returns `locked` while locked. `s
 ## 5. Extension rules
 - No vault in the browser. Nothing secret goes in `chrome.storage`. Session keys live only in the service worker's memory.
 - In-page UI (the field icon's menu and the save bar) is an extension iframe (`web_accessible_resources`, `use_dynamic_url`), so page script can't read titles or fake clicks. The content script sees a password only for the fill it asked for.
-- Logins are filled only into the top frame, or into a same-origin frame.
+- Logins are filled only into the top frame, or into a same-site frame (the app checks with the public suffix list; the extension's own same-site guess only decides where icons show).
 - The extension never auto-fills on page load. It fills on a click in the menu or popup, or on ⇧⌘L (the first match).
 
 ## 6. Not in this ADR

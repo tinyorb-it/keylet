@@ -1,0 +1,225 @@
+<script module lang="ts">
+  export type Kind = "change" | "kit" | "import" | "export" | "confirm-empty";
+</script>
+
+<script lang="ts">
+  import { open, save } from "@tauri-apps/plugin-dialog";
+  import {
+    changePassword, estimateStrength, exportVault, importBegin, importCommit, recoveryKit,
+    type ImportPreview, type ImportResult, type RecoveryKit, type Strength,
+  } from "./api.ts";
+  import { friendly } from "./store.ts";
+  import Icon from "./Icon.svelte";
+  import Modal from "./Modal.svelte";
+  import Reauth from "./Reauth.svelte";
+
+  let { kind, onclose, onchanged, onempty }: {
+    kind: Kind; onclose: () => void; onchanged: () => void; onempty: () => Promise<void>;
+  } = $props();
+
+  // ---- change master password
+  let cur = $state("");
+  let nw = $state("");
+  let nw2 = $state("");
+  let strength = $state<Strength | null>(null);
+  let busy = $state(false);
+  let error = $state("");
+  let done = $state(false);
+  let seq = 0;
+  const canChange = $derived(!!cur && nw.length >= 8 && nw === nw2 && !busy);
+
+  $effect(() => {
+    const p = nw;
+    const mine = ++seq;
+    if (!p) return void (strength = null);
+    void estimateStrength(p).then((s) => { if (mine === seq) strength = s; }).catch(() => {});
+  });
+  async function doChange(e: Event) {
+    e.preventDefault();
+    if (!canChange) return;
+    busy = true;
+    error = "";
+    try {
+      await changePassword(cur, nw);
+      cur = nw = nw2 = "";
+      done = true;
+      onchanged();
+    } catch (err) {
+      error = friendly(err);
+    }
+    busy = false;
+  }
+
+  // ---- recovery kit
+  let kit = $state<RecoveryKit | null>(null);
+  let kitCopied = $state(false);
+  async function showKit(pw: string): Promise<boolean> {
+    kit = await recoveryKit(pw);
+    return false;
+  }
+  async function copyKit() {
+    if (!kit) return;
+    try {
+      await navigator.clipboard.writeText(kit.key);
+      kitCopied = true;
+    } catch {
+      error = "Couldn't copy. Select the key and copy it by hand.";
+    }
+  }
+  function closeKit() {
+    kit = null;
+    onclose();
+  }
+
+  // ---- import
+  let preview = $state<ImportPreview | null>(null);
+  let result = $state<ImportResult | null>(null);
+  async function pickImport() {
+    error = "";
+    try {
+      const path = await open({ multiple: false, directory: false, title: "Import logins" });
+      if (typeof path !== "string") return;
+      busy = true;
+      preview = await importBegin(path);
+    } catch (err) {
+      error = friendly(err);
+    }
+    busy = false;
+  }
+  async function commitImport() {
+    if (!preview) return;
+    busy = true;
+    error = "";
+    try {
+      result = await importCommit(preview.importId);
+      onchanged();
+    } catch (err) {
+      error = friendly(err);
+    }
+    busy = false;
+  }
+
+  // ---- export
+  let exportPath = $state<string | null>(null);
+  let exported = $state<number | null>(null);
+  async function pickExport() {
+    error = "";
+    try {
+      const p = await save({ title: "Export logins", defaultPath: "keylet-export.csv" });
+      if (p) exportPath = p;
+      else onclose();
+    } catch (err) {
+      error = friendly(err);
+    }
+  }
+  async function doExport(pw: string): Promise<boolean> {
+    if (!exportPath) return false;
+    exported = await exportVault(exportPath, pw);
+    return false;
+  }
+  $effect(() => {
+    if (kind === "export" && exportPath === null && exported === null) void pickExport();
+  });
+
+  async function doEmpty() {
+    busy = true;
+    try {
+      await onempty();
+      onclose();
+    } catch (err) {
+      error = friendly(err);
+      busy = false;
+    }
+  }
+</script>
+
+{#if kind === "change"}
+  <Modal title="Change master password" {onclose}>
+    {#if done}
+      <p>Your master password is changed. Other unlock methods on this computer were turned off, so turn them on again in Settings.</p>
+      <div class="confirm-actions"><button class="primary" onclick={onclose}>Done</button></div>
+    {:else}
+      <form class="mform" onsubmit={doChange}>
+        <label for="cp-cur">Current password</label>
+        <input id="cp-cur" class="field-in" type="password" autocomplete="current-password" bind:value={cur} />
+        <label for="cp-new">New password</label>
+        <input id="cp-new" class="field-in" type="password" autocomplete="new-password" bind:value={nw} />
+        {#if strength}<div class="meter" role="img" aria-label="Strength: {strength.label}"><span style="width:{(strength.score + 1) * 20}%"></span></div><p class="muted">{strength.label}. At least 8 characters.</p>{/if}
+        <label for="cp-new2">Repeat new password</label>
+        <input id="cp-new2" class="field-in" type="password" autocomplete="new-password" bind:value={nw2} />
+        {#if nw2 && nw !== nw2}<p class="notice" role="alert">The passwords don't match.</p>{/if}
+        {#if error}<p class="notice" role="alert">{error}</p>{/if}
+        <div class="confirm-actions">
+          <button class="secondary" type="button" onclick={onclose}>Cancel</button>
+          <button class="primary" type="submit" disabled={!canChange}>Change password</button>
+        </div>
+      </form>
+    {/if}
+  </Modal>
+{:else if kind === "kit"}
+  {#if !kit}
+    <Reauth title="Recovery Kit" body="Enter your master password to show your Recovery Key." action="Show" {onclose} run={showKit} />
+  {:else}
+    <Modal title="Recovery Kit" onclose={closeKit}>
+      <div class="mform">
+        <p class="muted">Keep this key somewhere safe and offline. With it you can get back in if you forget your master password. Anyone with it can too.</p>
+        <p class="kit" aria-label="Recovery Key">{kit.key}</p>
+        {#if error}<p class="notice" role="alert">{error}</p>{/if}
+        <div class="confirm-actions">
+          <button class="secondary" onclick={copyKit}><Icon name={kitCopied ? "check" : "copy"} />{kitCopied ? "Copied" : "Copy"}</button>
+          <button class="primary" onclick={closeKit}>Done</button>
+        </div>
+      </div>
+    </Modal>
+  {/if}
+{:else if kind === "import"}
+  <Modal title="Import logins" {onclose}>
+    <div class="mform">
+      {#if result}
+        <p>Added {result.added} {result.added === 1 ? "login" : "logins"}{result.skipped ? `, skipped ${result.skipped} that were already here` : ""}.</p>
+        <div class="confirm-actions"><button class="primary" onclick={onclose}>Done</button></div>
+      {:else if preview}
+        <p><strong>{preview.count}</strong> {preview.count === 1 ? "login" : "logins"} found in a {preview.source} file{preview.duplicates ? `, ${preview.duplicates} already in Keylet` : ""}.</p>
+        {#each preview.warnings as w}<p class="muted">{w}</p>{/each}
+        <p class="muted">Delete the file after importing. It holds your passwords as plain text.</p>
+        {#if error}<p class="notice" role="alert">{error}</p>{/if}
+        <div class="confirm-actions">
+          <button class="secondary" onclick={onclose}>Cancel</button>
+          <button class="primary" onclick={commitImport} disabled={busy || preview.count === 0}>Import</button>
+        </div>
+      {:else}
+        <p class="muted">Choose a file exported from another password manager, such as a CSV from your browser, 1Password or Bitwarden.</p>
+        {#if error}<p class="notice" role="alert">{error}</p>{/if}
+        <div class="confirm-actions">
+          <button class="secondary" onclick={onclose}>Cancel</button>
+          <button class="primary" onclick={pickImport} disabled={busy}>Choose file…</button>
+        </div>
+      {/if}
+    </div>
+  </Modal>
+{:else if kind === "export"}
+  {#if exported !== null}
+    <Modal title="Export logins" {onclose}>
+      <div class="mform">
+        <p>Saved {exported} {exported === 1 ? "login" : "logins"}.</p>
+        <p class="notice">That file holds your passwords as plain text. Keep it safe and delete it when you're done.</p>
+        <div class="confirm-actions"><button class="primary" onclick={onclose}>Done</button></div>
+      </div>
+    </Modal>
+  {:else if exportPath}
+    <Reauth title="Export logins" body="The file will hold your passwords as plain text. Enter your master password to continue." action="Export" {onclose} run={doExport} />
+  {:else if error}
+    <Modal title="Export logins" {onclose}><p class="notice" role="alert">{error}</p></Modal>
+  {/if}
+{:else if kind === "confirm-empty"}
+  <Modal title="Empty Trash" {onclose}>
+    <div class="mform">
+      <p>Every login in the Trash is deleted for good. This can't be undone.</p>
+      {#if error}<p class="notice" role="alert">{error}</p>{/if}
+      <div class="confirm-actions">
+        <button class="secondary" onclick={onclose}>Cancel</button>
+        <button class="primary danger-fill" onclick={doEmpty} disabled={busy}>Empty Trash</button>
+      </div>
+    </div>
+  </Modal>
+{/if}

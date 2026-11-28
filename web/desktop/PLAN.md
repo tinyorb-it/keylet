@@ -72,7 +72,7 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
     - The Pocket: search-first, rows like `web/extension/src/popup.svelte` (copy its visual patterns, not its chrome APIs), keyboard per ADR 0007 §3, a codes strip, and a generator sheet.
   - Use `web/ui/src/tokens.css`, light/dark via `prefers-color-scheme`, and the reduced-transparency fallback. Meet WCAG 2.2 AA: labels on icon buttons, focus rings, full keyboard.
   - Done: `cd web && pnpm install && cd desktop && pnpm run typecheck && pnpm run build` (svelte-check, 0 errors/warnings).
-- [ ] **5 UI: full window (sonnet).** Needs 4.
+- [x] **5 UI: full window (sonnet).** Needs 4.
   - Sidebar Logins · Codes · Trash; list + detail + editor (title, username, password with generator + strength, URLs, TOTP, notes, passkeys read-only).
   - Codes view with countdown rings, Trash with restore/delete forever/empty.
   - Settings tabs: Unlock (quick methods, auto-lock, lock on sleep/screen lock), Browser (paired extensions, manifest status + "Install for browsers"), General (open at login, shortcut, clipboard clear), Vault (change master password, Recovery Kit, import, export).

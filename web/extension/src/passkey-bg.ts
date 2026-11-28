@@ -208,7 +208,8 @@ export function createPasskeyBg(d: PkDeps) {
     // ---- the prompt iframe
     prompt(token: string, tabId: number | undefined, frameId: number | undefined): Prompt {
       const p = prompts.get(s(token, 64));
-      if (!p || tabId !== p.tabId || frameId !== 0) throw new PkError("denied");
+      // The prompt is always an iframe (never frame 0) in the tab it was opened for; the token is the secret.
+      if (!p || tabId !== p.tabId || frameId === undefined || frameId === 0) throw new PkError("denied");
       return p;
     },
     async info(p: Prompt): Promise<PasskeyInfo> {

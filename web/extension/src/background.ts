@@ -444,6 +444,9 @@ function senderKind(sender: chrome.runtime.MessageSender): Kind {
       if (path === "/menu.html") return "menu";
       if (path === "/savebar.html") return "savebar";
       if (path === "/passkey.html") return "passkey";
+      // The popup opened as its own tab (not web-accessible, so no site can frame it): a page, top frame only.
+      if (path === "/popup.html" && sender.frameId === 0 && sender.tab.url && extPath({ ...sender, url: sender.tab.url }) === "/popup.html")
+        return "page";
       return null;
     }
     return "page";
@@ -552,6 +555,8 @@ interface SaveToken {
   state: "new" | "changed";
   id?: string;
   expires: number;
+  /** The sign-in usually navigates away: re-show the bar when the next page on the same origin loads (until this time). */
+  reshowUntil: number;
 }
 const menuTokens = new Map<string, MenuToken>();
 const saveTokens = new Map<string, SaveToken>();
@@ -567,6 +572,22 @@ function dropSave(k: string): void {
   if (v) v.password = "";
   saveTokens.delete(k);
 }
+const SAVE_RESHOW_MS = 20_000;
+chrome.tabs.onUpdated.addListener((tabId, info, tab) => {
+  if (info.status !== "complete") return;
+  const origin = originOf(tab.url);
+  const now = Date.now();
+  for (const [k, v] of saveTokens) {
+    if (v.tabId !== tabId || now > v.reshowUntil) continue;
+    if (origin !== v.origin) {
+      dropSave(k); // left the site: no offer on another origin
+      continue;
+    }
+    const msg: ToContent = { type: "showSavebar", token: k };
+    const send = () => chrome.tabs.sendMessage(tabId, msg, { frameId: 0 });
+    void send().catch(() => setTimeout(() => void send().catch(() => {}), 700)); // content.js may not be in yet
+  }
+});
 function newToken(): string {
   return b64u(randomBytes(16));
 }
@@ -719,10 +740,12 @@ async function handleContent(req: AnyRequest, sender: chrome.runtime.MessageSend
         state,
         id: typeof r.item_id === "string" ? r.item_id : undefined,
         expires: Date.now() + TOKEN_TTL,
+        reshowUntil: Date.now() + SAVE_RESHOW_MS,
       });
       setTimeout(() => dropSave(token), TOKEN_TTL + 50);
       const msg: ToContent = { type: "showSavebar", token };
-      await chrome.tabs.sendMessage(tab.id!, msg, { frameId: 0 }).catch(() => dropSave(token));
+      // A failure here is normal while the page navigates after the submit; the onUpdated listener re-shows it.
+      await chrome.tabs.sendMessage(tab.id!, msg, { frameId: 0 }).catch(() => {});
       return {};
     }
     case "passkeyCreate":

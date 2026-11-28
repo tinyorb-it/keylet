@@ -34,7 +34,7 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
     - Add a test that pipes `ping` through the built binary with no app running → `{"t":"pong","app":false}`.
   - Add both crates to `core/Cargo.toml` members.
   - Done: `cd core && cargo fmt --all --check && cargo clippy -p tuck-ext-host -p keylet-nm --all-targets -- -D warnings && cargo test -p tuck-ext-host -p keylet-nm`.
-- [ ] **2 `core/keylet-platform` (sonnet; opus reviews §5 code).** This is ADR 0007 §1 and §5–§6. It has no C deps.
+- [x] **2 `core/keylet-platform` (sonnet; opus reviews §5 code).** This is ADR 0007 §1 and §5–§6. It has no C deps.
   - **Modules:**
     - `paths`: `vault_dir`, `nm_manifest_dir`, `runtime_socket`.
     - `clipboard`: arboard `exclude_from_history`, plus auto-clear by SHA-256 compare.

@@ -15,6 +15,9 @@ members = [
     "tuck-ffi",
     "uniffi-bindgen",
     "tuck-ble-desktop",
+    "tuck-ext-host",
+    "keylet-nm",
+    "keylet-platform",
 ]
 
 [workspace.package]

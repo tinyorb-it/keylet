@@ -23,6 +23,13 @@ struct ActiveSite: Equatable, Sendable {
 
 /// The site the user is on, as the Pocket sees it: one browser's current tab (ADR 0006 §8).
 public struct BrowserSite: Equatable, Sendable {
+    public init(connectionID: Int, browserName: String, origin: ExtensionOrigin, title: String) {
+        self.connectionID = connectionID
+        self.browserName = browserName
+        self.origin = origin
+        self.title = title
+    }
+
     /// The bridge connection that reported it; `requestFill` goes back to the same one.
     public let connectionID: Int
     /// The paired browser's label ("Yab", "Chrome").

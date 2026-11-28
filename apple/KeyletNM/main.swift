@@ -54,7 +54,13 @@ final class Relay: @unchecked Sendable {
 
     static let socketPath: String? = {
         guard let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return nil }
-        let p = dir.appendingPathComponent("kx.sock").path
+        var name = "kx.sock"
+        #if DEBUG
+        // DEBUG builds only (end-to-end tests): KEYLET_NM_NAMESPACE=NAME selects NAME-kx.sock. Release ignores it.
+        if let ns = ProcessInfo.processInfo.environment["KEYLET_NM_NAMESPACE"],
+            ns.range(of: "^[a-z0-9-]{1,12}$", options: .regularExpression) != nil { name = ns + "-kx.sock" }
+        #endif
+        let p = dir.appendingPathComponent(name).path
         return p.utf8.count <= 103 ? p : nil
     }()
 
@@ -129,6 +135,10 @@ func messageType(_ payload: [UInt8]) -> String? {
 }
 
 func launchApp() {
+    #if DEBUG
+    // A namespaced test run must never launch or activate the installed app.
+    if ProcessInfo.processInfo.environment["KEYLET_NM_NAMESPACE"] != nil { return }
+    #endif
     guard let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return }
     let cfg = NSWorkspace.OpenConfiguration()
     let sem = DispatchSemaphore(value: 0)

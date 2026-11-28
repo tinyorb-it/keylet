@@ -14,6 +14,12 @@ final class AppExtensionHost: ExtensionHost {
     }
 
     func confirmPairing(name: String, code: String) async -> Bool {
+        #if DEBUG
+        if LaunchOptions.current.extAutoAllow {
+            print("DEBUG ext auto-allow pairing: \(name) SAS \(code)")
+            return true
+        }
+        #endif
         NSApp.activate()
         let alert = NSAlert()
         alert.messageText = "A browser wants to connect to Keylet"

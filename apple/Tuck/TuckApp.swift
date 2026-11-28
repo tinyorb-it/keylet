@@ -44,7 +44,15 @@ extension TuckAppContext {
         }
         let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
         guard let bridge = try? ExtensionBridge(
-            service: service, host: host, appVersion: version, usage: model.usage) else { return }
+            service: service, host: host, appVersion: version, usage: model.usage,
+            namespace: LaunchOptions.current.extNamespace) else { return }
+        #if DEBUG
+        if let url = LaunchOptions.current.pocketSite, let origin = ExtensionOrigin(url.absoluteString) {
+            model.debugSite = BrowserSite(
+                connectionID: -1, browserName: LaunchOptions.current.pocketSiteBrowser ?? "Browser",
+                origin: origin, title: "")
+        }
+        #endif
         model.extensionBridge = bridge
         model.onPhaseChange = { phase in bridge.lockChanged(locked: phase != .unlocked) }
         bridge.start()

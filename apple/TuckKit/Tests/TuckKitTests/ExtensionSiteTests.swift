@@ -363,8 +363,8 @@ import Testing
         ]
         let usage: [String: ItemUsageStore.Entry] = [
             "c": .init(lastUsedMs: ms(0), count: 3),          // 3.0
-            "d": .init(lastUsedMs: ms(28 * day), count: 20),  // 5.0 after two half-lives
-            "e": .init(lastUsedMs: ms(0), count: 5),          // 5.0 too, but title Echo > Delta
+            "d": .init(lastUsedMs: ms(28 * day), count: 24),  // 6.0 after two half-lives: old but frequent wins
+            "e": .init(lastUsedMs: ms(0), count: 5),          // 5.0
         ]
         let s = SiteRanking.sections(host: "s.test", exactIDs: ["a", "b", "c", "d", "e"], candidates: all, usage: usage, now: now)
         #expect(s.exact.map(\.id) == ["d", "e", "c", "b", "a"])

@@ -20,8 +20,10 @@ public enum ExtensionStoreError: Error, Equatable, Sendable {
 /// Same-user malware is out of scope (ADR 0006 §2), so the key is a file, not a keychain item.
 struct ExtensionStore: Sendable {
     let directory: URL
-    var keyURL: URL { directory.appending(path: "ext-key.bin") }
-    var pairedURL: URL { directory.appending(path: "ext-paired.json") }
+    /// DEBUG test namespace (`NAME-`); always empty in Release.
+    var prefix = ""
+    var keyURL: URL { directory.appending(path: "\(prefix)ext-key.bin") }
+    var pairedURL: URL { directory.appending(path: "\(prefix)ext-paired.json") }
 
     /// The 32-byte app secret, made with the core on first use.
     func appSecret() throws -> Data {

@@ -16,15 +16,20 @@ public final class ExtensionBridge: Sendable {
     ///   - directory: Where `kx.sock`, `ext-key.bin` and `ext-paired.json` live. Defaults to Application Support.
     public init(
         service: VaultService, host: any ExtensionHost, appVersion: String, directory: URL? = nil,
-        usage: ItemUsageStore = ItemUsageStore()
+        usage: ItemUsageStore = ItemUsageStore(), namespace: String? = nil
     ) throws {
+        // DEBUG only (end-to-end tests): `NAME-kx.sock`, `NAME-ext-key.bin`, `NAME-ext-paired.json`. Release ignores it.
+        var prefix = ""
+        #if DEBUG
+        if let namespace, !namespace.isEmpty { prefix = namespace + "-" }
+        #endif
         let dir = try directory ?? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         core = ExtensionBridgeCore(
-            service: service, store: ExtensionStore(directory: dir), host: host, appVersion: appVersion,
+            service: service, store: ExtensionStore(directory: dir, prefix: prefix), host: host, appVersion: appVersion,
             usage: usage)
-        socketPath = dir.appending(path: "kx.sock").path
+        socketPath = dir.appending(path: "\(prefix)kx.sock").path
         #if os(macOS)
         server = ExtensionSocketServer(core: core, path: socketPath)
         #endif

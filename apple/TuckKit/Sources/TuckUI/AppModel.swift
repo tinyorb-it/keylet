@@ -102,6 +102,10 @@ public final class AppModel {
     #if DEBUG
     /// DEBUG only (`--import-path`, `--export-path`): skip the file picker / save panel in UI tests.
     public var debugImportURL: URL?
+    #if DEBUG
+    /// `--pocket-site URL`: the site the Pocket shows when no browser reports one.
+    public var debugSite: BrowserSite?
+    #endif
     public var debugExportURL: URL?
     /// DEBUG only (`--show-recovery-kit`): opens onboarding at the kit step with this kit.
     public var debugOnboardingKit: String?
@@ -1031,6 +1035,15 @@ public final class AppModel {
     /// Looks up the site the user is on right now and its logins. Call when the Pocket opens. Clears both
     /// when there is no bridge, no site, or the vault is locked.
     public func refreshCurrentSite() async {
+        #if DEBUG
+        // `--pocket-site`: a fixed site for screenshots when no browser reports.
+        if let site = debugSite, phase == .unlocked, let core = extensionBridge?.core,
+            let sections = try? await core.siteSections(for: site), !sections.isEmpty {
+            currentSite = site
+            siteSections = sections
+            return
+        }
+        #endif
         guard phase == .unlocked, let core = extensionBridge?.core, let site = await core.currentSite(),
             let sections = try? await core.siteSections(for: site), !sections.isEmpty
         else {

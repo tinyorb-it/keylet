@@ -1,6 +1,6 @@
 import Foundation
 
-/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-demo, --seed-demo-devices, --show-recovery-kit, --pocket-open, --import-path PATH, --export-path PATH, --appearance light|dark; TuckUI also reads --pocket-sheet NAME), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
+/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-demo, --seed-demo-devices, --show-recovery-kit, --pocket-open, --import-path PATH, --export-path PATH, --appearance light|dark, --ext-namespace NAME, --ext-auto-allow, --pocket-site URL, --pocket-site-browser NAME; TuckUI also reads --pocket-sheet NAME), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
 struct LaunchOptions {
     var vaultURL: URL?
     var seedDemo = false
@@ -26,6 +26,13 @@ struct LaunchOptions {
     /// `--defaults-suite NAME`: keep settings in this defaults domain, wiped at launch, so UI tests never read or
     /// write the app's real settings (sync server, auto-lock).
     var defaultsSuite: String?
+    /// `--ext-namespace NAME` ([a-z0-9-]{1,12}): the browser bridge's files get a `NAME-` prefix (end-to-end tests).
+    var extNamespace: String?
+    /// `--ext-auto-allow`: pairing requests are allowed without the alert (the code is logged).
+    var extAutoAllow = false
+    /// `--pocket-site URL` (+ `--pocket-site-browser NAME`): a current site for the Pocket when no browser reports one.
+    var pocketSite: URL?
+    var pocketSiteBrowser: String?
 
     /// The settings defaults for this launch: the `--defaults-suite` domain, emptied first, or the standard defaults.
     func settingsDefaults() -> UserDefaults {
@@ -65,6 +72,17 @@ struct LaunchOptions {
                 if i + 1 < args.count { options.exportURL = URL(fileURLWithPath: args[i + 1]); i += 1 }
             case "--defaults-suite":
                 if i + 1 < args.count { options.defaultsSuite = args[i + 1]; i += 1 }
+            case "--ext-namespace":
+                if i + 1 < args.count {
+                    let n = args[i + 1]
+                    if n.range(of: "^[a-z0-9-]{1,12}$", options: .regularExpression) != nil { options.extNamespace = n }
+                    i += 1
+                }
+            case "--ext-auto-allow": options.extAutoAllow = true
+            case "--pocket-site":
+                if i + 1 < args.count { options.pocketSite = URL(string: args[i + 1]); i += 1 }
+            case "--pocket-site-browser":
+                if i + 1 < args.count { options.pocketSiteBrowser = args[i + 1]; i += 1 }
             case "--appearance":
                 if i + 1 < args.count { options.appearance = Appearance(rawValue: args[i + 1]); i += 1 }
             default: break

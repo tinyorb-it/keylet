@@ -17,6 +17,7 @@
   - `{"t":"ping"}` → `{"t":"pong","app":true|false}`, where `app` says whether the socket accepted a connection.
   - `{"t":"launch"}` → opens the app by bundle id, replying `{"t":"launched"}`.
   - When the app is not running, every other message gets `{"t":"noapp"}`.
+  - When the app closes the socket (lock, quit, restart), the host sends `{"t":"closed"}`. The extension drops its session and handshakes again on its next request.
 - `keylet-nm` checks `argv[1]` (the caller origin Chrome passes) equals `chrome-extension://<ID>/` and exits otherwise.
 
 ## 2. Pairing (once per browser profile), CRYPTO §10

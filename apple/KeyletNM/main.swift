@@ -108,9 +108,13 @@ final class Relay: @unchecked Sendable {
             toBrowser(msg)
         }
         lock.lock()
-        if gen == myGen, sock == fd { sock = -1 }
+        let current = gen == myGen && sock == fd
+        if current { sock = -1 }
         lock.unlock()
         close(fd)
+        // The app ended this connection (it locked, quit or restarted): the session is gone, so say so. Without
+        // this the extension keeps a dead session and the next app instance silently drops its frames.
+        if current { toBrowser(#"{"t":"closed"}"#) }
     }
 
     func disconnect(_ fd: Int32) {

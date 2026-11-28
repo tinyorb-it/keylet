@@ -185,6 +185,14 @@ function onHostMessage(p: chrome.runtime.Port, raw: unknown): void {
       failAll(new BgError("noapp"));
       broadcast();
       return;
+    case "closed":
+      // The app ended the connection (lock, quit, restart). Drop the session and look again: a restarted app
+      // needs a fresh handshake, a quit one answers noapp.
+      session = null;
+      sessionPromise = null;
+      failAll(new BgError("disconnected"));
+      setTimeout(() => void refresh(), 300);
+      return;
     case "m":
       void onFrame(m as unknown as { t: "m"; d: string });
       return;

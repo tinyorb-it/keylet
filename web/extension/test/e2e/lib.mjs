@@ -42,9 +42,10 @@ export class Report {
 }
 
 /** Starts the Debug app on `work/vault`. Returns {proc, stop()}. */
-export async function startApp(work, extra = []) {
+export async function startApp(work, extra = [], { locked = false } = {}) {
   const log = fs.openSync(path.join(work, `app-${Date.now()}.log`), "w");
-  const args = ["--vault-path", path.join(work, "vault"), "--seed-demo", "--defaults-suite", "tuckext-e2e",
+  // Without --seed-demo an existing vault opens locked.
+  const args = ["--vault-path", path.join(work, "vault"), ...(locked ? [] : ["--seed-demo"]), "--defaults-suite", "tuckext-e2e",
     "--ext-namespace", "e2e", "--ext-auto-allow", "-ApplePersistenceIgnoreState", "YES", ...extra];
   const proc = spawn(path.join(APP, "Contents/MacOS/Keylet"), args, { stdio: ["ignore", log, log] });
   await until(() => fs.existsSync(SOCK), 30000);

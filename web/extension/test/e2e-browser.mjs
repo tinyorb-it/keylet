@@ -135,8 +135,7 @@ try {
     const cand = pk2.getByText(user).first();
     await cand.waitFor({ timeout: 10000 }).catch(() => {});
     await cand.click().catch(() => {});
-    const cont = pk2.getByRole("button", { name: /sign in|continue|use/i }).first();
-    if (await cont.isVisible().catch(() => false)) await cont.click().catch(() => {});
+    // Choosing the row signs in; there is no second confirm.
     const logged = await until(async () => /logged in/i.test(await wa.locator("body").innerText()), 20000);
     ok("webauthn.io sign-in with the Keylet passkey succeeds", !!logged, logged ? "" : (await wa.locator("body").innerText()).slice(0, 300));
   }

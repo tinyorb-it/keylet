@@ -584,6 +584,8 @@
   {/if}
 
   {#if ready && genOpen}
+    <!-- The sheet's backdrop: dims what's behind it; a click closes the generator (Esc does too). -->
+    <div class="scrim" aria-hidden="true" onclick={() => (genOpen = false)}></div>
     <div class="gen" id="gen" role="dialog" aria-label="Password generator">
       <div class="gen-head">
         <h2 class="section nopad">Generated password</h2>
@@ -726,6 +728,8 @@
 
   /* ---- generator sheet */
   .gen { position: absolute; left: 0; right: 0; bottom: 0; padding: 12px 12px 14px; background: var(--tuck-paper); border-top-left-radius: var(--tuck-radius-sheet); border-top-right-radius: var(--tuck-radius-sheet); box-shadow: 0 -10px 30px -8px rgba(15,16,20,.28), 0 0 0 1px var(--tuck-hairline); animation: sheet var(--tuck-dur-sheet-open) var(--tuck-ease-drawer); z-index: 5; }
+  .scrim { position: absolute; inset: 0; z-index: 4; background: rgba(15, 16, 20, 0.28); animation: fade var(--tuck-dur-sheet-open) ease-out; }
+  @keyframes fade { from { opacity: 0; } to { opacity: 1; } }
   .gen-head { display: flex; align-items: center; justify-content: space-between; padding: 0 4px 8px 4px; }
   .secret { margin: 0 0 12px; padding: 14px; border-radius: var(--tuck-radius-card); background: var(--tuck-fill); box-shadow: inset 0 0 0 1px var(--tuck-hairline); font: var(--tuck-type-secret-weight) var(--tuck-type-secret-size) / var(--tuck-type-secret-leading) var(--tuck-font-secret); letter-spacing: var(--tuck-type-secret-tracking); overflow-wrap: anywhere; word-break: break-all; min-height: 52px; }
   .secret .d { color: var(--tuck-lining-ink); font-weight: 800; }
@@ -735,7 +739,7 @@
   @keyframes sheet { from { transform: translateY(24px); opacity: 0; } to { transform: none; opacity: 1; } }
 
   @media (prefers-reduced-motion: reduce) {
-    .gen { animation: none; }
+    .gen, .scrim { animation: none; }
     .ring .arc, .primary, .secondary, .icon-btn { transition: none; }
   }
 </style>

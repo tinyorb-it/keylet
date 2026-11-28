@@ -13,6 +13,15 @@ interface Shell {
   host: HTMLElement;
   root: ShadowRoot;
 }
+/**
+ * The origin our iframes' messages carry. With use_dynamic_url the iframe's src uses a per-session random host,
+ * but its document (and so `MessageEvent.origin`) is on the extension's real id. `e.source` must also be the
+ * exact iframe we made, which is the stronger check.
+ */
+function extOrigin(): string {
+  return `chrome-extension://${chrome.runtime.id}`;
+}
+
 function shell(cssText: string, css: string): Shell {
   const host = document.createElement("div");
   host.style.cssText = `all:initial !important;position:fixed !important;z-index:${Z} !important;${cssText}`;
@@ -174,7 +183,7 @@ export function createUi(): Ui {
     frame.setAttribute("title", "Keylet");
     frame.setAttribute("allowtransparency", "true");
     root.append(frame);
-    const frameOrigin = new URL(frame.src).origin;
+    const frameOrigin = extOrigin();
     const onDown = (e: Event): void => {
       if (!e.isTrusted || e.composedPath().includes(host)) return;
       closeMenu();
@@ -233,7 +242,7 @@ export function createUi(): Ui {
     frame.src = frameUrl("savebar.html", token);
     frame.setAttribute("title", "Keylet");
     root.append(frame);
-    const frameOrigin = new URL(frame.src).origin;
+    const frameOrigin = extOrigin();
     const onMsg = (e: MessageEvent): void => {
       if (!bar || e.source !== frame.contentWindow || e.origin !== frameOrigin) return;
       const m = parseFrameMsg(e.data);
@@ -269,7 +278,7 @@ export function createUi(): Ui {
     frame.src = frameUrl("passkey.html", token);
     frame.setAttribute("title", "Keylet");
     root.append(frame);
-    const frameOrigin = new URL(frame.src).origin;
+    const frameOrigin = extOrigin();
     const onMsg = (e: MessageEvent): void => {
       if (!prompt || e.source !== frame.contentWindow || e.origin !== frameOrigin) return;
       const m = parseFrameMsg(e.data);

@@ -17,7 +17,7 @@
 - **Disk:** 7.5 GB free after this round. `core/target` is large; ask before cleaning.
 
 **2026-11-28 (Windows round 1, on the owner's PC `DESKTOP-9UEH4F5`):** `f64412e`, `5517e99`. The PC runs **Windows 10 Pro 19045**, not Windows 11, so the passkey plugin can't run here. It has Build Tools 2026 and SDK 10.0.26100.
-- **Builds and passes on Windows:** `src-tauri` cargo build, test (50) and clippy `-D warnings`; keylet-platform (30), tuck-ext-host (52), keylet-nm, tuck-vault passkeys; UI typecheck and build. The app starts, renders onboarding, and creates `\.\pipe\keylet-kx-<SID>` with a current-user-only DACL.
+- **Builds and passes on Windows:** `src-tauri` cargo build, test (50) and clippy `-D warnings`; keylet-platform (30), tuck-ext-host (52), keylet-nm, tuck-vault passkeys; UI typecheck and build. The app starts, renders onboarding, and creates `\\.\pipe\keylet-kx-<SID>` with a current-user-only DACL.
 - **Passkey bindings checked against `webauthnplugin.h` + `pluginauthenticator.idl`.** Fixed three things:
   - The CLSID field is a pointer.
   - `OPERATION_REQUEST.requestType` was missing.

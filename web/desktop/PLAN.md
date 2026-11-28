@@ -83,7 +83,7 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
   - Event-driven: after an edit, on unlock, and on a 5-minute timer only while unlocked.
   - Add a Devices view in the window (list, remove with re-auth, add a device / join with the 6-word code).
   - Done: `cargo clippy --all-targets -- -D warnings && cargo test` in src-tauri, with a sync unit test against a fake transport. Plus the UI checks.
-- [ ] **7 Windows passkey plugin (sonnet; opus reviews).** This is ADR 0007 §7.
+- [x] **7 Windows passkey plugin (sonnet; opus reviews).** This is ADR 0007 §7.
   - `keylet-platform::win_passkey`: hand-declared `webauthnplugin.h` bindings if the `windows` crate lacks them, and the COM class factory + `IPluginAuthenticator`.
   - CTAP2 MakeCredential/GetAssertion CBOR → `tuck-cbor` → a callback trait implemented in src-tauri with `passkey_register`/`passkey_assert`.
   - Credential metadata sync with Add/RemoveCredentials.

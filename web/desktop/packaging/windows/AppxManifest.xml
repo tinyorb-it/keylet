@@ -1,0 +1,64 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Sparse package for the Keylet desktop app (ADR 0007 §7). It gives the unpackaged keylet.exe a
+  package identity, which Windows requires for a passkey plugin authenticator.
+  The plugin CLSID must match core/keylet-platform/src/win_passkey/mod.rs (PLUGIN_CLSID).
+  Replace Publisher with the subject of the signing certificate (the self-signed test cert's
+  subject in developer mode).
+  UNVERIFIED: the exact com3 extension category and attributes for passkey plugins; check on Windows 11 (26100+).
+-->
+<Package
+  xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+  xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10"
+  xmlns:uap10="http://schemas.microsoft.com/appx/manifest/uap/windows10/10"
+  xmlns:com="http://schemas.microsoft.com/appx/manifest/com/windows10"
+  xmlns:com3="http://schemas.microsoft.com/appx/manifest/com/windows10/3"
+  xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
+  IgnorableNamespaces="uap uap10 com com3 rescap">
+
+  <Identity Name="app.tuck.Keylet" Publisher="CN=Keylet Dev" Version="0.1.0.0" ProcessorArchitecture="x64" />
+
+  <Properties>
+    <DisplayName>Keylet</DisplayName>
+    <PublisherDisplayName>Keylet</PublisherDisplayName>
+    <Logo>Assets\StoreLogo.png</Logo>
+    <uap10:AllowExternalContent>true</uap10:AllowExternalContent>
+  </Properties>
+
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.26100.0" MaxVersionTested="10.0.26200.0" />
+  </Dependencies>
+
+  <Resources>
+    <Resource Language="en-us" />
+  </Resources>
+
+  <Applications>
+    <Application Id="Keylet" Executable="keylet.exe" uap10:TrustLevel="mediumIL" uap10:RuntimeBehavior="win32App">
+      <uap:VisualElements
+        DisplayName="Keylet"
+        Description="Keylet password manager"
+        BackgroundColor="transparent"
+        Square150x150Logo="Assets\Square150x150Logo.png"
+        Square44x44Logo="Assets\Square44x44Logo.png" />
+      <Extensions>
+        <com:Extension Category="windows.comServer">
+          <com:ComServer>
+            <com:ExeServer Executable="keylet.exe" Arguments="--plugin-activate" DisplayName="Keylet passkey plugin">
+              <com:Class Id="1c72f149-f100-43dc-bda1-456571a0f97a" DisplayName="KeyletPasskeyPlugin" />
+            </com:ExeServer>
+          </com:ComServer>
+        </com:Extension>
+        <com3:Extension Category="windows.webAuthNPlugin">
+          <com3:WebAuthNPlugin>
+            <com3:Class Id="1c72f149-f100-43dc-bda1-456571a0f97a" />
+          </com3:WebAuthNPlugin>
+        </com3:Extension>
+      </Extensions>
+    </Application>
+  </Applications>
+
+  <Capabilities>
+    <rescap:Capability Name="runFullTrust" />
+  </Capabilities>
+</Package>

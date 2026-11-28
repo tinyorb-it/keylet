@@ -1596,7 +1596,10 @@ mod tests {
             s.quick_enable(QuickMethodId::Hello, "x".into())
                 .unwrap_err()
                 .code,
-            if cfg!(windows) {
+            // Hello is offered on Windows, but only usable where it is set up (not on every PC).
+            if quick::offered().contains(&QuickMethodId::Hello)
+                && quick::available(QuickMethodId::Hello, &s.0.paths.dir)
+            {
                 "locked"
             } else {
                 "unsupported"

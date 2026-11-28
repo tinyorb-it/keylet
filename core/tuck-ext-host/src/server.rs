@@ -8,8 +8,8 @@
 use crate::address::SocketName;
 use crate::core::{BridgeCore, ConnId, ConnSink};
 use crate::vault::{BridgeUi, BridgeVault};
+use interprocess::local_socket::ListenerOptions;
 use interprocess::local_socket::tokio::prelude::*;
-use interprocess::local_socket::{ListenerNonblockingMode, ListenerOptions};
 use std::io;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -117,7 +117,7 @@ fn bind(config: &ServerConfig) -> Result<interprocess::local_socket::tokio::List
     }
     let listener = ListenerOptions::new()
         .name(config.name.to_name()?)
-        .nonblocking(ListenerNonblockingMode::Neither)
+        .nonblocking(interprocess::local_socket::ListenerNonblockingMode::Neither)
         .create_tokio()?;
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600))?;
     Ok(listener)

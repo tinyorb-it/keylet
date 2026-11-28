@@ -491,6 +491,17 @@ pub struct PasskeyInfo {
     pub created_ms: i64,
 }
 
+/// A stored passkey's public facts for an OS credential list (the Windows plugin needs the user
+/// handle). Carries no key material.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct PasskeyDirectoryEntry {
+    pub rp_id: String,
+    pub user_handle: Vec<u8>,
+    pub user_name: String,
+    pub user_display_name: String,
+    pub credential_id: Vec<u8>,
+}
+
 /// A stored passkey that may answer a request.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct PasskeyCandidate {
@@ -1247,6 +1258,22 @@ impl TuckVault {
                     created_ms: p.created_ms,
                 }),
             })
+        })
+    }
+
+    /// Every live passkey's public facts, in one call, for an OS credential list.
+    pub fn passkey_directory(&self) -> Result<Vec<PasskeyDirectoryEntry>, TuckError> {
+        self.with_unlocked(|v| {
+            Ok(v.passkey_directory()
+                .into_iter()
+                .map(|e| PasskeyDirectoryEntry {
+                    rp_id: e.rp_id,
+                    user_handle: e.user_handle,
+                    user_name: e.user_name,
+                    user_display_name: e.user_display_name,
+                    credential_id: e.credential_id,
+                })
+                .collect())
         })
     }
 

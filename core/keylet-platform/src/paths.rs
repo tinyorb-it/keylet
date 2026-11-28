@@ -138,6 +138,8 @@ mod tests {
         assert_eq!(pipe_name("S-1-5-21-1"), r"\\.\pipe\keylet-kx-S-1-5-21-1");
     }
 
+    // Unix paths: `/run/user/1000` is not absolute on Windows (no drive), so this is Unix-only.
+    #[cfg(unix)]
     #[test]
     fn unix_socket_prefers_runtime_dir() {
         assert_eq!(

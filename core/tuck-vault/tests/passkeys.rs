@@ -423,3 +423,32 @@ fn undecodable_field_22_round_trips_through_extra() {
     assert_eq!(writes(&v, &id, 22), 1);
     assert_eq!(lo(&v, &id).extra, [(22, raw.clone())]);
 }
+
+#[test]
+fn directory_lists_live_passkeys_with_user_handles() {
+    let (_d, _p, mut v) = new_vault();
+    let (_, a) = v
+        .passkey_register(
+            &OS,
+            &req("example.com", &[1, 2], "alice", &[]),
+            "",
+            &[],
+            None,
+        )
+        .unwrap();
+    let (b_id, _) = v
+        .passkey_register(&OS, &req("other.test", &[3], "bob", &[]), "", &[], None)
+        .unwrap();
+    let mut dir = v.passkey_directory();
+    dir.sort_by(|x, y| x.rp_id.cmp(&y.rp_id));
+    assert_eq!(dir.len(), 2);
+    assert_eq!(dir[0].rp_id, "example.com");
+    assert_eq!(dir[0].user_handle, vec![1, 2]);
+    assert_eq!(dir[0].user_name, "alice");
+    assert_eq!(dir[0].credential_id, a.credential_id);
+    assert_eq!(dir[1].user_handle, vec![3]);
+    v.trash(&b_id).unwrap();
+    let dir = v.passkey_directory();
+    assert_eq!(dir.len(), 1);
+    assert_eq!(dir[0].rp_id, "example.com");
+}

@@ -180,7 +180,10 @@ impl fmt::Debug for GetAssertionResponse {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CredentialMeta {
     pub rp_id: String,
+    /// The RP's user handle. Windows requires it (`pbUserId`).
+    pub user_id: Vec<u8>,
     pub user_name: String,
+    pub user_display_name: String,
     pub credential_id: Vec<u8>,
 }
 

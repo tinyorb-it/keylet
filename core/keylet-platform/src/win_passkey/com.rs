@@ -6,12 +6,12 @@ use super::ctap::{CtapError, PasskeyBackend, handle_get_assertion, handle_make_c
 use super::sys::{
     IPluginAuthenticator, IPluginAuthenticator_Impl, PLUGIN_LOCKED, PLUGIN_UNLOCKED,
     WEBAUTHN_PLUGIN_CANCEL_OPERATION_REQUEST, WEBAUTHN_PLUGIN_OPERATION_REQUEST,
-    WEBAUTHN_PLUGIN_OPERATION_RESPONSE,
+    WEBAUTHN_PLUGIN_OPERATION_RESPONSE, WEBAUTHN_PLUGIN_REQUEST_TYPE_CTAP2_CBOR,
 };
 use std::collections::HashSet;
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, OnceLock};
-use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_POINTER, S_OK};
+use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOINTERFACE, E_NOTIMPL, E_POINTER, S_OK};
 use windows::Win32::System::Com::{CoTaskMemAlloc, IClassFactory, IClassFactory_Impl};
 use windows::core::{BOOL, GUID, HRESULT, IUnknown, Interface, Ref, implement};
 
@@ -74,6 +74,9 @@ unsafe fn run(
     // `cbEncodedRequest` bytes at `pbEncodedRequest`.
     let (hwnd, tx, bytes) = unsafe {
         let r = &*request;
+        if r.requestType != WEBAUTHN_PLUGIN_REQUEST_TYPE_CTAP2_CBOR {
+            return E_NOTIMPL;
+        }
         if r.pbEncodedRequest.is_null() || r.cbEncodedRequest == 0 {
             return E_INVALIDARG;
         }

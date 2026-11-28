@@ -1,4 +1,4 @@
-//! Ports of `ExtensionBridgeTests.swift` and `ExtensionSiteTests.swift`, over a fake `BridgeVault`.
+﻿//! Ports of `ExtensionBridgeTests.swift` and `ExtensionSiteTests.swift`, over a fake `BridgeVault`.
 
 use crate::core::format_sas;
 use crate::*;
@@ -560,6 +560,8 @@ struct Rig {
     clock: Arc<AtomicI64>,
     usage: Arc<UsageStore>,
     store: ExtStore,
+    // Keeps the temp folder alive; only the Unix permission test reads it.
+    #[cfg_attr(windows, allow(dead_code))]
     dir: tempfile::TempDir,
 }
 
@@ -1753,7 +1755,7 @@ async fn reports_store_and_resolve() {
         &mut c,
         json!("https://github.com/login?x=1"),
         true,
-        &"é".repeat(300),
+        &"Ã©".repeat(300),
     )
     .await;
     let site = rig.core.current_site().unwrap();

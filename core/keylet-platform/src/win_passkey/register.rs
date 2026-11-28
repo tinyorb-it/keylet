@@ -44,12 +44,13 @@ pub fn add_authenticator(name: &str, rp_ids: &[&str]) -> Result<()> {
     let rps: Vec<HSTRING> = rp_ids.iter().map(|r| HSTRING::from(*r)).collect();
     let rp_ptrs: Vec<PCWSTR> = rps.iter().map(|h| PCWSTR(h.as_ptr())).collect();
     let info = authenticator_info();
+    let id = clsid();
     let opts = WEBAUTHN_PLUGIN_ADD_AUTHENTICATOR_OPTIONS {
         pwszAuthenticatorName: PCWSTR(name.as_ptr()),
-        rclsid: clsid(),
+        rclsid: &id,
         pwszPluginRpId: PCWSTR::null(),
-        pwszLightThemeLogo: PCWSTR::null(),
-        pwszDarkThemeLogo: PCWSTR::null(),
+        pwszLightThemeLogoSvg: PCWSTR::null(),
+        pwszDarkThemeLogoSvg: PCWSTR::null(),
         cbAuthenticatorInfo: info.len() as u32,
         pbAuthenticatorInfo: info.as_ptr(),
         cSupportedRpIds: rp_ptrs.len() as u32,
@@ -60,7 +61,7 @@ pub fn add_authenticator(name: &str, rp_ids: &[&str]) -> Result<()> {
         },
     };
     let mut resp = std::ptr::null_mut();
-    // SAFETY: `opts` and everything it points at (`name`, `rps`, `info`) outlive the call; `resp`
+    // SAFETY: `opts` and everything it points at (`name`, `id`, `rps`, `info`) outlive the call; `resp`
     // receives an owned response that we free below.
     unsafe {
         let hr = WebAuthNPluginAddAuthenticator(&opts, &mut resp);
@@ -83,10 +84,11 @@ pub fn remove_authenticator() -> Result<()> {
         .map_err(|e| plat("remove plugin authenticator", e))
 }
 
-struct Owned {
+struct Owned<'a> {
     rp: HSTRING,
     user: HSTRING,
-    id: Vec<u8>,
+    display: HSTRING,
+    meta: &'a CredentialMeta,
 }
 
 fn with_details(
@@ -98,28 +100,28 @@ fn with_details(
         .map(|m| Owned {
             rp: HSTRING::from(m.rp_id.as_str()),
             user: HSTRING::from(m.user_name.as_str()),
-            id: m.credential_id.clone(),
+            display: HSTRING::from(m.user_display_name.as_str()),
+            meta: m,
         })
         .collect();
-    let empty = HSTRING::new();
     let details: Vec<WEBAUTHN_PLUGIN_CREDENTIAL_DETAILS> = owned
         .iter()
         .map(|o| WEBAUTHN_PLUGIN_CREDENTIAL_DETAILS {
-            cbCredentialId: o.id.len() as u32,
-            pbCredentialId: o.id.as_ptr(),
+            cbCredentialId: o.meta.credential_id.len() as u32,
+            pbCredentialId: o.meta.credential_id.as_ptr(),
             pwszRpId: PCWSTR(o.rp.as_ptr()),
-            // Metadata is limited to rp id, user name and credential id: the rest is left empty.
+            // Required; the vault keeps no RP name, so the RP id stands in.
             pwszRpName: PCWSTR(o.rp.as_ptr()),
-            cbUserId: 0,
-            pbUserId: std::ptr::null(),
+            cbUserId: o.meta.user_id.len() as u32,
+            pbUserId: o.meta.user_id.as_ptr(),
             pwszUserName: PCWSTR(o.user.as_ptr()),
-            pwszUserDisplayName: PCWSTR(empty.as_ptr()),
+            pwszUserDisplayName: PCWSTR(o.display.as_ptr()),
         })
         .collect();
     f(&details)
 }
 
-/// Tells Windows about passkeys (rp id, user name, credential id only).
+/// Tells Windows about passkeys (rp id, user handle and names, credential id; never a key).
 ///
 /// # Errors
 /// [`Error::Platform`] with the OS error.

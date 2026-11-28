@@ -21,7 +21,7 @@ mod welcome;
 pub use devices::{DeviceMeta, DeviceStatus, DeviceSummary};
 pub use index::{host_of, registrable_domain};
 pub use model::{Item, ItemData, ItemKind, Login};
-pub use passkeys::PasskeyCandidate;
+pub use passkeys::{PasskeyCandidate, PasskeyDirectoryEntry};
 pub use sync_round::{HttpMethod, HttpRequest, HttpResponse, SyncReport, SyncRound};
 pub use tuck_passkey;
 pub use vault::{

@@ -21,6 +21,21 @@ pub struct PasskeyCandidate {
     pub user_display_name: String,
 }
 
+/// A stored passkey's public facts for an OS credential list. Carries no key material.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PasskeyDirectoryEntry {
+    /// The relying party.
+    pub rp_id: String,
+    /// The RP's user handle (sent to the RP in every assertion; not secret).
+    pub user_handle: Vec<u8>,
+    /// The user name stored with the passkey.
+    pub user_name: String,
+    /// The user display name stored with the passkey.
+    pub user_display_name: String,
+    /// The credential ID.
+    pub credential_id: Vec<u8>,
+}
+
 impl UnlockedVault {
     /// Ids and passkey-bearing logins that are not in the trash.
     fn live_logins(&self) -> Vec<([u8; 16], &Login)> {
@@ -65,6 +80,25 @@ impl UnlockedVault {
             .collect();
         out.sort_by(|a, b| (&a.title, &a.user_name).cmp(&(&b.title, &b.user_name)));
         Ok(out)
+    }
+
+    /// Every live passkey's public facts, for an OS credential list (the Windows plugin's
+    /// `WebAuthNPluginAuthenticatorAddCredentials`, which requires the user handle). No key
+    /// material and no RP ID check: the caller is the app itself, not a web page.
+    pub fn passkey_directory(&self) -> Vec<PasskeyDirectoryEntry> {
+        self.live_logins()
+            .into_iter()
+            .filter_map(|(_, l)| {
+                let p = l.passkey.as_ref()?;
+                Some(PasskeyDirectoryEntry {
+                    rp_id: p.rp_id.clone(),
+                    user_handle: p.user_handle.clone(),
+                    user_name: p.user_name.clone(),
+                    user_display_name: p.user_display_name.clone(),
+                    credential_id: p.credential_id.clone(),
+                })
+            })
+            .collect()
     }
 
     /// Creates a passkey and stores it on a login; returns that login's id and the registration

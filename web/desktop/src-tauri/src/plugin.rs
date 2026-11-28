@@ -21,7 +21,12 @@ pub struct SystemRegistry;
 #[cfg(windows)]
 impl PluginRegistry for SystemRegistry {
     fn set_registered(&self, on: bool) -> ApiResult<()> {
-        use keylet_platform::win_passkey::register;
+        use keylet_platform::win_passkey::{register, sys};
+        if on && !sys::plugin_api_available() {
+            return Err(ApiError::unsupported(
+                "This version of Windows can't use other apps for passkeys. It needs Windows 11 with the 2025 passkey update.",
+            ));
+        }
         let r = if on {
             register::add_authenticator(AUTHENTICATOR_NAME, &[])
         } else {
@@ -36,6 +41,9 @@ impl PluginRegistry for SystemRegistry {
     }
 
     fn sync(&self, items: &[CredentialMeta]) -> ApiResult<()> {
+        if !keylet_platform::win_passkey::sys::plugin_api_available() {
+            return Ok(());
+        }
         keylet_platform::win_passkey::register::sync_credentials(items).map_err(|e| {
             eprintln!("keylet: passkey list for Windows: {e}");
             ApiError::internal("Windows didn't take the passkey list.")

@@ -192,15 +192,14 @@ impl PasskeyBackend for VaultBackend {
 
 /// Metadata of every stored passkey (never a key), for `register::sync_credentials`.
 pub fn credential_meta(v: &tuck_ffi::TuckVault) -> Vec<CredentialMeta> {
-    let Ok(rows) = v.list() else {
-        return Vec::new();
-    };
-    rows.into_iter()
-        .filter(|r| !r.trashed)
-        .filter_map(|r| v.get(r.id).ok()?.passkey)
+    v.passkey_directory()
+        .unwrap_or_default()
+        .into_iter()
         .map(|p| CredentialMeta {
             rp_id: p.rp_id,
+            user_id: p.user_handle,
             user_name: p.user_name,
+            user_display_name: p.user_display_name,
             credential_id: p.credential_id,
         })
         .collect()

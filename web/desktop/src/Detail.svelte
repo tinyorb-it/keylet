@@ -6,10 +6,12 @@
   import Mono from "./Mono.svelte";
   import Ring from "./Ring.svelte";
 
-  let { id, trashed, rev, onedit, ontrash, onrestore, ondelete, ongone, onchanged = () => {} }: {
-    id: string; trashed: boolean; rev: number;
-    onedit: (d: ItemDetail) => void; ontrash: () => void; onrestore: () => void; ondelete: () => void; ongone: () => void;
+  let { id, trashed, rev, ongone, onchanged = () => {}, onitem = () => {} }: {
+    id: string; trashed: boolean; rev: number; ongone: () => void;
+    /** The login changed here (favorite): reload the list. */
     onchanged?: () => void;
+    /** The login now shown (null while loading or gone), for the window's toolbar. */
+    onitem?: (d: ItemDetail | null) => void;
   } = $props();
 
   export async function toggleFavorite() {
@@ -17,6 +19,7 @@
     error = "";
     try {
       item = await updateItem(item.id, { title: item.title, favorite: !item.favorite });
+      onitem(item);
       onchanged();
     } catch (e) {
       error = friendly(e);
@@ -51,8 +54,10 @@
     code = null;
     error = "";
     clearTimeout(revealTimer);
+    onitem(null);
     try {
       item = await getItem(id);
+      onitem(item);
     } catch (e) {
       item = null;
       error = friendly(e);

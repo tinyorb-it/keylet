@@ -16,6 +16,24 @@
 - **Riskiest code:** every `// UNVERIFIED:` in `keylet-platform/src/win_passkey/sys.rs`. The plugin API is hand-declared and must be checked against the SDK's `webauthnplugin.h`. Also unverified: the Hello prompt window parenting at unlock, the LAN pairing UDP discovery (port 47831) through firewalls, and the Linux tray on GNOME.
 - **Disk:** 7.5 GB free after this round. `core/target` is large; ask before cleaning.
 
+**2026-12-04 (Windows round 4: title bar blended, full QA pass):**
+- **Title bar:** the main window has no system title bar on Windows.
+  - `shell.rs` `.decorations(!cfg!(windows))` keeps the resize frame and shadow.
+  - The toolbars are the drag area (`dragRegion` in `Caption.svelte`), and `Caption.svelte` draws Windows-style minimize, maximize/restore and close buttons pinned top-right.
+  - Onboarding and unlock get a 32px drag strip. Linux keeps the window manager's title bar.
+  - A new capability, `capabilities/window-chrome.json`, gives only `main` these permissions: start-dragging, minimize, toggle-maximize, is-maximized, close.
+- **Bug found and fixed:** a drag region that starts the move loop on mousedown (Tauri's `data-tauri-drag-region` behaviour) leaves Windows stuck after a double-click maximize and restore. The window could not be dragged again. Our drag now starts only after 4px of movement.
+- **Other fixes:**
+  - The toolbar star was wrong in Codes. It now comes from the detail's `onitem`.
+  - Sheets hang below the toolbar, so they never sit under the caption buttons (checked at 760px).
+  - New is disabled while the editor is open.
+  - Themed thin scrollbars.
+- **QA, all green on Windows 10:**
+  - core: fmt, clippy `--workspace -D warnings`, 638 tests in 56 suites.
+  - src-tauri: fmt, clippy, 50 tests.
+  - desktop and extension typecheck; extension 52 tests.
+  - e2e: 8 + 30 + 19 + 11, with `chrome-probe.mjs` + `winstate.ps1` (real mouse input).
+
 **2026-12-04 (Windows round 3: the window redesigned after the Mac's):** e2e 57/57 on Windows 10.
 - **Layout:** two panes like `VaultWindowView`'s NavigationSplitView.
   - Sidebar: a title and a toolbar (+, dice), search, a Logins · Codes · Trash segmented control, and the list.

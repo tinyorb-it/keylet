@@ -199,7 +199,8 @@
 .tb-title { font: 700 15px / 1 var(--tuck-font-display); letter-spacing: -0.01em; }
 .tb-space { flex: 1; }
 .tb-btn { width: 34px; height: 30px; display: grid; place-items: center; border-radius: 8px; color: var(--tuck-ink-2); transition: background var(--tuck-dur-color), color var(--tuck-dur-color); }
-.tb-btn:hover { background: var(--tuck-fill-2); color: var(--tuck-ink); }
+.tb-btn:hover:not(:disabled) { background: var(--tuck-fill-2); color: var(--tuck-ink); }
+.tb-btn:disabled { opacity: 0.4; }
 .tb-btn[aria-pressed="true"] { background: var(--tuck-fill-2); color: var(--tuck-ink); }
 .tb-btn.danger { color: var(--tuck-danger); }
 .sb-search { padding: 0 12px 8px; }
@@ -249,10 +250,11 @@
 .f-row { gap: 4px; }
 
 /* Sheets: the editor, Settings and Devices open over the window, from the top, like Mac sheets. */
-.sheet-wrap { position: fixed; inset: 0; z-index: 18; display: flex; justify-content: center; align-items: flex-start; padding: 0 16px 16px; }
+/* Sheets hang from under the toolbar (48px), clear of the window's caption buttons. */
+.sheet-wrap { position: fixed; inset: 48px 0 0; z-index: 18; display: flex; justify-content: center; align-items: flex-start; padding: 0 16px 16px; }
 .sheet-scrim { position: absolute; inset: 0; background: rgba(15,16,20,.22); cursor: default; animation: fade var(--tuck-dur-sheet-open) ease-out; }
-.sheet { position: relative; width: min(480px, 100%); max-height: calc(100vh - 16px); overflow-y: auto; background: var(--tuck-paper); border-radius: 0 0 var(--tuck-radius-sheet) var(--tuck-radius-sheet); box-shadow: var(--tuck-shadow-panel); animation: drop var(--tuck-dur-sheet-open) var(--tuck-ease-drawer); }
-.big-sheet { width: min(620px, 100%); min-height: min(560px, calc(100vh - 16px)); }
+.sheet { position: relative; width: min(480px, 100%); max-height: calc(100vh - 64px); overflow-y: auto; background: var(--tuck-paper); border-radius: 0 0 var(--tuck-radius-sheet) var(--tuck-radius-sheet); box-shadow: var(--tuck-shadow-panel); animation: drop var(--tuck-dur-sheet-open) var(--tuck-ease-drawer); }
+.big-sheet { width: min(620px, 100%); min-height: min(540px, calc(100vh - 64px)); }
 .sheet-close { position: absolute; top: 12px; right: 12px; z-index: 2; width: 30px; height: 30px; }
 .big-sheet .pane-head { padding-right: 56px; }
 @keyframes drop { from { transform: translateY(-14px); opacity: 0; } to { transform: none; opacity: 1; } }
@@ -265,6 +267,28 @@
 .editor-sheet .e-grid > label { padding-top: 8px; }
 .editor-sheet .field-in { height: 38px; border-radius: 10px; }
 .editor-sheet .field-in.area { height: auto; }
+/* Thin rounded scrollbars in ink, like the Mac's overlay scrollers (WebView2 and WebKitGTK). */
+::-webkit-scrollbar { width: 12px; height: 12px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--tuck-fill-2); border-radius: 6px; border: 3px solid transparent; background-clip: padding-box; }
+::-webkit-scrollbar-thumb:hover { background-color: var(--tuck-hairline); background: color-mix(in srgb, var(--tuck-ink) 30%, transparent); background-clip: padding-box; }
+::-webkit-scrollbar-corner { background: transparent; }
+@media (forced-colors: active) { ::-webkit-scrollbar-thumb { background: CanvasText; } }
+
+/* Windows title bar drawn by the app (Caption.svelte): caption buttons pinned top-right over
+   everything, toolbars are the drag area, and a strip stands in on screens without a toolbar. */
+.caption { position: fixed; top: 0; right: 0; z-index: 50; display: flex; height: 32px; }
+.cap-btn { width: 46px; height: 32px; display: grid; place-items: center; color: var(--tuck-ink); background: transparent; transition: background 80ms linear; }
+.cap-btn svg { width: 10px; height: 10px; fill: none; stroke: currentColor; stroke-width: 1; shape-rendering: crispEdges; }
+.cap-btn:hover { background: var(--tuck-fill-2); }
+.cap-btn:active { background: var(--tuck-fill); }
+.cap-close:hover { background: #C42B1C; color: #fff; }
+.cap-close:active { background: #C7392B; color: rgba(255,255,255,.8); }
+.title-strip { position: fixed; top: 0; left: 0; right: 0; height: 32px; z-index: 45; }
+.detailcol > .tb.has-caption { padding-right: 148px; }
+.tb { user-select: none; -webkit-user-select: none; }
+@media (forced-colors: active) { .cap-close:hover { background: Highlight; color: HighlightText; } }
+
 /* Form fields inside sheets: 36px, radius 10 (DESIGN.md Inputs, "Form fields"). */
 .big-sheet .field-in { height: 36px; border-radius: 10px; padding: 0 12px; font-size: 13.5px; }
 .big-sheet .field-in.area { height: auto; }

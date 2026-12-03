@@ -128,7 +128,8 @@ await step("devices: add a device", async () => {
   check("shows a 6-word code", !!words, words?.[0]?.replace(/\w/g, "x"));
   await shot(m, "add-device");
   await m.keyboard.press("Escape");
-  await m.getByRole("button", { name: /Cancel|Close/ }).first().click().catch(() => {});
+  await m.getByRole("button", { name: "Cancel", exact: true }).first().click({ timeout: 3000 }).catch(() => {});
+  await m.keyboard.press("Escape");
 });
 
 await step("recover with Recovery Key", async () => {

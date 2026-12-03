@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Drives the real Keylet desktop app over WebView2's DevTools port. See lib.mjs.",
   "scripts": {
-    "test": "node t1-onboard.mjs && node t2-items.mjs && node t3-more.mjs"
+    "test": "node t1-onboard.mjs && node t2-items.mjs && node t3-more.mjs && node chrome-probe.mjs"
   },
   "devDependencies": {
     "playwright-core": "1.56.1"

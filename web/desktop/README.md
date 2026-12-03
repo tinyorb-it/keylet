@@ -56,10 +56,10 @@ The manifest builds with network access for now. TODO: offline cargo and node so
 `.github/workflows/desktop.yml` runs the same steps on `windows-latest` and `ubuntu-24.04` and uploads the installers. It has never run (no remote).
 
 ## Automated UI tests (Windows)
-`test/e2e` drives the real debug build through WebView2's DevTools port (Playwright `connectOverCDP`, no browser download). It uses a throwaway vault under `%TEMP%\keylet-e2e` and saves screenshots there. It covers onboarding and the Recovery Kit, unlock, add/edit/search, copying (clipboard history exclusion included), favorites, Codes, Trash, the generator, Settings, Devices, the Recovery Kit and password change, "Windows sign-in" quick unlock, export/import (duplicates skipped), Pocket through the global shortcut, recovery, and the dark theme.
+`test/e2e` drives the real debug build through WebView2's DevTools port (Playwright `connectOverCDP`, no browser download). It uses a throwaway vault under `%TEMP%\keylet-e2e` and saves screenshots there. It covers onboarding and the Recovery Kit, unlock, add/edit/search, copying (clipboard history exclusion included), favorites, Codes, Trash, the generator, Settings, Devices, the Recovery Kit and password change, "Windows sign-in" quick unlock, export/import (duplicates skipped), Pocket through the global shortcut, recovery, the dark theme, and the Windows title bar the app draws (drag, double-click to maximize, minimize/maximize/close, close to tray).
 ```powershell
 cd web/desktop; pnpm run build; cd src-tauri; cargo build    # the debug build embeds dist/
-cd ../test/e2e; npm install; npm test                       # 56 checks, ~3 min; takes focus while it runs
+cd ../test/e2e; npm install; npm test                       # 68 checks, ~4 min; takes focus and moves the mouse (title-bar probe)
 ```
 Not covered: native file dialogs (export/import call the commands directly), the tray menu, a real Windows Hello prompt, Win+L, extension pairing, and the passkey plugin.
 

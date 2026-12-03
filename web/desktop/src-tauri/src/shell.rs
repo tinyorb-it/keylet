@@ -73,6 +73,12 @@ fn build_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
             .inner_size(1100.0, 720.0)
             .min_inner_size(760.0, 520.0)
             .center()
+            // On Windows the app draws its own title bar (toolbars are the drag area, caption
+            // buttons in `Caption.svelte`), so the window blends with the content like the Mac's
+            // unified toolbar. The frame keeps its resize borders and shadow. Linux keeps the
+            // window manager's title bar.
+            .decorations(!cfg!(windows))
+            .shadow(true)
             .visible(false)
             .build()?
     };

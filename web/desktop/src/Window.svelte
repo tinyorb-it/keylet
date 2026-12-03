@@ -19,6 +19,7 @@
   import Mono from "./Mono.svelte";
   import Ring from "./Ring.svelte";
   import Settings from "./Settings.svelte";
+  import { customTitleBar, dragRegion } from "./Caption.svelte";
 
   type View = "logins" | "codes" | "trash";
   const SECTIONS: { id: View; label: string; key: string }[] = [
@@ -35,6 +36,8 @@
   let selId = $state<string | null>(null);
   let mode = $state<"view" | "edit" | "new">("view");
   let editTarget = $state<ItemDetail | null>(null);
+  /** The login the detail pane shows (from Detail), so the toolbar's star is right in Codes too. */
+  let shown = $state<ItemDetail | null>(null);
   let rev = $state(0);
   let dlg = $state<Kind | null>(null);
   let sheet = $state<"settings" | "devices" | null>(null);
@@ -55,7 +58,6 @@
   });
   /** The ids the sidebar lists, in order (rows or code rows). */
   const ids = $derived(view === "codes" ? shownCodes.map((c) => c.itemId) : rows.map((r) => r.id));
-  const sel = $derived(rows.find((r) => r.id === selId) ?? null);
   const hasSel = $derived(!!selId && ids.includes(selId));
   const editing = $derived(mode !== "view");
 
@@ -248,7 +250,7 @@
     else if (c === "KeyF" && !e.altKey) void focusSearch();
     else if (c === "KeyD" && !e.altKey && !e.shiftKey && !typing && !trashed && hasSel) void detailEl?.toggleFavorite();
     else if (c === "KeyE" && !e.altKey && !e.shiftKey) {
-      if (hasSel && !trashed) startEdit(detailEl?.current());
+      if (hasSel && !trashed && shown) startEdit(shown);
       else handled = false;
     } else if (c === "KeyG" && e.altKey) genOpen = true;
     else if (c === "KeyC" && e.altKey && e.shiftKey) copyField_("totp");
@@ -284,10 +286,10 @@
 
 <div class="win">
   <aside class="sidebar" aria-label="Vault">
-    <div class="tb">
+    <div class="tb" use:dragRegion>
       <span class="tb-title">Keylet</span>
       <span class="tb-space"></span>
-      <button class="tb-btn" aria-label="New login" title="New login (Ctrl+N)" onclick={startNew}><Icon name="plus" size={18} /></button>
+      <button class="tb-btn" aria-label="New login" title="New login (Ctrl+N)" disabled={editing} onclick={startNew}><Icon name="plus" size={18} /></button>
       <button class="tb-btn" aria-label="Generator" title="Password generator (Ctrl+Alt+G)" onclick={() => (genOpen = true)}><Icon name="dice" size={18} /></button>
     </div>
     {#if !trashed}
@@ -351,16 +353,16 @@
   </aside>
 
   <section class="detailcol" aria-label="Details">
-    <div class="tb">
+    <div class="tb" class:has-caption={customTitleBar} use:dragRegion>
       {#if hasSel && mode === "view"}
         {#if trashed}
           <button class="tb-btn" aria-label="Restore" title="Restore this login (Ctrl+Shift+R)" onclick={doRestore}><Icon name="restore" size={18} /></button>
           <button class="tb-btn danger" aria-label="Delete forever…" title="Delete this login forever (Ctrl+Alt+Backspace)" onclick={() => (confirmDel = selId)}><Icon name="trash" size={18} /></button>
         {:else}
-          <button class="tb-btn" aria-label="Edit" title="Edit this login (Ctrl+E)" onclick={() => startEdit(detailEl?.current())}><Icon name="pencil" size={18} /></button>
-          <button class="tb-btn" aria-label={sel?.favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={!!sel?.favorite}
-            title={sel?.favorite ? "Remove from favorites (Ctrl+D)" : "Add to favorites (Ctrl+D)"} onclick={() => detailEl?.toggleFavorite()}>
-            <Icon name={sel?.favorite ? "star-fill" : "star"} size={18} />
+          <button class="tb-btn" aria-label="Edit" title="Edit this login (Ctrl+E)" disabled={!shown} onclick={() => startEdit(shown)}><Icon name="pencil" size={18} /></button>
+          <button class="tb-btn" aria-label={shown?.favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={!!shown?.favorite} disabled={!shown}
+            title={shown?.favorite ? "Remove from favorites (Ctrl+D)" : "Add to favorites (Ctrl+D)"} onclick={() => detailEl?.toggleFavorite()}>
+            <Icon name={shown?.favorite ? "star-fill" : "star"} size={18} />
           </button>
           <button class="tb-btn" aria-label="Move to Trash" title="Move to Trash (Ctrl+Backspace)" onclick={doTrash}><Icon name="trash" size={18} /></button>
         {/if}
@@ -372,8 +374,7 @@
     </div>
     <div class="detail-scroll">
       {#if hasSel && selId}
-        <Detail bind:this={detailEl} id={selId} {trashed} {rev} onedit={startEdit} ontrash={doTrash} onrestore={doRestore}
-          ondelete={() => (confirmDel = selId)} ongone={() => void load()} onchanged={() => void load(selId)} />
+        <Detail bind:this={detailEl} id={selId} {trashed} {rev} ongone={() => void load()} onchanged={() => void load(selId)} onitem={(d) => (shown = d)} />
       {:else}
         <div class="unavail detail-empty">
           <Icon name={trashed ? "trash" : "keyview"} size={40} />

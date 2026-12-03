@@ -190,7 +190,7 @@
         </div>
       {/if}
     </dl>
-    <p class="muted d-foot">{trashed ? "In the Trash · " : ""}Updated {when(item.updatedAt)}</p>
+    {#if trashed}<p class="muted d-foot">In the Trash · updated {when(item.updatedAt)}</p>{/if}
   {:else if error}
     <p class="notice" role="alert">{error}</p>
   {:else}

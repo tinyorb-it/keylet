@@ -38,6 +38,8 @@
   let editTarget = $state<ItemDetail | null>(null);
   /** The login the detail pane shows (from Detail), so the toolbar's star is right in Codes too. */
   let shown = $state<ItemDetail | null>(null);
+  /** The sidebar can be hidden, like the Mac's (Ctrl+Alt+S). */
+  let sideOpen = $state(true);
   let rev = $state(0);
   let dlg = $state<Kind | null>(null);
   let sheet = $state<"settings" | "devices" | null>(null);
@@ -192,6 +194,7 @@
     }
   }
   async function focusSearch() {
+    sideOpen = true;
     if (view === "trash") go("logins");
     await tick();
     searchEl?.focus();
@@ -241,6 +244,7 @@
     const c = e.code;
     let handled = true;
     if (c === "Comma") sheet = "settings";
+    else if (c === "KeyS" && e.altKey && !e.shiftKey) sideOpen = !sideOpen;
     else if (c === "KeyL" && !e.altKey) void lock();
     else if (sheet) handled = false;
     else if (c === "Digit1" && !e.shiftKey && !e.altKey) go("logins");
@@ -284,13 +288,17 @@
   });
 </script>
 
-<div class="win">
+<div class="win" class:no-side={!sideOpen}>
+  {#if sideOpen}
   <aside class="sidebar" aria-label="Vault">
     <div class="tb" use:dragRegion>
-      <span class="tb-title">Keylet</span>
       <span class="tb-space"></span>
-      <button class="tb-btn" aria-label="New login" title="New login (Ctrl+N)" disabled={editing} onclick={startNew}><Icon name="plus" size={18} /></button>
-      <button class="tb-btn" aria-label="Generator" title="Password generator (Ctrl+Alt+G)" onclick={() => (genOpen = true)}><Icon name="dice" size={18} /></button>
+      <div class="capsule" role="group" aria-label="Vault actions">
+        <button class="tb-btn" aria-label="New login" title="New login (Ctrl+N)" disabled={editing} onclick={startNew}><Icon name="plus" size={18} /></button>
+        <button class="tb-btn" aria-label="Generator" title="Password generator (Ctrl+Alt+G)" onclick={() => (genOpen = true)}><Icon name="dice" size={18} /></button>
+        <button class="tb-btn" aria-label="Lock" title="Lock Keylet (Ctrl+L)" onclick={() => lock()}><Icon name="lock" size={18} /></button>
+      </div>
+      <button class="tb-btn round" aria-label="Hide sidebar" title="Hide sidebar (Ctrl+Alt+S)" onclick={() => (sideOpen = false)}><Icon name="sidebar" size={18} /></button>
     </div>
     {#if !trashed}
       <div class="search sb-search">
@@ -351,26 +359,35 @@
       <div class="sb-foot"><button class="secondary small" onclick={() => (dlg = "confirm-empty")}><Icon name="trash" />Empty Trash…</button></div>
     {/if}
   </aside>
+  {/if}
 
   <section class="detailcol" aria-label="Details">
     <div class="tb" class:has-caption={customTitleBar} use:dragRegion>
-      {#if hasSel && mode === "view"}
-        {#if trashed}
-          <button class="tb-btn" aria-label="Restore" title="Restore this login (Ctrl+Shift+R)" onclick={doRestore}><Icon name="restore" size={18} /></button>
-          <button class="tb-btn danger" aria-label="Delete forever…" title="Delete this login forever (Ctrl+Alt+Backspace)" onclick={() => (confirmDel = selId)}><Icon name="trash" size={18} /></button>
-        {:else}
-          <button class="tb-btn" aria-label="Edit" title="Edit this login (Ctrl+E)" disabled={!shown} onclick={() => startEdit(shown)}><Icon name="pencil" size={18} /></button>
-          <button class="tb-btn" aria-label={shown?.favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={!!shown?.favorite} disabled={!shown}
-            title={shown?.favorite ? "Remove from favorites (Ctrl+D)" : "Add to favorites (Ctrl+D)"} onclick={() => detailEl?.toggleFavorite()}>
-            <Icon name={shown?.favorite ? "star-fill" : "star"} size={18} />
-          </button>
-          <button class="tb-btn" aria-label="Move to Trash" title="Move to Trash (Ctrl+Backspace)" onclick={doTrash}><Icon name="trash" size={18} /></button>
-        {/if}
+      {#if !sideOpen}
+        <button class="tb-btn round" aria-label="Show sidebar" title="Show sidebar (Ctrl+Alt+S)" onclick={() => (sideOpen = true)}><Icon name="sidebar" size={18} /></button>
       {/if}
+      <span class="tb-title">Keylet</span>
       <span class="tb-space"></span>
-      <button class="tb-btn" aria-label="Devices" title="Devices and sync" aria-pressed={sheet === "devices"} onclick={() => (sheet = "devices")}><Icon name="devices" size={18} /></button>
-      <button class="tb-btn" aria-label="Settings" title="Settings (Ctrl+,)" aria-pressed={sheet === "settings"} onclick={() => (sheet = "settings")}><Icon name="sliders" size={18} /></button>
-      <button class="tb-btn" aria-label="Lock" title="Lock Keylet (Ctrl+L)" onclick={() => lock()}><Icon name="lock" size={18} /></button>
+      {#if hasSel && mode === "view"}
+        <div class="capsule" role="group" aria-label="Login actions">
+          {#if trashed}
+            <button class="tb-btn" aria-label="Restore" title="Restore this login (Ctrl+Shift+R)" onclick={doRestore}><Icon name="restore" size={18} /></button>
+            <button class="tb-btn danger" aria-label="Delete forever…" title="Delete this login forever (Ctrl+Alt+Backspace)" onclick={() => (confirmDel = selId)}><Icon name="trash" size={18} /></button>
+          {:else}
+            <button class="tb-btn" aria-label="Edit" title="Edit this login (Ctrl+E)" disabled={!shown} onclick={() => startEdit(shown)}><Icon name="pencil" size={18} /></button>
+            <button class="tb-btn" aria-label={shown?.favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={!!shown?.favorite} disabled={!shown}
+              title={shown?.favorite ? "Remove from favorites (Ctrl+D)" : "Add to favorites (Ctrl+D)"} onclick={() => detailEl?.toggleFavorite()}>
+              <Icon name={shown?.favorite ? "star-fill" : "star"} size={18} />
+            </button>
+            <button class="tb-btn" aria-label="Move to Trash" title="Move to Trash (Ctrl+Backspace)" onclick={doTrash}><Icon name="trash" size={18} /></button>
+          {/if}
+        </div>
+      {/if}
+      <div class="capsule" role="group" aria-label="Window actions">
+        <button class="tb-btn" aria-label="Devices" title="Devices and sync" aria-pressed={sheet === "devices"} onclick={() => (sheet = "devices")}><Icon name="devices" size={18} /></button>
+        <button class="tb-btn" aria-label="Settings" title="Settings (Ctrl+,)" aria-pressed={sheet === "settings"} onclick={() => (sheet = "settings")}><Icon name="sliders" size={18} /></button>
+        {#if !sideOpen}<button class="tb-btn" aria-label="Lock" title="Lock Keylet (Ctrl+L)" onclick={() => lock()}><Icon name="lock" size={18} /></button>{/if}
+      </div>
     </div>
     <div class="detail-scroll">
       {#if hasSel && selId}

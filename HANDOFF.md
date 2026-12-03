@@ -16,6 +16,19 @@
 - **Riskiest code:** every `// UNVERIFIED:` in `keylet-platform/src/win_passkey/sys.rs`. The plugin API is hand-declared and must be checked against the SDK's `webauthnplugin.h`. Also unverified: the Hello prompt window parenting at unlock, the LAN pairing UDP discovery (port 47831) through firewalls, and the Linux tray on GNOME.
 - **Disk:** 7.5 GB free after this round. `core/target` is large; ask before cleaning.
 
+**2026-12-04 (Windows round 5: flat Mac match from the owner's screenshot):** the owner wants the Mac window's layout without Liquid Glass.
+- **Sidebar:** an inset rounded panel (opaque fill + hairline). Its toolbar is a capsule (New, Generator, Lock) and a round sidebar toggle (Ctrl+Alt+S hides it; Lock then moves to the right-hand capsule).
+- **Sidebar contents:**
+  - A pill search field.
+  - A compact centred Logins · Codes · Trash segmented control with dividers.
+  - 44px rows with an 8px-radius monogram and a rounded selection fill.
+- **Detail toolbar:** a "Keylet" title, then capsules for login actions (Edit, favourite, Trash / Restore, Delete) and window actions (Devices, Settings).
+- **Detail:**
+  - A 56px monogram (radius 16) and a 28px rounded name.
+  - One field card (radius 18) with hairline dividers and 34px square tinted copy/reveal buttons.
+  - No "Updated" footer, except in the Trash.
+- **Tests:** e2e 8 + 32 + 19 + 11.
+
 **2026-12-04 (Windows round 4: title bar blended, full QA pass):**
 - **Title bar:** the main window has no system title bar on Windows.
   - `shell.rs` `.decorations(!cfg!(windows))` keeps the resize frame and shadow.

@@ -16,6 +16,7 @@
   {:else if name === "copy"}<rect x="7" y="7" width="9" height="9" rx="2.4" /><path d="M13 7V5.6A1.6 1.6 0 0 0 11.4 4H5.6A1.6 1.6 0 0 0 4 5.6v5.8A1.6 1.6 0 0 0 5.6 13H7" />
   {:else if name === "eye"}<path d="M2.5 10S5.2 4.8 10 4.8 17.5 10 17.5 10 14.8 15.2 10 15.2 2.5 10 2.5 10Z" /><circle cx="10" cy="10" r="2.3" />
   {:else if name === "close"}<path d="m5 5 10 10M15 5 5 15" />
+  {:else if name === "sidebar"}<rect x="2.8" y="4" width="14.4" height="12" rx="2.8" /><path d="M7.8 4v12M4.8 7h1M4.8 9.2h1" />
   {:else if name === "plus"}<path d="M10 4.5v11M4.5 10h11" />
   {:else if name === "dice"}<rect x="3.5" y="3.5" width="13" height="13" rx="3.2" /><circle cx="7.2" cy="7.2" r=".9" fill="currentColor" stroke="none" /><circle cx="12.8" cy="12.8" r=".9" fill="currentColor" stroke="none" /><circle cx="10" cy="10" r=".9" fill="currentColor" stroke="none" /><circle cx="12.8" cy="7.2" r=".9" fill="currentColor" stroke="none" /><circle cx="7.2" cy="12.8" r=".9" fill="currentColor" stroke="none" />
   {:else if name === "pencil"}<path d="M12.6 4.4a1.9 1.9 0 0 1 2.7 2.7L7.6 14.8l-3.6.9.9-3.6 7.7-7.7Z" /><path d="m11.4 5.6 2.9 2.9" />

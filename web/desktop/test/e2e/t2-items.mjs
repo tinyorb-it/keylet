@@ -201,6 +201,16 @@ await step("devices", async () => {
   await m.keyboard.press("Escape");
 });
 
+await step("sidebar toggle", async () => {
+  await m.getByRole("button", { name: "Hide sidebar" }).click();
+  await sleep(300);
+  check("Hide sidebar hides it", !(await m.getByRole("complementary", { name: "Vault" }).isVisible()));
+  await shot(m, "no-sidebar");
+  await m.keyboard.press("Control+Alt+s");
+  await sleep(300);
+  check("Ctrl+Alt+S shows it again", await m.getByRole("complementary", { name: "Vault" }).isVisible());
+});
+
 await step("lock", async () => {
   await m.keyboard.press("Control+l");
   await m.getByRole("heading", { name: "Keylet is locked" }).waitFor({ timeout: 5000 });

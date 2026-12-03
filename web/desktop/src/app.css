@@ -347,6 +347,63 @@ select.field-in { appearance: auto; }
 .gen-host .scrim { position: fixed; }
 .gen-host .gen { position: fixed; z-index: 25; }
 
+
+/* ================================================================ Mac window match (flat)
+   The layout and proportions of the Mac vault window (VaultWindowView), drawn flat: no glass,
+   no blur. Fills and hairlines from tokens.css only (DESIGN.md "One Pane", "One Tint"). */
+.win { grid-template-columns: minmax(270px, 330px) minmax(0, 1fr); background: var(--tuck-paper); }
+.win.no-side { grid-template-columns: minmax(0, 1fr); }
+/* The sidebar is an inset rounded panel, like the Mac's floating sidebar, but opaque. */
+.sidebar { margin: 8px 0 8px 8px; border-radius: 18px; border-right: 0; background: var(--tuck-fill); box-shadow: inset 0 0 0 1px var(--tuck-hairline); overflow: hidden; }
+.sidebar > .tb { height: 52px; padding: 0 8px 0 12px; gap: 6px; }
+.detailcol > .tb { height: 60px; border-bottom: 0; padding: 0 12px 0 22px; gap: 8px; }
+.detailcol > .tb.has-caption { padding-right: 150px; }
+.win.no-side .detailcol > .tb { padding-left: 12px; }
+.tb-title { font: 700 17px / 1 var(--tuck-font-display); letter-spacing: -0.01em; }
+/* Toolbar capsules: a group of icon buttons on one rounded fill, like the Mac toolbar items. */
+.capsule { display: inline-flex; align-items: center; gap: 0; height: 36px; padding: 0 3px; border-radius: 18px; background: var(--tuck-fill-2); box-shadow: inset 0 0 0 1px var(--tuck-hairline); }
+.capsule .tb-btn { width: 36px; height: 30px; border-radius: 15px; color: var(--tuck-ink); }
+.tb-btn.round { width: 36px; height: 36px; border-radius: 18px; background: var(--tuck-fill-2); box-shadow: inset 0 0 0 1px var(--tuck-hairline); color: var(--tuck-ink); }
+.capsule .tb-btn:hover:not(:disabled), .tb-btn.round:hover { background: var(--tuck-fill-2); }
+.capsule .tb-btn[aria-pressed="true"] { background: var(--tuck-segment-on); box-shadow: 0 1px 2px rgba(15,16,20,.12); }
+.capsule .tb-btn.danger { color: var(--tuck-danger); }
+/* Search: a full pill. */
+.sb-search { padding: 4px 10px 10px; }
+.sb-search input { height: 32px; border-radius: 16px; padding: 0 34px; font-size: 14px; background: var(--tuck-fill-2); }
+.sb-search .search-ic { left: 22px; margin-top: -3px; }
+.sb-search .clear { right: 16px; margin-top: -3px; }
+/* Logins · Codes · Trash: a compact centred segmented control with dividers. */
+.sb-seg { align-self: center; display: inline-flex; margin: 4px auto 10px; padding: 2px; gap: 0; border-radius: 9px; background: var(--tuck-fill-2); }
+.sb-seg button { flex: none; height: 26px; padding: 0 14px; border-radius: 7px; font-size: 13.5px; font-weight: 500; color: var(--tuck-ink); position: relative; }
+.sb-seg button + button::before { content: ""; position: absolute; left: 0; top: 6px; bottom: 6px; width: 1px; background: var(--tuck-hairline); }
+.sb-seg button[aria-selected="true"]::before, .sb-seg button[aria-selected="true"] + button::before { display: none; }
+.sb-seg [role="tab"][aria-selected="true"] { font-weight: 600; }
+/* Rows: monogram, title over account; the selection is a rounded fill. */
+.sb-list .rows { padding: 0 6px; gap: 0; }
+.sb-list .row { border-radius: 10px; }
+.sb-list .row-main { min-height: 44px; padding: 5px 8px; gap: 10px; }
+.sb-list .row-title { font-size: 14px; font-weight: 600; }
+.sb-list .row-sub { font-size: 13px; }
+.sb-list .row.sel { background: var(--tuck-fill-2); box-shadow: inset 0 0 0 1px var(--tuck-hairline); }
+.sb-list .row .mono { border-radius: 8px; }
+/* Detail: big monogram and name, one card with hairline dividers, square tinted buttons. */
+.detail { padding: 22px 44px 32px; max-width: 640px; }
+.d-head { gap: 18px; padding: 0 0 22px; }
+.d-head .mono { border-radius: 16px; }
+.d-head .item-title h2.d-title { font-size: 28px; white-space: normal; overflow: visible; }
+.d-head .muted { font-size: 14px; margin-top: 2px; }
+.d-fields { gap: 0; border-radius: 18px; background: var(--tuck-fill); box-shadow: inset 0 0 0 1px var(--tuck-hairline); overflow: hidden; }
+.d-fields .field { background: transparent; padding: 13px 14px 13px 18px; min-height: 58px; }
+.d-fields .field + .field { border-top: 1px solid var(--tuck-hairline); }
+.d-fields dt { font-size: 11px; letter-spacing: 0.08em; margin-bottom: 4px; }
+.d-fields dd { font-size: 14.5px; }
+.d-fields .f-row { gap: 8px; }
+.d-fields .icon-btn { width: 34px; height: 34px; border-radius: 10px; background: var(--tuck-fill-2); color: var(--tuck-ink); }
+.d-fields .icon-btn:hover { background: var(--tuck-hairline); }
+.d-fields .icon-btn.done { color: var(--tuck-ok); }
+.pw { font-size: 16px; letter-spacing: 0.06em; }
+.unavail-title { font-size: 17px; }
+
 /* ---------------------------------------------------------------- printable Recovery Kit */
 .kit-print { display: none; }
 @media print {

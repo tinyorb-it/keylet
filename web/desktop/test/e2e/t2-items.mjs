@@ -29,14 +29,14 @@ await step("unlock", async () => {
   await m.getByLabel("Master password").fill(PW);
   const t0 = Date.now();
   await m.getByRole("button", { name: "Unlock", exact: true }).click();
-  await m.getByRole("navigation", { name: "Sections" }).waitFor({ timeout: 30000 });
+  await m.getByRole("complementary", { name: "Vault" }).waitFor({ timeout: 30000 });
   check("unlock with the right password", true, `${Date.now() - t0} ms`);
 });
 
 async function addLogin({ title, user, url, totp, notes, generate }) {
   await m.getByRole("button", { name: "New login" }).first().click();
-  await m.getByLabel("Title").fill(title);
-  await m.getByLabel("Username").fill(user);
+  await m.getByLabel("Title", { exact: true }).fill(title);
+  await m.getByLabel("Username", { exact: true }).fill(user);
   if (generate) {
     await m.getByRole("button", { name: "Generate", exact: true }).click();
     await sleep(400);
@@ -44,10 +44,11 @@ async function addLogin({ title, user, url, totp, notes, generate }) {
     await m.locator("#e-pw").fill("hunter2-is-weak");
     await sleep(400);
   }
-  await m.getByLabel("Websites").fill(url);
-  if (totp) await m.getByLabel("One-time code").fill(totp);
-  if (notes) await m.getByLabel("Notes").fill(notes);
-  await m.getByRole("button", { name: "Save" }).click();
+  await m.getByLabel("Websites", { exact: true }).fill(url);
+  if (totp) await m.getByLabel("One-time code", { exact: true }).fill(totp);
+  if (notes) await m.getByLabel("Notes", { exact: true }).fill(notes);
+  if (notes) await shot(m, "editor-sheet");
+  await m.getByRole("button", { name: "Save", exact: true }).click();
   await m.getByRole("region", { name: "Login details" }).getByText(title).first().waitFor();
 }
 
@@ -94,9 +95,9 @@ await step("detail reveal and copy", async () => {
 
 await step("edit", async () => {
   const d = m.getByRole("region", { name: "Login details" });
-  await d.getByRole("button", { name: "Edit" }).click();
-  await m.getByLabel("Username").fill("samdev2");
-  await m.getByRole("button", { name: "Save" }).click();
+  await m.getByRole("button", { name: "Edit", exact: true }).click();
+  await m.getByLabel("Username", { exact: true }).fill("samdev2");
+  await m.getByRole("button", { name: "Save", exact: true }).click();
   await sleep(500);
   check("edit saves username", (await d.innerText()).includes("samdev2"));
 });
@@ -104,15 +105,15 @@ await step("edit", async () => {
 await step("favorites", async () => {
   await m.locator(".row-main", { hasText: "GitHub" }).click();
   const d = m.getByRole("region", { name: "Login details" });
-  await d.getByRole("button", { name: "Add to favorites" }).click();
+  await m.getByRole("button", { name: "Add to favorites" }).click();
   await sleep(500);
-  check("star marks a favorite", await d.getByRole("button", { name: "Remove from favorites" }).isVisible());
+  check("star marks a favorite", await m.getByRole("button", { name: "Remove from favorites" }).isVisible());
   check("list row shows the star", await m.locator(".row-main", { hasText: "GitHub" }).locator(".row-fav").isVisible());
   await shot(m, "favorite");
   await m.locator(".row-main", { hasText: "GitHub" }).click();
   await m.keyboard.press("Control+d");
   await sleep(500);
-  check("Ctrl+D toggles favorite off", await d.getByRole("button", { name: "Add to favorites" }).isVisible());
+  check("Ctrl+D toggles favorite off", await m.getByRole("button", { name: "Add to favorites" }).isVisible());
   await m.keyboard.press("Control+d");
   await sleep(400);
 });
@@ -189,11 +190,15 @@ await step("settings tabs", async () => {
 });
 
 await step("devices", async () => {
+  await m.keyboard.press("Escape");
+  await sleep(300);
+  check("Esc closes the Settings sheet", !(await m.getByRole("tab", { name: "Unlock" }).isVisible()));
   await m.getByRole("button", { name: "Devices" }).click();
   await sleep(600);
   const t = await m.locator("body").innerText();
   check("devices lists this device", t.includes("This device"));
   await shot(m, "devices");
+  await m.keyboard.press("Escape");
 });
 
 await step("lock", async () => {

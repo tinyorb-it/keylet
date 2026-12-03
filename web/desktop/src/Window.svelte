@@ -1,11 +1,14 @@
 <script lang="ts">
+  // The vault window, laid out like the Mac's NavigationSplitView: a sidebar (search, Logins ·
+  // Codes · Trash, the list) and a detail pane, each topped by a toolbar of icon buttons. The
+  // editor, Settings and Devices open as sheets over the window, like the Mac's sheets and
+  // Settings window.
   import { onMount, tick } from "svelte";
   import {
-    ApiError, deleteForever, onItemsChanged, onSyncChanged, emptyTrash, list, lock, restore, search, settingsGet, trash,
-    type Field, type ItemDetail, type ItemSummary,
+    ApiError, copyField, deleteForever, onItemsChanged, onSyncChanged, emptyTrash, list, lock, restore, search, settingsGet, totpCodes, trash,
+    type Field, type ItemDetail, type ItemSummary, type TotpCode,
   } from "./api.ts";
-  import { applyTheme, friendly, refreshStatus } from "./store.ts";
-  import Codes from "./Codes.svelte";
+  import { applyTheme, friendly, groupCode, refreshStatus } from "./store.ts";
   import Detail from "./Detail.svelte";
   import Devices from "./Devices.svelte";
   import Dialogs, { type Kind } from "./Dialogs.svelte";
@@ -14,16 +17,19 @@
   import Icon from "./Icon.svelte";
   import Modal from "./Modal.svelte";
   import Mono from "./Mono.svelte";
+  import Ring from "./Ring.svelte";
   import Settings from "./Settings.svelte";
 
-  type View = "logins" | "codes" | "trash" | "devices" | "settings";
-  const NAV: { id: View; label: string; key?: string }[] = [
-    { id: "logins", label: "Logins", key: "Ctrl+1" }, { id: "codes", label: "Codes", key: "Ctrl+2" },
-    { id: "trash", label: "Trash", key: "Ctrl+3" }, { id: "devices", label: "Devices" }, { id: "settings", label: "Settings", key: "Ctrl+," },
+  type View = "logins" | "codes" | "trash";
+  const SECTIONS: { id: View; label: string; key: string }[] = [
+    { id: "logins", label: "Logins", key: "Control+1" },
+    { id: "codes", label: "Codes", key: "Control+2" },
+    { id: "trash", label: "Trash", key: "Control+3" },
   ];
 
   let view = $state<View>("logins");
   let rows = $state<ItemSummary[]>([]);
+  let codes = $state<TotpCode[]>([]);
   let next = $state<string | null>(null);
   let query = $state("");
   let selId = $state<string | null>(null);
@@ -31,18 +37,27 @@
   let editTarget = $state<ItemDetail | null>(null);
   let rev = $state(0);
   let dlg = $state<Kind | null>(null);
+  let sheet = $state<"settings" | "devices" | null>(null);
   let genOpen = $state(false);
   let confirmDel = $state<string | null>(null);
   let error = $state("");
   let loaded = $state(false);
+  let copiedCode = $state<string | null>(null);
   let searchEl = $state<HTMLInputElement>();
   let detailEl = $state<ReturnType<typeof Detail>>();
   let seq = 0;
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const listy = $derived(view === "logins" || view === "trash");
   const trashed = $derived(view === "trash");
+  const shownCodes = $derived.by(() => {
+    const q = query.trim().toLowerCase();
+    return q ? codes.filter((c) => c.title.toLowerCase().includes(q)) : codes;
+  });
+  /** The ids the sidebar lists, in order (rows or code rows). */
+  const ids = $derived(view === "codes" ? shownCodes.map((c) => c.itemId) : rows.map((r) => r.id));
   const sel = $derived(rows.find((r) => r.id === selId) ?? null);
-  const title = $derived(view === "trash" ? "Trash" : "Logins");
+  const hasSel = $derived(!!selId && ids.includes(selId));
+  const editing = $derived(mode !== "view");
 
   async function guard(fn: () => Promise<unknown>): Promise<boolean> {
     error = "";
@@ -57,8 +72,13 @@
   }
   async function load(keep?: string | null) {
     const mine = ++seq;
+    if (view === "codes") {
+      await loadCodes(keep);
+      return;
+    }
     await guard(async () => {
-      const p = await list({ trashed: trashed, limit: 50 });
+      const q = query.trim();
+      const p = q && !trashed ? { items: await search(q, 50), next: null } : await list({ trashed, limit: 50 });
       if (mine !== seq) return;
       rows = p.items;
       next = p.next;
@@ -66,26 +86,32 @@
       selId = keep && rows.some((r) => r.id === keep) ? keep : (rows[0]?.id ?? null);
     });
   }
+  async function loadCodes(keep?: string | null) {
+    try {
+      codes = await totpCodes();
+      loaded = true;
+      if (keep !== undefined) selId = keep && codes.some((c) => c.itemId === keep) ? keep : (codes[0]?.itemId ?? null);
+      else if (!selId || !codes.some((c) => c.itemId === selId)) selId = codes[0]?.itemId ?? null;
+    } catch (e) {
+      error = friendly(e);
+      if (e instanceof ApiError && e.code === "locked") void refreshStatus();
+    }
+  }
   async function more() {
     if (!next) return;
     const cursor = next;
     await guard(async () => {
-      const p = await list({ trashed: trashed, limit: 50, cursor });
+      const p = await list({ trashed, limit: 50, cursor });
       rows = [...rows, ...p.items];
       next = p.next;
     });
   }
   function onQuery() {
-    const q = query.trim();
-    if (!q) return void load(selId);
-    const mine = ++seq;
-    void guard(async () => {
-      const r = await search(q, 50);
-      if (mine !== seq) return;
-      rows = r;
-      next = null;
-      selId = r[0]?.id ?? null;
-    });
+    if (view === "codes") {
+      if (selId && !shownCodes.some((c) => c.itemId === selId)) selId = shownCodes[0]?.itemId ?? null;
+      return;
+    }
+    void load(selId);
   }
   function go(v: View) {
     if (v === view) return;
@@ -95,8 +121,9 @@
     error = "";
     selId = null;
     rows = [];
+    codes = [];
     loaded = false;
-    if (v === "logins" || v === "trash") void load();
+    void load();
   }
   function select(id: string) {
     selId = id;
@@ -112,7 +139,10 @@
   async function doTrash() {
     if (!selId || trashed) return;
     const id = selId;
-    if (await guard(() => trash(id))) advance(id);
+    if (await guard(() => trash(id))) {
+      if (view === "codes") void loadCodes(null);
+      else advance(id);
+    }
   }
   async function doRestore() {
     if (!selId || !trashed) return;
@@ -130,25 +160,37 @@
     selId = null;
   }
   function startNew() {
-    if (view !== "logins") go("logins");
+    sheet = null;
+    if (view === "trash") go("logins");
     editTarget = null;
     mode = "new";
   }
-  function startEdit(d: ItemDetail) {
+  function startEdit(d: ItemDetail | null | undefined) {
+    if (!d || trashed) return;
     editTarget = d;
     mode = "edit";
   }
   async function saved(d: ItemDetail) {
     mode = "view";
-    query = "";
     rev++;
+    if (view === "codes" && !d.hasTotp) {
+      view = "logins";
+      query = "";
+    }
     await load(d.id);
   }
-  function copyField(f: Field) {
-    if (mode === "view" && !trashed) void detailEl?.copy(f);
+  function copyField_(f: Field) {
+    if (mode === "view" && !trashed && hasSel) void detailEl?.copy(f);
+  }
+  async function copyCode(id: string) {
+    if (await guard(() => copyField(id, "totp"))) {
+      copiedCode = id;
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (copiedCode = null), 1600);
+    }
   }
   async function focusSearch() {
-    if (view !== "logins") go("logins");
+    if (view === "trash") go("logins");
     await tick();
     searchEl?.focus();
     searchEl?.select();
@@ -157,45 +199,61 @@
     const d = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
     if (!d) return;
     e.preventDefault();
-    const n = rows[i + d];
+    const n = ids[i + d];
     if (!n) return;
-    select(n.id);
-    void tick().then(() => document.getElementById(`r-${n.id}`)?.focus());
+    select(n);
+    void tick().then(() => document.getElementById(`r-${n}`)?.focus());
   }
   function onSearchKey(e: KeyboardEvent) {
-    if (e.key === "ArrowDown" && rows[0]) {
+    if (e.key === "ArrowDown" && ids[0]) {
       e.preventDefault();
-      document.getElementById(`r-${selId ?? rows[0].id}`)?.focus();
+      document.getElementById(`r-${selId ?? ids[0]}`)?.focus();
     } else if (e.key === "Escape" && query) {
+      e.stopPropagation();
       query = "";
       onQuery();
     }
   }
+  function onSegKey(e: KeyboardEvent) {
+    const i = SECTIONS.findIndex((s) => s.id === view);
+    const d = e.key === "ArrowRight" ? 1 : e.key === "ArrowLeft" ? -1 : 0;
+    if (!d) return;
+    e.preventDefault();
+    const n = SECTIONS[(i + d + SECTIONS.length) % SECTIONS.length];
+    if (!n) return;
+    go(n.id);
+    void tick().then(() => document.getElementById(`seg-${n.id}`)?.focus());
+  }
 
   function onKey(e: KeyboardEvent) {
-    if (dlg || genOpen || confirmDel) return;
+    if (e.key === "Escape" && sheet && !dlg && !genOpen && !document.querySelector(".sheet [role=dialog], .modal")) {
+      e.preventDefault();
+      sheet = null;
+      return;
+    }
+    if (dlg || genOpen || confirmDel || editing) return;
     const mod = e.ctrlKey || e.metaKey;
     if (!mod) return;
     const t = e.target as HTMLElement | null;
     const typing = !!t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT");
     const c = e.code;
     let handled = true;
-    if (c === "Digit1" && !e.shiftKey && !e.altKey) go("logins");
+    if (c === "Comma") sheet = "settings";
+    else if (c === "KeyL" && !e.altKey) void lock();
+    else if (sheet) handled = false;
+    else if (c === "Digit1" && !e.shiftKey && !e.altKey) go("logins");
     else if (c === "Digit2" && !e.shiftKey && !e.altKey) go("codes");
     else if (c === "Digit3" && !e.shiftKey && !e.altKey) go("trash");
-    else if (c === "Comma") go("settings");
     else if (c === "KeyN" && !e.altKey) startNew();
-    else if (c === "KeyD" && !e.altKey && !e.shiftKey && !typing && mode === "view" && !trashed) void detailEl?.toggleFavorite();
     else if (c === "KeyF" && !e.altKey) void focusSearch();
-    else if (c === "KeyL" && !e.altKey) void lock();
+    else if (c === "KeyD" && !e.altKey && !e.shiftKey && !typing && !trashed && hasSel) void detailEl?.toggleFavorite();
     else if (c === "KeyE" && !e.altKey && !e.shiftKey) {
-      const d = detailEl?.current();
-      if (d && mode === "view" && !trashed) startEdit(d);
+      if (hasSel && !trashed) startEdit(detailEl?.current());
       else handled = false;
     } else if (c === "KeyG" && e.altKey) genOpen = true;
-    else if (c === "KeyC" && e.altKey && e.shiftKey) copyField("totp");
-    else if (c === "KeyC" && e.altKey) copyField("username");
-    else if (c === "KeyC" && e.shiftKey && !typing) copyField("password");
+    else if (c === "KeyC" && e.altKey && e.shiftKey) copyField_("totp");
+    else if (c === "KeyC" && e.altKey) copyField_("username");
+    else if (c === "KeyC" && e.shiftKey && !typing) copyField_("password");
     else if (c === "Backspace" && e.altKey) {
       if (trashed && selId) confirmDel = selId;
       else handled = false;
@@ -206,14 +264,17 @@
   }
 
   onMount(() => {
-    // A sync round that brought changes reloads the open list.
-    const offSync = onSyncChanged(() => { if (listy) void load(selId); });
-    // The browser extension saved something while this window is open.
-    const offItems = onItemsChanged(() => { if (listy) void load(selId); });
+    // A sync round, or the browser extension, changed the vault: reload what's listed.
+    const offSync = onSyncChanged(() => void load(selId));
+    const offItems = onItemsChanged(() => void load(selId));
     void settingsGet().then((s) => applyTheme(s.theme)).catch(() => {});
     void load();
+    // The Codes list ticks every second.
+    const t = setInterval(() => { if (view === "codes") void loadCodes(); }, 1000);
     window.addEventListener("keydown", onKey);
     return () => {
+      clearInterval(t);
+      clearTimeout(copiedTimer);
       window.removeEventListener("keydown", onKey);
       void offSync.then((f) => f());
       void offItems.then((f) => f());
@@ -222,85 +283,136 @@
 </script>
 
 <div class="win">
-  <nav class="side" aria-label="Sections">
-    <p class="brand side-brand">Keylet</p>
-    <button class="primary side-new" onclick={startNew}>New login</button>
-    <ul class="nav">
-      {#each NAV as n (n.id)}
-        <li>
-          <button class="nav-item" aria-current={view === n.id ? "page" : undefined} onclick={() => go(n.id)} aria-keyshortcuts={n.key?.replace("Ctrl+", "Control+")}>
-            {n.label}{#if n.key}<kbd>{n.key}</kbd>{/if}
-          </button>
-        </li>
-      {/each}
-    </ul>
-    <div class="side-foot">
-      <button class="ghost" onclick={() => (genOpen = true)}><Icon name="spark" />Generator</button>
-      <button class="ghost" onclick={() => lock()}><Icon name="lock" />Lock</button>
+  <aside class="sidebar" aria-label="Vault">
+    <div class="tb">
+      <span class="tb-title">Keylet</span>
+      <span class="tb-space"></span>
+      <button class="tb-btn" aria-label="New login" title="New login (Ctrl+N)" onclick={startNew}><Icon name="plus" size={18} /></button>
+      <button class="tb-btn" aria-label="Generator" title="Password generator (Ctrl+Alt+G)" onclick={() => (genOpen = true)}><Icon name="dice" size={18} /></button>
     </div>
-  </nav>
+    {#if !trashed}
+      <div class="search sb-search">
+        <span class="search-ic"><Icon name="search" /></span>
+        <input bind:this={searchEl} type="text" bind:value={query} oninput={onQuery} onkeydown={onSearchKey}
+          placeholder="Search" aria-label={view === "codes" ? "Search codes" : "Search logins"} autocomplete="off" spellcheck="false" />
+        {#if query}<button class="clear" aria-label="Clear search" onclick={() => { query = ""; onQuery(); searchEl?.focus(); }}><Icon name="close" /></button>{/if}
+      </div>
+    {/if}
+    <div class="seg sb-seg" role="tablist" aria-label="Section" tabindex="-1" onkeydown={onSegKey}>
+      {#each SECTIONS as s (s.id)}
+        <button id="seg-{s.id}" role="tab" aria-selected={view === s.id} tabindex={view === s.id ? 0 : -1}
+          aria-keyshortcuts={s.key} title="{s.label} ({s.key.replace('Control', 'Ctrl')})" onclick={() => go(s.id)}>{s.label}</button>
+      {/each}
+    </div>
+    {#if error}<p class="notice" role="alert">{error}</p>{/if}
 
-  {#if listy}
-    <section class="listpane" aria-label={title}>
-      <header class="pane-head lp-head">
-        <h2 class="dlg-title">{title}</h2>
-        {#if trashed && rows.length}<button class="ghost" onclick={() => (dlg = "confirm-empty")}>Empty Trash…</button>{/if}
-      </header>
-      {#if !trashed}
-        <div class="search lp-search">
-          <span class="search-ic"><Icon name="search" /></span>
-          <input bind:this={searchEl} type="text" bind:value={query} oninput={onQuery} onkeydown={onSearchKey} placeholder="Search logins" aria-label="Search logins" autocomplete="off" spellcheck="false" />
-          {#if query}<button class="clear" aria-label="Clear search" onclick={() => { query = ""; onQuery(); searchEl?.focus(); }}><Icon name="close" /></button>{/if}
+    <div class="sb-list" role="tabpanel" aria-label={SECTIONS.find((s) => s.id === view)?.label}>
+      {#if loaded && ids.length === 0}
+        <div class="unavail">
+          <Icon name={view === "codes" ? "clock" : view === "trash" ? "trash" : "key"} size={34} />
+          <p class="unavail-title">{query ? "No matches" : view === "codes" ? "No one-time codes" : trashed ? "Trash is empty" : "No logins yet"}</p>
+          <p class="muted">{query ? "Try a different search." : view === "codes" ? "Logins with a one-time code show up here." : trashed ? "Logins you remove wait here." : "Add your first login with the + button."}</p>
+        </div>
+      {:else if view === "codes"}
+        <ul class="rows">
+          {#each shownCodes as c, i (c.itemId)}
+            <li class="row" class:sel={c.itemId === selId}>
+              <button id="r-{c.itemId}" class="row-main" aria-current={c.itemId === selId ? "true" : undefined} onclick={() => select(c.itemId)} onkeydown={(e) => onRowKey(e, i)}>
+                <Mono title={c.title} size={28} />
+                <span class="row-text"><span class="row-title trunc">{c.title}</span></span>
+                <span class="row-code" class:low={c.remaining <= 5} aria-label="Code {c.code}">{groupCode(c.code)}</span>
+                <Ring remaining={c.remaining} period={c.period} size={22} />
+              </button>
+              <button class="icon-btn" class:done={copiedCode === c.itemId} aria-label="Copy code for {c.title}" title="Copy code" onclick={() => copyCode(c.itemId)}>
+                <Icon name={copiedCode === c.itemId ? "check" : "copy"} />
+              </button>
+            </li>
+          {/each}
+        </ul>
+      {:else}
+        <ul class="rows">
+          {#each rows as r, i (r.id)}
+            <li class="row" class:sel={r.id === selId}>
+              <button id="r-{r.id}" class="row-main" aria-current={r.id === selId ? "true" : undefined} onclick={() => select(r.id)} onkeydown={(e) => onRowKey(e, i)}>
+                <Mono title={r.title} size={28} />
+                <span class="row-text"><span class="row-title trunc">{r.title}</span>{#if r.subtitle}<span class="row-sub trunc">{r.subtitle}</span>{/if}</span>
+                {#if r.favorite}<span class="row-ic row-fav" title="Favorite"><Icon name="star-fill" size={13} /><span class="sr-only">Favorite</span></span>{/if}
+                {#if r.hasTotp}<span class="row-ic" title="Has a one-time code"><Icon name="shield" size={14} /><span class="sr-only">Has a code</span></span>{/if}
+              </button>
+            </li>
+          {/each}
+        </ul>
+        {#if next}<button class="ghost more" onclick={more}>Show more</button>{/if}
+      {/if}
+    </div>
+    {#if trashed && rows.length}
+      <div class="sb-foot"><button class="secondary small" onclick={() => (dlg = "confirm-empty")}><Icon name="trash" />Empty Trash…</button></div>
+    {/if}
+  </aside>
+
+  <section class="detailcol" aria-label="Details">
+    <div class="tb">
+      {#if hasSel && mode === "view"}
+        {#if trashed}
+          <button class="tb-btn" aria-label="Restore" title="Restore this login (Ctrl+Shift+R)" onclick={doRestore}><Icon name="restore" size={18} /></button>
+          <button class="tb-btn danger" aria-label="Delete forever…" title="Delete this login forever (Ctrl+Alt+Backspace)" onclick={() => (confirmDel = selId)}><Icon name="trash" size={18} /></button>
+        {:else}
+          <button class="tb-btn" aria-label="Edit" title="Edit this login (Ctrl+E)" onclick={() => startEdit(detailEl?.current())}><Icon name="pencil" size={18} /></button>
+          <button class="tb-btn" aria-label={sel?.favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={!!sel?.favorite}
+            title={sel?.favorite ? "Remove from favorites (Ctrl+D)" : "Add to favorites (Ctrl+D)"} onclick={() => detailEl?.toggleFavorite()}>
+            <Icon name={sel?.favorite ? "star-fill" : "star"} size={18} />
+          </button>
+          <button class="tb-btn" aria-label="Move to Trash" title="Move to Trash (Ctrl+Backspace)" onclick={doTrash}><Icon name="trash" size={18} /></button>
+        {/if}
+      {/if}
+      <span class="tb-space"></span>
+      <button class="tb-btn" aria-label="Devices" title="Devices and sync" aria-pressed={sheet === "devices"} onclick={() => (sheet = "devices")}><Icon name="devices" size={18} /></button>
+      <button class="tb-btn" aria-label="Settings" title="Settings (Ctrl+,)" aria-pressed={sheet === "settings"} onclick={() => (sheet = "settings")}><Icon name="sliders" size={18} /></button>
+      <button class="tb-btn" aria-label="Lock" title="Lock Keylet (Ctrl+L)" onclick={() => lock()}><Icon name="lock" size={18} /></button>
+    </div>
+    <div class="detail-scroll">
+      {#if hasSel && selId}
+        <Detail bind:this={detailEl} id={selId} {trashed} {rev} onedit={startEdit} ontrash={doTrash} onrestore={doRestore}
+          ondelete={() => (confirmDel = selId)} ongone={() => void load()} onchanged={() => void load(selId)} />
+      {:else}
+        <div class="unavail detail-empty">
+          <Icon name={trashed ? "trash" : "keyview"} size={40} />
+          <p class="unavail-title">{loaded ? (trashed && ids.length === 0 ? "Nothing to restore" : "Select a login") : ""}</p>
         </div>
       {/if}
-      {#if error}<p class="notice" role="alert">{error}</p>{/if}
-      <div class="body lp-body">
-        {#if loaded && rows.length === 0}
-          <div class="empty">
-            <p class="empty-title">{query ? "No matches" : trashed ? "Trash is empty" : "No logins yet"}</p>
-            <p class="muted">{query ? "Try another search." : trashed ? "Logins you delete wait here until you remove them for good." : "Add your first login to get started."}</p>
-            {#if !query && !trashed}<button class="primary" onclick={startNew}>New login</button>{/if}
-          </div>
-        {:else}
-          <ul class="rows">
-            {#each rows as r, i (r.id)}
-              <li class="row" class:sel={r.id === selId}>
-                <button id="r-{r.id}" class="row-main" aria-current={r.id === selId ? "true" : undefined} onclick={() => select(r.id)} onkeydown={(e) => onRowKey(e, i)}>
-                  <Mono title={r.title} size={32} />
-                  <span class="row-text"><span class="row-title trunc">{r.title}</span><span class="row-sub trunc">{r.subtitle}</span></span>
-                  {#if r.favorite}<span class="row-fav" title="Favorite"><Icon name="star-fill" size={13} /><span class="sr-only">Favorite</span></span>{/if}
-                  {#if r.hasTotp}<span class="chip">Code</span>{/if}
-                </button>
-              </li>
-            {/each}
-          </ul>
-          {#if next}<button class="ghost more" onclick={more}>Show more</button>{/if}
-        {/if}
-      </div>
-    </section>
-    <div class="detailpane">
-      {#if mode === "new"}
-        {#key "new"}<Editor item={null} onsaved={saved} oncancel={() => (mode = "view")} ongenerator={() => (genOpen = true)} />{/key}
-      {:else if mode === "edit" && editTarget}
-        {#key editTarget.id}<Editor item={editTarget} onsaved={saved} oncancel={() => (mode = "view")} ongenerator={() => (genOpen = true)} />{/key}
-      {:else if sel}
-        <Detail bind:this={detailEl} id={sel.id} {trashed} {rev} onedit={startEdit} ontrash={doTrash} onrestore={doRestore}
-          ondelete={() => (confirmDel = sel.id)} ongone={() => void load()} onchanged={() => void load(selId)} />
-      {:else}
-        <div class="empty detail-empty"><p class="muted">{loaded ? "Select a login to see it here." : ""}</p></div>
-      {/if}
     </div>
-  {:else if view === "codes"}
-    <div class="widepane"><Codes /></div>
-  {:else if view === "settings"}
-    <div class="widepane"><Settings onaction={(k) => (dlg = k)} /></div>
-  {:else}
-    <div class="widepane"><Devices /></div>
-  {/if}
+  </section>
 </div>
 
+{#if editing}
+  <div class="sheet-wrap">
+    <button class="sheet-scrim" tabindex="-1" aria-label="Cancel" onclick={() => (mode = "view")}></button>
+    <div class="sheet editor-sheet">
+      {#if mode === "new"}
+        <Editor item={null} onsaved={saved} oncancel={() => (mode = "view")} ongenerator={() => (genOpen = true)} />
+      {:else if editTarget}
+        {#key editTarget.id}<Editor item={editTarget} onsaved={saved} oncancel={() => (mode = "view")} ongenerator={() => (genOpen = true)} />{/key}
+      {/if}
+    </div>
+  </div>
+{/if}
+
+{#if sheet}
+  <div class="sheet-wrap">
+    <button class="sheet-scrim" tabindex="-1" aria-label="Close" onclick={() => (sheet = null)}></button>
+    <div class="sheet big-sheet" aria-label={sheet === "settings" ? "Settings" : "Devices"}>
+      <button class="icon-btn sheet-close" aria-label="Close" title="Close (Esc)" onclick={() => (sheet = null)}><Icon name="close" /></button>
+      {#if sheet === "settings"}
+        <Settings onaction={(k) => (dlg = k)} />
+      {:else}
+        <Devices />
+      {/if}
+    </div>
+  </div>
+{/if}
+
 {#if dlg}
-  <Dialogs kind={dlg} onclose={() => (dlg = null)} onchanged={() => { if (listy) void load(selId); }} onempty={doEmpty} />
+  <Dialogs kind={dlg} onclose={() => (dlg = null)} onchanged={() => void load(selId)} onempty={doEmpty} />
 {/if}
 {#if genOpen}
   <div class="gen-host"><Generator onclose={() => (genOpen = false)} /></div>

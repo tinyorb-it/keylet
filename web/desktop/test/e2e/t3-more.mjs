@@ -27,7 +27,7 @@ async function unlockWith(pw) {
   await m.getByRole("heading", { name: "Keylet is locked" }).waitFor();
   await m.getByLabel("Master password").fill(pw);
   await m.getByRole("button", { name: "Unlock", exact: true }).click();
-  await m.getByRole("navigation", { name: "Sections" }).waitFor({ timeout: 30000 });
+  await m.getByRole("complementary", { name: "Vault" }).waitFor({ timeout: 30000 });
 }
 async function settingsTab(t) {
   await m.keyboard.press("Control+Comma");
@@ -42,7 +42,7 @@ await step("recovery kit from settings", async () => {
   await settingsTab("Vault");
   await m.getByRole("button", { name: "Recovery Kit…" }).click();
   await m.getByLabel("Master password").fill(PW);
-  await m.getByRole("button", { name: "Show" }).click();
+  await m.getByRole("button", { name: "Show", exact: true }).click();
   key2 = (await m.getByLabel("Recovery Key", { exact: true }).textContent()).trim();
   check("new Recovery Kit shown after re-auth", key2.length > 20);
   check("kit has Print or save as PDF", await m.getByRole("button", { name: "Print or save as PDF" }).isVisible());
@@ -80,7 +80,7 @@ await step("quick unlock: Windows sign-in", async () => {
   check("unlock screen offers Windows sign-in", await btn.isVisible());
   await shot(m, "locked-quick");
   await btn.click();
-  await m.getByRole("navigation", { name: "Sections" }).waitFor({ timeout: 15000 });
+  await m.getByRole("complementary", { name: "Vault" }).waitFor({ timeout: 15000 });
   check("quick unlock opens the vault", true);
 });
 
@@ -139,7 +139,7 @@ await step("recover with Recovery Key", async () => {
   await m.getByLabel("New master password").fill(PW3);
   await m.getByLabel("Type it again").fill(PW3);
   await m.getByRole("button", { name: "Recover my vault" }).click();
-  await m.getByRole("navigation", { name: "Sections" }).waitFor({ timeout: 30000 });
+  await m.getByRole("complementary", { name: "Vault" }).waitFor({ timeout: 30000 });
   check("recover with the Recovery Key sets a new password", true);
   await m.keyboard.press("Control+l");
   await unlockWith(PW3);

@@ -88,7 +88,10 @@
   }
   const seen = (ms: number | null) => (ms ? new Date(ms).toLocaleString() : "Never");
   const LOCKS = [[0, "Never"], [1, "1 minute"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"]] as const;
-  const CLEARS = [[0, "Never"], [10, "10 seconds"], [30, "30 seconds"], [60, "1 minute"], [120, "2 minutes"]] as const;
+  // 90 s is the default (same as the Mac). A stored value that isn't listed still gets an option.
+  const CLEARS = [[0, "Never"], [10, "10 seconds"], [30, "30 seconds"], [60, "1 minute"], [90, "90 seconds"], [120, "2 minutes"]] as const;
+  const LOCK_VALUES: readonly number[] = LOCKS.map(([v]) => v);
+  const CLEAR_VALUES: readonly number[] = CLEARS.map(([v]) => v);
 
   function tabKey(e: KeyboardEvent) {
     const i = TABS.findIndex((t) => t.id === tab);
@@ -122,6 +125,7 @@
           <label for="s-lock">Lock after</label>
           <select id="s-lock" class="field-in" value={String(s.autoLockMinutes)} onchange={(e) => patch({ autoLockMinutes: Number(e.currentTarget.value) })}>
             {#each LOCKS as [v, l]}<option value={String(v)}>{l}</option>{/each}
+            {#if !LOCK_VALUES.includes(s.autoLockMinutes)}<option value={String(s.autoLockMinutes)}>{s.autoLockMinutes} minutes</option>{/if}
           </select>
           <label class="check"><input type="checkbox" checked={s.lockOnScreenLock} onchange={(e) => patch({ lockOnScreenLock: e.currentTarget.checked })} />Lock when the computer sleeps or the screen locks</label>
         </div>
@@ -178,6 +182,7 @@
           <label for="s-clip">Clear the clipboard after</label>
           <select id="s-clip" class="field-in" value={String(s.clipboardClearSeconds)} onchange={(e) => patch({ clipboardClearSeconds: Number(e.currentTarget.value) })}>
             {#each CLEARS as [v, l]}<option value={String(v)}>{l}</option>{/each}
+            {#if !CLEAR_VALUES.includes(s.clipboardClearSeconds)}<option value={String(s.clipboardClearSeconds)}>{s.clipboardClearSeconds} seconds</option>{/if}
           </select>
           <label for="s-theme">Appearance</label>
           <select id="s-theme" class="field-in" value={s.theme} onchange={(e) => patch({ theme: e.currentTarget.value as Settings["theme"] })}>

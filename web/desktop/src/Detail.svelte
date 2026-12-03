@@ -1,6 +1,6 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { copyField, getItem, revealField, totpCodes, updateItem, type Field, type ItemDetail, type TotpCode } from "./api.ts";
+  import { copyField, copySecret, getItem, revealField, totpCodes, updateItem, type Field, type ItemDetail, type TotpCode } from "./api.ts";
   import { friendly, groupCode } from "./store.ts";
   import Icon from "./Icon.svelte";
   import Mono from "./Mono.svelte";
@@ -96,63 +96,96 @@
     };
   });
 
-  const when = (ms: number) => new Date(ms).toLocaleString();
+  const when = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+  /** Always the same length, so the mask never tells how long the password is. */
+  const MASK = "••••••••••••";
+  const host = $derived.by(() => {
+    const u = item?.urls[0];
+    if (!u) return "";
+    try {
+      return new URL(u.includes("://") ? u : `https://${u}`).hostname.replace(/^www\./, "");
+    } catch {
+      return u;
+    }
+  });
+  /** Digits and symbols drawn differently (weight, underline), as in the generator. */
+  function segs(t: string): { t: string; k: "d" | "s" | "c" }[] {
+    const r: { t: string; k: "d" | "s" | "c" }[] = [];
+    for (const ch of t) {
+      const k = /\d/.test(ch) ? "d" : /\p{L}/u.test(ch) ? "c" : "s";
+      const last = r[r.length - 1];
+      if (last && last.k === k) last.t += ch;
+      else r.push({ t: ch, k });
+    }
+    return r;
+  }
+  let copiedUrl = $state<number | null>(null);
+  async function copyUrl(u: string, i: number) {
+    try {
+      await copySecret(u);
+      copiedUrl = i;
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (copiedUrl = null), 1600);
+    } catch (e) {
+      error = friendly(e);
+    }
+  }
 </script>
 
 <section class="detail" aria-label="Login details">
   {#if item}
     <header class="d-head">
-      <Mono title={item.title} size={52} />
+      <Mono title={item.title} size={56} />
       <div class="item-title">
-        <h2 class="trunc">{item.title}</h2>
-        <p class="muted trunc">{item.subtitle}</p>
-      </div>
-      <div class="d-actions">
-        {#if trashed}
-          <button class="secondary" onclick={onrestore}>Restore</button>
-          <button class="secondary danger" onclick={ondelete}>Delete forever…</button>
-        {:else}
-          <button class="icon-btn fav" class:on={item.favorite} aria-pressed={item.favorite} aria-label={item.favorite ? "Remove from favorites" : "Add to favorites"} title={item.favorite ? "Favorite (Ctrl+D)" : "Add to favorites (Ctrl+D)"} onclick={toggleFavorite}><Icon name={item.favorite ? "star-fill" : "star"} /></button>
-          <button class="secondary" onclick={() => item && onedit(item)}>Edit</button>
-          <button class="icon-btn" aria-label="Move to Trash" title="Move to Trash" onclick={ontrash}>
-            <svg viewBox="0 0 20 20" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 6h12M8 6V4h4v2M6 6l.7 10h6.6L14 6" /></svg>
-          </button>
-        {/if}
+        <h2 class="d-title">{item.title}</h2>
+        {#if host}<p class="muted trunc">{host}</p>{/if}
       </div>
     </header>
     {#if error}<p class="notice" role="alert">{error}</p>{/if}
     <dl class="fields d-fields">
       {#if item.username}
         <div class="field f-row">
-          <div class="f-main"><dt>Username</dt><dd class="trunc">{item.username}</dd></div>
-          <button class="icon-btn" class:done={copied === "username"} aria-label="Copy username" onclick={() => copy("username")}><Icon name={copied === "username" ? "check" : "copy"} /></button>
+          <div class="f-main"><dt>Username</dt><dd class="sel-text">{item.username}</dd></div>
+          <button class="icon-btn" class:done={copied === "username"} aria-label="Copy username" title="Copy username (Ctrl+Alt+C)" onclick={() => copy("username")}><Icon name={copied === "username" ? "check" : "copy"} /></button>
         </div>
       {/if}
       {#if item.hasPassword}
         <div class="field f-row">
-          <div class="f-main"><dt>Password</dt><dd class="trunc pw">{shown ?? "••••••••••"}</dd></div>
-          <button class="icon-btn" aria-label={shown === null ? "Show password" : "Hide password"} aria-pressed={shown !== null} onclick={reveal}><Icon name="eye" /></button>
-          <button class="icon-btn" class:done={copied === "password"} aria-label="Copy password" onclick={() => copy("password")}><Icon name={copied === "password" ? "check" : "copy"} /></button>
+          <div class="f-main">
+            <dt>Password</dt>
+            <dd class="pw" aria-label={shown === null ? "Hidden" : undefined}>{#if shown === null}{MASK}{:else}{#each segs(shown) as g}<span class={g.k}>{g.t}</span>{/each}{/if}</dd>
+          </div>
+          <button class="icon-btn" aria-label={shown === null ? "Show password" : "Hide password"} title={shown === null ? "Show password" : "Hide password"} aria-pressed={shown !== null} onclick={reveal}><Icon name="eye" /></button>
+          <button class="icon-btn" class:done={copied === "password"} aria-label="Copy password" title="Copy password (Ctrl+Shift+C)" onclick={() => copy("password")}><Icon name={copied === "password" ? "check" : "copy"} /></button>
         </div>
       {/if}
       {#if item.hasTotp && !trashed}
         <div class="field f-row">
-          <div class="f-main"><dt>One-time code</dt><dd class="code">{code ? groupCode(code.code) : "••• •••"}</dd></div>
-          {#if code}<Ring remaining={code.remaining} period={code.period} />{/if}
-          <button class="icon-btn" class:done={copied === "totp"} aria-label="Copy code" onclick={() => copy("totp")}><Icon name={copied === "totp" ? "check" : "copy"} /></button>
+          <div class="f-main"><dt>One-time code</dt><dd class="d-code" class:low={!!code && code.remaining <= 5}>{code ? groupCode(code.code) : "••• •••"}</dd></div>
+          {#if code}<Ring remaining={code.remaining} period={code.period} size={26} />{/if}
+          <button class="icon-btn" class:done={copied === "totp"} aria-label="Copy code" title="Copy one-time code (Ctrl+Alt+Shift+C)" onclick={() => copy("totp")}><Icon name={copied === "totp" ? "check" : "copy"} /></button>
         </div>
       {/if}
-      {#each item.urls as u (u)}
-        <div class="field"><dt>Website</dt><dd class="trunc">{u}</dd></div>
-      {/each}
       {#if item.hasPasskey}
-        <div class="field"><dt>Passkey</dt><dd>Saved. Passkeys are managed in your browser.</dd></div>
+        <div class="field f-row">
+          <div class="f-main"><dt>Passkey</dt><dd>{host || "Saved"}{item.username ? ` · ${item.username}` : ""}</dd></div>
+          <span class="f-ic" aria-hidden="true"><Icon name="key" /></span>
+        </div>
       {/if}
+      {#each item.urls as u, i (u + i)}
+        <div class="field f-row">
+          <div class="f-main"><dt>Website</dt><dd class="sel-text trunc">{u}</dd></div>
+          <button class="icon-btn" class:done={copiedUrl === i} aria-label="Copy website" title="Copy website" onclick={() => copyUrl(u, i)}><Icon name={copiedUrl === i ? "check" : "copy"} /></button>
+        </div>
+      {/each}
       {#if item.notes}
-        <div class="field"><dt>Notes</dt><dd class="notes">{item.notes}</dd></div>
+        <div class="field f-row">
+          <div class="f-main"><dt>Notes</dt><dd class="notes sel-text">{item.notes}</dd></div>
+          <button class="icon-btn" class:done={copied === "notes"} aria-label="Copy notes" title="Copy notes" onclick={() => copy("notes")}><Icon name={copied === "notes" ? "check" : "copy"} /></button>
+        </div>
       {/if}
     </dl>
-    <p class="muted d-foot">Updated {when(item.updatedAt)}</p>
+    <p class="muted d-foot">{trashed ? "In the Trash · " : ""}Updated {when(item.updatedAt)}</p>
   {:else if error}
     <p class="notice" role="alert">{error}</p>
   {:else}

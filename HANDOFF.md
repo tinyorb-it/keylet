@@ -16,6 +16,19 @@
 - **Riskiest code:** every `// UNVERIFIED:` in `keylet-platform/src/win_passkey/sys.rs`. The plugin API is hand-declared and must be checked against the SDK's `webauthnplugin.h`. Also unverified: the Hello prompt window parenting at unlock, the LAN pairing UDP discovery (port 47831) through firewalls, and the Linux tray on GNOME.
 - **Disk:** 7.5 GB free after this round. `core/target` is large; ask before cleaning.
 
+**2026-12-04 (Windows round 3: the window redesigned after the Mac's):** e2e 57/57 on Windows 10.
+- **Layout:** two panes like `VaultWindowView`'s NavigationSplitView.
+  - Sidebar: a title and a toolbar (+, dice), search, a Logins · Codes · Trash segmented control, and the list.
+  - Codes are live rows with code, ring and copy, like `CodeListRow`.
+  - Detail pane: a toolbar (Edit, favourite, Trash, or Restore/Delete in the Trash) plus window actions (Devices, Settings, Lock), since Windows has no menu bar.
+  - The detail itself follows `ItemDetailView`: a 56 px monogram, a rounded display title and the host, one field card, a 12-dot fixed mask, the revealed password with digit/symbol styling, copy buttons on websites and notes.
+  - The editor, Settings and Devices open as top-anchored sheets (Esc closes them).
+  - Empty states follow `ContentUnavailableView`.
+  - Favourite and code icons are ink only (One Tint Rule).
+- **Rounded face:** Nunito (OFL), bundled at `web/desktop/src/fonts` and copied to `dist/fonts`. It overrides `--tuck-font-display` in `app.css`, as DESIGN.md asks for desktop web.
+- **Fixed:** the clipboard-clear menu was blank (default 90 s wasn't an option; now matches the Mac, and unknown stored values get an option).
+- **Removed:** `Codes.svelte`, and the sidebar Settings/Devices sections.
+
 **2026-11-29 (Windows round 2: UI driven on the real app):** `web/desktop/test/e2e`, 56 checks, all pass on Windows 10. Run it with `npm test` there; see the README.
 - **Fixed:**
   - The Recovery Kit was never shown after Create vault. `vault-unlocked` swapped the screen; the new `onboarding` store flag keeps it up.

@@ -1,0 +1,58 @@
+Keylet for Windows: test build 0.1.0
+====================================
+
+Thanks for trying Keylet. This is an early test build: please don't keep your only copy of
+important passwords in it yet.
+
+Needs: Windows 10 or 11 (64-bit). Google Chrome, Microsoft Edge or Brave for the browser part.
+
+
+1. Install the app
+------------------
+1. Run Keylet_0.1.0_x64-setup.exe.
+2. Windows may say "Windows protected your PC": the test build isn't signed yet.
+   Click "More info", then "Run anyway".
+3. Keylet opens. Choose a master password, save the Recovery Kit (print it or keep the key
+   somewhere safe), then add a login with the + button.
+
+Keylet lives in the system tray (near the clock). Closing the window keeps it running there.
+Ctrl+Shift+Space opens the small Pocket window from anywhere.
+
+
+2. Add the browser extension
+----------------------------
+The extension is not in the Chrome Web Store yet, so it is loaded by hand:
+
+1. Unzip keylet-extension-0.1.0.zip to a folder you'll keep (for example Documents\Keylet extension).
+   Don't delete the folder later: the browser loads the extension from it.
+2. Open the extensions page:
+     Chrome:  chrome://extensions
+     Edge:    edge://extensions
+     Brave:   brave://extensions
+3. Turn on "Developer mode" (top right in Chrome and Brave, left side in Edge).
+4. Click "Load unpacked" and choose the unzipped folder (the one that contains manifest.json).
+5. Pin Keylet to the toolbar (the puzzle-piece icon, then the pin).
+
+Connect it:
+1. Make sure Keylet is running and unlocked.
+2. Click the Keylet button in the browser, then "Connect".
+3. Keylet asks "Connect Browser?" and shows a 6-digit code. Check that it matches the code in the
+   browser, then click Connect.
+
+Now a Keylet key appears in login forms. Click it to fill, or press Ctrl+Shift+L. When you sign in
+with a new password the browser offers to save it to Keylet.
+
+If the popup says "Keylet isn't running", start Keylet (Start menu) and click the button again.
+
+
+3. Uninstall
+------------
+Settings > Apps > Keylet > Uninstall. Your vault stays in %APPDATA%\Keylet\vault (delete that
+folder yourself if you want it gone). Remove the extension from the browser's extensions page.
+
+
+What to report
+--------------
+Anything that looks wrong, is confusing, or doesn't work: what you did, what you expected, what
+happened, and a screenshot if you can. Never send your master password, Recovery Key or real
+passwords.

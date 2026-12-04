@@ -60,6 +60,7 @@ The manifest builds with network access for now. TODO: offline cargo and node so
 ```powershell
 cd web/desktop; pnpm run build; cd src-tauri; cargo build    # the debug build embeds dist/
 cd ../test/e2e; npm install; npm test                       # 70 checks, ~4 min; takes focus and moves the mouse (title-bar probe)
+npm run test:browser                                     # 17 checks: the extension in Playwright Chromium, real native messaging (build web/extension first)
 ```
 Not covered: native file dialogs (export/import call the commands directly), the tray menu, a real Windows Hello prompt, Win+L, extension pairing, and the passkey plugin.
 
@@ -130,3 +131,7 @@ Sync
 - [ ] Same as Windows.
 
 Passkey plugin: Windows only; not applicable on Linux.
+
+## Test build for others
+
+`pnpm exec tauri build --bundles nsis` (after copying a release `keylet-nm.exe` to `src-tauri/binaries/keylet-nm-x86_64-pc-windows-msvc.exe`), `pnpm run build` in `web/extension`, then `packaging/windows/package-test.ps1` writes `release/keylet-<version>-windows/` (installer, extension zip, `TESTERS.txt`, checksums). The installer is unsigned. `test/e2e/rel-smoke.mjs` checks an installed release build.

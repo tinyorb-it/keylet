@@ -13,6 +13,7 @@
     "@tauri-apps/plugin-dialog": "2.8.4"
   },
   "devDependencies": {
+    "@tauri-apps/cli": "2.12.6",
     "@types/node": "24.19.4",
     "esbuild": "0.28.2",
     "esbuild-svelte": "0.9.5",

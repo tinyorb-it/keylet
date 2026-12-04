@@ -12,7 +12,14 @@
 :root { --tuck-font-display: "Keylet Rounded", ui-rounded, "SF Pro Rounded", system-ui, sans-serif; }
 
   * { box-sizing: border-box; }
-  body { margin: 0; }
+  /* On body too: dialogs that sit outside .shell (the browser pairing prompt) inherit it. */
+  body {
+    margin: 0;
+    background: var(--tuck-paper);
+    color: var(--tuck-ink);
+    font: var(--tuck-type-body-weight) var(--tuck-type-body-size) / var(--tuck-type-body-leading) var(--tuck-font-ui);
+    -webkit-font-smoothing: antialiased;
+  }
   .shell {
     position: relative;
     display: flex;

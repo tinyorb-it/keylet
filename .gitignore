@@ -28,3 +28,6 @@ apple/Tuck.xcodeproj/
 apple/Tuck/Info.plist
 apple/TuckiOS/Info.plist
 dist-dev/
+
+# Shareable test builds (web/desktop/packaging/windows/package-test.ps1)
+/release/

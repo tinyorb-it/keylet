@@ -16,6 +16,7 @@ pub mod commands;
 pub mod dto;
 pub mod error;
 pub mod files;
+pub mod icons;
 pub mod pair;
 pub mod passkeys;
 pub mod plugin;
@@ -98,6 +99,9 @@ fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error
     let shell: Arc<dyn Shell> = Arc::new(TauriShell(handle.clone()));
     let state = AppState::new(paths, Arc::clone(&shell));
     app.manage(state.clone());
+    app.manage(Arc::new(crate::icons::IconCache::new(
+        app.path().app_cache_dir()?.join("site-icons"),
+    )));
 
     // Windows starts the app with `--plugin-activate` to serve a passkey request. It stays hidden;
     // a locked vault shows the Pocket unlock (`AppState::plugin_vault`). The class object is
@@ -210,6 +214,7 @@ pub fn run() {
             commands::empty_trash,
             commands::copy_field,
             commands::copy_secret,
+            commands::site_icon,
             commands::reveal_field,
             commands::totp_codes,
             commands::generate_password,

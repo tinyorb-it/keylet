@@ -1,34 +1,38 @@
 <script lang="ts">
+  // Icons from Lucide (ISC License, https://lucide.dev, lucide-static 0.544.0), the open set closest to the
+  // Mac's SF Symbols: drawn on a 24 grid, rounded caps and joins. Ink only (DESIGN.md), stroke 1.75.
   let { name, size = 16 }: { name: string; size?: number } = $props();
 </script>
 
-<svg viewBox="0 0 20 20" width={size} height={size} fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-  {#if name === "key"}<circle cx="7" cy="12.5" r="3.3" /><path d="M9.4 10.2 16 3.6M13.2 6.4l2 2M11.4 8.2l1.6 1.6" />
-  {:else if name === "user"}<circle cx="10" cy="7" r="3.2" /><path d="M3.8 16.5c.7-3 3.1-4.6 6.2-4.6s5.5 1.6 6.2 4.6" />
-  {:else if name === "code"}<rect x="3" y="4.5" width="14" height="11" rx="3" /><path d="M7 9h.01M10 9h.01M13 9h.01M7 12h6" />
-  {:else if name === "check"}<path d="m4.5 10.5 3.6 3.6 7.4-8" />
-  {:else if name === "search"}<circle cx="9" cy="9" r="5.2" /><path d="m13 13 3.6 3.6" />
-  {:else if name === "back"}<path d="M12 4.5 6.5 10l5.5 5.5" />
-  {:else if name === "chev"}<path d="m8 4.5 5.5 5.5L8 15.5" />
-  {:else if name === "lock"}<rect x="4.5" y="9" width="11" height="7.5" rx="2.4" /><path d="M7 9V6.8a3 3 0 0 1 6 0V9" />
-  {:else if name === "spark"}<path d="M10 3.5v3M10 13.5v3M3.5 10h3M13.5 10h3M5.5 5.5l2 2M12.5 12.5l2 2M14.5 5.5l-2 2M7.5 12.5l-2 2" />
-  {:else if name === "refresh"}<path d="M15.5 8.2A5.8 5.8 0 0 0 5 6.5M4.5 11.8A5.8 5.8 0 0 0 15 13.5M15.8 3.8v4.4h-4.4M4.2 16.2v-4.4h4.4" />
-  {:else if name === "copy"}<rect x="7" y="7" width="9" height="9" rx="2.4" /><path d="M13 7V5.6A1.6 1.6 0 0 0 11.4 4H5.6A1.6 1.6 0 0 0 4 5.6v5.8A1.6 1.6 0 0 0 5.6 13H7" />
-  {:else if name === "eye"}<path d="M2.5 10S5.2 4.8 10 4.8 17.5 10 17.5 10 14.8 15.2 10 15.2 2.5 10 2.5 10Z" /><circle cx="10" cy="10" r="2.3" />
-  {:else if name === "close"}<path d="m5 5 10 10M15 5 5 15" />
-  {:else if name === "sidebar"}<rect x="2.8" y="4" width="14.4" height="12" rx="2.8" /><path d="M7.8 4v12M4.8 7h1M4.8 9.2h1" />
-  {:else if name === "plus"}<path d="M10 4.5v11M4.5 10h11" />
-  {:else if name === "dice"}<rect x="3.5" y="3.5" width="13" height="13" rx="3.2" /><circle cx="7.2" cy="7.2" r=".9" fill="currentColor" stroke="none" /><circle cx="12.8" cy="12.8" r=".9" fill="currentColor" stroke="none" /><circle cx="10" cy="10" r=".9" fill="currentColor" stroke="none" /><circle cx="12.8" cy="7.2" r=".9" fill="currentColor" stroke="none" /><circle cx="7.2" cy="12.8" r=".9" fill="currentColor" stroke="none" />
-  {:else if name === "pencil"}<path d="M12.6 4.4a1.9 1.9 0 0 1 2.7 2.7L7.6 14.8l-3.6.9.9-3.6 7.7-7.7Z" /><path d="m11.4 5.6 2.9 2.9" />
-  {:else if name === "trash"}<path d="M4 6h12M8 6V4.4h4V6M6 6l.7 10h6.6L14 6M8.6 9v4.4M11.4 9v4.4" />
-  {:else if name === "restore"}<path d="M7.5 5 4.5 8l3 3" /><path d="M4.8 8h7.2a3.8 3.8 0 0 1 0 7.6H8" />
-  {:else if name === "sliders"}<path d="M4 6h7M14.5 6H16M4 14h1.5M9 14h7" /><circle cx="12.8" cy="6" r="1.8" /><circle cx="7.2" cy="14" r="1.8" />
-  {:else if name === "devices"}<rect x="6" y="3" width="8" height="14" rx="2.2" /><path d="M9 14.4h2" />
-  {:else if name === "clock"}<circle cx="10" cy="10" r="6.5" /><path d="M10 6.4V10l2.4 1.6" />
-  {:else if name === "keyview"}<path d="M3.5 7V5.5a2 2 0 0 1 2-2H7M13 3.5h1.5a2 2 0 0 1 2 2V7M16.5 13v1.5a2 2 0 0 1-2 2H13M7 16.5H5.5a2 2 0 0 1-2-2V13" /><circle cx="8.4" cy="11.4" r="1.9" /><path d="m9.8 10 3.4-3.4M12 7.8l1 1" />
-  {:else if name === "globe"}<circle cx="10" cy="10" r="6.5" /><path d="M3.5 10h13M10 3.5c1.9 1.8 2.8 4 2.8 6.5s-.9 4.7-2.8 6.5c-1.9-1.8-2.8-4-2.8-6.5S8.1 5.3 10 3.5Z" />
-  {:else if name === "star"}<path d="m10 3.2 2.1 4.3 4.7.7-3.4 3.3.8 4.7L10 14l-4.2 2.2.8-4.7-3.4-3.3 4.7-.7L10 3.2Z" />
-  {:else if name === "star-fill"}<path fill="currentColor" d="m10 3.2 2.1 4.3 4.7.7-3.4 3.3.8 4.7L10 14l-4.2 2.2.8-4.7-3.4-3.3 4.7-.7L10 3.2Z" />
-  {:else if name === "shield"}<path d="M10 3 4.5 5v4.6c0 3.4 2.3 5.8 5.5 7.4 3.2-1.6 5.5-4 5.5-7.4V5L10 3Z" /><path d="m7.6 10 1.7 1.7 3.2-3.4" />
+<svg class="ic" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+  {#if name === "key"}<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /><circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
+  {:else if name === "user"}<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" />
+  {:else if name === "code"}<rect width="20" height="12" x="2" y="6" rx="2" /><path d="M12 12h.01" /><path d="M17 12h.01" /><path d="M7 12h.01" />
+  {:else if name === "check"}<path d="M20 6 9 17l-5-5" />
+  {:else if name === "search"}<path d="m21 21-4.34-4.34" /><circle cx="11" cy="11" r="8" />
+  {:else if name === "back"}<path d="m15 18-6-6 6-6" />
+  {:else if name === "chev"}<path d="m9 18 6-6-6-6" />
+  {:else if name === "lock"}<rect width="18" height="11" x="3" y="11" rx="2" ry="2" /><path d="M7 11V7a5 5 0 0 1 10 0v4" />
+  {:else if name === "spark"}<path d="M11.017 2.814a1 1 0 0 1 1.966 0l1.051 5.558a2 2 0 0 0 1.594 1.594l5.558 1.051a1 1 0 0 1 0 1.966l-5.558 1.051a2 2 0 0 0-1.594 1.594l-1.051 5.558a1 1 0 0 1-1.966 0l-1.051-5.558a2 2 0 0 0-1.594-1.594l-5.558-1.051a1 1 0 0 1 0-1.966l5.558-1.051a2 2 0 0 0 1.594-1.594z" /><path d="M20 2v4" /><path d="M22 4h-4" /><circle cx="4" cy="20" r="2" />
+  {:else if name === "refresh"}<path d="M3 12a9 9 0 0 1 9-9 9.75 9.75 0 0 1 6.74 2.74L21 8" /><path d="M21 3v5h-5" /><path d="M21 12a9 9 0 0 1-9 9 9.75 9.75 0 0 1-6.74-2.74L3 16" /><path d="M8 16H3v5" />
+  {:else if name === "copy"}<path d="M15 2a2 2 0 0 1 1.414.586l4 4A2 2 0 0 1 21 8v7a2 2 0 0 1-2 2h-8a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2z" /><path d="M15 2v4a2 2 0 0 0 2 2h4" /><path d="M5 7a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h8a2 2 0 0 0 1.732-1" />
+  {:else if name === "eye"}<path d="M2.062 12.348a1 1 0 0 1 0-.696 10.75 10.75 0 0 1 19.876 0 1 1 0 0 1 0 .696 10.75 10.75 0 0 1-19.876 0" /><circle cx="12" cy="12" r="3" />
+  {:else if name === "eye-off"}<path d="M10.733 5.076a10.744 10.744 0 0 1 11.205 6.575 1 1 0 0 1 0 .696 10.747 10.747 0 0 1-1.444 2.49" /><path d="M14.084 14.158a3 3 0 0 1-4.242-4.242" /><path d="M17.479 17.499a10.75 10.75 0 0 1-15.417-5.151 1 1 0 0 1 0-.696 10.75 10.75 0 0 1 4.446-5.143" /><path d="m2 2 20 20" />
+  {:else if name === "close"}<path d="M18 6 6 18" /><path d="m6 6 12 12" />
+  {:else if name === "sidebar"}<rect width="18" height="18" x="3" y="3" rx="2" /><path d="M9 3v18" />
+  {:else if name === "plus"}<path d="M5 12h14" /><path d="M12 5v14" />
+  {:else if name === "dice"}<rect width="12" height="12" x="2" y="10" rx="2" ry="2" /><path d="m17.92 14 3.5-3.5a2.24 2.24 0 0 0 0-3l-5-4.92a2.24 2.24 0 0 0-3 0L10 6" /><path d="M6 18h.01" /><path d="M10 14h.01" /><path d="M15 6h.01" /><path d="M18 9h.01" />
+  {:else if name === "pencil"}<path d="M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z" /><path d="m15 5 4 4" />
+  {:else if name === "trash"}<path d="M10 11v6" /><path d="M14 11v6" /><path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6" /><path d="M3 6h18" /><path d="M8 6V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2" />
+  {:else if name === "restore"}<path d="M9 14 4 9l5-5" /><path d="M4 9h10.5a5.5 5.5 0 0 1 5.5 5.5a5.5 5.5 0 0 1-5.5 5.5H11" />
+  {:else if name === "sliders"}<path d="M9.671 4.136a2.34 2.34 0 0 1 4.659 0 2.34 2.34 0 0 0 3.319 1.915 2.34 2.34 0 0 1 2.33 4.033 2.34 2.34 0 0 0 0 3.831 2.34 2.34 0 0 1-2.33 4.033 2.34 2.34 0 0 0-3.319 1.915 2.34 2.34 0 0 1-4.659 0 2.34 2.34 0 0 0-3.32-1.915 2.34 2.34 0 0 1-2.33-4.033 2.34 2.34 0 0 0 0-3.831A2.34 2.34 0 0 1 6.35 6.051a2.34 2.34 0 0 0 3.319-1.915" /><circle cx="12" cy="12" r="3" />
+  {:else if name === "devices"}<path d="M18 8V6a2 2 0 0 0-2-2H4a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h8" /><path d="M10 19v-3.96 3.15" /><path d="M7 19h5" /><rect width="6" height="10" x="16" y="12" rx="2" />
+  {:else if name === "clock"}<path d="M12 6v6l4 2" /><circle cx="12" cy="12" r="10" />
+  {:else if name === "keyview"}<path d="M3 7V5a2 2 0 0 1 2-2h2" /><path d="M17 3h2a2 2 0 0 1 2 2v2" /><path d="M21 17v2a2 2 0 0 1-2 2h-2" /><path d="M7 21H5a2 2 0 0 1-2-2v-2" /><circle cx="12" cy="12" r="3" /><path d="m16 16-1.9-1.9" />
+  {:else if name === "globe"}<circle cx="12" cy="12" r="10" /><path d="M12 2a14.5 14.5 0 0 0 0 20 14.5 14.5 0 0 0 0-20" /><path d="M2 12h20" />
+  {:else if name === "star"}<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" />
+  {:else if name === "shield"}<path d="M20 13c0 5-3.5 7.5-7.66 8.95a1 1 0 0 1-.67-.01C7.5 20.5 4 18 4 13V6a1 1 0 0 1 1-1c2 0 4.5-1.2 6.24-2.72a1.17 1.17 0 0 1 1.52 0C14.51 3.81 17 5 19 5a1 1 0 0 1 1 1z" />
+  {:else if name === "external"}<path d="M15 3h6v6" /><path d="M10 14 21 3" /><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
+  {:else if name === "star-fill"}<path fill="currentColor" d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z" />
   {/if}
 </svg>

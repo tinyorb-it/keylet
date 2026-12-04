@@ -140,7 +140,7 @@
 <section class="detail" aria-label="Login details">
   {#if item}
     <header class="d-head">
-      <Mono title={item.title} size={56} />
+      <Mono title={item.title} host={item.host} size={56} />
       <div class="item-title">
         <h2 class="d-title">{item.title}</h2>
         {#if host}<p class="muted trunc">{host}</p>{/if}
@@ -151,7 +151,7 @@
       {#if item.username}
         <div class="field f-row">
           <div class="f-main"><dt>Username</dt><dd class="sel-text">{item.username}</dd></div>
-          <button class="icon-btn" class:done={copied === "username"} aria-label="Copy username" title="Copy username (Ctrl+Alt+C)" onclick={() => copy("username")}><Icon name={copied === "username" ? "check" : "copy"} /></button>
+          <button class="icon-btn" class:done={copied === "username"} aria-label="Copy username" title="Copy username (Ctrl+Alt+C)" onclick={() => copy("username")}><Icon name={copied === "username" ? "check" : "copy"} size={17} /></button>
         </div>
       {/if}
       {#if item.hasPassword}
@@ -160,33 +160,33 @@
             <dt>Password</dt>
             <dd class="pw" aria-label={shown === null ? "Hidden" : undefined}>{#if shown === null}{MASK}{:else}{#each segs(shown) as g}<span class={g.k}>{g.t}</span>{/each}{/if}</dd>
           </div>
-          <button class="icon-btn" aria-label={shown === null ? "Show password" : "Hide password"} title={shown === null ? "Show password" : "Hide password"} aria-pressed={shown !== null} onclick={reveal}><Icon name="eye" /></button>
-          <button class="icon-btn" class:done={copied === "password"} aria-label="Copy password" title="Copy password (Ctrl+Shift+C)" onclick={() => copy("password")}><Icon name={copied === "password" ? "check" : "copy"} /></button>
+          <button class="icon-btn" aria-label={shown === null ? "Show password" : "Hide password"} title={shown === null ? "Show password" : "Hide password"} aria-pressed={shown !== null} onclick={reveal}><Icon name={shown === null ? "eye" : "eye-off"} size={18} /></button>
+          <button class="icon-btn" class:done={copied === "password"} aria-label="Copy password" title="Copy password (Ctrl+Shift+C)" onclick={() => copy("password")}><Icon name={copied === "password" ? "check" : "copy"} size={17} /></button>
         </div>
       {/if}
       {#if item.hasTotp && !trashed}
         <div class="field f-row">
           <div class="f-main"><dt>One-time code</dt><dd class="d-code" class:low={!!code && code.remaining <= 5}>{code ? groupCode(code.code) : "••• •••"}</dd></div>
           {#if code}<Ring remaining={code.remaining} period={code.period} size={26} />{/if}
-          <button class="icon-btn" class:done={copied === "totp"} aria-label="Copy code" title="Copy one-time code (Ctrl+Alt+Shift+C)" onclick={() => copy("totp")}><Icon name={copied === "totp" ? "check" : "copy"} /></button>
+          <button class="icon-btn" class:done={copied === "totp"} aria-label="Copy code" title="Copy one-time code (Ctrl+Alt+Shift+C)" onclick={() => copy("totp")}><Icon name={copied === "totp" ? "check" : "copy"} size={17} /></button>
         </div>
       {/if}
       {#if item.hasPasskey}
         <div class="field f-row">
           <div class="f-main"><dt>Passkey</dt><dd>{host || "Saved"}{item.username ? ` · ${item.username}` : ""}</dd></div>
-          <span class="f-ic" aria-hidden="true"><Icon name="key" /></span>
+          <span class="f-ic" aria-hidden="true"><Icon name="key" size={17} /></span>
         </div>
       {/if}
       {#each item.urls as u, i (u + i)}
         <div class="field f-row">
           <div class="f-main"><dt>Website</dt><dd class="sel-text trunc">{u}</dd></div>
-          <button class="icon-btn" class:done={copiedUrl === i} aria-label="Copy website" title="Copy website" onclick={() => copyUrl(u, i)}><Icon name={copiedUrl === i ? "check" : "copy"} /></button>
+          <button class="icon-btn" class:done={copiedUrl === i} aria-label="Copy website" title="Copy website" onclick={() => copyUrl(u, i)}><Icon name={copiedUrl === i ? "check" : "copy"} size={17} /></button>
         </div>
       {/each}
       {#if item.notes}
         <div class="field f-row">
           <div class="f-main"><dt>Notes</dt><dd class="notes sel-text">{item.notes}</dd></div>
-          <button class="icon-btn" class:done={copied === "notes"} aria-label="Copy notes" title="Copy notes" onclick={() => copy("notes")}><Icon name={copied === "notes" ? "check" : "copy"} /></button>
+          <button class="icon-btn" class:done={copied === "notes"} aria-label="Copy notes" title="Copy notes" onclick={() => copy("notes")}><Icon name={copied === "notes" ? "check" : "copy"} size={17} /></button>
         </div>
       {/if}
     </dl>

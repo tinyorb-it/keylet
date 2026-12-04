@@ -43,6 +43,7 @@ keylet-platform = { path = "../../../core/keylet-platform" }
 tuck-pair = { path = "../../../core/tuck-pair" }
 tuck-crypto = { path = "../../../core/tuck-crypto" }
 url = "=2.5.9"
+sha2 = "=0.11.1"
 tuck-sync = { path = "../../../core/tuck-sync" }
 # Sync transport (ADR 0007 section 9): rustls with the ring provider (no aws-lc, which needs cmake
 # and NASM on Windows) and the platform certificate verifier; no native-tls.

@@ -592,8 +592,8 @@ impl AppState {
                 .map(|(id, r)| core::ItemSummary {
                     id,
                     title: r.title,
+                    primary_host: r.urls.first().and_then(|u| crate::dto::host_of(u)),
                     username: r.username,
-                    primary_host: None,
                     has_totp: r.totp.is_some(),
                     favorite: r.favorite,
                     modified_ms: r.modified_ms,
@@ -611,6 +611,7 @@ impl AppState {
                 Some(TotpCode {
                     item_id: r.id,
                     title: r.title,
+                    host: r.primary_host,
                     code: c.code,
                     remaining: c.seconds_remaining,
                     period: c.period,

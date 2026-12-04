@@ -137,6 +137,25 @@ pub struct ItemSummary {
     pub has_passkey: bool,
     pub favorite: bool,
     pub updated_at: i64,
+    /// The first website's host, for the site icon (`site_icon`) and the monogram colour.
+    pub host: Option<String>,
+}
+
+/// The host of a saved website ("https://mail.example.com/x" → "mail.example.com").
+pub fn host_of(url: &str) -> Option<String> {
+    let u = url.trim();
+    if u.is_empty() {
+        return None;
+    }
+    let full = if u.contains("://") {
+        u.to_owned()
+    } else {
+        format!("https://{u}")
+    };
+    url::Url::parse(&full)
+        .ok()?
+        .host_str()
+        .map(|h| h.trim_start_matches("www.").to_ascii_lowercase())
 }
 
 impl ItemSummary {
@@ -156,6 +175,7 @@ impl ItemSummary {
             has_passkey,
             favorite: s.favorite,
             updated_at: s.modified_ms,
+            host: s.primary_host.clone(),
         }
     }
 }
@@ -189,6 +209,7 @@ impl ItemDetail {
                 has_passkey: r.passkey.is_some(),
                 favorite: r.favorite,
                 updated_at: r.modified_ms,
+                host: r.urls.first().and_then(|u| host_of(u)),
             },
             username: r.username.clone(),
             urls: r.urls.clone(),
@@ -261,6 +282,7 @@ pub struct Page<T> {
 pub struct TotpCode {
     pub item_id: String,
     pub title: String,
+    pub host: Option<String>,
     pub code: String,
     pub remaining: u32,
     pub period: u32,

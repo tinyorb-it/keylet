@@ -70,8 +70,8 @@ fn build_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     } else {
         WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html#/main".into()))
             .title("Keylet")
-            .inner_size(1100.0, 720.0)
-            .min_inner_size(760.0, 520.0)
+            .inner_size(860.0, 580.0)
+            .min_inner_size(640.0, 520.0)
             .center()
             // On Windows the app draws its own title bar (toolbars are the drag area, caption
             // buttons in `Caption.svelte`), so the window blends with the content like the Mac's

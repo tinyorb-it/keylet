@@ -4,7 +4,7 @@
     extList, extRemove, nmInstall, nmInstallStatus, quickDisable, quickEnable, quickMethods, settingsGet, settingsSet, verifyPassword,
     ApiError, type ExtDevice, type NmBrowser, type QuickMethodInfo, type Settings,
   } from "./api.ts";
-  import { applyTheme, friendly, refreshStatus, status } from "./store.ts";
+  import { applyTheme, friendly, refreshStatus, resetIcons, status } from "./store.ts";
   import Reauth from "./Reauth.svelte";
 
   let { onaction }: { onaction: (k: "change" | "kit" | "import" | "export") => void } = $props();
@@ -170,6 +170,8 @@
             <label class="check"><input type="checkbox" checked={s.windowsPasskeys} onchange={(e) => patch({ windowsPasskeys: e.currentTarget.checked })} />Use Keylet for passkeys in Windows</label>
             <p class="muted">Windows offers Keylet whenever a website or app asks for a passkey. Needs Windows 11 and Keylet installed with its installer.</p>
           {/if}
+          <label class="check"><input type="checkbox" checked={s.siteIcons} onchange={async (e) => { await patch({ siteIcons: e.currentTarget.checked }); resetIcons(); }} />Show website icons</label>
+          <p class="muted">Keylet asks each website for its own icon, straight from that site. Saved addresses on your network and IP addresses are never asked.</p>
           <label class="check"><input type="checkbox" checked={s.openAtLogin} onchange={(e) => patch({ openAtLogin: e.currentTarget.checked })} />Open Keylet when I sign in</label>
           <form onsubmit={saveShortcut} class="s-short">
             <label for="s-sc">Pocket shortcut</label>

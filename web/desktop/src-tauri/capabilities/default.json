@@ -31,6 +31,7 @@
     "allow-empty-trash",
     "allow-copy-field",
     "allow-copy-secret",
+    "allow-site-icon",
     "allow-reveal-field",
     "allow-totp-codes",
     "allow-generate-password",

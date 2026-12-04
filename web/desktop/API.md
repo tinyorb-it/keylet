@@ -34,7 +34,8 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 - `quick_methods() -> QuickMethodInfo[] {method, label, description, available, enabled}`; `quick_enable(method, password)` and `quick_disable(method?)` (none = all) return the new list. Enable errs `wrong_password`, `unsupported`.
 - `ext_list() -> ExtDevice[] {id, name, pairedAt, lastSeen}`; `ext_remove(id)`.
 - `nm_install_status() -> NmBrowser[] {browser, installed, detail}`; `nm_install() -> NmBrowser[]`.
-- `settings_get() -> Settings`; `settings_set(patch: Partial<Settings>) -> Settings` {autoLockMinutes, lockOnScreenLock, clipboardClearSeconds, shortcut, openAtLogin, theme, windowsPasskeys}.
+- `settings_get() -> Settings`; `settings_set(patch: Partial<Settings>) -> Settings` {autoLockMinutes, lockOnScreenLock, clipboardClearSeconds, shortcut, openAtLogin, theme, windowsPasskeys, siteIcons}.
+- `site_icon(host) -> {dataUrl, full} | null`: the website's own icon, fetched from that website only (`<link rel=icon>`/`apple-touch-icon` on its home page, then `/favicon.ico`), HTTPS, public host names only (no IPs, `localhost`, `.local`/`.lan`…), checked by magic bytes, at most 300 KB, cached in the app cache dir (`site-icons/`, host hashed; misses retried after 3 days, hits refreshed after 30). `null` when `siteIcons` is off (default on). `ItemSummary` and `TotpCode` carry `host` (the first website's host) for it.
 
 ## Sync, devices, adding a device (step 6)
 - `sync_status() -> SyncStatus {configured, server, syncing, lastSyncedAt (unix ms), lastError, recordsReceived, segmentsUploaded}`.

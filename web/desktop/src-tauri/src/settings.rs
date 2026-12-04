@@ -26,6 +26,8 @@ pub struct Settings {
     pub theme: Theme,
     /// Windows only: Keylet is registered as a passkey provider in Windows (ADR 0007 section 7).
     pub windows_passkeys: bool,
+    /// Show each site's own icon in the lists (fetched from that site, cached on this PC).
+    pub site_icons: bool,
 }
 
 impl Default for Settings {
@@ -38,6 +40,7 @@ impl Default for Settings {
             open_at_login: false,
             theme: Theme::System,
             windows_passkeys: false,
+            site_icons: true,
         }
     }
 }
@@ -53,6 +56,7 @@ pub struct SettingsPatch {
     pub open_at_login: Option<bool>,
     pub theme: Option<Theme>,
     pub windows_passkeys: Option<bool>,
+    pub site_icons: Option<bool>,
 }
 
 impl Settings {
@@ -109,6 +113,9 @@ impl Settings {
         }
         if let Some(v) = patch.windows_passkeys {
             s.windows_passkeys = v;
+        }
+        if let Some(v) = patch.site_icons {
+            s.site_icons = v;
         }
         Ok(s)
     }

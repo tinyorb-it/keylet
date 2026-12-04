@@ -231,7 +231,7 @@
     <div class="body">
       {#if item}
         <div class="item-head">
-          <Mono title={item.title} size={44} />
+          <Mono title={item.title} host={item.host} size={44} />
           <div class="item-title">
             <h2>{item.title}</h2>
             {#if item.urls[0]}<p class="muted trunc">{item.urls[0]}</p>{/if}
@@ -302,7 +302,7 @@
           {#each rows as r, i (r.id)}
             <li id={`row-${i}`} role="option" aria-selected={i === sel} class="row" class:sel={i === sel} onmousemove={() => (sel = i)}>
               <button class="row-main" tabindex={-1} onclick={() => openItem(r.id)}>
-                <Mono title={r.title} size={32} />
+                <Mono title={r.title} host={r.host} size={32} />
                 <span class="row-text">
                   <span class="row-title trunc" title={r.title}>{r.title}</span>
                   {#if r.subtitle}<span class="row-sub trunc">{r.subtitle}</span>{/if}

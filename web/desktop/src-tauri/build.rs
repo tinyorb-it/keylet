@@ -21,6 +21,7 @@ const COMMANDS: &[&str] = &[
     "empty_trash",
     "copy_field",
     "copy_secret",
+    "site_icon",
     "reveal_field",
     "totp_codes",
     "generate_password",

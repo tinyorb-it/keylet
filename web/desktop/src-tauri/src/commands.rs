@@ -156,6 +156,22 @@ pub async fn copy_secret(state: State<'_, AppState>, value: String) -> ApiResult
     run(&state, move |s| s.copy_secret(&value)).await
 }
 
+/// The website's own icon for a list row, when Settings › Show website icons is on.
+#[tauri::command]
+pub async fn site_icon(
+    state: State<'_, AppState>,
+    icons: State<'_, std::sync::Arc<crate::icons::IconCache>>,
+    host: String,
+) -> ApiResult<Option<crate::icons::SiteIcon>> {
+    if !state.settings().site_icons {
+        return Ok(None);
+    }
+    let icons = std::sync::Arc::clone(icons.inner());
+    tauri::async_runtime::spawn_blocking(move || icons.get(&host).map(|i| (*i).clone()))
+        .await
+        .map_err(|e| ApiError::internal(e.to_string()))
+}
+
 #[tauri::command]
 pub async fn reveal_field(
     state: State<'_, AppState>,

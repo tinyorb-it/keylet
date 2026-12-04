@@ -41,6 +41,8 @@ export interface RecoveryKit { key: string; vaultId: string; createdAt: string }
 export interface ItemSummary {
   id: string; title: string; subtitle: string; kind: ItemKind;
   hasTotp: boolean; hasPasskey: boolean; favorite: boolean; /** Unix ms. */ updatedAt: number;
+  /** The first website's host ("mail.example.com"), for the site icon. */
+  host: string | null;
 }
 export interface ItemDetail extends ItemSummary {
   username: string; urls: string[]; notes: string; hasPassword: boolean;
@@ -52,7 +54,7 @@ export interface ItemDraft {
   favorite?: boolean;
 }
 export interface Page<T> { items: T[]; next: string | null }
-export interface TotpCode { itemId: string; title: string; code: string; remaining: number; period: number }
+export interface TotpCode { itemId: string; title: string; host: string | null; code: string; remaining: number; period: number }
 export interface PasswordOptions { length?: number; lower?: boolean; upper?: boolean; digits?: boolean; symbols?: boolean; avoidAmbiguous?: boolean }
 export interface PassphraseOptions { words?: number; separator?: string; capitalize?: boolean; includeNumber?: boolean }
 export interface Strength { score: 0 | 1 | 2 | 3 | 4; label: string; crackTime: string }
@@ -88,6 +90,8 @@ export interface Settings {
   shortcut: string; openAtLogin: boolean; theme: "system" | "light" | "dark";
   /** Windows only: Keylet is a passkey provider in Windows. Turning it on can reject `unsupported` (not installed, not Windows 11). */
   windowsPasskeys: boolean;
+  /** Show each website's own icon in the lists (fetched from that website). */
+  siteIcons: boolean;
 }
 
 // ---------------------------------------------------------------- vault
@@ -121,6 +125,9 @@ export const totpCodes = (itemIds?: string[]) => call<TotpCode[]>("totp_codes", 
 /** Copies a value the page holds (generated password, Recovery Key) through the protected
  * clipboard: excluded from history and cloud sync, cleared after the timeout. */
 export const copySecret = (value: string) => call<void>("copy_secret", { value });
+/** A website's own icon as a data: URL (null: none, not a public site, or the setting is off). */
+export interface SiteIcon { dataUrl: string; /** Full-bleed tile (apple-touch-icon) rather than a small logo. */ full: boolean }
+export const siteIcon = (host: string) => call<SiteIcon | null>("site_icon", { host });
 export const generatePassword = (opts: PasswordOptions = {}) => call<string>("generate_password", { opts });
 export const generatePassphrase = (opts: PassphraseOptions = {}) => call<string>("generate_passphrase", { opts });
 export const estimateStrength = (password: string) => call<Strength>("estimate_strength", { password });

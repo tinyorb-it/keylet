@@ -40,8 +40,8 @@ if (ws("state").includes("zoomed=True")) {
 }
 check("window is restored before the drag tests", ws("state").includes("zoomed=False"), ws("state"));
 console.log(ws("shot", `-out "${join(SCRATCH, "shots", "chrome-window.png")}"`));
-check("drag the sidebar toolbar moves the window", !ws("drag", "-x 150 -y 24 -dx 50 -dy 30").includes("moved=0,0"));
-check("drag the detail toolbar moves the window", !ws("drag", "-x 600 -y 24 -dx -50 -dy -30").includes("moved=0,0"));
+check("drag the sidebar toolbar moves the window", !ws("drag", "-x 60 -y 24 -dx 50 -dy 30").includes("moved=0,0"));
+check("drag the detail toolbar moves the window", !ws("drag", "-x 420 -y 24 -dx -50 -dy -30").includes("moved=0,0"));
 await m.getByRole("button", { name: "Close", exact: true }).click();
 await sleep(1500);
 const alive = execSync('tasklist /FI "IMAGENAME eq keylet.exe"', { encoding: "utf8" }).includes("keylet.exe");

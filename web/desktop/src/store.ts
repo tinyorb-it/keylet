@@ -1,5 +1,5 @@
 import { writable } from "svelte/store";
-import { ApiError, vaultStatus, type PairRequest, type PasskeyChoose, type PasskeyConfirm, type VaultStatus } from "./api.ts";
+import { ApiError, siteIcon, vaultStatus, type SiteIcon, type PairRequest, type PasskeyChoose, type PasskeyConfirm, type VaultStatus } from "./api.ts";
 
 export const status = writable<VaultStatus | null>(null);
 /** True from "Create vault" until the Recovery Kit is acknowledged. `create_vault` unlocks the
@@ -45,10 +45,31 @@ export function initial(title: string): string {
   return (m ? m[0] : "•").toUpperCase();
 }
 const HUES = ["rose", "orange", "amber", "green", "teal", "blue", "indigo", "purple"];
-export function hue(title: string): string {
-  let h = 0;
-  for (const c of title.toLowerCase()) h = (h * 31 + c.charCodeAt(0)) >>> 0;
+/** The Mac's MonogramHash: FNV-1a 32-bit over the UTF-16 units of the lowercased key (site, else title). */
+export function hue(key: string): string {
+  let h = 2166136261;
+  const k = key.toLowerCase();
+  for (let i = 0; i < k.length; i++) {
+    h ^= k.charCodeAt(i);
+    h = Math.imul(h, 16777619) >>> 0;
+  }
   return `var(--tuck-mono-${HUES[h % HUES.length]})`;
+}
+/** Site icons by host, fetched once per run (the app also caches them on disk). */
+const icons = new Map<string, Promise<SiteIcon | null>>();
+export function iconFor(host: string): Promise<SiteIcon | null> {
+  let p = icons.get(host);
+  if (!p) {
+    p = siteIcon(host).catch(() => null);
+    icons.set(host, p);
+  }
+  return p;
+}
+/** Settings › Show website icons changed: ask again. */
+export const iconsEpoch = writable(0);
+export function resetIcons() {
+  icons.clear();
+  iconsEpoch.update((n) => n + 1);
 }
 export function groupCode(code: string): string {
   if (code.length === 6) return `${code.slice(0, 3)} ${code.slice(3)}`;

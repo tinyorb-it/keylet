@@ -78,7 +78,8 @@
     <form class="form" onsubmit={(e) => (e.preventDefault(), submit())}>
       <label for="mp">Master password</label>
       <input id="mp" class="field-in" type="password" bind:this={input} bind:value={pw} autocomplete="current-password" aria-invalid={!!error} />
-      {#if error}<p class="notice" role="alert">{error}</p>{/if}
+      <!-- A slot for the error, always there: it appears without pushing the buttons down. -->
+      <div class="err-slot">{#if error}<p class="notice" role="alert">{error}</p>{/if}</div>
       <button class="primary" type="submit" disabled={busy || !pw}>{busy ? "Unlocking…" : "Unlock"}</button>
       {#each quick as m (m)}
         <button class="secondary" type="button" disabled={busy} onclick={() => viaQuick(m)}><Icon name="shield" />{QUICK[m]}</button>

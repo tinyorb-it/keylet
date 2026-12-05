@@ -20,6 +20,7 @@
   import Ring from "./Ring.svelte";
   import Settings from "./Settings.svelte";
   import { customTitleBar, dragRegion } from "./Caption.svelte";
+  import { SIDEBAR_DEFAULT, SIDEBAR_MIN, restoreWidth, sidebarMax, snapWidth } from "./sidebar.ts";
 
   type View = "logins" | "codes" | "trash";
   const SECTIONS: { id: View; label: string; key: string }[] = [
@@ -52,6 +53,61 @@
   let detailEl = $state<ReturnType<typeof Detail>>();
   let seq = 0;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  /** Esc closed the open item: lists reloading in the background must not open the first one again. */
+  let userClosed = false;
+
+  // The sidebar's width (round 8, #23): drag the divider, arrow keys on it, double click resets.
+  const SB_KEY = "keylet.sidebarWidth";
+  let innerW = $state(860);
+  let sbWidth = $state(SIDEBAR_DEFAULT);
+  let resizing = $state(false);
+  const sbMax = $derived(sidebarMax(innerW));
+  const sbShown = $derived(Math.min(sbWidth, sbMax));
+  try {
+    sbWidth = restoreWidth(localStorage.getItem(SB_KEY));
+  } catch {
+    /* storage can be unavailable; the default width is fine */
+  }
+  function saveWidth() {
+    try {
+      localStorage.setItem(SB_KEY, String(sbWidth));
+    } catch {
+      /* the width just isn't remembered */
+    }
+  }
+  function resetWidth() {
+    sbWidth = SIDEBAR_DEFAULT;
+    saveWidth();
+  }
+  function startResize(e: PointerEvent) {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = e.currentTarget as HTMLElement;
+    el.setPointerCapture(e.pointerId);
+    const x0 = e.clientX;
+    const w0 = sbShown;
+    resizing = true;
+    const move = (m: PointerEvent) => (sbWidth = snapWidth(w0 + m.clientX - x0, sbMax));
+    const up = () => {
+      resizing = false;
+      el.removeEventListener("pointermove", move);
+      el.removeEventListener("pointerup", up);
+      el.removeEventListener("pointercancel", up);
+      saveWidth();
+    };
+    el.addEventListener("pointermove", move);
+    el.addEventListener("pointerup", up);
+    el.addEventListener("pointercancel", up);
+  }
+  function onResizeKey(e: KeyboardEvent) {
+    const step = e.shiftKey ? 48 : 16;
+    if (e.key === "ArrowLeft") sbWidth = snapWidth(sbShown - step, sbMax);
+    else if (e.key === "ArrowRight") sbWidth = snapWidth(sbShown + step, sbMax);
+    else if (e.key === "Home" || e.key === "Enter") sbWidth = SIDEBAR_DEFAULT;
+    else return;
+    e.preventDefault();
+    saveWidth();
+  }
 
   const trashed = $derived(view === "trash");
   const shownCodes = $derived.by(() => {
@@ -62,6 +118,8 @@
   const ids = $derived(view === "codes" ? shownCodes.map((c) => c.itemId) : rows.map((r) => r.id));
   const hasSel = $derived(!!selId && ids.includes(selId));
   const editing = $derived(mode !== "view");
+  /** The login actions in the toolbar are there, or their place is kept empty (no layout shift). */
+  const showActions = $derived(hasSel && mode === "view");
 
   async function guard(fn: () => Promise<unknown>): Promise<boolean> {
     error = "";
@@ -87,15 +145,16 @@
       rows = p.items;
       next = p.next;
       loaded = true;
-      selId = keep && rows.some((r) => r.id === keep) ? keep : (rows[0]?.id ?? null);
+      selId = keep && rows.some((r) => r.id === keep) ? keep : userClosed ? null : (rows[0]?.id ?? null);
     });
   }
   async function loadCodes(keep?: string | null) {
     try {
       codes = await totpCodes();
       loaded = true;
-      if (keep !== undefined) selId = keep && codes.some((c) => c.itemId === keep) ? keep : (codes[0]?.itemId ?? null);
-      else if (!selId || !codes.some((c) => c.itemId === selId)) selId = codes[0]?.itemId ?? null;
+      if (keep !== undefined) selId = keep && codes.some((c) => c.itemId === keep) ? keep : userClosed ? null : (codes[0]?.itemId ?? null);
+      else if (!userClosed && (!selId || !codes.some((c) => c.itemId === selId))) selId = codes[0]?.itemId ?? null;
+      else if (selId && !codes.some((c) => c.itemId === selId)) selId = null;
     } catch (e) {
       error = friendly(e);
       if (e instanceof ApiError && e.code === "locked") void refreshStatus();
@@ -123,6 +182,8 @@
     mode = "view";
     query = "";
     error = "";
+    userClosed = false;
+    shown = null;
     selId = null;
     rows = [];
     codes = [];
@@ -130,12 +191,22 @@
     void load();
   }
   function select(id: string) {
+    userClosed = false;
     selId = id;
     mode = "view";
+  }
+  /** Esc: closes the open item, back to the empty detail pane, and keeps the list row focused. */
+  function closeItem() {
+    const id = selId;
+    userClosed = true;
+    selId = null;
+    shown = null;
+    if (id) void tick().then(() => document.getElementById(`r-${id}`)?.focus());
   }
   function advance(id: string) {
     const i = rows.findIndex((r) => r.id === id);
     rows = rows.filter((r) => r.id !== id);
+    userClosed = false;
     selId = rows[Math.min(i, rows.length - 1)]?.id ?? null;
     mode = "view";
   }
@@ -175,6 +246,7 @@
     mode = "edit";
   }
   async function saved(d: ItemDetail) {
+    userClosed = false;
     mode = "view";
     rev++;
     if (view === "codes" && !d.hasTotp) {
@@ -237,6 +309,11 @@
       return;
     }
     if (dlg || genOpen || confirmDel || editing) return;
+    if (e.key === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !sheet && selId) {
+      e.preventDefault();
+      closeItem();
+      return;
+    }
     const mod = e.ctrlKey || e.metaKey;
     if (!mod) return;
     const t = e.target as HTMLElement | null;
@@ -288,9 +365,15 @@
   });
 </script>
 
-<div class="win" class:no-side={!sideOpen}>
+<svelte:window bind:innerWidth={innerW} />
+
+<div class="win" class:no-side={!sideOpen} class:resizing style="--sb-w:{sbShown}px">
   {#if sideOpen}
   <aside class="sidebar" aria-label="Vault">
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions -->
+    <div class="sb-resize" role="separator" aria-orientation="vertical" aria-label="Resize sidebar. Arrow keys change the width, Home or double click resets it."
+      aria-valuenow={sbShown} aria-valuemin={SIDEBAR_MIN} aria-valuemax={sbMax} tabindex="0"
+      onpointerdown={startResize} ondblclick={resetWidth} onkeydown={onResizeKey}></div>
     <div class="tb" use:dragRegion>
       <span class="tb-space"></span>
       <div class="capsule" role="group" aria-label="Vault actions">
@@ -300,21 +383,19 @@
       </div>
       <button class="tb-btn round" aria-label="Hide sidebar" title="Hide sidebar (Ctrl+Alt+S)" onclick={() => (sideOpen = false)}><Icon name="sidebar" size={21} /></button>
     </div>
-    {#if !trashed}
-      <div class="search sb-search">
+    <!-- In the Trash the search keeps its place, empty and hidden, so the list does not jump. -->
+    <div class="search sb-search" class:reserved={trashed} inert={trashed}>
         <span class="search-ic"><Icon name="search" /></span>
         <input bind:this={searchEl} type="text" bind:value={query} oninput={onQuery} onkeydown={onSearchKey}
           placeholder="Search" aria-label={view === "codes" ? "Search codes" : "Search logins"} autocomplete="off" spellcheck="false" />
         {#if query}<button class="clear" aria-label="Clear search" onclick={() => { query = ""; onQuery(); searchEl?.focus(); }}><Icon name="close" /></button>{/if}
-      </div>
-    {/if}
+    </div>
     <div class="seg sb-seg" role="tablist" aria-label="Section" tabindex="-1" onkeydown={onSegKey}>
       {#each SECTIONS as s (s.id)}
         <button id="seg-{s.id}" role="tab" aria-selected={view === s.id} tabindex={view === s.id ? 0 : -1}
           aria-keyshortcuts={s.key} title="{s.label} ({s.key.replace('Control', 'Ctrl')})" onclick={() => go(s.id)}>{s.label}</button>
       {/each}
     </div>
-    {#if error}<p class="notice" role="alert">{error}</p>{/if}
 
     <div class="sb-list" role="tabpanel" aria-label={SECTIONS.find((s) => s.id === view)?.label}>
       {#if loaded && ids.length === 0}
@@ -358,6 +439,8 @@
     {#if trashed && rows.length}
       <div class="sb-foot"><button class="secondary small" onclick={() => (dlg = "confirm-empty")}><Icon name="trash" />Empty Trash…</button></div>
     {/if}
+    <!-- Errors float over the foot of the sidebar: they never push the list around. -->
+    {#if error}<p class="notice sb-notice" role="alert">{error}</p>{/if}
   </aside>
   {/if}
 
@@ -368,8 +451,7 @@
       {/if}
       <span class="tb-title">Keylet</span>
       <span class="tb-space"></span>
-      {#if hasSel && mode === "view"}
-        <div class="capsule" role="group" aria-label="Login actions">
+      <div class="capsule" class:reserved={!showActions} inert={!showActions} role="group" aria-label="Login actions">
           {#if trashed}
             <button class="tb-btn" aria-label="Restore" title="Restore this login (Ctrl+Shift+R)" onclick={doRestore}><Icon name="restore" size={21} /></button>
             <button class="tb-btn danger" aria-label="Delete forever…" title="Delete this login forever (Ctrl+Alt+Backspace)" onclick={() => (confirmDel = selId)}><Icon name="trash" size={21} /></button>
@@ -381,12 +463,11 @@
             </button>
             <button class="tb-btn" aria-label="Move to Trash" title="Move to Trash (Ctrl+Backspace)" onclick={doTrash}><Icon name="trash" size={21} /></button>
           {/if}
-        </div>
-      {/if}
+      </div>
       <div class="capsule" role="group" aria-label="Window actions">
+        {#if !sideOpen}<button class="tb-btn" aria-label="Lock" title="Lock Keylet (Ctrl+L)" onclick={() => lock()}><Icon name="lock" size={21} /></button>{/if}
         <button class="tb-btn" aria-label="Devices" title="Devices and sync" aria-pressed={sheet === "devices"} onclick={() => (sheet = "devices")}><Icon name="devices" size={21} /></button>
         <button class="tb-btn" aria-label="Settings" title="Settings (Ctrl+,)" aria-pressed={sheet === "settings"} onclick={() => (sheet = "settings")}><Icon name="sliders" size={21} /></button>
-        {#if !sideOpen}<button class="tb-btn" aria-label="Lock" title="Lock Keylet (Ctrl+L)" onclick={() => lock()}><Icon name="lock" size={21} /></button>{/if}
       </div>
     </div>
     <div class="detail-scroll">
@@ -395,7 +476,7 @@
       {:else}
         <div class="unavail detail-empty">
           <Icon name={trashed ? "trash" : "keyview"} size={40} />
-          <p class="unavail-title">{loaded ? (trashed && ids.length === 0 ? "Nothing to restore" : "Select a login") : ""}</p>
+          <p class="unavail-title">{loaded ? (trashed && ids.length === 0 ? "Nothing to restore" : "Select a login") : " "}</p>
         </div>
       {/if}
     </div>

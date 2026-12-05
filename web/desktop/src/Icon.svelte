@@ -1,10 +1,15 @@
 <script lang="ts">
   // Icons from Lucide (ISC License, https://lucide.dev, lucide-static 0.544.0), the open set closest to the
-  // Mac's SF Symbols: drawn on a 24 grid, rounded caps and joins. Ink only (DESIGN.md), stroke 1.75.
+  // Mac's SF Symbols: drawn on a 24 grid, rounded caps and joins. Ink only (DESIGN.md).
+  // One line weight everywhere (round 8, #5): the stroke is set in rendered pixels (1.5 px up to 22 px
+  // icons, easing to 2 px at 40 px), not in grid units, so a 13 px and a 21 px icon in the same row
+  // look equally heavy instead of the small one looking thin.
   let { name, size = 16 }: { name: string; size?: number } = $props();
+  const px = $derived(size <= 22 ? 1.5 : 1.5 + ((Math.min(size, 40) - 22) * 0.5) / 18);
+  const sw = $derived(Math.round(((px * 24) / size) * 100) / 100);
 </script>
 
-<svg class="ic" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+<svg class="ic" viewBox="0 0 24 24" width={size} height={size} fill="none" stroke="currentColor" stroke-width={sw} stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
   {#if name === "key"}<path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z" /><circle cx="16.5" cy="7.5" r=".5" fill="currentColor" />
   {:else if name === "user"}<path d="M19 21v-2a4 4 0 0 0-4-4H9a4 4 0 0 0-4 4v2" /><circle cx="12" cy="7" r="4" />
   {:else if name === "code"}<rect width="20" height="12" x="2" y="6" rx="2" /><path d="M12 12h.01" /><path d="M17 12h.01" /><path d="M7 12h.01" />

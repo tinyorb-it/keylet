@@ -65,6 +65,18 @@ export interface QuickMethodInfo { method: QuickMethodId; label: string; descrip
 /** `pairedAt`, `lastSeen`: Unix ms. */
 export interface ExtDevice { id: string; name: string; pairedAt: number; lastSeen: number | null }
 export interface NmBrowser { browser: string; installed: boolean; detail: string | null }
+export type BrowserId = "chrome" | "edge" | "brave" | "chromium" | "vivaldi";
+/** One supported browser (Settings > Browser). */
+export interface BrowserRow {
+  id: BrowserId; name: string;
+  /** The browser is installed on this computer. */
+  detected: boolean;
+  /** Keylet's helper (keylet-nm) is registered for it, so the extension can reach this app. */
+  helperInstalled: boolean;
+  /** An extension from this browser is paired. */
+  connected: boolean;
+  detail: string | null;
+}
 export interface SyncStatus {
   configured: boolean; server: string | null; syncing: boolean;
   /** Unix ms of the last round that finished. */
@@ -85,8 +97,13 @@ export interface PairProgress {
   /** The four emoji, once both devices have them (phase "confirm"). */
   sas: string[] | null; peer: string | null; error: string | null;
 }
+/** How long one unlock lasts: while the PC is in use, or a fixed time after the unlock. */
+export type StayUnlocked = "session" | "1h" | "4h" | "8h";
 export interface Settings {
   autoLockMinutes: number; lockOnScreenLock: boolean; clipboardClearSeconds: number;
+  stayUnlocked: StayUnlocked;
+  /** The one-time "Keylet stays in the tray" hint was read. */
+  trayHintShown: boolean;
   shortcut: string; openAtLogin: boolean; theme: "system" | "light" | "dark";
   /** Windows only: Keylet is a passkey provider in Windows. Turning it on can reject `unsupported` (not installed, not Windows 11). */
   windowsPasskeys: boolean;
@@ -148,6 +165,11 @@ export const extList = () => call<ExtDevice[]>("ext_list");
 export const extRemove = (id: string) => call<void>("ext_remove", { id });
 export const nmInstallStatus = () => call<NmBrowser[]>("nm_install_status");
 export const nmInstall = () => call<NmBrowser[]>("nm_install");
+export const browsers = () => call<BrowserRow[]>("browsers");
+/** Registers Keylet's helper for one browser; returns the new rows. */
+export const browserInstall = (id: BrowserId) => call<BrowserRow[]>("browser_install", { id });
+/** Opens the extension's store page, or the browser's own extensions page, in that browser. */
+export const browserOpen = (id: BrowserId, target: "store" | "extensions") => call<void>("browser_open", { id, target });
 
 // ---------------------------------------------------------------- sync + devices
 export const syncStatus = () => call<SyncStatus>("sync_status");
@@ -183,6 +205,10 @@ export const passkeyChooseRespond = (id: string, credentialId: string | null) =>
 export const hidePocket = () => call<void>("hide_pocket");
 /** Shows and focuses the full window, optionally on a route such as "#/main". */
 export const openMain = () => call<void>("open_main");
+/** The "Keylet stays in the tray" hint was read: remembers that and hides the window. */
+export const trayHintDone = () => call<void>("tray_hint_done");
+/** True when the main window has a Mica backdrop (Windows 11) for the sidebar to show. */
+export const windowMaterial = () => call<boolean>("window_material");
 
 // ---------------------------------------------------------------- events
 export interface PairRequest { name: string; sas: string; id: string }
@@ -199,4 +225,6 @@ export const onSyncChanged = (fn: () => void): Promise<UnlistenFn> => listen("sy
 /** The browser extension added or changed a login or passkey: reload the lists. */
 export const onItemsChanged = (fn: () => void): Promise<UnlistenFn> => listen("items-changed", () => fn());
 export const onPairProgress = (fn: (p: PairProgress) => void): Promise<UnlistenFn> => listen<PairProgress>("pair-progress", (e) => fn(e.payload));
+/** The person closed the main window for the first time: show the hint, then call trayHintDone. */
+export const onTrayHint = (fn: () => void): Promise<UnlistenFn> => listen("tray-hint", () => fn());
 export const onPocketShown = (fn: () => void): Promise<UnlistenFn> => listen("pocket-shown", () => fn());

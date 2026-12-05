@@ -1,14 +1,21 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import {
-    extPairRespond, onPairRequest, onPasskeyChoose, onPasskeyConfirm, onVaultLocked, onVaultUnlocked, passkeyChooseRespond, passkeyConfirmRespond,
-    pendingPrompts, type PairRequest, type PasskeyChoose, type PasskeyConfirm,
+    extPairRespond, onPairRequest, onPasskeyChoose, onPasskeyConfirm, onTrayHint, onVaultLocked, onVaultUnlocked, passkeyChooseRespond, passkeyConfirmRespond,
+    pendingPrompts, trayHintDone, windowMaterial, type PairRequest, type PasskeyChoose, type PasskeyConfirm,
   } from "./api.ts";
+  import Icon from "./Icon.svelte";
   import { pairRequest, passkeyChoose, passkeyConfirm, refreshStatus, status } from "./store.ts";
   import Main from "./Main.svelte";
   import Pocket from "./Pocket.svelte";
 
   let route = $state(location.hash === "#/pocket" ? "pocket" : "main");
+  /** First time the main window is closed: tell the person Keylet keeps running in the tray. */
+  let trayHint = $state(false);
+  async function trayHintOk() {
+    trayHint = false;
+    await trayHintDone().catch(() => {});
+  }
 
   async function answer(accept: boolean) {
     const r = $pairRequest;
@@ -28,7 +35,18 @@
     if (r) await passkeyChooseRespond(r.id, credentialId).catch(() => {});
   }
 
+  /** Windows 11 lends the sidebar its Mica backdrop. High contrast and "reduce transparency" keep it solid. */
+  async function setupMaterial() {
+    if (route !== "main") return;
+    const solid = [matchMedia("(forced-colors: active)"), matchMedia("(prefers-reduced-transparency: reduce)")];
+    const on = await windowMaterial().catch(() => false);
+    const apply = () => document.documentElement.classList.toggle("material", on && !solid.some((m) => m.matches));
+    apply();
+    for (const m of solid) m.addEventListener("change", apply);
+  }
+
   onMount(() => {
+    void setupMaterial();
     const onHash = () => (route = location.hash === "#/pocket" ? "pocket" : "main");
     window.addEventListener("hashchange", onHash);
     void refreshStatus();
@@ -38,6 +56,7 @@
       onPairRequest((r) => pairRequest.set(r)),
       onPasskeyConfirm((r) => passkeyConfirm.set(r)),
       onPasskeyChoose((r) => passkeyChoose.set(r)),
+      onTrayHint(() => { if (route === "main") trayHint = true; }),
     ];
     // This window may have been created for a prompt sent before it loaded: replay what's open.
     void Promise.all(offs)
@@ -99,6 +118,22 @@
       {/each}
       <div class="confirm-actions">
         <button class="secondary" onclick={() => choosePasskey(null)}>Cancel</button>
+      </div>
+    </div>
+  </div>
+{/if}
+
+<svelte:window onkeydown={(e) => { if (trayHint && e.key === "Escape") { e.preventDefault(); void trayHintOk(); } }} />
+
+{#if trayHint && route === "main"}
+  <div class="dialog-wrap">
+    <div class="dialog" role="alertdialog" aria-modal="true" aria-labelledby="th-t" aria-describedby="th-d">
+      <div class="hero-icon"><Icon name="shield" /></div>
+      <h1 id="th-t" class="dlg-title">Keylet is still running</h1>
+      <p id="th-d" class="muted">Closing the window keeps Keylet in the tray, next to the clock, so the browser extension and the Pocket keep working. To quit it, right-click the tray icon and choose Quit Keylet.</p>
+      <div class="confirm-actions">
+        <!-- svelte-ignore a11y_autofocus -->
+        <button class="primary" autofocus onclick={trayHintOk}>Got it</button>
       </div>
     </div>
   </div>

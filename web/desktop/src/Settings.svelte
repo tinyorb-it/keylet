@@ -1,10 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import {
-    extList, extRemove, nmInstall, nmInstallStatus, quickDisable, quickEnable, quickMethods, settingsGet, settingsSet, verifyPassword,
-    ApiError, type ExtDevice, type NmBrowser, type QuickMethodInfo, type Settings,
+    browserInstall, browserOpen, browsers as loadBrowsers, extList, extRemove, quickDisable, quickEnable, quickMethods, settingsGet, settingsSet, verifyPassword,
+    ApiError, type BrowserId, type BrowserRow, type ExtDevice, type QuickMethodInfo, type Settings, type StayUnlocked,
   } from "./api.ts";
   import { applyTheme, friendly, refreshStatus, resetIcons, status } from "./store.ts";
+  import Icon from "./Icon.svelte";
   import Reauth from "./Reauth.svelte";
 
   let { onaction }: { onaction: (k: "change" | "kit" | "import" | "export") => void } = $props();
@@ -17,14 +18,18 @@
   let s = $state<Settings | null>(null);
   let methods = $state<QuickMethodInfo[]>([]);
   let devices = $state<ExtDevice[]>([]);
-  let browsers = $state<NmBrowser[]>([]);
+  let rows = $state<BrowserRow[]>([]);
+  /** Everything has been asked once: until then the panels hold their place and show nothing. */
+  let ready = $state(false);
   let error = $state("");
   let note = $state("");
   let shortcut = $state("");
   let enabling = $state<QuickMethodInfo | null>(null);
   let removing = $state<ExtDevice | null>(null);
-  let installing = $state(false);
+  /** The browser whose button is working, so its row can dim without changing size. */
+  let working = $state<BrowserId | null>(null);
   const isWindows = /Windows/.test(navigator.userAgent);
+  const pc = isWindows ? "PC" : "computer";
 
   async function guard(fn: () => Promise<void>) {
     error = "";
@@ -35,14 +40,22 @@
     }
   }
   async function load() {
-    await guard(async () => {
-      s = await settingsGet();
-      shortcut = s.shortcut;
-    });
-    // Each of these may be unsupported on this OS; don't let one failure blank the others.
-    methods = await quickMethods().catch(() => []);
-    devices = await extList().catch(() => []);
-    browsers = await nmInstallStatus().catch(() => []);
+    // Each of these may be unsupported on this OS; don't let one failure blank the others. All are
+    // asked together, and the panels appear once, so rows don't pop in one after another.
+    const [st, m, d, b] = await Promise.all([
+      settingsGet().catch((e) => { error = friendly(e); return null; }),
+      quickMethods().catch(() => []),
+      extList().catch(() => []),
+      loadBrowsers().catch(() => []),
+    ]);
+    if (st) {
+      s = st;
+      shortcut = st.shortcut;
+    }
+    methods = m;
+    devices = d;
+    rows = b;
+    ready = true;
   }
   async function patch(p: Partial<Settings>) {
     await guard(async () => {
@@ -78,20 +91,62 @@
     if (!(await verifyPassword(pw))) throw new ApiError("wrong_password", "wrong password");
     await extRemove(removing.id);
     devices = await extList();
+    rows = await loadBrowsers().catch(() => rows);
   }
-  async function install() {
-    installing = true;
+
+  // ---- browsers (one row each: Not installed / Installed / Connected)
+  type BState = "missing" | "installed" | "connected";
+  const stateOf = (b: BrowserRow): BState => (b.connected ? "connected" : b.helperInstalled ? "installed" : "missing");
+  const STATE_LABEL: Record<BState, string> = { missing: "Not installed", installed: "Installed", connected: "Connected" };
+  const STATE_HELP: Record<BState, string> = {
+    missing: "Keylet's helper isn't set up for this browser yet, so its extension can't reach the app.",
+    installed: "The helper is set up. Add the Keylet extension to the browser, then connect it from its popup.",
+    connected: "The extension is paired with this app.",
+  };
+  const found = $derived(rows.filter((b) => b.detected));
+  const missing = $derived(rows.filter((b) => !b.detected));
+  let hint = $state<{ id: BrowserId; text: string } | null>(null);
+
+  async function installHelper(b: BrowserRow) {
+    working = b.id;
+    hint = null;
     await guard(async () => {
-      browsers = await nmInstall();
+      rows = await browserInstall(b.id);
     });
-    installing = false;
+    working = null;
+    if (!error) hint = { id: b.id, text: "Helper installed. Now add the extension to " + b.name + "." };
+  }
+  async function reconnect(b: BrowserRow) {
+    working = b.id;
+    hint = null;
+    await guard(async () => {
+      rows = await browserInstall(b.id);
+    });
+    working = null;
+    if (!error) hint = { id: b.id, text: "Helper refreshed. In " + b.name + ", click the Keylet button, then Connect." };
+  }
+  async function openIn(b: BrowserRow, target: "store" | "extensions") {
+    hint = null;
+    await guard(() => browserOpen(b.id, target));
   }
   const seen = (ms: number | null) => (ms ? new Date(ms).toLocaleString() : "Never");
+
   const LOCKS = [[0, "Never"], [1, "1 minute"], [5, "5 minutes"], [15, "15 minutes"], [30, "30 minutes"], [60, "1 hour"]] as const;
   // 90 s is the default (same as the Mac). A stored value that isn't listed still gets an option.
   const CLEARS = [[0, "Never"], [10, "10 seconds"], [30, "30 seconds"], [60, "1 minute"], [90, "90 seconds"], [120, "2 minutes"]] as const;
   const LOCK_VALUES: readonly number[] = LOCKS.map(([v]) => v);
   const CLEAR_VALUES: readonly number[] = CLEARS.map(([v]) => v);
+  const STAYS: readonly [StayUnlocked, string][] = [
+    ["session", `While I'm using this ${pc}`], ["1h", "For 1 hour"], ["4h", "For 4 hours"], ["8h", "For 8 hours"],
+  ];
+  const sessionMode = $derived(!s || s.stayUnlocked === "session");
+  const stayHelp = $derived(
+    sessionMode
+      ? isWindows
+        ? "One unlock covers the window, the Pocket and the browser extension. Keylet locks when Windows locks (Win+L), sleeps or you sign out, and after the idle time below with no keyboard or mouse use."
+        : "One unlock covers the window, the Pocket and the browser extension. Keylet locks when the screen locks or the computer sleeps, and after the idle time below with no use of Keylet."
+      : `One unlock covers the window, the Pocket and the browser extension, until the time is up. Locking the screen or sleeping does not lock Keylet. Anyone using this ${pc} meanwhile can use it. Lock now with Ctrl+L.`,
+  );
 
   function tabKey(e: KeyboardEvent) {
     const i = TABS.findIndex((t) => t.id === tab);
@@ -115,19 +170,23 @@
         class:on={tab === t.id} onclick={() => (tab = t.id)}>{t.label}</button>
     {/each}
   </div>
-  {#if error}<p class="notice" role="alert">{error}</p>{/if}
-  {#if note}<p class="muted pad" role="status">{note}</p>{/if}
-
-  <div class="panel" id="sp-{tab}" role="tabpanel" aria-labelledby="st-{tab}" tabindex="-1">
-    {#if tab === "unlock"}
+  <div class="panel" id="sp-{tab}" role="tabpanel" aria-labelledby="st-{tab}" tabindex="-1" aria-busy={!ready}>
+    {#if !ready}
+      <!-- the panel keeps its height while the first answers arrive -->
+    {:else if tab === "unlock"}
       {#if s}
         <div class="s-group">
-          <label for="s-lock">Lock after</label>
-          <select id="s-lock" class="field-in" value={String(s.autoLockMinutes)} onchange={(e) => patch({ autoLockMinutes: Number(e.currentTarget.value) })}>
+          <label for="s-stay">Stay unlocked</label>
+          <select id="s-stay" class="field-in" value={s.stayUnlocked} onchange={(e) => patch({ stayUnlocked: e.currentTarget.value as StayUnlocked })}>
+            {#each STAYS as [v, l]}<option value={v}>{l}</option>{/each}
+          </select>
+          <p class="muted help-slot">{stayHelp}</p>
+          <label for="s-lock">Lock after being idle for</label>
+          <select id="s-lock" class="field-in" disabled={!sessionMode} value={String(s.autoLockMinutes)} onchange={(e) => patch({ autoLockMinutes: Number(e.currentTarget.value) })}>
             {#each LOCKS as [v, l]}<option value={String(v)}>{l}</option>{/each}
             {#if !LOCK_VALUES.includes(s.autoLockMinutes)}<option value={String(s.autoLockMinutes)}>{s.autoLockMinutes} minutes</option>{/if}
           </select>
-          <label class="check"><input type="checkbox" checked={s.lockOnScreenLock} onchange={(e) => patch({ lockOnScreenLock: e.currentTarget.checked })} />Lock when the computer sleeps or the screen locks</label>
+          <label class="check" class:dim={!sessionMode}><input type="checkbox" disabled={!sessionMode} checked={s.lockOnScreenLock} onchange={(e) => patch({ lockOnScreenLock: e.currentTarget.checked })} />Lock when the computer sleeps or the screen locks</label>
         </div>
       {/if}
       <h3 class="s-h">Unlock without typing your password</h3>
@@ -145,6 +204,50 @@
       {/each}
       <p class="muted">Turning one on asks for your master password. Changing your master password turns them all off.</p>
     {:else if tab === "browser"}
+      <h3 class="s-h">Browsers</h3>
+      <p class="muted">Keylet fills in your browser through its extension. Each browser needs a small helper (so the extension can reach this app) and the extension itself.</p>
+      {#each found as b (b.id)}
+        {@const st = stateOf(b)}
+        <div class="s-row browser-row" class:busy={working === b.id} data-browser={b.id} data-state={st}>
+          <div class="b-top">
+            <span class="b-ic" aria-hidden="true"><Icon name="globe" size={20} /></span>
+            <div class="f-main">
+              <p class="row-title">{b.name}</p>
+              <p class="muted">{STATE_HELP[st]}</p>
+            </div>
+            <span class="chip b-state" class:warn={st === "missing"} class:ok={st === "connected"}>
+              {#if st === "connected"}<Icon name="check" size={12} />{/if}{STATE_LABEL[st]}
+            </span>
+          </div>
+          <div class="b-actions">
+            {#if st === "missing"}
+              <button class="secondary small" disabled={working === b.id} onclick={() => installHelper(b)}>Install native host</button>
+              <button class="ghost" onclick={() => openIn(b, "store")}><Icon name="external" size={14} />Extension store page</button>
+            {:else if st === "installed"}
+              <button class="secondary small" onclick={() => openIn(b, "store")}><Icon name="external" size={14} />Open extension store page</button>
+              <button class="ghost" onclick={() => openIn(b, "extensions")}>Load by hand…</button>
+            {:else}
+              <button class="secondary small" disabled={working === b.id} onclick={() => reconnect(b)}><Icon name="refresh" size={14} />Reconnect</button>
+              <button class="ghost" onclick={() => openIn(b, "store")}><Icon name="external" size={14} />Extension store page</button>
+            {/if}
+            <span class="b-hint muted" role="status">{hint?.id === b.id ? hint.text : ""}</span>
+          </div>
+        </div>
+      {:else}
+        <div class="s-row"><p class="muted">No supported browser was found on this computer. Keylet works with Chrome, Edge, Brave, Chromium and Vivaldi.</p></div>
+      {/each}
+      {#if missing.length}
+        <p class="muted">Not found on this computer: {missing.map((b) => b.name).join(", ")}.</p>
+      {/if}
+      <details class="howto">
+        <summary>The extension isn't in the store yet: load it by hand</summary>
+        <ol>
+          <li>Unzip <code>keylet-extension</code> (it comes with the Keylet installer) to a folder you'll keep.</li>
+          <li>Click “Load by hand…” on the browser's row to open its extensions page, and turn on Developer mode.</li>
+          <li>Choose “Load unpacked” and pick that folder, then pin Keylet to the toolbar.</li>
+          <li>Unlock Keylet, click the Keylet button in the browser, then Connect, and check the 6-digit code matches.</li>
+        </ol>
+      </details>
       <h3 class="s-h">Connected browsers</h3>
       {#each devices as d (d.id)}
         <div class="s-row">
@@ -154,15 +257,6 @@
       {:else}
         <p class="muted">No browser is connected yet. Install the Keylet extension, then connect it from its popup.</p>
       {/each}
-      <h3 class="s-h">Browser helper</h3>
-      <p class="muted">Lets the extension talk to this app. Install it once for the browsers on this computer.</p>
-      {#each browsers as b (b.browser)}
-        <div class="s-row">
-          <div class="f-main"><p class="row-title">{b.browser}</p>{#if b.detail}<p class="muted">{b.detail}</p>{/if}</div>
-          <span class="chip" class:warn={!b.installed}>{b.installed ? "Installed" : "Not installed"}</span>
-        </div>
-      {/each}
-      <button class="secondary" onclick={install} disabled={installing}>{installing ? "Installing…" : "Install for browsers"}</button>
     {:else if tab === "general"}
       {#if s}
         <div class="s-group">
@@ -204,6 +298,10 @@
         <p class="notice" role="note">Your system has no keyring; device keys are stored in a private file.</p>
       {/if}
     {/if}
+  </div>
+  <!-- Notices and errors float over the foot of the sheet: they appear without moving the panel. -->
+  <div class="status-slot" aria-live="polite">
+    {#if error}<p class="notice" role="alert">{error}</p>{:else if note}<p class="muted toast" role="status">{note}</p>{/if}
   </div>
 </section>
 

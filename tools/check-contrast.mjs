@@ -54,8 +54,9 @@ const BACKDROPS = [["black", 0], ["grey", 128 / 255], ["white", 1]];
 const min = tokens.contrast.min;
 let failed = 0;
 let count = 0;
-const print = (theme, pair, fg, bg, ratio) => {
-  const ok = ratio >= min;
+const uiMin = tokens.contrast.uiMin ?? 3;
+const print = (theme, pair, fg, bg, ratio, need = min) => {
+  const ok = ratio >= need;
   count++;
   if (!ok) failed++;
   console.log(`${theme.padEnd(6)} ${pair.padEnd(34)} ${fg} ${bg} ${ratio.toFixed(2).padStart(5)}:1  ${ok ? "pass" : "FAIL"}`);
@@ -74,11 +75,26 @@ for (const [name, h] of Object.entries(tokens.monogram.hues)) {
   print("both", `monogram text on ${name}`, tokens.monogram.text, h, contrast(hexRgb(tokens.monogram.text), hexRgb(h)));
 }
 
-console.log("\nIn-glass text over the panel (worst of black / grey / white backdrop)");
-console.log("theme  text                    fill            worst backdrop  effective bg  ratio   result");
-const glassRows = [];
+console.log(`\nUI parts on paper (focus ring, rings, status marks; minimum ${uiMin}:1)`);
+console.log("theme  pair                               fg       bg       ratio   result");
 for (const theme of ["light", "dark"]) {
-  for (const { fg, panel = "fill", layer } of tokens.contrast.glassPairs) {
+  for (const { fg, bg } of tokens.contrast.uiPairs ?? []) {
+    const f = tokens.colors[fg][theme];
+    const b = tokens.colors[bg][theme];
+    print(theme, `${fg} on ${bg}`, f, b, contrast(hexRgb(f), hexRgb(b)), uiMin);
+  }
+}
+
+const glassRows = [];
+const glassGroups = [
+  ["In-glass text over the panel (worst of black / grey / white backdrop)", tokens.contrast.glassPairs, min],
+  [`In-glass UI parts over the panel (minimum ${uiMin}:1)`, tokens.contrast.uiGlassPairs ?? [], uiMin],
+];
+for (const [title, pairs, need] of glassGroups) {
+console.log(`\n${title}`);
+console.log("theme  text                    fill            worst backdrop  effective bg  ratio   result");
+for (const theme of ["light", "dark"]) {
+  for (const { fg, panel = "fill", layer } of pairs) {
     const f = tokens.colors[fg][theme];
     let worst = null;
     for (const [name, grey] of BACKDROPS) {
@@ -90,15 +106,16 @@ for (const theme of ["light", "dark"]) {
       const ratio = contrast(hexRgb(f), bg);
       if (!worst || ratio < worst.ratio) worst = { name, bg, ratio };
     }
-    const ok = worst.ratio >= min;
+    const ok = worst.ratio >= need;
     count++;
     if (!ok) failed++;
     const label = layer ? `${panel} / layer ${layer}` : panel;
-    glassRows.push({ theme, fg, ratio: worst.ratio });
+    if (need === min) glassRows.push({ theme, fg, ratio: worst.ratio });
     console.log(
       `${theme.padEnd(6)} ${`${fg} ${f}`.padEnd(23)} ${label.padEnd(15)} ${worst.name.padEnd(15)} ${hex(worst.bg)}      ${worst.ratio.toFixed(2).padStart(5)}:1  ${ok ? "pass" : "FAIL"}`,
     );
   }
+}
 }
 for (const theme of ["light", "dark"]) {
   const m = Math.min(...glassRows.filter((r) => r.theme === theme).map((r) => r.ratio));

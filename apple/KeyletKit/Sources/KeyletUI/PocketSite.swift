@@ -46,6 +46,7 @@ struct SiteItemRow: View {
                 if !item.username.isEmpty {
                     Text(item.username).keyletType(KeyletTokens.Typography.body)
                         .foregroundStyle(KeyletInk2()).lineLimit(1)
+                        .truncationMode(.middle)
                 }
             }
             Spacer(minLength: 4)

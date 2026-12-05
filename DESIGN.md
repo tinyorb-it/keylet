@@ -11,7 +11,7 @@ colors:
   ink-2-contrast: "#2C313E"
   ink-2-contrast-dark: "#D5DAE4"
   lining: "#5B45E0"
-  lining-dark: "#9D8FFF"
+  lining-dark: "#A99CFF"
   lining-on: "#FFFFFF"
   lining-on-dark: "#0F1014"
   lining-ink: "#3D2BB5"
@@ -211,7 +211,7 @@ The panel is one regular Liquid Glass surface (radius 24). Content sits directly
 Cool near-white paper and near-black ink, one violet accent, and eight saturated monogram hues; everything else is a translucent fill of ink over glass.
 
 ### Primary
-- **Lining Violet** (#5B45E0 light / #9D8FFF dark): the single prominent action in a view ("Copy password", or the view's one primary) and the draining code ring. Label on it is white (#FFFFFF) light and paper (#0F1014) dark. Button carries a faint top highlight (white at .24 light / .30 dark, fading by 52%).
+- **Lining Violet** (#5B45E0 light / #A99CFF dark): the single prominent action in a view ("Copy password", or the view's one primary) and the draining code ring. Label on it is white (#FFFFFF) light and paper (#0F1014) dark. Dark was #9D8FFF until the ring's arc over its track dropped to 2.72:1 on a bright backdrop (3:1 is the minimum for a UI part); #A99CFF gives 3.10:1 there and 8.05:1 for the label. Button carries a faint top highlight (white at .24 light / .30 dark, fading by 52%).
 - **Lining Ink** (#3D2BB5 light / #BDB4FF dark): the same hue pushed to text legibility on glass; used for digit characters in generated passwords and the legend.
 
 ### Neutral
@@ -224,7 +224,7 @@ Cool near-white paper and near-black ink, one violet accent, and eight saturated
 - **Segment On** (rgba(255,255,255,.88) light / rgba(255,255,255,.13) dark): selected segment of segmented controls.
 
 ### Status
-- **OK** (#03673C / #4ADE96), **Warn** (#6E3D00 / #FFB547), **Danger** (#AD202F / #FF8589): copy confirmations, sync dots, "code expires soon", strength meter, offline device lines. The light-mode values are deeper than the pre-glass #16794A / #9A5B00 / #C62E3A for the same legibility reason. Status never stands alone: it comes with an icon, a word, or an underline/weight change. OK text sits on the panel or on paper, never on a Fill: on Fill over glass it drops to 4.0:1 in light mode (`tools/check-contrast.mjs` checks ink, ink-2 and Warn on Fill, not OK).
+- **OK** (#03673C / #4ADE96), **Warn** (#6E3D00 / #FFB547), **Danger** (#AD202F / #FF8589): copy confirmations, sync dots, "code expires soon", strength meter, offline device lines. The light-mode values are deeper than the pre-glass #16794A / #9A5B00 / #C62E3A for the same legibility reason. Status never stands alone: it comes with an icon, a word, or an underline/weight change. OK and Danger text sit on the panel or on paper, never on a Fill: on Fill over glass they drop to about 4.0:1 (light) and 3.6:1 (dark danger), so `tools/check-contrast.mjs` checks ink, ink-2, Warn and Lining Ink on Fill, not OK or Danger.
 
 ### Monogram hues
 Eight saturated hues, assigned to a site by a stable hash of its domain, each with white text (#FFFFFF): Rose #BE123C, Orange #C2410C, Amber #A16207, Green #15803D, Teal #0F766E, Blue #0369A1, Indigo #4338CA, Purple #7E22CE. The same hue washes the top of the panel (radial gradient, 30% light / 36% dark of the hue, fading to transparent by 72%) and fills device avatars. Devices draw from six of them (never Green or Amber, which sit next to the OK and Warn status colours), each device on a screen getting its own while hues last.
@@ -302,7 +302,7 @@ Squircle-feel rounded rectangles nested by size: panel 24, card/code well 16, 48
 - **Form fields (New login):** 36px, 10px radius, vibrant fill, hairline, focus 1.5px ink ring.
 
 ### Rows (results and Codes)
-46px minimum, 10px radius, 28px monogram at left, title (600) over account (Soft Ink). At rest a trailing meta (passkey icon, shield for 2-step); on hover/selection the meta is replaced by copy actions (username, code, password) and a hint ("⏎ Copy"). Selected: vibrant fill 2 plus hairline. A newly saved row flashes a lining wash that fades over 1.4s.
+46px minimum, 10px radius, 28px monogram at left (the site's own icon once it is known, below), title (600) over account (Soft Ink). At rest a trailing meta (passkey icon, shield for 2-step); on hover/selection the meta is replaced by copy actions (username, code, password) and a hint ("⏎ Copy"). Selected: vibrant fill 2 plus hairline. A newly saved row flashes a lining wash that fades over 1.4s.
 
 ### Badges and chips
 - **Badge:** 22px, fully round, vibrant fill with hairline, ink label 11.5px/600 and a Soft Ink icon (13px); 28px when it is a button.
@@ -333,6 +333,59 @@ Saving a new login folds its form into one row at the top of the results: a ghos
 **The Silent Keyboard Rule.** Keyboard-opened and keyboard-driven changes are instant.
 **The Same Glass Rule.** Detail, pairing and settings views open inside the panel, grown from their trigger; no separate window or surface layer.
 
+## Main window (Mac reference)
+
+The Mac vault window is the reference look; the Windows/Linux app matches these numbers. Everything below is read from `apple/KeyletKit/Sources/KeyletUI` (`VaultWindowView`, `ItemRow`, `ItemDetailView`, `Style`, `SidebarSnap`) and the generated tokens. Sizes are points on Mac and CSS px on Windows; the system draws the toolbar, search field and selection on Mac, so Windows draws those to match.
+
+### Frame
+- **Window:** default 860 × 580, minimum 640 × 520. Two columns: sidebar and detail. Sheets are 420 wide (editor, generator) or 460 (recovery kit, change password, import/export) and never taller than the window minus 48 (at most 580, 620 for the 460 ones).
+- **Sidebar:** default 280, minimum 240, maximum 360. A drag that ends within ±12 of 280 snaps to 280; double-click on the divider resets it. Full height, edge to edge, system sidebar material (Mica/acrylic on Windows, solid Fill as the fallback).
+- **Detail:** a column at most 520 wide, left-aligned, 20 padding all round, 16 between blocks.
+- **Sidebar, top to bottom:** toolbar (below), segmented section picker (Logins · Codes · Trash) with 12 padding on every side, then the list or its empty state. The picker is pinned: it never moves when the list empties. A read-only banner, when needed, sits above the picker with 12 padding.
+
+### Toolbar
+System toolbar, icon-only items with a tooltip that carries the shortcut. Sidebar: New Login (`plus`, ⌘N), Password Generator (`dice`, ⌥⌘G), Empty Trash (`trash.slash`, only in Trash with items) and Lock (`lock`, ⌘L). Detail: Edit (`pencil`) and Move to Trash (`trash`); in Trash, Restore (`arrow.uturn.backward`) and Delete Forever (`trash`, confirmation first). Search lives in the sidebar (system search field, prompt "Search"). No custom background material behind the detail toolbar. Disabled (read-only vault) items stay visible.
+
+### List row
+| Part | Value |
+|---|---|
+| Pitch | 46 (38 content + the sidebar's 4 above and below); the same for every row, with or without an account line |
+| Icon column | 28 square, radius 30% of the side (8.4), 12 to the text |
+| Title | Title style, 13.5 / 600, ink, one line, truncated at the end |
+| Account | Body, 13 / 400, Soft Ink, one line, truncated in the middle (an email keeps its domain), digits tabular |
+| Meta column | pinned to the trailing edge, 8 from the text: a favourite star slot, then a has-a-code shield slot, each 16 wide with 4 between, 12 pt medium SF Symbol in Soft Ink; an absent icon leaves its slot empty, so icons line up row to row |
+| Selected | the system's sidebar selection (Windows: Fill 2, radius 10) |
+| Hover | Fill, radius 10, 4 inset from the row's sides; not on the selected row |
+
+Icon column, selection and hover also apply to Pocket rows (30 monogram, 46 tall, same title/account styles). Truncation is the rule everywhere: no list row wraps or changes height.
+
+### Site icon (replaces the letter tile)
+The site's own icon sits on a white tile of the monogram's size and radius: inset to 72% of the side, or full-bleed for a touch icon, with a 1px inside ring of black at 12% (so a white icon doesn't vanish). It never appears on the 84 hero, where a 16px favicon scaled up only looks blurry. While it loads, or when there is none, the letter tile stays (no layout shift: same size). Icons are fetched only from the site's own pages over HTTPS, never from a favicon service; Settings › Show website icons (default on) turns it off and deletes the saved ones.
+
+### Detail
+- **Header:** 56 monogram or icon (radius 16.8), 16 gap, name in Display (26 / 700, rounded), host in Body Soft Ink below.
+- **Field card:** one block, radius 16, rows 1 apart (hairline gap showing the paper), each row Fill, padding 12, at least 56 tall. Caption in Label style (11 / 600, +0.05em, uppercase, Soft Ink), 2 above the value. Value in Body (13) or Secret (17, SF Mono) for the password; the one-time code in Headline (20 / 700, rounded). Trailing actions are icon buttons: eye / eye.slash (reveal), doc.on.doc (copy), 2 apart. A passkey row shows `person.badge.key` in Soft Ink and no action.
+- **Order:** Username, Password, One-time code, Passkey, Websites, Notes.
+
+### Buttons
+| Kind | Spec |
+|---|---|
+| Primary | the system prominent button, large control size, tinted Lining Violet; one per view (The One Tint Rule). Disabled: Soft Ink label on Fill 2 with a hairline, capsule |
+| Secondary | min height 36, 12 horizontal padding, radius 12, Fill (Fill 2 on hover or press), Title label (13.5 / 600), full width in its container; press scales to .98 over 160 ms (not under Reduce Motion) |
+| Icon | 32 × 32 hit area (28 in rows), radius 12, 14 pt medium symbol; Soft Ink at rest, Ink when selected, background Fill (Fill 2 pressed or selected); 92% opacity at rest |
+| Destructive | no red fill. Trash and Delete Forever are toolbar icons; Delete Forever and Empty Trash ask first in a confirmation dialog whose destructive action is the system red. Inline (iOS): Secondary with a Danger label |
+| Text field | min 42 (button height + 6), radius 12, Fill, 12 horizontal padding, 1px hairline at rest, 1.5px Ink ring when focused |
+
+### Icon sizes and weights
+SF Symbols, always one weight family: 12 / medium for row meta, 14 / medium in icon buttons, the system toolbar size in the toolbar, 13 in badges. Soft Ink at rest, Ink when active; colour only for status (OK check, Warn, Danger). Windows uses one icon set drawn to SF Symbols' stroke weights (round caps, about 1.5px at 14).
+
+### Spacing, radii
+- **Spacing:** 4 · 8 · 12 · 16 · 20 (`xs sm md lg xl`). 12 between a row's icon and text, 8 before its meta, 12 inside cards and fields, 16 between detail blocks, 20 around the detail.
+- **Radii:** rows and chips 10, buttons and fields 12, cards 16, sheets 24, monogram 30% of the side (hero fixed 26).
+
+### Windows today, where it differs
+`web/desktop/src/app.css` (wave 1) sets list titles at 15 and accounts at 14 (spec 13.5 / 13), row radius 8 and a 40 content minimum (spec 10 and a 46 pitch), selected rows at Fill 2 Contrast, detail values at 15 (spec 13) and field captions at 12 / +0.06em (spec 11 / +0.05em). The larger Windows sizes may be deliberate for 100% scaling on a desktop monitor; if so, record them here as Windows values rather than leaving the two drifting.
+
 ## Do's and Don'ts
 
 ### Do:
@@ -362,4 +415,4 @@ Saving a new login folds its form into one row at the top of the results: a ghos
 
 ## Token sync
 
-`design/tokens.json` (feeds `tools/gen-tokens.mjs`) is in sync with the build as of 2026-11-16: glass recipe, vibrant fills and hairline (with Increase Contrast variants), in-glass inks and status, the eight monogram hues (keys rose, orange, amber, green, teal, blue, indigo, purple, as named here since the prototype's palette is unnamed), radii, spacing, layout sizes (hero monogram 84, now also in the surface brief), motion durations and the two `linear()` springs, and the type ramp. Glass and shadows are emitted to web CSS only (Apple uses the system material, Android tonal surfaces); native gets the springs as durations only. Left out on purpose: the desktop wallpapers, menu bar and hint pill (staging), the scrim, and the pre-glass Focus/list stylesheet. `tools/check-contrast.mjs` also tests every in-glass text colour against a worst case (the panel over a uniform black, grey or white backdrop, through its contrast/brightness filters); to pass it, light ok and danger were deepened (#0A6A3F → #03673C, #B02432 → #AD202F) and dark danger lightened (#FF7A80 → #FF8589), about 1% OKLCH lightness each, hue unchanged.
+`design/tokens.json` (feeds `tools/gen-tokens.mjs`) is in sync with the build as of 2026-11-16: glass recipe, vibrant fills and hairline (with Increase Contrast variants), in-glass inks and status, the eight monogram hues (keys rose, orange, amber, green, teal, blue, indigo, purple, as named here since the prototype's palette is unnamed), radii, spacing, layout sizes (hero monogram 84, now also in the surface brief), motion durations and the two `linear()` springs, and the type ramp. Glass and shadows are emitted to web CSS only (Apple uses the system material, Android tonal surfaces); native gets the springs as durations only. Left out on purpose: the desktop wallpapers, menu bar and hint pill (staging), the scrim, and the pre-glass Focus/list stylesheet. `tools/check-contrast.mjs` (88 pairs since round 8) tests text at 4.5:1 and UI parts (focus ring, status marks, the code ring's arc over its track) at 3:1, and also tests every in-glass colour against a worst case (the panel over a uniform black, grey or white backdrop, through its contrast/brightness filters); to pass it, light ok and danger were deepened (#0A6A3F → #03673C, #B02432 → #AD202F) and dark danger lightened (#FF7A80 → #FF8589), about 1% OKLCH lightness each, hue unchanged.

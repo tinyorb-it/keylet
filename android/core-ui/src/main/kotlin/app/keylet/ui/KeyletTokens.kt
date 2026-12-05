@@ -29,7 +29,7 @@ object KeyletTokens {
     const val INK_2_CONTRAST_LIGHT: Long = 0xFF2C313EL
     const val INK_2_CONTRAST_DARK: Long = 0xFFD5DAE4L
     const val LINING_LIGHT: Long = 0xFF5B45E0L
-    const val LINING_DARK: Long = 0xFF9D8FFFL
+    const val LINING_DARK: Long = 0xFFA99CFFL
     const val LINING_ON_LIGHT: Long = 0xFFFFFFFFL
     const val LINING_ON_DARK: Long = 0xFF0F1014L
     const val LINING_INK_LIGHT: Long = 0xFF3D2BB5L

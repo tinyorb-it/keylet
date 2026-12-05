@@ -130,6 +130,10 @@ public final class AppModel {
 
     public let settings: KeyletSettings
     public let service: VaultService
+    #if os(macOS)
+    /// Website icons for lists, details and the Pocket (encrypted per-domain cache; see `SiteIconService`).
+    public let siteIcons: SiteIconLoader
+    #endif
     @ObservationIgnored private let clipboard: any Clipboard
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let monotonic: @MainActor () -> ContinuousClock.Instant
@@ -240,6 +244,11 @@ public final class AppModel {
         self.syncStatus = syncSettings.serverURL == nil ? .off : .idle
         self.service = service
         self.settings = settings
+        #if os(macOS)
+        self.siteIcons = SiteIconLoader(
+            directory: service.quickUnlockDirectory.appending(path: "site-icons", directoryHint: .isDirectory),
+            settings: settings)
+        #endif
         self.clipboard = clipboard
         self.now = now
         self.monotonic = monotonic
@@ -710,6 +719,9 @@ public final class AppModel {
         authenticatedAt = nil
         unlockedAt = nil
         sessionID = UUID()
+        #if os(macOS)
+        siteIcons.lock()
+        #endif
         canEdit = true
         if phase == .unlocked || phase == .starting || sessionHeld { phase = .locked }
         sessionHeld = false
@@ -720,6 +732,9 @@ public final class AppModel {
     private func enterUnlocked() async {
         canEdit = await service.canEdit
         phase = .unlocked
+        #if os(macOS)
+        openSiteIcons()
+        #endif
         lastActivity = now()
         unlockedAt = lastActivity
         await refreshRecovery()
@@ -731,6 +746,25 @@ public final class AppModel {
         await refreshQuickUnlock()
         #endif
     }
+
+    #if os(macOS)
+    /// Hands the icon cache this session's key material, off the main path: rows show letters until it is ready.
+    private func openSiteIcons() {
+        let session = sessionID
+        Task { [weak self, service] in
+            guard let secret = try? await service.unlockSecret(), let id = try? await service.vaultID() else { return }
+            guard let self, session == self.sessionID, self.phase == .unlocked else { return }
+            await self.siteIcons.unlock(secret: secret, vaultID: id)
+        }
+    }
+
+    /// Settings › Show website icons.
+    public func setShowSiteIcons(_ on: Bool) {
+        settings.showSiteIcons = on
+        siteIcons.settingChanged()
+        if on { siteIcons.prune(hosts: (items + trashedItems).compactMap(\.primaryHost)) }
+    }
+    #endif
 
     /// For a vault just made by joining another device's vault: the service is already unlocked.
     public func vaultJoined() async {
@@ -983,6 +1017,9 @@ public final class AppModel {
             let live = all.filter { !$0.trashed }
             items = HeroSelection.displayOrder(live)
             trashedItems = all.filter(\.trashed).sorted { $0.modifiedMs > $1.modifiedMs }
+            #if os(macOS)
+            siteIcons.prune(hosts: all.compactMap(\.primaryHost))
+            #endif
         } catch {
             handle(error)
         }

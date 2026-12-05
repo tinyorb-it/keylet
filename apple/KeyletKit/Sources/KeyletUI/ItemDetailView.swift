@@ -9,6 +9,7 @@ struct ItemDetailView: View {
     let onGone: () -> Void
 
     @State private var record: LoginRecord?
+    @State private var history: [HistorySection] = []
     @State private var revealed = false
     @State private var ticker = CodeTicker()
     @State private var confirmDelete = false
@@ -39,6 +40,11 @@ struct ItemDetailView: View {
                         if !record.notes.isEmpty { fieldRow("Notes", record.notes) }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: KeyletTokens.Radii.card))
+
+                    if !history.isEmpty {
+                        AccountHistoryCard(model: model, itemID: item.id, sections: history,
+                                           canRestore: model.canEdit && !item.trashed)
+                    }
                 }
 
                 #if os(iOS)
@@ -51,6 +57,7 @@ struct ItemDetailView: View {
         .task(id: "\(item.id)-\(item.modifiedMs)") {
             revealed = false
             record = await model.login(id: item.id)
+            history = await model.itemHistory(id: item.id)
         }
         .liveCodes(ticker, ids: item.hasTotp && !item.trashed ? [item.id] : [], model: model)
         .onChange(of: scenePhase) { if scenePhase != .active { revealed = false } }

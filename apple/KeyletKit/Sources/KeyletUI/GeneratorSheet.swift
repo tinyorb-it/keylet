@@ -224,6 +224,8 @@ struct GenerateSheet: View {
     let model: AppModel
     @State private var gen = GeneratorModel()
     @State private var flash = CopyFlash()
+    /// What this device remembers of past copies (#26); loaded when the sheet opens, reloaded after a copy.
+    @State private var history: [GeneratorEntryRecord] = []
     /// Counts presses of "Generate another", to turn its arrow once per press.
     @State private var turns = 0
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -251,11 +253,19 @@ struct GenerateSheet: View {
                 controls
 
                 copyButton
+
+                if !history.isEmpty {
+                    GeneratorHistoryList(model: model, entries: history) {
+                        await model.clearGeneratorHistory()
+                        history = await model.generatorHistory()
+                    }
+                }
             }
             .keyletType(KeyletTokens.Typography.body)
             .padding(.horizontal, KeyletTokens.Spacing.lg)
             .padding(.bottom, KeyletTokens.Spacing.md)
         }
+        .task { history = await model.generatorHistory() }
     }
 
     // MARK: Preview
@@ -345,8 +355,13 @@ struct GenerateSheet: View {
         let copied = flash.isActive()
         return Button {
             guard let text = gen.output?.text else { return }
-            model.copyText(text)
             flash.fire()
+            // Copying is "using" the value, so it is remembered here; a slider tick or a new roll never is.
+            let kind: GeneratorKindRecord = gen.mode == .passphrase ? .passphrase : .password
+            Task {
+                await model.copyGenerated(text, kind: kind)
+                history = await model.generatorHistory()
+            }
         } label: {
             Label {
                 Text(copied ? "Copied" : "Copy").contentTransition(.opacity)

@@ -313,6 +313,33 @@ public actor VaultService {
         return try call { try $0.totp(id: id, unixTimeSecs: seconds) }
     }
 
+    // MARK: Account history (#35)
+
+    /// The past values of a login's fields (core: newest first per field, at most 32 each). Read-only.
+    public func itemHistory(id: String) throws -> [HistoryEntryRecord] {
+        try call { try $0.itemHistory(id: id) }
+    }
+
+    /// Sets one field of a login back to an old value. A normal edit: the value it replaces becomes history.
+    public func restoreHistoryValue(id: String, field: HistoryFieldRecord, value: String) throws {
+        try call {
+            let record = try $0.get(id: id)
+            try $0.update(id: id, input: AccountHistory.restoreInput(from: record, field: field, value: value))
+        }
+    }
+
+    // MARK: Generator history (#26)
+
+    /// The last 50 generated values this device remembers, newest first. Local: never synced.
+    public func generatorHistory() throws -> [GeneratorEntryRecord] { try call { try $0.generatorHistory() } }
+
+    /// Remembers a value the person copied or used.
+    public func recordGenerated(_ value: String, kind: GeneratorKindRecord) throws {
+        try call { try $0.recordGenerated(value: value, kind: kind) }
+    }
+
+    public func clearGeneratorHistory() throws { try call { try $0.clearGeneratorHistory() } }
+
     // MARK: Passkeys
 
     /// Stored passkeys that can answer a request for `rpId`; an empty `allowCredentials` allows all.

@@ -89,6 +89,25 @@ import KeyletKit
         #expect(played.suffix(2) == [.delete, .delete])
     }
 
+    @Test func restoringAnOldValueFromHistoryPlaysTheSaveHapticOnlyWhenItWorked() async throws {
+        let (model, dir) = try makeModel()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        var played: [Haptics.Kind] = []
+        Haptics.sink = { played.append($0) }
+        defer { Haptics.sink = nil }
+        await model.start()
+        await model.createVault(password: "correct horse battery staple")
+        let id = try #require(await model.save(login("Alpha"), id: nil))
+        _ = await model.save(login("Beta"), id: id)
+        played = []
+
+        #expect(await model.restoreHistoryValue(itemID: id, field: .password, value: "pw-Alpha"))
+        #expect(played == [.save])
+        played = []
+        #expect(!(await model.restoreHistoryValue(itemID: String(repeating: "0", count: 32), field: .password, value: "x")))
+        #expect(played.isEmpty)
+    }
+
     @Test func aCopiedLoginIsMarkedCopiedForAboutOneAndAHalfSeconds() async throws {
         let (model, dir) = try makeModel()
         defer { try? FileManager.default.removeItem(at: dir) }

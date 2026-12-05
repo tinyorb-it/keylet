@@ -298,8 +298,8 @@ import Testing
 @Suite struct SiteRankingTests {
     static func item(_ id: String, _ title: String, favorite: Bool = false) -> ItemSummary {
         ItemSummary(
-            id: id, title: title, username: "u", primaryHost: nil, hasTotp: false, favorite: favorite,
-            modifiedMs: 0, trashed: false)
+            id: id, kind: .login, title: title, subtitle: "u", username: "u", primaryHost: nil,
+            hasTotp: false, favorite: favorite, modifiedMs: 0, trashed: false, collections: [])
     }
 
     static func cand(_ id: String, _ title: String, _ urls: [String] = [], favorite: Bool = false,

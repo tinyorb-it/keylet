@@ -786,6 +786,98 @@ mod tests {
         }
     }
 
+    #[test]
+    fn hostile_v2_payloads_never_panic_and_count_what_they_drop() {
+        let note = |fields: Vec<(Value, Value)>| Value::Map(fields);
+        let ok_note = || {
+            note(vec![
+                (key(0), Value::Int(1)),
+                (key(16), text("N")),
+                (key(20), text("body")),
+            ])
+        };
+        let coll_id = [3u8; 16];
+        let m = vault_fields::membership_field(&coll_id);
+        let mut joined = ok_note();
+        if let Value::Map(f) = &mut joined {
+            f.push((key(m), Value::Bool(true)));
+            f.push((key(m + 1), Value::Bool(true)));
+        }
+        let payload = |items: Vec<Value>, colls: Vec<Value>| {
+            Value::Map(vec![
+                (key(0), Value::Int(FORMAT_VERSION_2)),
+                (key(1), Value::Int(0)),
+                (key(2), Value::Array(items)),
+                (key(3), Value::Array(colls)),
+            ])
+        };
+        let coll = Value::Map(vec![
+            (key(0), Value::Bytes(coll_id.to_vec())),
+            (key(1), Value::Map(vec![(key(F_TITLE), text("Work"))])),
+        ]);
+        // One good note in one good collection; a membership of an unknown collection stays an
+        // unknown field of the note.
+        let r = import_keylet(
+            &sealed_payload(&payload(vec![joined], vec![coll.clone()])),
+            PW,
+        )
+        .unwrap();
+        assert_eq!((r.items.len(), r.collections.len()), (1, 1));
+        assert_eq!(r.item_collections, [vec![0]]);
+        assert_eq!(r.items[0].extra().len(), 1);
+
+        let bad_items = vec![
+            Value::Null,
+            Value::Array(vec![]),
+            // A key that is not an integer.
+            note(vec![(text("x"), Value::Int(1)), (key(0), Value::Int(1))]),
+            // A negative key.
+            note(vec![
+                (Value::Int(-1), Value::Int(1)),
+                (key(0), Value::Int(1)),
+            ]),
+            // A card whose number is not digits: refused by the vault's rules.
+            note(vec![(key(0), Value::Int(2)), (key(26), text("abc"))]),
+            // An SSH key that is not a key.
+            note(vec![
+                (key(0), Value::Int(4)),
+                (key(48), Value::Map(vec![(key(0), text("x"))])),
+            ]),
+            // A collection used as an item, an unknown type, a settings item.
+            note(vec![(key(0), Value::Int(64)), (key(16), text("c"))]),
+            note(vec![(key(0), Value::Int(99))]),
+            note(vec![(key(0), Value::Int(65))]),
+            // A note over 64 KiB.
+            note(vec![
+                (key(0), Value::Int(1)),
+                (key(20), text(&"x".repeat(65 * 1024))),
+            ]),
+        ];
+        let n = bad_items.len();
+        let bad_colls = vec![
+            Value::Null,
+            Value::Map(vec![(key(0), Value::Bytes(vec![1, 2, 3]))]),
+            Value::Map(vec![
+                (key(0), Value::Bytes(coll_id.to_vec())),
+                (key(1), Value::Int(1)),
+            ]),
+            Value::Map(vec![
+                (key(0), Value::Bytes(coll_id.to_vec())),
+                (key(1), Value::Map(vec![(key(F_TITLE), text("  "))])),
+            ]),
+        ];
+        let r = import_keylet(&sealed_payload(&payload(bad_items, bad_colls)), PW).unwrap();
+        assert_eq!(
+            (r.logins.len(), r.items.len(), r.collections.len()),
+            (0, 0, 0)
+        );
+        let s = r.skipped;
+        assert_eq!(
+            s.other_types + s.too_large + s.invalid + s.empty,
+            u32::try_from(n).unwrap()
+        );
+    }
+
     fn base() -> &'static [u8] {
         static F: OnceLock<Vec<u8>> = OnceLock::new();
         F.get_or_init(archive)

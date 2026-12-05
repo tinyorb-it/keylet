@@ -466,7 +466,7 @@ impl AppState {
         let mut rows: Vec<core::ItemSummary> = v
             .list()?
             .into_iter()
-            .filter(|r| r.trashed == trashed)
+            .filter(|r| r.kind == core::ItemKind::Login && r.trashed == trashed)
             .collect();
         rows.sort_by(|a, b| {
             b.modified_ms
@@ -494,7 +494,7 @@ impl AppState {
         let rows: Vec<_> = v
             .search(query)?
             .into_iter()
-            .filter(|r| !r.trashed)
+            .filter(|r| r.kind == core::ItemKind::Login && !r.trashed)
             .take(limit)
             .collect();
         Ok(Self::summaries(&v, &rows))
@@ -541,7 +541,11 @@ impl AppState {
     pub fn empty_trash(&self) -> ApiResult<u32> {
         let v = self.open_vault()?;
         let mut n = 0;
-        for r in v.list()?.into_iter().filter(|r| r.trashed) {
+        for r in v
+            .list()?
+            .into_iter()
+            .filter(|r| r.kind == core::ItemKind::Login && r.trashed)
+        {
             v.delete_forever(r.id)?;
             n += 1;
         }
@@ -607,6 +611,9 @@ impl AppState {
                 .filter_map(|id| v.get(id.clone()).ok().map(|r| (id, r)))
                 .map(|(id, r)| core::ItemSummary {
                     id,
+                    kind: core::ItemKind::Login,
+                    subtitle: r.username.clone(),
+                    collections: Vec::new(),
                     title: r.title,
                     primary_host: r.urls.first().and_then(|u| crate::dto::host_of(u)),
                     username: r.username,
@@ -616,7 +623,11 @@ impl AppState {
                     trashed: r.trashed_ms.is_some(),
                 })
                 .collect(),
-            None => v.list()?.into_iter().filter(|r| !r.trashed).collect(),
+            None => v
+                .list()?
+                .into_iter()
+                .filter(|r| r.kind == core::ItemKind::Login && !r.trashed)
+                .collect(),
         };
         let now = unix_secs();
         Ok(rows
@@ -719,7 +730,7 @@ impl AppState {
             _ => (ExportFormat::Csv, None),
         };
         let s = v.export_to_file(path, format, (*password).clone(), export_pw)?;
-        Ok(s.logins)
+        Ok(s.logins + s.notes + s.cards + s.identities + s.ssh_keys)
     }
 
     // ------------------------------------------------------------ quick unlock

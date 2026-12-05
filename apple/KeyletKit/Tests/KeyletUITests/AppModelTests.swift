@@ -57,8 +57,8 @@ import KeyletKit
 
     @Test func heroPrefersRecentThenFavouriteThenFirst() {
         func item(_ id: String, fav: Bool = false) -> ItemSummary {
-            ItemSummary(id: id, title: id, username: "", primaryHost: nil, hasTotp: false,
-                        favorite: fav, modifiedMs: 0, trashed: false)
+            ItemSummary(id: id, kind: .login, title: id, subtitle: "", username: "", primaryHost: nil,
+                        hasTotp: false, favorite: fav, modifiedMs: 0, trashed: false, collections: [])
         }
         let items = [item("a"), item("b", fav: true), item("c")]
         #expect(HeroSelection.pick(from: items, lastUsedID: "c")?.item.id == "c")

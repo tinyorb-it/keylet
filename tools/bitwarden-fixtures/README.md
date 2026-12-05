@@ -17,3 +17,10 @@ node ../../../../tools/bitwarden-fixtures/gen.mjs bitwarden.json 'correct horse 
 ```
 
 The salt and IVs are random, so regenerated files differ byte for byte but still decrypt.
+
+`bitwarden.json` holds one or more of every Bitwarden item type (login, note, card, identity,
+SSH key), folders, an organisation collection and a few deliberately broken entries (a card number
+that is not digits, a garbage SSH key, a public key that does not match, an unreadable expiry), so
+the protected fixtures above exercise every type. Whenever `bitwarden.json` changes, regenerate
+both protected files with the commands above; `tests/protected.rs` compares what they import
+with what the plain file imports.

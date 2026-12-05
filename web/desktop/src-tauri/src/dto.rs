@@ -405,6 +405,8 @@ pub fn skip_warnings(s: &core::ImportSkipped) -> Vec<String> {
         (s.empty, "empty entry"),
         (s.too_large, "oversized entry"),
         (s.passkeys_unsupported, "passkey Keylet can't use"),
+        (s.invalid, "entry with unusable details"),
+        (s.fields_dropped, "value that could not be read"),
     ];
     rows.iter()
         .filter(|(n, _)| *n > 0)
@@ -424,6 +426,7 @@ pub fn skip_total(s: &core::ImportSkipped) -> u32 {
         + s.empty
         + s.too_large
         + s.passkeys_unsupported
+        + s.invalid
 }
 
 // ---------------------------------------------------------------- quick unlock, extension, browsers
@@ -488,7 +491,10 @@ mod tests {
     fn summary(username: &str, host: Option<&str>) -> core::ItemSummary {
         core::ItemSummary {
             id: "ab".into(),
+            kind: core::ItemKind::Login,
             title: "Example".into(),
+            subtitle: username.into(),
+            collections: Vec::new(),
             username: username.into(),
             primary_host: host.map(Into::into),
             has_totp: true,
@@ -635,6 +641,8 @@ mod tests {
             empty: 0,
             too_large: 0,
             passkeys_unsupported: 0,
+            invalid: 0,
+            fields_dropped: 0,
         };
         assert_eq!(
             skip_warnings(&s),

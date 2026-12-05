@@ -66,6 +66,12 @@ impl From<KeyletError> for ApiError {
             KeyletError::Io { .. } => Self::new("io", msg),
             KeyletError::NoPendingRecovery
             | KeyletError::InvalidInput { .. }
+            | KeyletError::InvalidItem { .. }
+            | KeyletError::WrongItemKind
+            | KeyletError::TooManyCollections
+            | KeyletError::TooManyMemberships
+            | KeyletError::SshPassphraseRequired
+            | KeyletError::SshWrongPassphrase
             | KeyletError::PasskeyNotAllowed
             | KeyletError::PasskeyUnsupported
             | KeyletError::PasskeyUserVerificationRequired

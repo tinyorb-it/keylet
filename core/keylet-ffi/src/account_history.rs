@@ -144,6 +144,19 @@ impl KeyletVault {
     pub fn clear_generator_history(&self) -> Result<(), KeyletError> {
         self.with_unlocked(|v| v.clear_generator_history())
     }
+
+    /// "Save account history": a vault-wide setting, synced to every device (ADR 0010 B).
+    /// On unless some device turned it off.
+    pub fn account_history_enabled(&self) -> Result<bool, KeyletError> {
+        self.with_unlocked(|v| Ok(v.account_history_enabled()))
+    }
+
+    /// Turns "Save account history" on or off for the whole vault. Off: values written from
+    /// now on (on devices with this version) are not kept once replaced; history already kept
+    /// stays. Devices that have not updated keep recording until they do.
+    pub fn set_account_history(&self, on: bool) -> Result<(), KeyletError> {
+        self.with_unlocked(|v| v.set_account_history(on))
+    }
 }
 
 #[cfg(test)]
@@ -177,6 +190,30 @@ mod tests {
             totp: None,
             favorite: false,
         }
+    }
+
+    #[test]
+    fn account_history_switch_over_ffi() {
+        let (_d, v) = make();
+        assert!(v.account_history_enabled().unwrap());
+        let id = v.add(input("pw0", "me")).unwrap();
+        v.update(id.clone(), input("pw1", "me")).unwrap();
+        v.set_account_history(false).unwrap();
+        assert!(!v.account_history_enabled().unwrap());
+        v.update(id.clone(), input("pw2", "me")).unwrap();
+        v.update(id.clone(), input("pw3", "me")).unwrap();
+        let pw: Vec<_> = v
+            .item_history(id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.field == HistoryFieldRecord::Password)
+            .map(|e| e.value)
+            .collect();
+        assert_eq!(pw, ["pw1", "pw0"]);
+        // The settings item is never listed.
+        assert_eq!(v.list().unwrap().len(), 1);
+        v.set_account_history(true).unwrap();
+        assert!(v.account_history_enabled().unwrap());
     }
 
     #[test]

@@ -16,7 +16,7 @@ use crate::{
     persist::{Delta, Restore, SyncState},
     registry::{Anchor, Registry},
     ring::{KeyId, KeyRing, MAX_RING},
-    state::{ItemState, SecretValue, Write},
+    state::{HistoryPolicy, ItemState, SETTINGS_ITEM_ID, SecretValue, Write},
     vv::VersionVector,
 };
 use keylet_cbor::Value;
@@ -208,6 +208,8 @@ pub struct Engine {
     /// Uploads planned and not yet confirmed, by ticket. In memory only.
     uploads: BTreeMap<u64, InFlight>,
     next_ticket: u64,
+    /// Behave like a build from before ADR 0010 B (tests only).
+    legacy_history: bool,
 }
 
 /// An upload handed to the platform that has no server id yet.
@@ -344,14 +346,18 @@ impl core::fmt::Debug for Engine {
     }
 }
 
-fn apply_op(items: &mut BTreeMap<ItemId, ItemState>, op: &Op) {
+fn apply_op(items: &mut BTreeMap<ItemId, ItemState>, op: &Op, policy: &HistoryPolicy) {
     match &op.body {
         OpBody::ItemPut { item_id, writes } => {
             let st = items
                 .entry(*item_id)
                 .or_insert_with(|| ItemState::new(*item_id));
             for (f, v) in writes {
-                st.put(*f, Write::new(op.hlc, op.device_id, v.get().clone()));
+                st.put_with(
+                    *f,
+                    Write::new(op.hlc, op.device_id, v.get().clone()),
+                    policy,
+                );
             }
         }
         OpBody::ItemPurge { item_id } => items
@@ -360,6 +366,11 @@ fn apply_op(items: &mut BTreeMap<ItemId, ItemState>, op: &Op) {
             .purge(),
         _ => {}
     }
+}
+
+/// True for an item op on the settings item.
+fn touches_settings(op: &Op) -> bool {
+    matches!(&op.body, OpBody::ItemPut { item_id, .. } | OpBody::ItemPurge { item_id } if *item_id == SETTINGS_ITEM_ID)
 }
 
 impl Engine {
@@ -413,6 +424,7 @@ impl Engine {
             mailbox_server: None,
             uploads: BTreeMap::new(),
             next_ticket: 0,
+            legacy_history: false,
         }
     }
 
@@ -1592,8 +1604,11 @@ impl Engine {
         let is_device = op.as_ref().is_some_and(|o| o.body.is_device_op());
         let is_item = op.as_ref().is_some_and(|o| o.body.is_item_op());
         let effective = is_item && self.registry.accepts(&d, &dpk, s);
+        let mut policy_changed = false;
         if effective && let Some(op) = &op {
-            apply_op(&mut self.items, op);
+            let policy = self.history_policy();
+            apply_op(&mut self.items, op, &policy);
+            policy_changed = touches_settings(op) && self.history_policy() != policy;
         }
         let named = match op.as_ref().map(|o| (&o.body, o.epoch)) {
             Some((OpBody::VkRotate { epoch, commit, .. }, e)) if e == self.genesis_key().0 => {
@@ -1612,6 +1627,11 @@ impl Engine {
         );
         if !late {
             self.vv.set(d, s);
+        }
+        if policy_changed {
+            // The toggle timeline moved: re-derive every register under it (ADR 0010 B).
+            self.rebuild_items();
+            rep.items_rebuilt = true;
         }
         if let Some(id) = named {
             self.retry_skipped(Some(id), rep);
@@ -1653,18 +1673,57 @@ impl Engine {
         }
     }
 
-    /// Items = base ⊔ every valid op still in the log.
+    /// Items = base ⊔ every valid op still in the log, under the history policy that the
+    /// settings item in that same union describes (two passes, so the result does not depend
+    /// on the order ops are applied in).
     fn rebuild_items(&mut self) {
-        let mut items = self.base.clone();
         for (k, h) in &mut self.log {
-            if let Some(op) = h.op.as_ref().filter(|o| o.body.is_item_op()) {
+            if h.is_item_op() {
                 h.effective = self.registry.accepts(&k.0, &h.dpk, k.1);
-                if h.effective {
-                    apply_op(&mut items, op);
-                }
             }
         }
+        let valid = || {
+            self.log
+                .values()
+                .filter(|h| h.effective)
+                .filter_map(|h| h.op.as_ref())
+                .filter(|o| o.body.is_item_op())
+        };
+        let mut settings: BTreeMap<ItemId, ItemState> = self
+            .base
+            .get(&SETTINGS_ITEM_ID)
+            .map(|s| (SETTINGS_ITEM_ID, s.clone()))
+            .into_iter()
+            .collect();
+        for op in valid().filter(|o| touches_settings(o)) {
+            apply_op(&mut settings, op, &HistoryPolicy::keep_all());
+        }
+        let policy = if self.legacy_history {
+            HistoryPolicy::keep_all()
+        } else {
+            HistoryPolicy::from_settings(settings.get(&SETTINGS_ITEM_ID))
+        };
+        let mut items = self.base.clone();
+        for op in valid() {
+            apply_op(&mut items, op, &policy);
+        }
         self.items = items;
+    }
+
+    /// The history policy the current items describe (ADR 0010 B).
+    pub fn history_policy(&self) -> HistoryPolicy {
+        if self.legacy_history {
+            return HistoryPolicy::keep_all();
+        }
+        HistoryPolicy::from_settings(self.items.get(&SETTINGS_ITEM_ID))
+    }
+
+    /// Test hook: from now on behave like a build from before ADR 0010 B, which keeps every
+    /// replaced write and treats the settings item as an ordinary unknown item.
+    #[doc(hidden)]
+    pub fn emulate_pre_history_setting(&mut self) {
+        self.legacy_history = true;
+        self.rebuild_items();
     }
 
     // ---- sync ------------------------------------------------------------------------
@@ -1730,11 +1789,14 @@ impl Engine {
             })
             .map(|(k, _)| *k)
             .collect();
+        // A stable op's past is complete here (every op with a lower HLC from any trusted
+        // device is held), so the timeline at its id is final when it is folded.
+        let policy = self.history_policy();
         for k in &stable {
             if let Some(h) = self.log.remove(k)
                 && let Some(op) = &h.op
             {
-                apply_op(&mut self.base, op);
+                apply_op(&mut self.base, op, &policy);
                 if let OpBody::ItemPut { item_id, .. } | OpBody::ItemPurge { item_id } = &op.body {
                     self.dirty_base.insert(*item_id);
                 }

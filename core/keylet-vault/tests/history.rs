@@ -189,3 +189,63 @@ fn values_are_never_debug_printed() {
     assert!(!printed.contains("hunter2-secret"), "{printed}");
     assert!(!printed.contains("pw0"), "{printed}");
 }
+
+// ---- "Save account history" (ADR 0010 B) ----------------------------------------------
+
+#[test]
+fn account_history_is_on_by_default_and_the_switch_persists() {
+    let (_d, path, mut v) = new_vault();
+    assert!(v.account_history_enabled());
+    v.set_account_history(false).unwrap();
+    assert!(!v.account_history_enabled());
+    // Setting the same value again writes nothing.
+    let seq = v.engine().version_vector().get(v.engine().device_id());
+    v.set_account_history(false).unwrap();
+    assert_eq!(v.engine().version_vector().get(v.engine().device_id()), seq);
+    // The settings item is not a login: it never shows in the list.
+    assert!(v.list().is_empty());
+    drop(v);
+    let v = LockedVault::open(&path)
+        .unwrap()
+        .unlock(PW, keys())
+        .unwrap();
+    assert!(!v.account_history_enabled());
+    assert!(v.list().is_empty());
+}
+
+#[test]
+fn with_history_off_new_values_are_not_kept_and_earlier_history_stays() {
+    let (_d, path, mut v) = new_vault();
+    let id = v.add(login()).unwrap();
+    change(&mut v, &id, |l| l.password = "pw1".into());
+    v.set_account_history(false).unwrap();
+    change(&mut v, &id, |l| l.password = "pw2".into());
+    change(&mut v, &id, |l| l.password = "pw3".into());
+    let h = v.item_history(&id).unwrap();
+    // "pw0" was history already; "pw1" was the value when the switch went off (written while
+    // history was on, so it is kept like earlier history); "pw2" was written while off.
+    assert_eq!(values(&h, HistoryField::Password), ["pw1", "pw0"]);
+    // Restore with history off: the old value comes back, the replaced one is not kept.
+    change(&mut v, &id, |l| l.password = "pw0".into());
+    assert_eq!(v.get(&id).unwrap().as_login().unwrap().password, "pw0");
+    let h = v.item_history(&id).unwrap();
+    assert_eq!(values(&h, HistoryField::Password), ["pw1", "pw0"]);
+    // The same after a restart (state rebuilt from base and log).
+    drop(v);
+    let mut v = LockedVault::open(&path)
+        .unwrap()
+        .unlock(PW, keys())
+        .unwrap();
+    assert_eq!(
+        values(&v.item_history(&id).unwrap(), HistoryField::Password),
+        ["pw1", "pw0"]
+    );
+    // Back on: recording resumes from now; nothing written while off comes back.
+    v.set_account_history(true).unwrap();
+    change(&mut v, &id, |l| l.password = "pw4".into());
+    change(&mut v, &id, |l| l.password = "pw5".into());
+    assert_eq!(
+        values(&v.item_history(&id).unwrap(), HistoryField::Password),
+        ["pw4", "pw1", "pw0"]
+    );
+}

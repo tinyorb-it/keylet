@@ -77,6 +77,15 @@ private struct VaultBrowser: View {
     /// The window's height, so sheets are never taller than the window that presents them.
     @State private var windowHeight: CGFloat = 580
 
+    /// Leading edge of the content toolbar on the Mac (next to the sidebar toggle, as before).
+    private static var actionPlacement: ToolbarItemPlacement {
+        #if os(macOS)
+        .navigation
+        #else
+        .automatic
+        #endif
+    }
+
     private var sheetHeight: CGFloat { min(580, max(320, windowHeight - 48)) }
 
     private var listed: [ItemSummary] {
@@ -139,30 +148,6 @@ private struct VaultBrowser: View {
             .frame(maxHeight: .infinity, alignment: .top)
             .searchable(text: $query, placement: .sidebar, prompt: "Search")
             .searchFocused($searchFocused)
-            .toolbar {
-                ToolbarItem {
-                    Button { model.editorRequest = .new } label: { Label("New Login", systemImage: "plus") }
-                        .help("New login (⌘N)")
-                        .disabled(!model.canEdit)
-                }
-                #if os(macOS)
-                ToolbarItem {
-                    Button { model.generatorRequested = true } label: { Label("Password Generator…", systemImage: "dice") }
-                        .help("Password Generator (⌥⌘G)")
-                }
-                if section == .trash && !model.trashedItems.isEmpty {
-                    ToolbarItem {
-                        Button { model.emptyTrashRequested = true } label: { Label("Empty Trash…", systemImage: "trash.slash") }
-                            .help("Delete everything in the Trash forever")
-                            .disabled(!model.canEdit)
-                    }
-                }
-                #endif
-                ToolbarItem {
-                    Button { model.lock() } label: { Label("Lock Keylet", systemImage: "lock") }
-                        .help("Lock Keylet (⌘L)")
-                }
-            }
             .navigationSplitViewColumnWidth(
                 min: SidebarSnap.minWidth, ideal: SidebarSnap.defaultWidth, max: SidebarSnap.maxWidth)
         } detail: {
@@ -174,6 +159,35 @@ private struct VaultBrowser: View {
                 } else {
                     ContentUnavailableView("Select a login", systemImage: "key.viewfinder")
                 }
+            }
+        }
+        // Window-level actions sit in the window toolbar, not in the sidebar column's. A toolbar declared inside the
+        // sidebar column is laid out against the sidebar's trailing edge, so while the column animates open or closed
+        // AppKit re-lays out and re-renders every item (and its glass) on each frame. That was half the main-thread time
+        // of the animation (the #11 stutter); items in the window toolbar keep their place and the animation is
+        // just the split view's frame.
+        .toolbar {
+            ToolbarItem(placement: Self.actionPlacement) {
+                Button { model.editorRequest = .new } label: { Label("New Login", systemImage: "plus") }
+                    .help("New login (⌘N)")
+                    .disabled(!model.canEdit)
+            }
+            #if os(macOS)
+            ToolbarItem(placement: Self.actionPlacement) {
+                Button { model.generatorRequested = true } label: { Label("Password Generator…", systemImage: "dice") }
+                    .help("Password Generator (⌥⌘G)")
+            }
+            if section == .trash && !model.trashedItems.isEmpty {
+                ToolbarItem(placement: Self.actionPlacement) {
+                    Button { model.emptyTrashRequested = true } label: { Label("Empty Trash…", systemImage: "trash.slash") }
+                        .help("Delete everything in the Trash forever")
+                        .disabled(!model.canEdit)
+                }
+            }
+            #endif
+            ToolbarItem(placement: Self.actionPlacement) {
+                Button { model.lock() } label: { Label("Lock Keylet", systemImage: "lock") }
+                    .help("Lock Keylet (⌘L)")
             }
         }
         .syncSubtitle(model)

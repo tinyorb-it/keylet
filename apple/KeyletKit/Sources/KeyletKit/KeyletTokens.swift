@@ -17,7 +17,7 @@ public enum KeyletTokens {
         public static let ink = Palette.dynamic(light: 0x14161C, dark: 0xECEEF3)
         public static let ink2 = Palette.dynamic(light: 0x323847, dark: 0xCDD2DD)
         public static let ink2Contrast = Palette.dynamic(light: 0x2C313E, dark: 0xD5DAE4)
-        public static let lining = Palette.dynamic(light: 0x5B45E0, dark: 0x9D8FFF)
+        public static let lining = Palette.dynamic(light: 0x5B45E0, dark: 0xA99CFF)
         public static let liningOn = Palette.dynamic(light: 0xFFFFFF, dark: 0x0F1014)
         public static let liningInk = Palette.dynamic(light: 0x3D2BB5, dark: 0xBDB4FF)
         public static let ok = Palette.dynamic(light: 0x03673C, dark: 0x4ADE96)

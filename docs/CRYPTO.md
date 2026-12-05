@@ -166,6 +166,15 @@ Not part of the vault and not synced: a per-device cache of each login's site ic
 - **Fetching** (same rule as the Windows app, `icons.rs`): the site's own home page and `/favicon.ico` over HTTPS, public host names only, no cookies, 4 redirects, 512 KB page, 300 KB icon. No favicon service. Refetched after 30 days (the old icon shows meanwhile and is kept if the refresh fails) or when the login's address changes; a miss is retried after 3 days. Turning Settings › Show website icons off deletes the folder.
 - **Not specified in §3/§4.** This derivation and file format are not an Envelope kind and are not in the test vectors; they have had no external review. Same asset class as the ADR 0003 §1 device-key stopgap: a cache of non-secret public images whose only secret is membership.
 
+### 5.7 Website icon cache (Windows, round 8 #28)
+The Windows app keeps the same kind of per-device cache as §5.6 under `<vault folder>/cache/site-icons/`. Same design, different cipher (the Windows app already links XChaCha20-Poly1305; no new primitive is introduced):
+- **Keys.** HKDF-SHA256 over `KeyletVault::unlock_secret()` (32 bytes), `salt = vault_id`, `info = "keylet/v1/desktop/site-icons/content"` and `"…/name"`. Held only while unlocked: the `vault-locked` event drops them and everything decrypted.
+- **File name.** `hex(HMAC-SHA256(name key, host)[..16]).icon`.
+- **File.** `0x01 ‖ nonce[24] ‖ XChaCha20-Poly1305(record) ‖ tag`, associated data `"keylet/v1/desktop/site-icon|" ‖ vault_id ‖ "|" ‖ file name`. The record is fetched-at, checked-at, a full-bleed flag, the MIME type and the image bytes (PNG, JPEG, GIF, WebP, ICO or SVG, re-checked by signature when read).
+- **Key change.** `keys.check` is a sealed empty record under the content key. If it does not open at unlock (another vault, or a password change made a new unlock secret), every `.icon` file is deleted and the check is written again. Unencrypted files from the first release are deleted on the first unlock.
+- **Fetching and freshness.** Unchanged from the first release (site's own origin over HTTPS, public names only). A hit is fresh for 30 days; a miss, or a failed refresh (the old icon is kept), waits 3 days. Turning Settings › Show website icons off deletes the folder.
+- **Status.** Not an Envelope kind, not in the test vectors, no external review (as §5.6).
+
 ## 6. Vault state, op-log and sync messages
 
 ### 6.1 Items

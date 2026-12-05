@@ -167,9 +167,16 @@ pub async fn site_icon(
         return Ok(None);
     }
     let icons = std::sync::Arc::clone(icons.inner());
-    tauri::async_runtime::spawn_blocking(move || icons.get(&host).map(|i| (*i).clone()))
-        .await
-        .map_err(|e| ApiError::internal(e.to_string()))
+    // The cache is encrypted under keys from the vault's unlock secret: locked, it has none.
+    let Some((vault_id, secret)) = state.icon_key() else {
+        icons.lock();
+        return Ok(None);
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        icons.get(&host, &secret, &vault_id).map(|i| (*i).clone())
+    })
+    .await
+    .map_err(|e| ApiError::internal(e.to_string()))
 }
 
 #[tauri::command]
@@ -364,8 +371,18 @@ pub async fn settings_get(state: State<'_, AppState>) -> ApiResult<Settings> {
 }
 
 #[tauri::command]
-pub async fn settings_set(state: State<'_, AppState>, patch: SettingsPatch) -> ApiResult<Settings> {
-    run(&state, move |s| s.settings_set(&patch)).await
+pub async fn settings_set(
+    state: State<'_, AppState>,
+    icons: State<'_, std::sync::Arc<crate::icons::IconCache>>,
+    patch: SettingsPatch,
+) -> ApiResult<Settings> {
+    // Show website icons turned off: the saved icons are deleted, not just hidden.
+    let off = patch.site_icons == Some(false);
+    let out = run(&state, move |s| s.settings_set(&patch)).await?;
+    if off {
+        icons.purge();
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------- windows

@@ -217,6 +217,18 @@ impl AppState {
             .ok_or_else(|| ApiError::new("no_vault", "There is no vault yet."))
     }
 
+    /// What the site-icon cache keys come from: this vault's id and its unlock secret. `None` while
+    /// locked. (Not activity: icons loading in the background must not hold the idle lock off.)
+    pub fn icon_key(&self) -> Option<(String, Zeroizing<[u8; 32]>)> {
+        let v = self.handle().ok().flatten()?;
+        if !v.is_unlocked() {
+            return None;
+        }
+        let secret = Zeroizing::new(v.unlock_secret().ok()?);
+        let key: [u8; 32] = secret.as_slice().try_into().ok()?;
+        Some((v.vault_id().ok()?, Zeroizing::new(key)))
+    }
+
     /// The vault, which must be unlocked. Counts as activity for the idle lock.
     fn open_vault(&self) -> ApiResult<Arc<KeyletVault>> {
         let v = self.handle()?.ok_or_else(ApiError::locked)?;

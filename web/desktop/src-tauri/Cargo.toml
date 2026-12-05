@@ -43,6 +43,9 @@ keylet-pair = { path = "../../../core/keylet-pair" }
 keylet-crypto = { path = "../../../core/keylet-crypto" }
 url = "=2.5.9"
 sha2 = "=0.11.1"
+hkdf = "=0.13.0"
+hmac = "=0.13.0"
+chacha20poly1305 = "=0.11.0"
 keylet-sync = { path = "../../../core/keylet-sync" }
 # Sync transport (ADR 0007 section 9): rustls with the ring provider (no aws-lc, which needs cmake
 # and NASM on Windows) and the platform certificate verifier; no native-tls.

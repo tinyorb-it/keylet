@@ -32,6 +32,9 @@ struct SiteItemRow: View {
     let browser: String
     let selected: Bool
     let code: TotpCode?
+    /// The code was just copied (shows "Copied" in place of the digits).
+    var copied = false
+    var animated = true
     let fill: () -> Void
     let copy: (CopyKind) -> Void
     @State private var hovering = false
@@ -85,21 +88,13 @@ struct SiteItemRow: View {
         .accessibilityAction(named: "Copy code") { if item.hasTotp { copy(.code) } }
     }
 
-    /// The live one-time code with a copy button.
+    /// The live one-time code; click it to copy (it reads "Copied" for 1.5 s, no icon).
     private var inlineCode: some View {
-        Button { copy(.code) } label: {
-            HStack(spacing: 4) {
-                Text(code.map { groupedCode($0.code) } ?? "--- ---")
-                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundStyle(KeyletTokens.Colors.ink)
-                    .contentTransition(.identity)
-                Image(systemName: "doc.on.doc").font(.system(size: 11)).foregroundStyle(KeyletInk2())
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("Copy one-time code")
-        .accessibilityValue(code.map(spokenCode) ?? "Loading")
-        .help("Copy one-time code")
+        CodeCopyButton(
+            code: code, copied: copied,
+            animated: animated,
+            font: .system(size: 12, weight: .semibold, design: .monospaced), ringSize: nil
+        ) { copy(.code) }
     }
 
     private var copyMenu: some View {

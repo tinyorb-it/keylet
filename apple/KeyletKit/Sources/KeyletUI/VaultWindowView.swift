@@ -260,7 +260,6 @@ private struct VaultBrowser: View {
         .onChange(of: query) { runSearch() }
         .onChange(of: section) { selection = nil }
         .onChange(of: model.findTick) { searchFocused = true }
-        .onAppear { if ProcessInfo.processInfo.environment["KEYLET_PROFILE_SELECT"] != nil { Task { try? await Task.sleep(for: .seconds(3)); selection = model.items.first?.id } } }
     }
 
     #if os(macOS)
@@ -295,20 +294,11 @@ private struct CodeListRow: View {
         HStack(spacing: KeyletTokens.Spacing.md) {
             ItemIdentity(item: item)
             Spacer(minLength: 0)
-            // The code and countdown read as one element; the copy button stays separate.
-            HStack(spacing: KeyletTokens.Spacing.sm) {
-                Text(code.map { groupedCode($0.code) } ?? "--- ---")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
-                    .contentTransition(.identity)
-                if let code { CodeRing(remaining: Int(code.secondsRemaining), period: Int(code.period), size: 16) }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(item.username.isEmpty ? item.title : "\(item.title), \(item.username)")
-            .accessibilityValue(code.map(spokenCode) ?? "Loading")
-            Button { Task { await model.copy(.code, itemID: item.id) } } label: { Image(systemName: "doc.on.doc") }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Copy one-time code for \(item.title)")
-                .help("Copy one-time code")
+            // The code is the control: click it and it reads "Copied" for 1.5 s (no copy icon, #22).
+            CodeCopyButton(
+                code: code, copied: model.isCopied(.code, itemID: item.id),
+                animated: model.lastCopy?.animated ?? true
+            ) { Task { await model.copy(.code, itemID: item.id) } }
         }
         .tag(item.id)
     }

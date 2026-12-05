@@ -117,14 +117,14 @@ final class KeyletMacUITests: KeyletMacTestCase {
     func testPocketShowsHero() throws {
         launch(seed: true, extra: ["--pocket-open"])
         // Presence checks only: the Pocket is a panel, so nothing in it is clicked or typed into.
-        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "hero code button\n\(windowsTree)")
+        XCTAssertTrue(exists(app.buttons["Copy code"].firstMatch, 30), "hero code button\n\(windowsTree)")
         XCTAssertTrue(app.descendants(matching: .any)["2-step"].firstMatch.exists, "2-step chip")
         XCTAssertTrue(app.searchFields["Search"].firstMatch.exists || app.textFields["Search"].firstMatch.exists, "Pocket search")
     }
 
     func testPocketDevicesListsDemoDevices() throws {
         launch(seed: true, extra: ["--pocket-open", "--seed-demo-devices"])
-        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "Pocket hero\n\(windowsTree)")
+        XCTAssertTrue(exists(app.buttons["Copy code"].firstMatch, 30), "Pocket hero\n\(windowsTree)")
         try click(app.buttons["Devices"].firstMatch, "Devices footer button")
         XCTAssertTrue(exists(app.staticTexts["devices.summary"], 20), "devices screen\n\(windowsTree)")
         for name in ["Sam's iPad", "Work MacBook"] {
@@ -143,7 +143,7 @@ final class KeyletMacUITests: KeyletMacTestCase {
     /// Context menu > Remove… > master password: the sheet opens inside the Pocket and the device moves to Removed.
     func testPocketDevicesRemoveDevice() throws {
         launch(seed: true, extra: ["--pocket-open", "--seed-demo-devices"])
-        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "Pocket hero\n\(windowsTree)")
+        XCTAssertTrue(exists(app.buttons["Copy code"].firstMatch, 30), "Pocket hero\n\(windowsTree)")
         try click(app.buttons["Devices"].firstMatch, "Devices footer button")
         XCTAssertTrue(exists(app.staticTexts["devices.summary"], 20), "devices screen\n\(windowsTree)")
         let byLabel = { (name: String) in
@@ -169,7 +169,7 @@ final class KeyletMacUITests: KeyletMacTestCase {
     /// Locking (the Vault > Lock Keylet shortcut) while the remove step is open closes it and clears the typed password.
     func testPocketLockClosesRemoveStep() throws {
         launch(seed: true, extra: ["--pocket-open", "--seed-demo-devices"])
-        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "Pocket hero\n\(windowsTree)")
+        XCTAssertTrue(exists(app.buttons["Copy code"].firstMatch, 30), "Pocket hero\n\(windowsTree)")
         try click(app.buttons["Devices"].firstMatch, "Devices footer button")
         XCTAssertTrue(exists(app.staticTexts["devices.summary"], 20), "devices screen\n\(windowsTree)")
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Sam's iPad")).firstMatch
@@ -190,7 +190,7 @@ final class KeyletMacUITests: KeyletMacTestCase {
         try type(Self.demoPassword, into: unlockField, "Master password field")
         try requireForeground()
         unlockField.typeKey(.return, modifierFlags: [])
-        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 60), "Pocket hero after unlock\n\(windowsTree)")
+        XCTAssertTrue(exists(app.buttons["Copy code"].firstMatch, 60), "Pocket hero after unlock\n\(windowsTree)")
         try click(app.buttons["Devices"].firstMatch, "Devices footer button")
         XCTAssertTrue(exists(app.staticTexts["devices.summary"], 20), "devices screen again\n\(windowsTree)")
         XCTAssertFalse(field.exists, "remove step stays closed after unlock")

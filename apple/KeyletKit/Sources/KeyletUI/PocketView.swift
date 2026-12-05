@@ -428,7 +428,8 @@ private struct PocketMain: View {
     private func siteRow(_ row: SiteRow, index: Int, site: BrowserSite) -> some View {
         SiteItemRow(
             row: row, browser: site.browserName, selected: index == siteSelection,
-            code: siteTicker.codes[row.id], fill: { fill(row) },
+            code: siteTicker.codes[row.id], copied: model.isCopied(.code, itemID: row.id),
+            animated: model.lastCopy?.animated ?? true, fill: { fill(row) },
             copy: { kind in Task { await model.copy(kind, itemID: row.id) } })
             .id(row.id)
     }
@@ -632,6 +633,7 @@ struct HeroView: View {
     /// Natural height of the hero (so the Mac panel can hug it).
     var onHeight: ((CGFloat) -> Void)?
     @State private var ticker = CodeTicker()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var copied: CopyKind? {
         model.lastCopy?.itemID == item.id ? model.lastCopy?.kind : nil
@@ -675,8 +677,14 @@ struct HeroView: View {
             Button {
                 Task { await model.copy(.password, itemID: item.id) }
             } label: {
-                Label(copied == .password ? "Copied" : "Copy password",
-                      systemImage: copied == .password ? "checkmark" : "doc.on.doc")
+                Label {
+                    Text(copied == .password ? "Copied" : "Copy password")
+                        .contentTransition(.opacity)
+                } icon: {
+                    CopyIcon(copied: copied == .password, animated: model.lastCopy?.animated ?? true)
+                }
+                    .animation(CopyFeedback.animation(reduceMotion: reduceMotion, animated: model.lastCopy?.animated ?? true),
+                               value: copied == .password)
                     .frame(maxWidth: .infinity, minHeight: KeyletTokens.Layout.buttonXlHeight - 16)
                     .foregroundStyle(KeyletTokens.Colors.liningOn)
                     #if os(macOS)
@@ -692,10 +700,10 @@ struct HeroView: View {
                     Task { await model.copy(.code, itemID: item.id) }
                 } label: {
                     HStack {
-                        LiveCodeLabel(code: ticker.codes[item.id])
+                        // The code is the control: it reads "Copied" for 1.5 s, no copy icon (#22).
+                        LiveCodeLabel(code: ticker.codes[item.id], copied: copied == .code,
+                                      animated: model.lastCopy?.animated ?? true)
                         Spacer()
-                        Image(systemName: copied == .code ? "checkmark" : "doc.on.doc")
-                            .foregroundStyle(KeyletInk2())
                     }
                     .padding(.horizontal, KeyletTokens.Spacing.lg)
                     .frame(minHeight: 56)
@@ -703,8 +711,9 @@ struct HeroView: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel("Copy one-time code")
-                .help("Copy one-time code (Option-Return)")
+                .accessibilityLabel("Copy code")
+                .accessibilityValue(copied == .code ? "Copied" : ticker.codes[item.id].map(spokenCode) ?? "Loading")
+                .help("Copy code (Option-Return)")
             }
         }
         .padding(.horizontal, KeyletTokens.Spacing.xl)

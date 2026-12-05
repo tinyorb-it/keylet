@@ -134,7 +134,7 @@ final class MacAccessibilityAuditTests: KeyletMacTestCase {
 
     func testAuditPocket() throws {
         launch(seed: true, extra: ["--pocket-open"])
-        let code = app.buttons["Copy one-time code"].firstMatch
+        let code = app.buttons["Copy code"].firstMatch
         XCTAssertTrue(exists(code, 30), "Pocket hero")
         let panel = app.dialogs.firstMatch
         audit("pocket", in: panel)
@@ -142,7 +142,7 @@ final class MacAccessibilityAuditTests: KeyletMacTestCase {
 
     func testAuditPocketDevices() throws {
         launch(seed: true, extra: ["--pocket-open", "--seed-demo-devices"])
-        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "Pocket hero")
+        XCTAssertTrue(exists(app.buttons["Copy code"].firstMatch, 30), "Pocket hero")
         try click(app.buttons["Devices"].firstMatch, "Devices footer button")
         XCTAssertTrue(exists(app.staticTexts["devices.summary"], 20), "devices screen")
         audit("pocketDevices", in: app.dialogs.firstMatch)
@@ -150,7 +150,7 @@ final class MacAccessibilityAuditTests: KeyletMacTestCase {
 
     func testAuditPocketRemoveDevice() throws {
         launch(seed: true, extra: ["--pocket-open", "--seed-demo-devices"])
-        XCTAssertTrue(exists(app.buttons["Copy one-time code"].firstMatch, 30), "Pocket hero")
+        XCTAssertTrue(exists(app.buttons["Copy code"].firstMatch, 30), "Pocket hero")
         try click(app.buttons["Devices"].firstMatch, "Devices footer button")
         let row = app.descendants(matching: .any).matching(NSPredicate(format: "label == %@", "Sam's iPad")).firstMatch
         try requireForeground()

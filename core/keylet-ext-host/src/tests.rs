@@ -2030,3 +2030,53 @@ mod transport {
         assert!(!path.exists());
     }
 }
+
+// ------------------------------------------------------------------ preferences (section 9)
+
+#[tokio::test]
+async fn prefs_answers_with_defaults_even_while_locked() {
+    let rig = Rig::new(false);
+    let mut c = rig.client().await;
+    let r = c.call("prefs", json!({})).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(r["blocked"], json!([]));
+    assert_eq!(r["show_list"], true);
+    // Every other data op is still refused while locked.
+    assert_eq!(c.err("list", json!({})).await, "locked");
+}
+
+#[tokio::test]
+async fn prefs_reports_what_the_app_set_and_tells_confirmed_sessions() {
+    let rig = Rig::new(true);
+    let mut a = rig.client().await;
+    a.call("status", json!({})).await; // the first valid frame confirms the session
+    let ini = rig.paired_browser("Chrome").await;
+    let b = rig.session(ini).await; // never sent a frame: not confirmed
+
+    let p = ExtensionPreferences {
+        blocked_sites: vec!["example.com".into(), "bank.co.uk".into()],
+        show_list_on_focus: false,
+    };
+    rig.core.set_preferences(p.clone());
+    let ev = a.ini.unframe(&a.sink.next().unwrap());
+    assert_eq!(ev["ev"], "prefs");
+    assert_eq!(
+        b.sink.count(),
+        1,
+        "an unconfirmed session hears nothing (only its open2)"
+    );
+    let r = a.call("prefs", json!({})).await;
+    assert_eq!(r["blocked"], json!(["example.com", "bank.co.uk"]));
+    assert_eq!(r["show_list"], false);
+    assert_eq!(rig.core.preferences(), p);
+
+    // The same settings again are not news.
+    let sent = a.sink.count();
+    rig.core.set_preferences(p);
+    assert_eq!(a.sink.count(), sent);
+    // Matching the extension runs on that reply is the shared vector (prefs.rs).
+    assert!(blocked_sites::is_blocked(
+        "login.example.com",
+        &rig.core.preferences().blocked_sites
+    ));
+}

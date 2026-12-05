@@ -5,9 +5,12 @@
     type Field, type ItemDetail, type ItemSummary, type TotpCode,
   } from "./api.ts";
   import { applyTheme, friendly, groupCode, refreshStatus, status } from "./store.ts";
+  import CodeButton from "./CodeButton.svelte";
   import Generator from "./Generator.svelte";
   import Icon from "./Icon.svelte";
   import Mono from "./Mono.svelte";
+  import Morph from "./Morph.svelte";
+  import { COPY_FLASH_MS } from "./motion.ts";
   import Unlock from "./Unlock.svelte";
 
   let query = $state("");
@@ -85,7 +88,7 @@
     if (!(await guard(() => copyField(id, field)))) return false;
     copied = { id, field };
     clearTimeout(copiedTimer);
-    copiedTimer = setTimeout(() => (copied = null), 1600);
+    copiedTimer = setTimeout(() => (copied = null), COPY_FLASH_MS);
     return true;
   }
   async function copyAndHide(id: string, field: Field) {
@@ -215,7 +218,7 @@
 {#snippet copyBtn(id: string, field: Field, label: string, ic: string)}
   {@const done = copied?.id === id && copied.field === field}
   <button type="button" class="icon-btn" class:done aria-label={done ? "Copied" : label} title={done ? "Copied" : label} tabindex={-1} onclick={(e) => (e.stopPropagation(), void copy(id, field))}>
-    <Icon name={done ? "check" : ic} />
+    <Morph a={ic} b="check" on={done} />
   </button>
 {/snippet}
 
@@ -253,23 +256,21 @@
             <div class="field code-field">
               <div style="min-width:0"><dt>Password</dt><dd class="trunc" style={shown !== null ? "font-family:var(--keylet-font-secret)" : ""}>{shown ?? "••••••••••"}</dd></div>
               <span style="display:flex">
-                <button type="button" class="icon-btn" aria-label={shown !== null ? "Hide password" : "Show password"} aria-pressed={shown !== null} onclick={reveal}><Icon name="eye" /></button>
+                <button type="button" class="icon-btn" aria-label={shown !== null ? "Hide password" : "Show password"} aria-pressed={shown !== null} onclick={reveal}><Morph a="eye" b="eye-off" on={shown !== null} /></button>
                 {@render copyBtn(item.id, "password", "Copy password", "copy")}
               </span>
             </div>
           {/if}
           {#if item.hasTotp}
+            <!-- The code is the copy button (round 8, #22): press it, it says "Copied" for 1.5 s. -->
             <div class="field code-field">
-              <div><dt>Code</dt><dd class="code">{itemCode ? groupCode(itemCode.code) : "······"}</dd></div>
-              <span style="display:flex;align-items:center;gap:6px">
-                {#if itemCode}
-                  <span class="ring" class:low={itemCode.remaining <= 5} role="img" aria-label="{itemCode.remaining} seconds left">
-                    <svg viewBox="0 0 22 22" width="30" height="30"><circle class="track" cx="11" cy="11" r="9" /><circle class="arc" cx="11" cy="11" r="9" stroke-dasharray={RING} stroke-dashoffset={RING * (1 - itemCode.remaining / itemCode.period)} /></svg>
-                    <span>{itemCode.remaining}</span>
-                  </span>
-                {/if}
-                {@render copyBtn(item.id, "totp", "Copy code", "copy")}
-              </span>
+              <div><dt>Code</dt><dd><CodeButton class="code" code={itemCode ? groupCode(itemCode.code) : "······"} low={!!itemCode && itemCode.remaining <= 5} copied={copied?.id === item.id && copied.field === "totp"} onclick={() => copy(item!.id, "totp")} /></dd></div>
+              {#if itemCode}
+                <span class="ring" class:low={itemCode.remaining <= 5} role="img" aria-label="{itemCode.remaining} seconds left">
+                  <svg viewBox="0 0 22 22" width="30" height="30"><circle class="track" cx="11" cy="11" r="9" /><circle class="arc" cx="11" cy="11" r="9" stroke-dasharray={RING} stroke-dashoffset={RING * (1 - itemCode.remaining / itemCode.period)} /></svg>
+                  <span>{itemCode.remaining}</span>
+                </span>
+              {/if}
             </div>
           {/if}
         </dl>
@@ -300,7 +301,7 @@
           {#each codes.slice(0, 8) as c (c.itemId)}
             <button type="button" class="code-card" class:low={c.remaining <= 5} aria-label="Copy code for {c.title}" onclick={() => copy(c.itemId, "totp")}>
               <span class="cc-title trunc">{c.title}</span>
-              <span class="cc-code">{copied?.id === c.itemId && copied.field === "totp" ? "Copied" : groupCode(c.code)}</span>
+              <span class="cc-code swap" class:on={copied?.id === c.itemId && copied.field === "totp"}><span class="sw-a">{groupCode(c.code)}</span><span class="sw-b">Copied</span></span>
               <span class="bar-t"><span style="width:{(c.remaining / c.period) * 100}%"></span></span>
             </button>
           {/each}
@@ -312,7 +313,7 @@
           {#each rows as r, i (r.id)}
             <li id={`row-${i}`} role="option" aria-selected={i === sel} class="row" class:sel={i === sel} onmousemove={() => (sel = i)}>
               <button class="row-main" tabindex={-1} onclick={() => openItem(r.id)}>
-                <Mono title={r.title} host={r.host} size={32} />
+                <Mono title={r.title} host={r.host} size={30} />
                 <span class="row-text">
                   <span class="row-title trunc" title={r.title}>{r.title}</span>
                   {#if r.subtitle}<span class="row-sub trunc">{r.subtitle}</span>{/if}

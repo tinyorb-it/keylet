@@ -376,7 +376,6 @@ select.field-in { appearance: auto; }
 .reserved { visibility: hidden; }
 /* Errors float over the foot of the sidebar instead of pushing the list. */
 .sb-notice { position: absolute; left: 8px; right: 8px; bottom: 8px; margin: 0; z-index: 7; background: var(--keylet-paper); box-shadow: inset 0 0 0 1px var(--keylet-hairline), 0 8px 20px -8px rgba(15,16,20,.35); }
-.sidebar > .tb { height: 50px; padding: 0 6px 0 10px; gap: 6px; border-bottom: 0; }
 .detailcol > .tb { height: 50px; border-bottom: 0; padding: 0 8px 0 21px; gap: 8px; }
 .detailcol > .tb.has-caption { padding-right: 146px; }
 .win.no-side .detailcol > .tb { padding-left: 8px; }
@@ -513,3 +512,160 @@ select.field-in:disabled { opacity: .55; }
 .body-wait { min-height: 220px; }
 .pk-notice { position: absolute; left: 12px; right: 12px; bottom: 60px; margin: 0; z-index: 3; background: var(--keylet-paper); box-shadow: inset 0 0 0 1px var(--keylet-hairline), 0 8px 20px -8px rgba(15,16,20,.35); }
 .main-shell .dialog .dlg-title { margin: 0; }
+
+
+/* ================================================================ Round 8, wave 2
+   Matches the Mac window numbers in DESIGN.md "Main window (Mac reference)": list rows, meta slots,
+   detail type, buttons. Adds the micro-interactions (#21), the Codes that copy when pressed (#22), the
+   generator's chips and strength meter (#25) and the blur under the sidebar's head (#33).
+   Motion rules (DESIGN.md "Motion"): everything here is silent under Reduce Motion, and silent when
+   the last input was a key press (`html[data-input="key"]`, set in motion.ts). */
+
+/* ---- one icon (or word) that crossfades into another: the Copy morph. Both are always in the
+   box, stacked, so the box never changes size. */
+.swap { --swap-scale: .8; display: inline-grid; align-items: center; justify-items: center; width: var(--w, auto); height: var(--h, auto); }
+.swap > * { grid-area: 1 / 1; transition: opacity var(--keylet-dur-copy) var(--keylet-ease-out), transform var(--keylet-dur-copy) var(--keylet-ease-out), filter var(--keylet-dur-copy) var(--keylet-ease-out); }
+.swap > .sw-a, .swap > .sw-b { display: inline-flex; align-items: center; }
+.swap > .sw-b { opacity: 0; transform: scale(var(--swap-scale)); filter: blur(2px); }
+.swap.on > .sw-a { opacity: 0; transform: scale(var(--swap-scale)); filter: blur(2px); }
+.swap.on > .sw-b { opacity: 1; transform: none; filter: none; }
+.swap:not(.on) > .sw-b, .swap.on > .sw-a { pointer-events: none; }
+/* Words move less than icons do. */
+.code-btn .swap, .wide-btn .swap, .cc-code.swap { --swap-scale: .96; }
+html[data-input="key"] .swap > *, html[data-input="key"] .chip-t, html[data-input="key"] .chip-t .ct-check,
+html[data-input="key"] .sw-track, html[data-input="key"] .sw-track::after, html[data-input="key"] .st-bar { transition: none !important; }
+html[data-input="key"] .row.flash::after { display: none; }
+@media (prefers-reduced-motion: reduce) {
+  .swap > *, .chip-t, .chip-t .ct-check, .sw-track, .sw-track::after, .st-bar, .code-btn { transition: none !important; }
+  .row.flash::after { animation: none; opacity: 0; }
+  .primary:active, .secondary:active, .chip-t:active, .code-btn:active { transform: none !important; }
+}
+
+/* ---- a one-time code that copies when pressed (#22) */
+.code-btn { display: inline-flex; align-items: center; margin: -3px -7px; padding: 3px 7px; border-radius: 8px; font: inherit; color: inherit; text-align: left; transition: background var(--keylet-dur-color), transform var(--keylet-dur-press) var(--keylet-ease-out); }
+@media (hover: hover) and (pointer: fine) { .code-btn:hover { background: var(--keylet-fill-2); } }
+.code-btn:active { transform: scale(.98); }
+.code-btn .cb-digits { font: inherit; letter-spacing: inherit; font-variant-numeric: tabular-nums; }
+.code-btn .cb-done { gap: 5px; font: 600 13.5px / 1.2 var(--keylet-font-ui); letter-spacing: 0; color: var(--keylet-ink); }
+.code-btn .cb-done .ic { color: var(--keylet-ok); }
+.code-btn.low .cb-digits { color: var(--keylet-warn); }
+.d-fields .d-code { font: var(--keylet-type-headline-weight) var(--keylet-type-headline-size) / 1.15 var(--keylet-font-display); letter-spacing: 0.03em; }
+.row-code { margin: 0; padding: 4px 6px; font: 600 15px / 1 var(--keylet-font-display); letter-spacing: 0.03em; }
+.row-code .swap { min-width: 68px; justify-items: end; }
+.row-code .cb-done { font-size: 13px; }
+.field .code-btn.code, .code-field .code-btn { font: var(--keylet-type-code-weight) var(--keylet-type-code-size) / 1.15 var(--keylet-font-display) !important; letter-spacing: var(--keylet-type-code-tracking); }
+.code-card .cc-code.swap { justify-items: start; }
+.code-card .cc-code .sw-b { color: var(--keylet-ink); font-size: 15px; }
+
+/* ---- strength meter (#25), as on the Mac: four capsules and a word; never colour alone */
+.strength { display: flex; align-items: center; gap: 10px; min-height: 18px; }
+.st-bars { display: flex; gap: 3px; width: 96px; flex: none; }
+.st-bar { flex: 1; height: 4px; border-radius: 2px; background: var(--keylet-fill-2); transition: background var(--keylet-dur-color); }
+.strength.bad .st-bar.on { background: var(--keylet-danger); }
+.strength.mid .st-bar.on { background: var(--keylet-warn); }
+.strength.good .st-bar.on { background: var(--keylet-ok); }
+.st-word { font: 13px / 1.2 var(--keylet-font-ui); color: var(--keylet-ink-2); white-space: nowrap; }
+.e-pw-meta .strength { min-height: 22px; }
+
+/* ---- the generator (#25) */
+.gen-seg { margin: 0 0 12px; }
+.gen-seg button { height: 30px; }
+.gen-seg [role="radio"][aria-checked="true"] { background: var(--keylet-segment-on); color: var(--keylet-ink); box-shadow: 0 1px 2px rgba(15,16,20,.12), inset 0 0 0 1px var(--keylet-hairline); }
+.secret-card { display: flex; align-items: flex-start; gap: 8px; margin: 0 0 10px; padding: 8px 8px 8px 14px; border-radius: var(--keylet-radius-card); background: var(--keylet-fill); box-shadow: inset 0 0 0 1px var(--keylet-hairline); }
+.secret-card .secret { flex: 1; min-width: 0; margin: 0; padding: 6px 0; background: none; box-shadow: none; border-radius: 0; min-height: calc(3 * 1.5em + 12px); }
+.secret-card .icon-btn { flex: none; background: var(--keylet-fill); }
+.gen-status { margin: 0 0 12px; min-height: 20px; display: flex; align-items: center; }
+.gen-status > p { margin: 0; }
+.gen-len { display: flex; align-items: baseline; justify-content: space-between; }
+.gen-len .gen-label { margin: 0; }
+.gen-len .num { font-weight: 600; font-variant-numeric: tabular-nums; min-width: 2ch; text-align: right; }
+.range { margin: 6px 0 0; }
+.chips { display: flex; flex-wrap: wrap; align-content: flex-start; gap: 8px; margin: 12px 0 14px; min-height: 68px; }
+.chips-note { margin: 0; font-size: 12.5px; }
+/* DESIGN.md "Chip (toggle)": 30px, radius 10, Fill; pressed is Fill 2, a 1.5px Soft Ink ring, Ink text and a leading check (its place is always kept). */
+.chip-t { display: inline-flex; align-items: center; gap: 4px; height: 30px; padding: 0 12px 0 8px; border-radius: var(--keylet-radius-chip); background: var(--keylet-fill); box-shadow: inset 0 0 0 1px var(--keylet-hairline); color: var(--keylet-ink-2); font: 600 13px / 1 var(--keylet-font-ui); transition: background var(--keylet-dur-color), box-shadow var(--keylet-dur-color), color var(--keylet-dur-color), transform var(--keylet-dur-press) var(--keylet-ease-out); }
+.chip-t .ct-check { width: 13px; height: 13px; display: grid; place-items: center; opacity: 0; transform: scale(.8); transition: opacity var(--keylet-dur-color), transform var(--keylet-dur-color) var(--keylet-ease-out); }
+.chip-t.on { background: var(--keylet-fill-2); box-shadow: inset 0 0 0 1.5px var(--keylet-ink-2); color: var(--keylet-ink); }
+.chip-t.on .ct-check { opacity: 1; transform: none; }
+@media (hover: hover) and (pointer: fine) { .chip-t:not(.on):hover { background: var(--keylet-fill-2); color: var(--keylet-ink); } }
+.chip-t:active { transform: scale(.97); }
+.chip-t[aria-disabled="true"] { cursor: default; }
+.chip-t[aria-disabled="true"]:active { transform: none; }
+.wide-btn { width: 100%; height: 42px; gap: 8px; }
+.gen-actions { margin-top: 2px; }
+
+/* ---- buttons and fields, to the Mac numbers (DESIGN.md "Buttons") */
+.primary, .secondary { padding: 0 12px; font: 600 13.5px / 1 var(--keylet-font-ui); }
+.primary:active:not(:disabled), .secondary:active:not(:disabled) { transform: scale(.98); }
+.icon-btn { width: 32px; height: 32px; border-radius: var(--keylet-radius-button); background: var(--keylet-fill); opacity: .92; transition: background var(--keylet-dur-color), color var(--keylet-dur-color), opacity var(--keylet-dur-color); }
+.icon-btn:hover { opacity: 1; }
+.row-actions .icon-btn, .icon-btn.compact { width: 28px; height: 28px; }
+.d-fields .icon-btn { background: var(--keylet-fill); opacity: 1; }
+.field-in { height: 42px; border-radius: var(--keylet-radius-button); padding: 0 12px; }
+.field-in.area { height: auto; padding: 10px 12px; border-radius: var(--keylet-radius-button); }
+.editor-sheet .field-in, .big-sheet .field-in { height: 42px; border-radius: var(--keylet-radius-button); padding: 0 12px; font-size: 14px; }
+.editor-sheet .field-in.area, .big-sheet .field-in.area { height: auto; padding: 10px 12px; }
+.e-pw-row .field-in { flex: 1; }
+.sheet-close { width: 32px; height: 32px; }
+
+/* ---- switches: the thumb leans into the press (#21) */
+.sw-track::after { transform-origin: left center; transition: transform var(--keylet-dur-press) var(--keylet-ease-out); }
+.switch:active input:not(:disabled) + .sw-track::after { transform: scaleX(1.18); }
+.switch input:checked + .sw-track::after { transform-origin: right center; transform: translateX(16px); }
+.switch:active input:checked:not(:disabled) + .sw-track::after { transform: translateX(16px) scaleX(1.18); }
+
+/* ---- the sidebar: the list scrolls under a head that blurs what slides beneath it (#33). Nothing
+   is painted at rest, so there is no band; only while content is under the head does it blur, with
+   the lower edge feathered out. */
+.sb-body { position: relative; flex: 1; min-height: 0; }
+.sb-head { position: absolute; z-index: 4; top: 0; left: 0; right: 0; display: flex; flex-direction: column; isolation: isolate; }
+.sb-head::before { content: ""; position: absolute; z-index: -1; inset: 0 0 -16px 0; pointer-events: none; opacity: 0; -webkit-backdrop-filter: blur(18px) saturate(1.3); backdrop-filter: blur(18px) saturate(1.3); -webkit-mask-image: linear-gradient(#000 calc(100% - 16px), transparent); mask-image: linear-gradient(#000 calc(100% - 16px), transparent); transition: opacity var(--keylet-dur-pop) var(--keylet-ease-out); }
+.sb-head.scrolled::before { opacity: 1; }
+html[data-input="key"] .sb-head::before { transition: none; }
+@media (prefers-reduced-motion: reduce) { .sb-head::before { transition: none; } }
+/* Transparency effects off (Windows setting) or forced colours: no blur, so the strip behind the toolbar is the
+   sidebar's own surface, solid, and the rows slide under it instead of showing through the buttons. */
+@media (prefers-reduced-transparency: reduce) { .sb-head::before { -webkit-backdrop-filter: none; backdrop-filter: none; background: linear-gradient(var(--keylet-fill), var(--keylet-fill)), var(--keylet-paper); transition: none; } }
+@media (forced-colors: active) { .sb-head::before { -webkit-backdrop-filter: none; backdrop-filter: none; background: Canvas; transition: none; } }
+.sb-head > .tb { flex: none; height: 50px; padding: 0 6px 0 10px; gap: 6px; border-bottom: 0; }
+.sb-list { position: absolute; inset: 0; flex: none; overflow-y: auto; padding: calc(var(--head-h, 132px) + 2px) 0 10px; scroll-padding-top: calc(var(--head-h, 132px) + 4px); }
+.sb-search { padding: 6px 12px 0; }
+.sb-search .search-ic { left: 24px; }
+.sb-search .clear { right: 18px; }
+/* Logins · Codes · Trash fills the sidebar's width, 12 round it (DESIGN.md "Frame"). */
+.sb-seg { display: flex; align-self: stretch; margin: 12px; }
+.sb-seg button { flex: 1 1 0; min-width: 0; padding: 0 8px; }
+
+/* ---- list rows: one pitch (46 = 38 + 4 above and below), icon column, title over account, meta slots */
+.sb-list .rows { padding: 0 4px; gap: 0; }
+.sb-list .rows > .row { position: relative; height: 38px; min-height: 0; margin: 4px 0; border-radius: var(--keylet-radius-row); padding: 0 8px 0 0; }
+.sb-list .row-main { height: 38px; min-height: 0; padding: 0 0 0 8px; gap: 12px; border-radius: var(--keylet-radius-row); }
+.sb-list .row-text { gap: 0; justify-content: center; }
+.sb-list .row-title { font: var(--keylet-type-title-weight) var(--keylet-type-title-size) / 1.25 var(--keylet-font-ui); }
+.sb-list .row-sub { font: var(--keylet-type-body-weight) var(--keylet-type-body-size) / 1.25 var(--keylet-font-ui); font-variant-numeric: tabular-nums; }
+.sb-list .row.sel { background: var(--keylet-fill-2); box-shadow: none; }
+@media (hover: hover) and (pointer: fine) { .sb-list .row:not(.sel):hover { background: var(--keylet-fill); } }
+.sb-list .row-main:focus-visible { outline-offset: -2px; border-radius: var(--keylet-radius-row); }
+.row-meta { flex: none; display: inline-flex; align-items: center; gap: 4px; margin-left: 8px; }
+.row-meta .row-ic { width: 16px; height: 16px; justify-content: center; align-items: center; color: var(--keylet-ink-2); }
+.sb-list .row > .row-meta { margin-right: 2px; }
+.sb-list .row > .row-meta .ring { margin-left: 2px; }
+.row.flash::after { content: ""; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; background: color-mix(in srgb, var(--keylet-lining) 26%, transparent); animation: wash 1400ms var(--keylet-ease-out) forwards; }
+@keyframes wash { from { opacity: 1; } to { opacity: 0; } }
+.mid { display: flex; min-width: 0; }
+.mid-a { flex: 0 1 auto; min-width: 2ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mid-b { flex: 0 0 auto; max-width: 100%; white-space: nowrap; }
+.mono.site, .d-head .mono.site { box-shadow: inset 0 0 0 1px rgba(0,0,0,.12); }
+
+/* ---- the detail, to the Mac numbers: left-aligned 520 column, Display 26, values 13, captions 11 */
+.detail { margin: 0; }
+.d-head .item-title h2.d-title { font: var(--keylet-type-display-weight) var(--keylet-type-display-size) / var(--keylet-type-display-leading) var(--keylet-font-display); letter-spacing: var(--keylet-type-display-tracking); }
+.d-head .muted { font-size: 13px; }
+.d-fields .field { padding: 12px; }
+.d-fields dt { font-size: 11px; letter-spacing: 0.05em; margin-bottom: 2px; }
+.d-fields dd { font-size: 13px; }
+.d-fields .pw { font-size: 17px; }
+
+/* ---- Pocket: rows 46 with a 30 tile, 58 footer with 32 buttons (DESIGN.md "Layout", "Footer") */
+.rows > .row { min-height: var(--keylet-layout-row-height); }
+.foot { height: var(--keylet-layout-footer-height); }

@@ -384,7 +384,9 @@ SF Symbols, always one weight family: 12 / medium for row meta, 14 / medium in i
 - **Radii:** rows and chips 10, buttons and fields 12, cards 16, sheets 24, monogram 30% of the side (hero fixed 26).
 
 ### Windows today, where it differs
-`web/desktop/src/app.css` (wave 1) sets list titles at 15 and accounts at 14 (spec 13.5 / 13), row radius 8 and a 40 content minimum (spec 10 and a 46 pitch), selected rows at Fill 2 Contrast, detail values at 15 (spec 13) and field captions at 12 / +0.06em (spec 11 / +0.05em). The larger Windows sizes may be deliberate for 100% scaling on a desktop monitor; if so, record them here as Windows values rather than leaving the two drifting.
+Round 8, wave 2 (`web/desktop/src/app.css`, "Round 8, wave 2") moved the Windows list and detail to the numbers above: rows are 38 high with 4 above and below (pitch 46), titles 13.5 / 600 over accounts 13 in Soft Ink, a 16-wide meta slot pair (favourite, 2FA) that is always laid out so a star never moves the account, the selected row on Fill 2, emails cut in the middle, tabular digits. Codes copy by pressing the code (digits and "Copied" are stacked in one grid cell, so nothing moves), the generator is a segmented Password / Passphrase / PIN with toggle chips and a strength meter, and the toolbar and search blur what scrolls under them (a strip with `backdrop-filter`, a feathered mask, no tint, shown only once the list has scrolled). With Windows' "Transparency effects" off, or forced colours, the strip is the sidebar's own surface, solid.
+
+Still different on purpose: the system font is Segoe UI Variable / the bundled UI font, not SF; icons are the Windows set drawn to SF Symbols' stroke; the title bar is drawn by the app. Motion follows the Silent Keyboard Rule through `html[data-input="key"]` (set by `motion.ts`): a change that a key press caused never animates, and a pointer that has not really moved does not count as a pointer.
 
 ## Do's and Don'ts
 

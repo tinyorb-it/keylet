@@ -68,7 +68,8 @@ An item is `item_id → {field_id → Register}` plus a `purged` flag. A **write
 | 16 title, 17 username, 18 password (secret), 19 urls (array, one register), 20 notes, 21 totp (secret) | Login | yes |
 | 22 | passkey (Login; one register holding the whole CBOR record from CRYPTO §12, so the key and credential id never tear apart; `null` = removed). A value this version can't decode is kept as an unknown field. | yes |
 | 23 … 2^32−1 | future well-known fields | yes |
-| ≥ 2^32 | custom fields: random 64-bit id chosen at creation, so concurrent additions never collide | yes |
+| 2^32 … 2^63−1 | custom fields: id = 2^32 + a uniform random value below 2^63 − 2^32, chosen at creation, so concurrent additions never collide (narrowed by ADR 0011 §4) | yes |
+| 2^63 … 2^64−1 | collection membership (ADR 0011 §5.2) | yes |
 
 **At-rest/snapshot encoding of an item:** CBOR array `[2, item_id, purged, {field_id: [[hlc, device_id, value], …]}]`, winner first, then history newest first. The Milestone A flat payload is a CBOR **map**, so the two never get confused.
 

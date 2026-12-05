@@ -180,7 +180,7 @@ Data that belongs to this device only: never an item, never an op, never in a sn
 
 ### 6.1 Items
 ```
-ItemPayload (CBOR map) := { 0: type u8, 1: fields [ Field ], 2: created hlc, 3: modified hlc, 4: tags [tstr], 5: folder_id? }
+ItemPayload (CBOR map) := { 0: type u8, 1: fields [ Field ], 2: created hlc, 3: modified hlc, 4: tags [tstr] }   (key 5 `folder_id` retired by ADR 0011: collections are items, membership is a field)
 Field := { 0: field_id u16, 1: kind u8 (text|secret|url|totp|passkey|card_number|…), 2: value bstr|tstr, 3: hlc u64 }
 StoredItem := item_id[16] ‖ Envelope(0x02, wrapped IK) ‖ Envelope(0x01, ItemPayload under IK)
 ```

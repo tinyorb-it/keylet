@@ -1,6 +1,6 @@
 # ADR 0011 — Collections and new item types (round 8 #20, #38)
 
-Status: **Proposed** 2026-12-05. Security review 2026-12-05: approved with required changes (see the end). P3 rule (plan §0): an Opus security review of this ADR comes before any code. Builds on ADR 0003 §4 (field registers), §6 (compaction), §8 (migration), CRYPTO §5.5 (padding), §6.1 (items), §11 (exports) and ADR 0010 (history). Amends the field-id table of ADR 0003 §4 and the obsolete `5: folder_id?` of CRYPTO §6.1.
+Status: **Accepted** by the owner 2026-12-06, with the security review's required changes (see the end) and the answers in §12. P3 rule (plan §0): an Opus security review of this ADR comes before any code. Builds on ADR 0003 §4 (field registers), §6 (compaction), §8 (migration), CRYPTO §5.5 (padding), §6.1 (items), §11 (exports) and ADR 0010 (history). Amends the field-id table of ADR 0003 §4 and the obsolete `5: folder_id?` of CRYPTO §6.1.
 
 ## 1. What we are deciding
 - **#20 Collections:** user-named groups with an icon and a colour, a sidebar section, "Add to…" on a multi-selection, synced, deletable without deleting items.
@@ -96,7 +96,7 @@ Name in 16, icon and colour in 64/65 as **keys from a fixed Keylet set** (`folde
 - **Padding unchanged** (Padmé, 256 B floor). Typical rows: note, card, identity 256 B–1 KiB; ed25519 key ≈ 1 KiB; RSA-4096 ≈ 5 KiB. The type is never stored in plaintext; size classes already vary with login notes, and Padmé reveals only a size class (at most ≈ 12 % overhead). A per-type floor would itself reveal the type, and a global 1 KiB floor would quadruple small rows; both rejected.
 - **New metadata seen by the disk or the server:** collections add rows to the item count (already visible), and a bulk "Add to…" is a burst of ops in one segment (same as bulk trash, #29). Nothing else.
 - **Search and summaries of the new types and collection names never leave the app process:** not donated to Spotlight / Core Spotlight, `ASCredentialIdentityStore`, Android autofill datasets, Windows Search or notifications (only logins feed OS autofill, as today).
-- **Search and summaries** (memory only, dropped on lock): titles of all types; identity name, email, company; card holder and brand; SSH key comment. Never secret fields or note bodies (as for login notes today). `ItemSummary` gains `kind`, `subtitle` ("Visa •••• 4242", the identity's name or email, "ED25519 · SHA256:ab12…") and `collections`.
+- **Search and summaries** (memory only, dropped on lock): titles of all types; identity name, email, company; card holder and brand; SSH key comment; **secure note bodies** (owner decision §12 Q4: search matches note text; the match shows the note's title and a short excerpt, never a secret field). Never secret fields. Login notes keep their current rule until a separate decision. `ItemSummary` gains `kind`, `subtitle` ("Visa •••• 4242", the identity's name or email, "ED25519 · SHA256:ab12…") and `collections`.
 
 ## 7. Compatibility: no format bump, no migration
 - Item encoding v2, op kinds, store schema and snapshot form are unchanged; no migration step (ADR 0003 §8 untouched).
@@ -160,6 +160,13 @@ Export: each collection is a folder; an item in several collections gets the fir
 2. Should copying an SSH private key need a fresh biometric or password check (proposed), or behave like a password copy?
 3. Card and identity autofill: a separate round after the extension's size budget is fixed (proposed), or part of this one?
 4. Search inside secure note bodies (proposed: no, same as login notes)?
+
+### Owner answers (2026-12-06)
+1. Several collections per item; the UI says **Collections**.
+2. Yes: copying an SSH private key needs a fresh Touch ID / Windows Hello / master-password check.
+3. Card and identity autofill: a later round.
+4. Search **includes** secure note bodies (in memory only, dropped on lock; never donated to OS search).
+5. (Review Q1) Creating new types on a vault with devices that haven't updated: **warn and name the devices**, don't block.
 
 ## Security review (2026-12-05)
 

@@ -178,7 +178,7 @@ private struct SecuritySettings: View {
                 .disabled(model.phase != .unlocked || !model.canEdit)
             if !model.accountHistoryOn {
                 SettingsDrawer {
-                    Text("Values you change from now on aren't kept. History saved before stays, and devices that haven't updated Keylet keep saving until they do.")
+                    Text("Values entered from now on aren't kept when they change. History saved before stays, and devices that haven't updated Keylet keep saving until they do.")
                         .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                         .fixedSize(horizontal: false, vertical: true)
                         .accessibilityIdentifier("settings.accountHistory.note")

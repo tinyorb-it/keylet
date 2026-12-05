@@ -54,3 +54,25 @@ Ship **B + C (and D)**, in this order: B first (small: one register, no new op, 
 1. Cap `0` versus keeping the previous value for undo: with history off, should "Undo last change" still work for one step (cap 2)? Proposed: no; off means off.
 2. Should a lost or removed device's last-known history count as "not updated"? Proposed: yes, listed in the warning, but never blocks the purge.
 3. Do compaction folds need to rewrite snapshots already given to a mailbox? Proposed: no; they expire by TTL.
+
+## Review (B), 2026-12-05
+Opus security/sync review of option B, done before building it. B is built with the two corrections below; neither adds an op or changes a wire or at-rest format.
+
+**Corrections to §3 B as written**
+1. *"Truncates existing registers on the next commit" is a free purge.* Any active device, including a thief holding an unlocked one, could turn history off and every upgraded device would cut its history at its next commit; compaction makes that permanent. §2 says a purge must not be free. **Built:** off never touches history already kept. Deleting it is C, behind the master password.
+2. *A cap that depends on what the device knows right now can't be reproduced.* The engine rebuilds `items = base ⊔ log` at every restart and every registry change, in `(device, seq)` order, not arrival order. So a rule keyed on when this device learned the setting gives different registers after a restart. **Built:** a rule that depends only on the write and the setting's timeline. The settings register keeps its newest 33 writes, which is the toggle history in HLC order. A replaced write stays in history only if the setting was on at the write's own id `(hlc, device)`. The winner is never filtered. The filter runs before the cap, so writes made while off never push out kept ones. For a fixed timeline, merge is still commutative, associative and idempotent. A rebuild derives the timeline first, then applies the ops.
+
+**Checked**
+- *Convergence.* The setting is one LWW register, so it converges, and concurrent toggles are ordered by `(hlc, device)`. Current values are unaffected because winners are never filtered. HLC causality makes "off" hold everywhere it is known: once a device has received the toggle, its clock is past the toggle's HLC, so every later write it makes falls in the off window. Upgraded devices end with byte-identical state, including after compaction. A stable op's past is complete when it is folded: each trusted device acked it after observing its HLC, so every lower-HLC op they authored is already held. So the timeline at a folded write is final, given honest clocks.
+- *Old devices.* The setting is an `item_put` to the reserved item `keylet:settings\0` with type 65 (reserved by ADR 0011), on field 16. Old apps show only the types they know, so this item never appears. They store, merge, export and forward it like any other item. They keep recording history and keep sending it; upgraded devices drop the off-window writes they receive from them.
+- *Restore with history off* is an ordinary write of the old value. The replaced value is not kept if it was written while history was off.
+- *Tests.* `keylet-sync/tests/account_history.rs` covers concurrent toggles with partial sync, compaction and restarts against a reference fold; the end-to-end off case; a device that predates the setting (records forwarded byte for byte, and a device joining from its export ends equal to the upgraded devices); and folding under the timeline. Unit tests cover the policy, the merge laws under a policy, and filter-before-cap.
+
+**Limits (accepted, Low)**
+- The value that was current when the switch went off was written while history was on. When it is later replaced, it is kept like earlier history. Dropping it would need a record of the dropped write: a new at-rest marker that old joiners can't decode, or C's floor. The Mac copy says "values entered from now on", so it makes no promise about that value.
+- The timeline holds the newest 33 toggles. After that, a write from an older off window counts as on again. That matters only for writes still in the uncompacted log; the base has already dropped them.
+- A custom client holding a raw DSK could backdate a toggle and so remove history written after that date. Any active device can already push history out by writing 33 values per field, so this adds no new power. The app's clock is a monotone HLC, so the app itself can't backdate. Purging the settings item pins the setting at on, which loses nothing. C should treat both like its floor.
+- A toggle from a device that is later removed with a cut is voided, which can leave history different between devices. Current values are unaffected.
+- §4's "N devices have not updated" needs a protocol version in device records. That is a data-model change and is not built; the Mac note states the limit in general terms.
+
+**For C/D:** the floor composes with this rule. A register keeps its winner plus the newest `HISTORY_CAP` writes that pass both `keeps(w)` and `hlc > floor`.

@@ -17,6 +17,9 @@ public final class SiteIconLoader {
     private let service: SiteIconService
     private let settings: KeyletSettings
     @ObservationIgnored private var slots: [String: SiteIconSlot] = [:]
+    /// The last lock still in flight, so a quick unlock never runs before the lock it follows (actors don't promise
+    /// the order tasks arrive in).
+    @ObservationIgnored private var pendingLock: Task<Void, Never>?
     /// The hosts of the logins, kept for a prune that arrives before the cache is unlocked.
     @ObservationIgnored private var knownHosts: [String]?
     /// Changes whenever the icons may now be available (unlock, setting turned on) or must go (lock, off), so
@@ -61,6 +64,7 @@ public final class SiteIconLoader {
 
     /// The vault was unlocked: the cache can be read.
     public func unlock(secret: Data, vaultID: String) async {
+        await pendingLock?.value
         await service.unlock(secret: secret, vaultID: vaultID)
         if isEnabled, let knownHosts { await service.prune(keeping: knownHosts) }
         epoch += 1
@@ -72,7 +76,11 @@ public final class SiteIconLoader {
         slots = [:]
         knownHosts = nil
         let service = service
-        Task { await service.lock() }
+        let previous = pendingLock
+        pendingLock = Task {
+            await previous?.value
+            await service.lock()
+        }
     }
 
     /// Deletes cached icons of logins that are gone or whose site changed.

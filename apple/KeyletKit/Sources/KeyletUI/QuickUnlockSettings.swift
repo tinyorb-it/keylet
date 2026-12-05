@@ -1,102 +1,18 @@
 #if os(macOS)
-import ServiceManagement
 import SwiftUI
 import KeyletKit
 
-/// Settings > Unlock (macOS): Touch ID, PIN, "unlock when I unlock my Mac" and open at login (ADR 0005).
-struct QuickUnlockSection: View {
-    let model: AppModel
-
+/// Quick unlock (macOS): Touch ID, PIN and "unlock when I unlock my Mac" (ADR 0005). The rows live in Settings
+/// (`MacSettings.swift`); this is the sheet that asks for the master password before a method is turned on.
+enum QuickUnlockSection {
     enum Request: Identifiable {
         case touchID, pin, macLogin
         var id: Int { hashValue }
     }
-
-    @State private var request: Request?
-    @State private var loginStatus = SMAppService.mainApp.status
-    @State private var loginError: String?
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
-            Text("Unlock").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
-            if model.quickUnlockNeedsReenable {
-                Text("Your password changed, so quick unlock was turned off. Turn quick unlock back on below.")
-                    .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletTokens.Colors.warn)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("settings.quickUnlock.reenable")
-            }
-            if QuickUnlockStore.isTouchIDAvailable {
-                Toggle("Touch ID", isOn: binding(.touchID, .touchID))
-                    .accessibilityIdentifier("settings.touchID")
-            }
-            HStack {
-                Text(model.quickUnlock.contains(.pin) ? "PIN is on" : "PIN")
-                Spacer()
-                Button(model.quickUnlock.contains(.pin) ? "Change PIN…" : "Set PIN…") { request = .pin }
-                    .buttonStyle(KeyletButtonStyle())
-                    .accessibilityIdentifier("settings.pin.set")
-                if model.quickUnlock.contains(.pin) {
-                    Button("Remove") { model.disableQuickUnlock(.pin) }
-                        .buttonStyle(KeyletButtonStyle())
-                        .accessibilityIdentifier("settings.pin.remove")
-                }
-            }
-            Toggle("Unlock when I unlock my Mac", isOn: binding(.macLogin, .macLogin))
-                .accessibilityIdentifier("settings.macLogin")
-            Toggle("Open Keylet at login", isOn: loginBinding)
-                .accessibilityIdentifier("settings.openAtLogin")
-            if let loginError {
-                Text(loginError).keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletTokens.Colors.warn)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if loginStatus == .requiresApproval {
-                Text("Approve Keylet in System Settings › General › Login Items.")
-                    .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("Open Login Items") { SMAppService.openSystemSettingsLoginItems() }
-                    .buttonStyle(KeyletButtonStyle())
-            }
-            Text("Keylet still asks for your master password every 14 days and to change security settings.")
-                .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(KeyletTokens.Spacing.md)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(KeyletFill(), in: RoundedRectangle(cornerRadius: KeyletTokens.Radii.card))
-        .accessibilityElement(children: .contain)
-        .task { await model.refreshQuickUnlock(); loginStatus = SMAppService.mainApp.status }
-        .sheet(item: $request) { r in
-            QuickUnlockSheet(model: model, kind: r) { request = nil }
-                .tint(KeyletTokens.Colors.lining)
-        }
-        .onChange(of: model.sessionID) { request = nil }
-    }
-
-    private func binding(_ method: QuickUnlockMethod, _ kind: Request) -> Binding<Bool> {
-        Binding(
-            get: { model.quickUnlock.contains(method) },
-            set: { on in
-                if on { request = kind } else { model.disableQuickUnlock(method) }
-            })
-    }
-
-    private var loginBinding: Binding<Bool> {
-        Binding(
-            get: { loginStatus == .enabled || loginStatus == .requiresApproval },
-            set: { on in
-                loginError = nil
-                do {
-                    if on { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
-                } catch {
-                    loginError = on ? "Couldn't turn on Open at login." : "Couldn't turn off Open at login."
-                }
-                loginStatus = SMAppService.mainApp.status
-            })
-    }
 }
 
 /// Asks for the master password (and, for a PIN, the PIN twice) before a method is turned on.
-private struct QuickUnlockSheet: View {
+struct QuickUnlockSheet: View {
     let model: AppModel
     let kind: QuickUnlockSection.Request
     let close: () -> Void

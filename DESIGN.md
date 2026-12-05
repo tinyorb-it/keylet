@@ -386,6 +386,19 @@ SF Symbols, always one weight family: 12 / medium for row meta, 14 / medium in i
 ### Windows today, where it differs
 `web/desktop/src/app.css` (wave 1) sets list titles at 15 and accounts at 14 (spec 13.5 / 13), row radius 8 and a 40 content minimum (spec 10 and a 46 pitch), selected rows at Fill 2 Contrast, detail values at 15 (spec 13) and field captions at 12 / +0.06em (spec 11 / +0.05em). The larger Windows sizes may be deliberate for 100% scaling on a desktop monitor; if so, record them here as Windows values rather than leaving the two drifting.
 
+## Settings (Mac reference)
+
+Read from `apple/KeyletKit/Sources/KeyletUI/SettingsComponents.swift` and `MacSettings.swift`. The Settings window (⌘,) is 460 × 680 and the Pocket's Settings sheet shows the same content at 360 wide; Windows should match the structure.
+
+- **Sections, top to bottom:** General · Security (only while unlocked) · Autofill & browsers (when the browser bridge exists) · Devices · Appearance · Advanced. 20 between sections, 16 around.
+- **Card:** a section title (Title style, Soft Ink, 12 in from the card edge; sentence case, not the uppercase Label) over one block, radius 16, Fill, rows separated by a 1 hairline that starts at the text, not at the tile.
+- **Row:** at least 48 tall, 12 horizontal and 10 vertical padding. Tile 28 (radius 30%, a white SF Symbol at half the side, medium) in one of the eight monogram hues; Title (13.5 / 600) with an optional one-line help in Body Soft Ink; the control at the trailing edge. When the row is too narrow the control drops under the text instead of squeezing it.
+- **Controls:** switch for on/off, a menu picker for long choices ("Stay unlocked"), a segmented control for short ones (Clear clipboard, Auto-lock), secondary buttons ("Change…", "Open") for actions. No filled Lining Violet button on this screen (The One Tint Rule belongs to the sheet that follows).
+- **Help only where it earns its place:** a line when the consequence isn't obvious (restart, stay unlocked, list on focus), a warning-colour line when something is missing (no Recovery Kit). No paragraph under a switch whose name says it.
+- **Previews:** choices you can see are drawn: Auto-lock shows an idle track that grows with the choice (a lock at its end); Website icons shows two sample rows, letters and site icons, as selectable cards (a 2 Lining Violet ring and a check when chosen).
+- **Drawers:** a row can open a drawer under it for steps or a list (Default password manager, Blocked websites, Keylet Sync), lined up with the row's text. The chevron turns 90° over 180 ms; under Reduce Motion nothing animates.
+- **Honesty rule:** a row never claims to change what Keylet can't change. The browser's own password saving is shown as steps with the address to copy, not as a switch.
+
 ## Do's and Don'ts
 
 ### Do:

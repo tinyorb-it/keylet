@@ -122,43 +122,24 @@ struct SettingsSheet: View {
     #endif
 
     var body: some View {
+        #if os(macOS)
+        MacSettingsView(model: model)
+        #else
+        iOSBody
+        #endif
+    }
+
+    #if os(iOS)
+    private var iOSBody: some View {
         @Bindable var settings = model.settings
-        ScrollView {
+        return ScrollView {
             VStack(alignment: .leading, spacing: KeyletTokens.Spacing.lg) {
                 Button { model.lock() } label: {
                     Label("Lock now", systemImage: "lock")
                 }
                 .buttonStyle(KeyletButtonStyle())
 
-                #if os(macOS)
-                if model.phase == .unlocked {
-                    QuickUnlockSection(model: model)
-                }
-                if model.extensionBridge != nil {
-                    BrowserSection(model: model)
-                }
-                #endif
-
-                #if os(macOS)
-                VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
-                    Text("Stay unlocked").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
-                        .accessibilityHidden(true)
-                    Picker("Stay unlocked", selection: $settings.stayUnlocked) {
-                        ForEach(StayUnlocked.allCases) { Text($0.title).tag($0) }
-                    }
-                    .keyletSettingPicker()
-                    .accessibilityIdentifier("settings.stayUnlocked")
-                    Text(settings.stayUnlocked.summary)
-                        .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                #endif
-
-                #if os(macOS)
-                if settings.stayUnlocked == .whileUsing { autoLockPicker(settings) }
-                #else
                 autoLockPicker(settings)
-                #endif
 
                 VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
                     Text("Clear clipboard after").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
@@ -171,10 +152,6 @@ struct SettingsSheet: View {
                     .keyletSettingPicker()
                 }
 
-                #if os(macOS)
-                siteIconsRow
-                #endif
-
                 passwordRow
 
                 recoveryKitRow
@@ -183,23 +160,13 @@ struct SettingsSheet: View {
 
                 SyncSection(model: model)
 
-                #if os(iOS)
                 Text("Keylet also locks as soon as you leave the app when auto-lock is 1 min, and whenever the device locks. Copied items stay on this device and clear on their own.")
                     .keyletType(KeyletTokens.Typography.body)
                     .foregroundStyle(KeyletInk2())
-                #endif
-
-                #if os(macOS)
-                Button { openVaultWindow() } label: {
-                    Label("Open the vault window", systemImage: "macwindow")
-                }
-                .buttonStyle(KeyletButtonStyle())
-                #endif
             }
             .padding(.horizontal, KeyletTokens.Spacing.lg)
         }
         .task { await model.refreshRecovery() }
-        #if os(iOS)
         .sheet(isPresented: $changingPassword) {
             ChangePasswordView(model: model) { changingPassword = false }
                 .tint(KeyletTokens.Colors.lining)
@@ -220,21 +187,7 @@ struct SettingsSheet: View {
                 .tint(KeyletTokens.Colors.lining)
                 .privacyCover()
         }
-        #endif
     }
-
-    #if os(macOS)
-    private var siteIconsRow: some View {
-        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
-            Toggle("Show website icons", isOn: Binding(
-                get: { model.settings.showSiteIcons }, set: { model.setShowSiteIcons($0) }))
-                .accessibilityIdentifier("settings.showSiteIcons")
-            Text("Keylet asks each website for its own icon, straight from that site, and keeps it on this Mac, encrypted. Addresses on your network and IP addresses are never asked.")
-                .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-    #endif
 
     private func autoLockPicker(_ settings: KeyletSettings) -> some View {
         @Bindable var settings = settings
@@ -352,9 +305,10 @@ struct SettingsSheet: View {
         kitRequest = recoveryKitRequest
         #endif
     }
+    #endif
 }
 
-/// Server field, status line and "Sync Now".
+/// Server field, status line and "Sync Now". (iPhone; the Mac's is a row in `MacSettings.swift`.)
 private struct SyncSection: View {
     let model: AppModel
     @State private var draft = ""

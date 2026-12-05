@@ -85,3 +85,26 @@ keys are in its memory), but they no longer need the owner's finger or password 
 off or logged-out Mac is unchanged. That trade is why the default stays "While I'm using this Mac".
 
 **Not changed:** Windows (ADR 0007) gets the same policy in its own round; iOS keeps its background-lock rule.
+
+## 8. Amendment 2026-12-05: "Require master password after restart" (round 8, #34)
+
+**Change:** an opt-in switch in Settings › Security, default off. When on, Touch ID, the PIN and "Unlock with my Mac"
+are not offered after the Mac restarts until the master password has been typed once in the new boot session. The
+unlock screen says why ("Your Mac restarted…").
+
+**How a restart is told:** the kernel's boot time (`sysctl kern.boottime`, `BootClock`) is stored next to
+`lastPasswordUnlock` every time the master password is typed correctly (unlock, recovery, create, change, or the check
+that turns a quick-unlock method on). Quick unlock is allowed only while the stored boot time is within 60 s of the
+current one (the kernel value can move a second or two when the clock is corrected; a real restart moves it by at least
+the time the Mac was off). With the switch on it **fails closed**: no stored boot time (an upgrade from before this
+setting), or no current boot time, counts as a restart, so the master password is asked once.
+
+**Properties kept:** nothing is added to the vault or the Secure Enclave blobs; the wrapped secrets stay as in §1–§3,
+the policy only decides whether the unlock screen offers them (`AppModel.quickUnlockAllowed`, which also gates
+"Unlock with my Mac" at login and wake). The 14-day rule is unchanged and independent. Logging out without a restart
+does not count; only a restart (or shutdown) does.
+
+**Threat model change:** none for an attacker with the unlocked Mac. For a Mac that was powered off or restarted
+(stolen then switched on, or restarted by someone with the owner's login password), the person still needs the master
+password, not just the owner's finger or the login, for the first unlock. It does not stop someone who can already run
+code as the user in a live session.

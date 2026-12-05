@@ -216,6 +216,10 @@ private struct PocketMain: View {
             ZStack {
                 if let sheet {
                     PocketSheetHost(model: model, sheet: sheet, close: { close(viaKeyboard: false) })
+                        #if os(macOS)
+                        // Settings › Devices opens the Pocket's Devices sheet (the main-window panel comes later).
+                        .environment(\.openDevices) { open(.devices, viaKeyboard: false) }
+                        #endif
                         .transition(sheetTransition)
                 } else if isSearching {
                     resultsList

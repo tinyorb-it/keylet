@@ -56,7 +56,7 @@
 - **Shapes:**
   - Request `{"id":n,"op":"…",…}`.
   - Response `{"id":n,"ok":true,…}` or `{"id":n,"ok":false,"err":"locked|not_found|no_match|bad_request|denied|busy"}`.
-  - Events `{"ev":"locked"|"unlocked"}`.
+  - Events `{"ev":"locked"|"unlocked"|"prefs"}` (`prefs` is §9).
 - **Login ids:** a login's id is `item_id` in arguments and results, because `id` is the request id. List entries (`matches`, `list`) carry it as `id` inside `items`.
 - **Origin rule:** the extension takes `origin` / `frame_origin` from `chrome.tabs` and `sender` (never from page script). Only `https:` and `http:` origins are accepted (http for routers and local dev, as Bitwarden does). Other schemes give `bad_request`. A fill on an `http:` origin is never forced, and the popup marks it "Not secure".
 - **http origins:** `matches(origin)` for an `http:` origin keeps only items with a stored URL that is explicitly `http://` with that exact host (scheme-less stored URLs count as https), so an https-saved login is never offered or filled on a downgraded origin. https origins are unchanged.
@@ -64,6 +64,7 @@
 | op | args | result | rule |
 |---|---|---|---|
 | `status` | – | `locked`, `app_version` | works while locked |
+| `prefs` | – | `blocked:[domain]`, `show_list` | Settings › Autofill (§9). Works while locked |
 | `unlock` | – | `{}` | brings the app's unlock UI forward (Pocket, Touch ID if on). `ev:"unlocked"` follows |
 | `matches` | `origin` | `items:[{id,title,username,has_totp}]` | host from `origin`, core `matches_for_host`: exact host, then the same host ignoring `www.`, then the same registrable domain (public suffix list, private section included; amended 2026-11-28) |
 | `list` | `query?`, `cursor?` | `items:[{id,title}]`, `next?` | 50 per page, titles only (CRYPTO §10) |
@@ -133,3 +134,26 @@ Binary fields are base64url. Errors map to DOMExceptions in the shim:
   Passkey-only items show a passkey badge, and items with a TOTP code show it inline with copy. Typing searches the whole vault as before.
 - **Fill from the menu bar:** a site row's primary action is **Fill in {browser}**. The app sends the sealed event `{"ev":"fill","item_id":…,"origin":…}` to that connection. The extension fills only if its active tab's origin still equals `origin`, using the normal `fill` op (all §4 checks apply). Then the Pocket closes and the browser is activated. Copy actions stay as they are.
 
+
+## 9. Preferences: blocked websites and the inline list (added 2026-12-05, round 8 #34)
+- **Source:** Settings › Autofill in the app. `blocked` is a list of normalised domains (lowercase, no scheme, path,
+  port or `www.`, at most 200); each covers its subdomains and nothing else (`notexample.com` and
+  `example.com.evil.org` are not `example.com`). `show_list` (default true) says whether focusing a login field opens
+  the inline list by itself.
+- **Delivery:** the op `prefs` (no arguments) returns `{blocked, show_list}`. Unlike every other data op it **works while
+  the vault is locked**: the extension must keep a blocked site free of the icon and offers whatever the lock state, and
+  the list is not a secret of the vault (the browser is already paired and authenticated). When the owner changes
+  either setting the app sends the sealed event `{"ev":"prefs"}` to confirmed sessions, and the extension asks again.
+  The extension also asks once after each handshake.
+- **Cache:** the background keeps the last reply in memory and in `chrome.storage.session` (cleared when the browser
+  closes, so a service-worker restart doesn't forget it). Never `storage.local` or `storage.sync`: the list names sites the
+  owner uses, which is not a vault secret but isn't for disk either. With no reply ever (app not running, older app) the
+  defaults apply: nothing blocked, list on.
+- **Enforcement (all in the background except one early exit):** a content script asks `prefs` before it does anything;
+  `off` (the frame's host or the tab's is blocked) makes it stop, so no icon, no list and no save offer. The background
+  also refuses `openMenu` and drops `saveOffer` for a blocked host. Filling by keyboard shortcut or from the popup
+  stays available: that is an explicit action by the owner on the page they are looking at.
+- **List on focus:** with `list` true the content script opens the inline list once when a detected login field gets focus
+  (and again after focus has left the login fields). The list does not take keyboard focus, so typing continues in the
+  field; Esc or Tab closes it.
+- **Tests:** `core/vectors/blocked-sites.json` is read by the app's and the extension's tests, so matching can't drift.

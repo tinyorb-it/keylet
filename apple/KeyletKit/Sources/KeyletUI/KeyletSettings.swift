@@ -1,4 +1,5 @@
 import Foundation
+import KeyletKit
 import Observation
 
 /// User preferences, persisted in `UserDefaults`. Never holds secrets.
@@ -121,8 +122,71 @@ public final class KeyletSettings {
         return out
     }
 
+    /// Boot time of the Mac session in which the master password was last typed. "Require master password after
+    /// restart" compares it with the boot time now (ADR 0005, amendment 2026-12-05).
+    public var lastPasswordUnlockBoot: Date? {
+        get {
+            access(keyPath: \.lastPasswordUnlockBoot)
+            return defaults.object(forKey: Keys.lastPasswordUnlockBoot) as? Date
+        }
+        set {
+            withMutation(keyPath: \.lastPasswordUnlockBoot) { defaults.set(newValue, forKey: Keys.lastPasswordUnlockBoot) }
+        }
+    }
+
+    /// After the Mac restarts, Touch ID, the PIN and "unlock when I unlock my Mac" wait until the master password
+    /// has been typed once. Default off.
+    public var requireMasterAfterRestart: Bool {
+        get {
+            access(keyPath: \.requireMasterAfterRestart)
+            return defaults.bool(forKey: Keys.requireMasterAfterRestart)
+        }
+        set {
+            withMutation(keyPath: \.requireMasterAfterRestart) { defaults.set(newValue, forKey: Keys.requireMasterAfterRestart) }
+        }
+    }
+
+    // MARK: Browser extension preferences (Settings › Autofill)
+
+    /// Called after either browser preference below changes, so the app can tell the connected extensions.
+    @ObservationIgnored public var onExtensionPreferencesChange: (@MainActor () -> Void)?
+
+    /// Websites where the extension never shows its icon or list and never offers to save. Normalised domains.
+    public var blockedSites: [String] {
+        get {
+            access(keyPath: \.blockedSites)
+            return BlockedSites.sanitized(defaults.stringArray(forKey: Keys.blockedSites) ?? [])
+        }
+        set {
+            withMutation(keyPath: \.blockedSites) {
+                defaults.set(BlockedSites.sanitized(newValue), forKey: Keys.blockedSites)
+            }
+            onExtensionPreferencesChange?()
+        }
+    }
+
+    /// Open the extension's inline list when a login field is focused. Default on.
+    public var showListOnFocus: Bool {
+        get {
+            access(keyPath: \.showListOnFocus)
+            return defaults.object(forKey: Keys.showListOnFocus) as? Bool ?? true
+        }
+        set {
+            withMutation(keyPath: \.showListOnFocus) { defaults.set(newValue, forKey: Keys.showListOnFocus) }
+            onExtensionPreferencesChange?()
+        }
+    }
+
+    public var extensionPreferences: ExtensionPreferences {
+        ExtensionPreferences(blockedSites: blockedSites, showListOnFocus: showListOnFocus)
+    }
+
     private enum Keys {
         static let deviceLastSeen = "keylet.deviceLastSeen"
+        static let lastPasswordUnlockBoot = "keylet.lastPasswordUnlockBoot"
+        static let requireMasterAfterRestart = "keylet.requireMasterAfterRestart"
+        static let blockedSites = "keylet.ext.blockedSites"
+        static let showListOnFocus = "keylet.ext.showListOnFocus"
         static let showSiteIcons = "keylet.showSiteIcons"
         static let lastPasswordUnlock = "keylet.lastPasswordUnlock"
         static let autoLock = "keylet.autoLockMinutes"

@@ -9,6 +9,8 @@ import { PkError, createPasskeyBg } from "./passkey-bg.ts";
 import { createActiveSiteReporter, siteTitle } from "./activesite.ts";
 import type { Site } from "./activesite.ts";
 import { sameSite } from "./site.ts";
+import { DEFAULT_PREFS, pagePrefs, parsePrefs } from "./prefs.ts";
+import type { Prefs } from "./prefs.ts";
 import { createStepUsers } from "./userstep.ts";
 import type {
   ActiveTabMatches, AnyRequest, CopyField, ListItem, MatchItem, Phase, Response, SaveInfo, StateChanged, ToContent,
@@ -239,7 +241,10 @@ async function onFrame(frame: { t: "m"; d: string }): Promise<void> {
   if (typeof o.ev === "string") {
     if (o.ev === "locked") locked = true;
     else if (o.ev === "unlocked") locked = false;
-    else if (o.ev === "fill") {
+    else if (o.ev === "prefs") {
+      void fetchPrefs().catch(() => {});
+      return;
+    } else if (o.ev === "fill") {
       if (typeof o.item_id === "string" && typeof o.origin === "string") void onFillEvent(o.item_id, o.origin);
       return;
     }
@@ -254,6 +259,49 @@ async function onFrame(frame: { t: "m"; d: string }): Promise<void> {
     if (o.ok === true) p.resolve(o);
     else p.reject(new BgError(typeof o.err === "string" ? o.err : "error", o.security === true));
   }
+}
+
+// ---------------------------------------------------------------- owner preferences (blocked sites, inline list)
+const PREFS_KEY = "prefs";
+const PREFS_RETRY_MS = 60_000;
+let prefs: Prefs | null = null;
+let prefsFailedAt = 0;
+let prefsLoading: Promise<void> | null = null;
+
+/** Asks the app for Settings › Autofill. `prefs` works while the vault is locked. Needs an open session. */
+async function fetchPrefs(): Promise<void> {
+  prefs = parsePrefs(await sendRequest("prefs", {}, REQ_TIMEOUT));
+  // Memory only (cleared when the browser closes), so a service-worker restart keeps them. Not secrets.
+  chrome.storage.session.set({ [PREFS_KEY]: prefs }).catch(() => {});
+}
+
+/** What the owner chose: from memory, else from `storage.session`, else from the app (once a minute at most). */
+async function currentPrefs(): Promise<Prefs> {
+  if (prefs) return prefs;
+  try {
+    const kept = (await chrome.storage.session.get(PREFS_KEY))[PREFS_KEY];
+    if (kept) return (prefs = parsePrefs(kept));
+  } catch {
+    /* no session storage: ask the app */
+  }
+  if (Date.now() - prefsFailedAt > PREFS_RETRY_MS) {
+    // Every frame of every page asks at once; they share one question.
+    prefsLoading ??= ensureSession()
+      .then(() => undefined)
+      .catch(() => {
+        prefsFailedAt = Date.now();
+      })
+      .finally(() => {
+        prefsLoading = null;
+      });
+    await prefsLoading;
+  }
+  return prefs ?? DEFAULT_PREFS;
+}
+
+/** What a page may show: no icon, list or save offer on a blocked site (the frame's host or the tab's). */
+async function pageSettings(frameOrigin: string, topOrigin: string): Promise<{ off: boolean; list: boolean }> {
+  return pagePrefs(await currentPrefs(), [new URL(frameOrigin).hostname, new URL(topOrigin).hostname]);
 }
 
 // ---------------------------------------------------------------- app reachability, pairing, session
@@ -361,6 +409,7 @@ function ensureSession(): Promise<Session> {
     const st = await sendRequest("status", {}, REQ_TIMEOUT);
     locked = st.locked === true;
     if (typeof st.app_version === "string") appVersion = st.app_version;
+    await fetchPrefs().catch(() => {}); // an older app has no `prefs`: keep what we have
     broadcast();
     siteReporter.resend(); // the app knows nothing of the current tab yet (ADR 0006 §8)
     return s;
@@ -727,7 +776,10 @@ async function handleContent(req: AnyRequest, sender: chrome.runtime.MessageSend
   const frameOrigin = originOf(sender.origin ?? sender.url);
   if (!topOrigin || !frameOrigin) throw new BgError("bad_request");
   switch (req.type) {
+    case "prefs":
+      return pageSettings(frameOrigin, topOrigin);
     case "openMenu": {
+      if ((await pageSettings(frameOrigin, topOrigin)).off) throw new BgError("denied");
       sweep();
       const token = newToken();
       menuTokens.set(token, {
@@ -753,6 +805,7 @@ async function handleContent(req: AnyRequest, sender: chrome.runtime.MessageSend
       const username = str(req.username, 1024);
       const password = str(req.password, 4096);
       if (!password) throw new BgError("bad_request");
+      if ((await pageSettings(frameOrigin, topOrigin)).off) return {}; // blocked site: never offer to save
       if (phase() !== "ready") return {};
       const r = await request("save_check", { origin: frameOrigin, username, password });
       const state = r.state;
@@ -852,7 +905,7 @@ async function handleSaveBar(req: AnyRequest, sender: chrome.runtime.MessageSend
 
 const PAGE_TYPES = new Set(["getState", "pair", "launchApp", "unlock", "list", "item", "copy", "totp", "generate", "matchesForActiveTab", "fillActiveTab"]);
 const MENU_TYPES = new Set(["menuMatches", "menuFill", "menuPasskey", "menuUnlock", "menuLaunch"]);
-const CONTENT_TYPES = new Set(["openMenu", "rememberUser", "recallUser", "saveOffer", "passkeyCreate", "passkeyGet", "passkeyAbort"]);
+const CONTENT_TYPES = new Set(["prefs", "openMenu", "rememberUser", "recallUser", "saveOffer", "passkeyCreate", "passkeyGet", "passkeyAbort"]);
 const PASSKEY_TYPES = new Set(["pkInfo", "pkChoose", "pkOther", "pkCancel", "pkUnlock", "pkLaunch"]);
 const SAVEBAR_TYPES = new Set(["saveInfo", "saveCommit", "saveDismiss"]);
 

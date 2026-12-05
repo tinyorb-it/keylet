@@ -27,8 +27,15 @@ function sameSiteAsTop(): boolean {
   return true;
 }
 
+const ask = <T>(type: string): Promise<{ ok: boolean; data?: T } | undefined> => chrome.runtime.sendMessage({ type });
+
+/** Asks the background what the owner chose for this site (Settings › Autofill): off = blocked, list = open on focus. */
 function main(): void {
   if (!sameSiteAsTop() || !/^https?:$/.test(location.protocol)) return;
+  ask<{ off?: boolean; list?: boolean }>("prefs").then((r) => void (r?.data?.off || start(r?.data?.list !== false)), () => start(true));
+}
+
+function start(auto: boolean): void {
   const isTop = window === window.top;
   const ui = createUi();
   let detection: Detection = { forms: [], otps: [] };
@@ -49,27 +56,26 @@ function main(): void {
   };
   let filledFp = "";
 
+  const tell = (m: object): void => void chrome.runtime.sendMessage(m).catch(() => {});
   const offers = createOffers(
     () => detection,
-    (c) => {
-      void chrome.runtime.sendMessage({ type: "saveOffer", username: c.username, password: c.password, signup: c.signup === true }).catch(() => {});
-    },
+    (c) => tell({ type: "saveOffer", username: c.username, password: c.password, signup: c.signup === true }),
     (pw) => Promise.resolve(filledFp !== "" && fp(pw) === filledFp),
     {
       // Two-step logins: the name typed on the first step waits in the background (memory only, ~5 min).
-      remember: (username) => void chrome.runtime.sendMessage({ type: "rememberUser", username }).catch(() => {}),
+      remember: (username) => tell({ type: "rememberUser", username }),
       recall: async () => {
-        const res = (await chrome.runtime.sendMessage({ type: "recallUser" })) as { ok: boolean; data?: { username?: unknown } } | undefined;
+        const res = await ask<{ username?: unknown }>("recallUser");
         return res?.ok && typeof res.data?.username === "string" ? res.data.username : "";
       },
     },
   );
 
-  const onIcon = (field: HTMLInputElement): void => {
+  const onIcon = (field: HTMLInputElement, focus = true): void => {
     void (async () => {
       try {
-        const res = (await chrome.runtime.sendMessage({ type: "openMenu" })) as { ok: boolean; data?: { token: string } } | undefined;
-        if (res?.ok && res.data?.token) ui.openMenu(field, res.data.token);
+        const res = await ask<{ token: string }>("openMenu");
+        if (res?.ok && res.data?.token) ui.openMenu(field, res.data.token, focus);
       } catch {
         /* extension reloaded: the page keeps working */
       }
@@ -87,8 +93,13 @@ function main(): void {
     detection = scan(document);
     ui.syncIcons(iconTargets(detection), onIcon);
     offers.onRescan();
+    const f = document.activeElement;
+    if (!iconTargets(detection).some((t) => t === f)) autoed = null;
+    else if (auto && f !== autoed) onIcon((autoed = f) as HTMLInputElement, false);
   };
 
+  // The focused login field the list already opened for by itself (reset when focus leaves the login fields).
+  let autoed: Element | null = null;
   let timer = 0;
   let first = 0;
   const schedule = (delay = 60): void => {

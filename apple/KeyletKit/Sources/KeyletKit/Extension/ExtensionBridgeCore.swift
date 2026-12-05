@@ -79,6 +79,8 @@ public actor ExtensionBridgeCore {
     /// Mirrors the app's lock state, set by the app on every change. Starts locked.
     private var locked = true
     private var lastPrune = Date.distantPast
+    /// What the owner asked the extension to do on pages (blocked sites, inline list). Set by the app.
+    private var preferences = ExtensionPreferences.default
 
     init(
         service: VaultService, store: ExtensionStore, host: any ExtensionHost, appVersion: String,
@@ -105,6 +107,17 @@ public actor ExtensionBridgeCore {
     }
 
     public func pairedBrowsers() -> [PairedBrowser] { store.paired() }
+
+    /// The app changed Settings › Autofill. Confirmed sessions get `{"ev":"prefs"}` and ask again (`prefs`).
+    public func setPreferences(_ new: ExtensionPreferences) {
+        guard new != preferences else { return }
+        preferences = new
+        for (id, c) in conns {
+            if case .session(_, true) = c.stage { sendSealed(id, ["ev": "prefs"]) }
+        }
+    }
+
+    public func currentPreferences() -> ExtensionPreferences { preferences }
 
     /// Forgets a browser and closes its sessions.
     public func removePaired(pub: String) {
@@ -322,6 +335,11 @@ public actor ExtensionBridgeCore {
             if op == "unlock" {
                 if await isLocked() { await host.showUnlock() }
                 return ["id": id, "ok": true]
+            }
+            // Preferences aren't secrets and the extension must honour them while the vault is locked (no icon on a
+            // blocked site), so this op works locked like `status`.
+            if op == "prefs" {
+                return ["id": id, "ok": true, "blocked": preferences.blockedSites, "show_list": preferences.showListOnFocus]
             }
             guard !(await isLocked()) else { return fail(id, "locked") }
             var out = try await run(op, req, conn: conn)

@@ -108,7 +108,7 @@ struct KeyletApp: App {
         .commands { KeyletCommands(model: model) }
 
         // App menu › Settings… (⌘,): the same content as the Pocket's Settings sheet.
-        Settings { SettingsView(model: model) }
+        Settings { SettingsView(model: model).modifier(VaultWindowOpener()) }
     }
 }
 

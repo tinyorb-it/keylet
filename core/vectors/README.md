@@ -31,3 +31,7 @@ cargo test -p keylet-ext -- --ignored generate_vectors
 - **Rust:** `keylet-crypto` (`vectors::tests`), `keylet-pair` (CPace) and the recovery and X-Wing tests.
 - **Swift:** `apple/KeyletKit/Tests/KeyletKitTests/SharedVectorTests.swift` re-derives every file except `argon2id.json` and `cpace-ristretto255.json` with CryptoKit and test-only helpers (HChaCha20, padme, Crockford Base32), so it is an independent implementation, not a call into the core.
 - **Kotlin:** not yet (PLAN 1.1).
+
+## `blocked-sites.json` (hand-written)
+
+Settings › Autofill › Blocked websites: `normalize` is how the Mac app cleans what the owner types (`BlockedSites.normalize`), `match` is the host test the app and the extension both run (`BlockedSites.isBlocked`, `web/extension/src/prefs.ts`). A blocked domain covers its subdomains and never a lookalike (`notexample.com`, `example.com.evil.org`). Swift (`ExtensionPreferencesTests`) and the extension (`prefs.test.mjs`) read this one file.

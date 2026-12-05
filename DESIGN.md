@@ -302,7 +302,7 @@ Squircle-feel rounded rectangles nested by size: panel 24, card/code well 16, 48
 - **Form fields (New login):** 36px, 10px radius, vibrant fill, hairline, focus 1.5px ink ring.
 
 ### Rows (results and Codes)
-46px minimum, 10px radius, 28px monogram at left, title (600) over account (Soft Ink). At rest a trailing meta (passkey icon, shield for 2-step); on hover/selection the meta is replaced by copy actions (username, code, password) and a hint ("⏎ Copy"). Selected: vibrant fill 2 plus hairline. A newly keyleted row flashes a lining wash that fades over 1.4s.
+46px minimum, 10px radius, 28px monogram at left, title (600) over account (Soft Ink). At rest a trailing meta (passkey icon, shield for 2-step); on hover/selection the meta is replaced by copy actions (username, code, password) and a hint ("⏎ Copy"). Selected: vibrant fill 2 plus hairline. A newly saved row flashes a lining wash that fades over 1.4s.
 
 ### Badges and chips
 - **Badge:** 22px, fully round, vibrant fill with hairline, ink label 11.5px/600 and a Soft Ink icon (13px); 28px when it is a button.

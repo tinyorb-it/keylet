@@ -140,7 +140,7 @@ struct CodeDigits: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        ZStack {
+        ZStack(alignment: .leading) {
             Text(text)
                 .opacity(copied ? 0 : 1)
                 .blur(radius: copied ? 2 : 0)

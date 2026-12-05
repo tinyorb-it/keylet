@@ -100,53 +100,54 @@ private struct VaultBrowser: View {
     var body: some View {
         @Bindable var model = model
         NavigationSplitView {
-            // The section picker is pinned to the top; the list or the empty state fills the rest, so the picker
-            // never moves when the list empties.
-            VStack(spacing: 0) {
-                if !model.canEdit {
-                    ReadOnlyBanner()
-                        .padding(.horizontal, KeyletTokens.Spacing.md)
-                        .padding(.top, KeyletTokens.Spacing.md)
-                }
-                Picker("Section", selection: $section) {
-                    ForEach(VaultSection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .accessibilityLabel("Section")
-                .padding(KeyletTokens.Spacing.md)
-
-                Group {
-                    if listed.isEmpty {
-                        if section == .codes {
-                            ContentUnavailableView(
-                                hits != nil ? "No matches" : "No one-time codes",
-                                systemImage: "clock",
-                                description: Text(hits != nil ? "Try a different search." : "Logins with a one-time code show up here."))
-                        } else {
+            // The list (or the empty state) fills the whole column and scrolls under the section picker and the
+            // search field; the system blurs what passes under them (scroll-edge effect, #33). The picker is a safe-
+            // area bar, so it stays pinned and the list starts below it.
+            Group {
+                if listed.isEmpty {
+                    if section == .codes {
+                        ContentUnavailableView(
+                            hits != nil ? "No matches" : "No one-time codes",
+                            systemImage: "clock",
+                            description: Text(hits != nil ? "Try a different search." : "Logins with a one-time code show up here."))
+                    } else {
                         ContentUnavailableView(
                             section == .trash ? "Trash is empty" : (hits != nil ? "No matches" : "No logins yet"),
                             systemImage: section == .trash ? "trash" : "key",
                             description: Text(section == .trash ? "Logins you remove wait here." : hits != nil ? "Try a different search." : "Add your first login with the + button."))
-                        }
-                    } else if section == .codes {
-                        #if os(macOS)
-                        List(listed, id: \.id, selection: $selection) { item in
-                            CodeListRow(model: model, item: item, code: ticker.codes[item.id])
-                        }
-                        .listStyle(.sidebar)
-                        .liveCodes(ticker, ids: listed.map(\.id), model: model)
-                        #endif
-                    } else {
-                        List(listed, id: \.id, selection: $selection) { item in
-                            VaultRow(item: item, selected: selection == item.id)
-                        }
-                        .listStyle(.sidebar)
                     }
+                } else if section == .codes {
+                    #if os(macOS)
+                    List(listed, id: \.id, selection: $selection) { item in
+                        CodeListRow(model: model, item: item, code: ticker.codes[item.id])
+                    }
+                    .listStyle(.sidebar)
+                    .liveCodes(ticker, ids: listed.map(\.id), model: model)
+                    #endif
+                } else {
+                    List(listed, id: \.id, selection: $selection) { item in
+                        VaultRow(item: item, selected: selection == item.id)
+                    }
+                    .listStyle(.sidebar)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaBar(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    if !model.canEdit {
+                        ReadOnlyBanner()
+                            .padding(.horizontal, KeyletTokens.Spacing.md)
+                            .padding(.top, KeyletTokens.Spacing.md)
+                    }
+                    Picker("Section", selection: $section) {
+                        ForEach(VaultSection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityLabel("Section")
+                    .padding(KeyletTokens.Spacing.md)
+                }
+            }
             .searchable(text: $query, placement: .sidebar, prompt: "Search")
             .searchFocused($searchFocused)
             .navigationSplitViewColumnWidth(

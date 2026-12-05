@@ -1,6 +1,6 @@
 # Keylet — Project Plan
 
-> **Keylet** — passwords, passkeys and 2FA codes, keyleted away on *your* devices and synced to all of them, anywhere in the world. Free, end-to-end encrypted, no account, no cloud of ours.
+> **Keylet** — passwords, passkeys and 2FA codes, locked away on *your* devices and synced to all of them, anywhere in the world. Free, end-to-end encrypted, no account, no cloud of ours.
 >
 > Status: planning · Plan date: 2026-11-16 · Owner: you · Execution workflow: `lean-run` (plan → build → check → hand off)
 
@@ -17,7 +17,7 @@
 
 ## 1. Name and positioning
 
-**Name: Keylet.** One syllable and a verb, like Blip. "Keylet it away." It also gives the app its signature moment: when you save something, the card *keylets* into the pocket (see §7.5).
+**Name: Keylet.** One syllable and a verb, like Blip. "Lock it away." It also gives the app its signature moment: when you save something, the card *keylets* into the pocket (see §7.5).
 
 Alternates if Keylet fails the trademark check: **Kept** (calm, elegant) · **Psst** (playful, fits autofill: "psst, here's your password"). The first search found no password manager with any of these names. Phase 0 still needs a real check (USPTO/EUIPO, App Store, Play, Chrome Web Store, domain, GitHub org).
 
@@ -31,7 +31,7 @@ Alternates if Keylet fails the trademark check: **Kept** (calm, elegant) · **Ps
 | KeePassXC | ✓ | partial | desktop only | ✓ | dated |
 | **Keylet** | **✓ free** | **✓** | **✓** | **✓** | **Blip-grade** |
 
-**Tagline candidates:** "Keyleted away. Everywhere." · "Your keys, in your pocket, on every device."
+**Tagline candidates:** "Locked away. Everywhere." · "Your keys, in your pocket, on every device."
 
 **About "Blip UI":** we copy Blip's *feel*, not its look. Blip's brand, artwork and trade dress belong to Blip. What we take from it: one small window, devices and people shown as friendly avatars, drag-and-drop, warm copy, rounded shapes, playful but quick motion, and a menu-bar dropdown that is the same UI as the app.
 
@@ -315,7 +315,7 @@ Mac menu bar dropdown · browser extension popup · Windows tray flyout · iPhon
 ### 7.6 Accessibility and copy
 - Dynamic Type up to AX5. VoiceOver/TalkBack labels on every icon-only control. Full keyboard use on desktop. WCAG 2.2 AA on web (`accessibility` skill).
 - Secrets are read out character by character on request ("capital A, digit 4, symbol hash").
-- Copy is warm and plain: "Copied. Clears in 30 seconds." · "Saved and keyleted away." · "Can't reach your iPhone. It'll catch up next time it's online." No error codes in the UI.
+- Copy is warm and plain: "Copied. Clears in 30 seconds." · "Saved and locked away." · "Can't reach your iPhone. It'll catch up next time it's online." No error codes in the UI.
 - RTL-safe layouts from day one (leading/trailing, never left/right). v0.1 ships in English only; more languages come with v1.0.
 
 ---

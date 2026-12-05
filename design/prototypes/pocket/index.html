@@ -971,7 +971,7 @@ function keyletFlip(app, { fromEl, container, mutate, getNew }) {
   return nEl;
 }
 function keyletedNote(app, nEl, scope) {
-  const s = (scope || nEl).querySelector('.js-status'); setStatus(s, 'Saved and keyleted away.', 'ok', 3200); say(app, 'Saved and keyleted away.');
+  const s = (scope || nEl).querySelector('.js-status'); setStatus(s, 'Saved and locked away.', 'ok', 3200); say(app, 'Saved and locked away.');
 }
 
 /* ── global actions (event delegation) ── */

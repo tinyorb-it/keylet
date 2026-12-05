@@ -321,7 +321,7 @@ Vibrant-fill track, 34px segments, selected segment Segment On with a hairline a
 A sheet is not a new surface. It clips open inside the same glass from the control that triggered it (inset clip-path from the icon's rect, round to half its short side, to the full 24px panel: 280ms open, 240ms close, ease-out), the hero wash fades out over 200ms, and the panel resizes with a 260ms soft spring. Header: rounded 20px title and an X.
 
 ### The keylet (signature)
-Saving a new login folds its form into one row at the top of the results: a ghost of the form flies to the row's slot with a 360ms spring (translate and scale), fading out after the first 45%, while the new row fades in from 35% and siblings slide aside with the same spring. It ends with "Saved and keyleted away." and the row's wash. Under Reduce Motion it is a 180ms crossfade.
+Saving a new login folds its form into one row at the top of the results: a ghost of the form flies to the row's slot with a 360ms spring (translate and scale), fading out after the first 45%, while the new row fades in from 35% and siblings slide aside with the same spring. It ends with "Saved and locked away." and the row's wash. Under Reduce Motion it is a 180ms crossfade.
 
 ### Motion
 - **Easings:** ease-out cubic-bezier(0.23,1,0.32,1), ease-in-out (0.77,0,0.175,1), drawer (0.32,0.72,0,1); springs `linear()` curves for the keylet and the soft height spring.
@@ -342,7 +342,7 @@ Saving a new login folds its form into one row at the top of the results: a ghos
 - **Do** give every icon-only control an accessible name and a 44px coarse-pointer hit area.
 - **Do** provide the three fallbacks: Reduce Transparency (opaque paper), Increase Contrast (solid hairlines, stronger fills), Reduce Motion (crossfades and stepped ring).
 - **Do** use the system material on Apple, Material 3 tonal surfaces on Android, and Reduce Transparency rendering in the Chrome popup.
-- **Do** keep the voice warm and plain ("Copied. Clears in 30 seconds.", "Saved and keyleted away.").
+- **Do** keep the voice warm and plain ("Copied. Clears in 30 seconds.", "Saved and locked away.").
 
 ### Don't:
 - **Don't** stack glass on glass or give inner groups their own backdrop blur.

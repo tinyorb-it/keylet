@@ -49,7 +49,7 @@ Keylet stores passwords, passkeys, 2FA codes, cards, notes and identities on the
 - Name: **Keylet** (provisional, see `docs/adr/0001-name.md`).
 - Feel: inspired by Blip, so friendly, rounded, one small window, devices as avatars, warm copy, quick playful motion. **Blip's own brand, artwork and trade dress must not be copied.**
 - Apple platforms use the system Liquid Glass material on the functional layer only.
-- Voice: warm and plain, never alarmist. "Copied. Clears in 30 seconds." · "Saved and keyleted away." · "Can't reach Work PC. It'll catch up next time it's online."
+- Voice: warm and plain, never alarmist. "Copied. Clears in 30 seconds." · "Saved and locked away." · "Can't reach Work PC. It'll catch up next time it's online."
 
 ## Evidence on Hand
 None yet: no users, testimonials, reviews, benchmarks, audits or press. Future work must not invent any of these. Performance and security claims may only cite measured results (PLAN.md §8) and a published audit (PLAN.md Phase 9).

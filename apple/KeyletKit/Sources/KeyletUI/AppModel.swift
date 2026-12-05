@@ -100,8 +100,14 @@ public final class AppModel {
     public private(set) var hasRecovery = true
     /// Set by Settings (macOS shows it in the vault window); the flow itself lives in view state.
     public var recoveryKitRequest: RecoveryKitRequest?
-    /// True while the Devices screen shows its "Add a device" step (the button's action; cleared on lock).
-    public private(set) var addDeviceRequested = false
+    /// The "Add a device" flow while the Devices screen shows it (the button's action; cleared on lock).
+    public private(set) var addDevice: AddDeviceModel?
+    /// True while the Devices screen shows its "Add a device" step.
+    public var addDeviceRequested: Bool { addDevice != nil }
+    /// Set by the Mac toolbar and View menu to show the Devices page in the vault window; cleared on lock.
+    public var devicesPageRequested = false
+    /// When each other device was last seen up to date by this one (device id to time), kept across launches.
+    public private(set) var devicesLastSeen: [Data: Date] = [:]
     /// Set by Settings on the Mac to show Change Password in the vault window.
     public var changePasswordRequested = false
     /// Set by Settings on the Mac to show Import / Export in the vault window.
@@ -606,12 +612,17 @@ public final class AppModel {
     #endif
 
     /// "Add a device" was pressed: show its step. Only an unlocked vault that can write may sponsor a device.
+    /// The flow starts listening when its screen asks it to (`AddDeviceModel.start()`), not here.
     public func beginAddDevice() {
-        guard phase == .unlocked, canEdit else { return }
-        addDeviceRequested = true
+        guard phase == .unlocked, canEdit, addDevice == nil else { return }
+        addDevice = AddDeviceModel(host: self)
     }
 
-    public func endAddDevice() { addDeviceRequested = false }
+    /// Closes the step and its pairing, if one is open.
+    public func endAddDevice() {
+        addDevice?.cancel()
+        addDevice = nil
+    }
 
     /// Re-reads the device list. A failure keeps the list on screen.
     public func refreshDevices() async {
@@ -622,6 +633,7 @@ public final class AppModel {
             // A lock during the await already cleared the list; don't refill it on the locked screen.
             guard session == sessionID, phase == .unlocked else { return }
             devices = fresh
+            noteSeen(fresh)
         } catch {
             handle(error)
         }
@@ -717,7 +729,9 @@ public final class AppModel {
         editorRequest = nil
         recoveryKitRequest = nil
         changePasswordRequested = false
-        addDeviceRequested = false
+        endAddDevice()
+        devicesPageRequested = false
+        devicesLastSeen = [:]
         importRequested = false
         deleteForeverRequest = nil
         emptyTrashRequested = false
@@ -1285,5 +1299,61 @@ public final class AppModel {
 public enum QuickUnlockPIN {
     public static func isValid(_ pin: String) -> Bool {
         (4...8).contains(pin.utf8.count) && pin.utf8.allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
+    }
+}
+
+// MARK: - Adding a device
+
+extension AppModel: SponsorPairingHost {
+    public func startSponsorPairing() async throws -> any PairingSession {
+        try await service.startSponsorPairing()
+    }
+
+    /// The master password is re-checked in the core (ADR 0003 §11); a wrong one counts toward the same
+    /// back-off as unlock and leaves the pairing open.
+    public func admit(joinerRecord: Data, password: String) async -> (welcome: Data, export: Data)? {
+        guard !isWorking else { return nil }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return nil }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let bundle = try await service.sponsor(password: password, joinerRecord: joinerRecord)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            return bundle
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        return nil
+    }
+
+    public func didPair() async {
+        await refreshDevices()
+        scheduleSync()
+    }
+}
+
+// MARK: - Last seen
+
+extension AppModel {
+    /// Remembers the time each other device was seen up to date, so the list can say when. A device that
+    /// is up to date now is "seen" now; one that is behind keeps its older time.
+    fileprivate func noteSeen(_ list: [DeviceSummary]) {
+        var seen = settings.deviceLastSeen
+        let at = now()
+        for d in list where !d.isThisDevice && d.status == .active && d.upToDate {
+            seen[d.id] = at
+        }
+        // Forget devices the vault no longer lists.
+        let known = Set(list.map(\.id))
+        seen = seen.filter { known.contains($0.key) }
+        settings.deviceLastSeen = seen
+        devicesLastSeen = seen
     }
 }

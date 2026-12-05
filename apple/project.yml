@@ -47,6 +47,7 @@ targets:
         CFBundleDisplayName: Keylet
         LSApplicationCategoryType: public.app-category.utilities
         NSHumanReadableCopyright: ""
+        NSLocalNetworkUsageDescription: Keylet looks for your new device on this network when you add one to your vault.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     settings:

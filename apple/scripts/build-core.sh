@@ -27,6 +27,8 @@ KIT="$ROOT/apple/KeyletKit"
 OUT_FRAMEWORK="$KIT/Frameworks/KeyletCoreFFI.xcframework"
 OUT_SWIFT_DIR="$KIT/Sources/KeyletCore"
 WORK="$ROOT/apple/.build-core"   # scratch (gitignored via apple/.build-core/)
+# Honours CARGO_TARGET_DIR (a shared target dir saves disk); relative paths are from core/.
+TARGET="${CARGO_TARGET_DIR:-target}"
 LIB=libkeylet_ffi.a
 TARGETS=(aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim)
 
@@ -53,7 +55,7 @@ echo "==> generating Swift bindings"
 rm -rf "$WORK"
 mkdir -p "$WORK/gen"
 cargo run -q ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"} -p uniffi-bindgen -- generate \
-  --library "target/aarch64-apple-darwin/$PROFILE/$LIB" \
+  --library "$TARGET/aarch64-apple-darwin/$PROFILE/$LIB" \
   --language swift --out-dir "$WORK/gen"
 
 # Headers directory: UniFFI's header plus its modulemap, which must be named module.modulemap.
@@ -65,9 +67,9 @@ echo "==> assembling $OUT_FRAMEWORK"
 rm -rf "$OUT_FRAMEWORK"
 mkdir -p "$(dirname "$OUT_FRAMEWORK")"
 xcodebuild -create-xcframework \
-  -library "target/aarch64-apple-darwin/$PROFILE/$LIB"  -headers "$WORK/headers" \
-  -library "target/aarch64-apple-ios/$PROFILE/$LIB"     -headers "$WORK/headers" \
-  -library "target/aarch64-apple-ios-sim/$PROFILE/$LIB" -headers "$WORK/headers" \
+  -library "$TARGET/aarch64-apple-darwin/$PROFILE/$LIB"  -headers "$WORK/headers" \
+  -library "$TARGET/aarch64-apple-ios/$PROFILE/$LIB"     -headers "$WORK/headers" \
+  -library "$TARGET/aarch64-apple-ios-sim/$PROFILE/$LIB" -headers "$WORK/headers" \
   -output "$OUT_FRAMEWORK"
 
 echo "==> installing Swift bindings"

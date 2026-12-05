@@ -18,6 +18,7 @@ keylet-otp = { path = "../keylet-otp" }
 keylet-gen = { path = "../keylet-gen" }
 keylet-import = { path = "../keylet-import" }
 keylet-ext = { path = "../keylet-ext" }
+keylet-pair = { path = "../keylet-pair" }
 thiserror = "=2.0.21"
 zeroize = "=1.9.1"
 uniffi = "=0.32.2"

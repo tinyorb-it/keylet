@@ -15,6 +15,8 @@ mod big_alloc;
 #[global_allocator]
 static GLOBAL: big_alloc::BigAlloc = big_alloc::BigAlloc;
 
+mod pairing;
+
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 

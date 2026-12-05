@@ -6,7 +6,7 @@ enum DeviceCopy {
     static let unnamed = "Unnamed device"
     static let removedConfirmation = "Removed. Your other devices get the change when they next sync."
     static let addDeviceTitle = "Add a device"
-    static let addDeviceBody = "A new phone or computer joins over your home or office network with a six-word code. Keylet for Mac can't start that pairing yet, so for now add this vault from a device that can, and it will appear here when it syncs."
+    static let addDeviceBody = "A new phone or computer joins over your home or office network with a six-word code. This device can't start that pairing yet, so for now add this vault from a device that can, and it will appear here when it syncs."
     static let addDeviceSteps = [
         "Open Keylet on the new device and choose to join an existing vault.",
         "Keep both devices on the same network.",
@@ -58,8 +58,19 @@ enum DeviceCopy {
         return out
     }
 
-    static func accessibilityValue(_ d: DeviceSummary) -> String {
-        ([platform(d), status(d)] + warnings(d)).joined(separator: ", ")
+    static func accessibilityValue(_ d: DeviceSummary, seen: String? = nil) -> String {
+        ([platform(d), status(d)] + [seen].compactMap { $0 } + warnings(d)).joined(separator: ", ")
+    }
+
+    /// "Last seen 5 minutes ago" for another active device. `seen` is the last time this device saw it up to date.
+    static func lastSeen(_ d: DeviceSummary, seen: Date?, now: Date = .now, locale: Locale = .current) -> String? {
+        guard !d.isThisDevice, d.status == .active else { return nil }
+        guard let seen else { return "Not seen yet" }
+        guard now.timeIntervalSince(seen) >= 60 else { return "Last seen just now" }
+        let f = RelativeDateTimeFormatter()
+        f.locale = locale
+        f.unitsStyle = .full
+        return "Last seen \(f.localizedString(for: seen, relativeTo: now))"
     }
 }
 
@@ -68,6 +79,8 @@ struct DevicesView: View {
     let model: AppModel
     /// The Mac Pocket's tighter layout.
     var compact = false
+    /// The vault window's Devices page: a title, a readable column and the Recovery Kit under the list.
+    var page = false
 
     @State private var showRemoved = false
     @State private var removing: DeviceSummary?
@@ -152,9 +165,9 @@ struct DevicesView: View {
     /// click into it. The remove step shows in place instead, like the Pocket's other screens.
     @ViewBuilder private var content: some View {
         if let removing {
-            RemoveDeviceSheet(model: model, device: removing, cancel: { self.removing = nil }, done: didRemove)
-        } else if model.addDeviceRequested {
-            AddDeviceStep(done: model.endAddDevice)
+            RemoveDeviceSheet(model: model, device: removing, page: page, cancel: { self.removing = nil }, done: didRemove)
+        } else if let flow = model.addDevice {
+            AddDeviceFlowView(model: model, flow: flow, page: page, close: model.endAddDevice)
         } else {
             list
         }
@@ -163,6 +176,12 @@ struct DevicesView: View {
     private var list: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
+                if page {
+                    Text("Devices")
+                        .keyletType(KeyletTokens.Typography.display)
+                        .accessibilityAddTraits(.isHeader)
+                        .accessibilityIdentifier("devices.title")
+                }
                 constellation
                 summaryLine
                 confirmationLine
@@ -178,9 +197,12 @@ struct DevicesView: View {
                     .keyletType(KeyletTokens.Typography.title)
                 }
                 footer
+                if page { RecoveryKitSection(model: model) }
             }
-            .padding(.horizontal, KeyletTokens.Spacing.lg)
-            .padding(.bottom, KeyletTokens.Spacing.lg)
+            .padding(.horizontal, page ? KeyletTokens.Spacing.xl : KeyletTokens.Spacing.lg)
+            .padding(.vertical, page ? KeyletTokens.Spacing.xl : 0)
+            .padding(.bottom, page ? 0 : KeyletTokens.Spacing.lg)
+            .frame(maxWidth: page ? 520 : .infinity, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
@@ -233,10 +255,11 @@ struct DevicesView: View {
     // MARK: Row
 
     @ViewBuilder private func row(_ d: DeviceSummary) -> some View {
-        let base = DeviceRow(device: d, compact: compact, hue: hues[d.id])
+        let seen = DeviceCopy.lastSeen(d, seen: model.devicesLastSeen[d.id])
+        let base = DeviceRow(device: d, compact: compact || page, hue: hues[d.id], seen: seen)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(DeviceCopy.name(d))
-            .accessibilityValue(DeviceCopy.accessibilityValue(d))
+            .accessibilityValue(DeviceCopy.accessibilityValue(d, seen: seen))
             #if os(macOS)
             // A bare element has no AppKit role there: VoiceOver and the audit see a nameless type, and the value drops.
             .accessibilityAddTraits(.isStaticText)
@@ -268,6 +291,7 @@ private struct DeviceRow: View {
     let device: DeviceSummary
     let compact: Bool
     let hue: Int?
+    var seen: String?
 
     private var warnings: [String] { DeviceCopy.warnings(device) }
 
@@ -278,6 +302,9 @@ private struct DeviceRow: View {
                 Text(DeviceCopy.name(device)).keyletType(KeyletTokens.Typography.title)
                 Text("\(DeviceCopy.platform(device)) · \(DeviceCopy.status(device))")
                     .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                if let seen {
+                    Text(seen).keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                }
                 ForEach(warnings, id: \.self) { w in
                     Text(w).keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletTokens.Colors.warn)
                 }
@@ -346,6 +373,8 @@ struct AddDeviceStep: View {
 struct RemoveDeviceSheet: View {
     let model: AppModel
     let device: DeviceSummary
+    /// In the vault window's Devices page: the same readable column as the list.
+    var page = false
     let cancel: () -> Void
     let done: () -> Void
 
@@ -413,8 +442,10 @@ struct RemoveDeviceSheet: View {
             #if os(iOS)
             .padding(KeyletTokens.Spacing.xl)
             #else
-            .padding(.horizontal, KeyletTokens.Spacing.lg)
+            .padding(.horizontal, page ? KeyletTokens.Spacing.xl : KeyletTokens.Spacing.lg)
+            .padding(.top, page ? KeyletTokens.Spacing.xl : 0)
             .padding(.bottom, KeyletTokens.Spacing.lg)
+            .frame(maxWidth: page ? 520 : .infinity, alignment: .leading)
             #endif
             .frame(maxWidth: .infinity, alignment: .leading)
         }

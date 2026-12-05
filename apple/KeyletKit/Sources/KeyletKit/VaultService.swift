@@ -120,6 +120,34 @@ public actor VaultService {
         return (bundle.welcome, bundle.export)
     }
 
+    /// Sponsor side, step one: opens this network for one new device and returns the pairing, whose
+    /// `code` the person reads out. The master password is asked for later, in `sponsor`. Needs an
+    /// unlocked vault that can make changes.
+    public func startSponsorPairing(platform: String = DeviceMeta.current.platform) throws -> any PairingSession {
+        guard let vault, vault.isUnlocked() else { throw VaultError.locked }
+        do {
+            let session = try pairStartSponsor(vault: vault, deviceKeys: try keys(for: vault), platform: platform)
+            return CorePairingSession(session)
+        } catch { throw Self.pairingError(error) }
+    }
+
+    /// Joiner side, step two: looks for the sponsor showing `code` (six words) on this network.
+    public static func startJoinerPairing(
+        code: String, request: JoinRequest, platform: String = DeviceMeta.current.platform
+    ) throws -> any PairingSession {
+        do {
+            let session = try pairStartJoiner(
+                code: code, deviceKeys: request.deviceKeys, joinerRecord: request.record, platform: platform)
+            return CorePairingSession(session)
+        } catch { throw pairingError(error) }
+    }
+
+    /// Pairing failures come over the boundary as `InvalidInput` carrying a sentence meant for people.
+    private static func pairingError(_ error: any Error) -> VaultError {
+        if case KeyletError.InvalidInput(let message) = error { return .pairing(message) }
+        return VaultError(error)
+    }
+
     /// Joiner side, step one: fresh device keys and the record to give the sponsor.
     public static func makeJoinRequest(
         kdfClass: KdfClass = VaultLocation.defaultKdfClass, meta: DeviceMeta = .current
@@ -130,7 +158,7 @@ public actor VaultService {
         } catch { throw VaultError(error) }
     }
 
-    /// Joiner side, step two: creates this device's vault from the sponsor's Welcome and leaves it unlocked.
+    /// Joiner side, step three: creates this device's vault from the sponsor's Welcome and leaves it unlocked.
     public func join(_ request: JoinRequest, welcome: Data, password: String, export: Data) throws {
         guard !vaultExists else { throw VaultError.vaultAlreadyExists }
         do {

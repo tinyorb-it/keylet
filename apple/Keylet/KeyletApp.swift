@@ -157,6 +157,9 @@ struct KeyletCommands: Commands {
                     .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
                     .disabled(!unlocked || vaultSection == nil)
             }
+            Button("Devices and Recovery Kit") { model.devicesPageRequested = true; showVaultWindow() }
+                .keyboardShortcut("4", modifiers: .command)
+                .disabled(!unlocked)
             Divider()
         }
         CommandMenu("Vault") {

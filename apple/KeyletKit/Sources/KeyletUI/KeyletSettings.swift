@@ -86,7 +86,43 @@ public final class KeyletSettings {
         }
     }
 
+    /// When each other device was last seen up to date by this one (device id to time). Ids and times only.
+    public var deviceLastSeen: [Data: Date] {
+        get {
+            access(keyPath: \.deviceLastSeen)
+            let raw = defaults.dictionary(forKey: Keys.deviceLastSeen) as? [String: Double] ?? [:]
+            var out: [Data: Date] = [:]
+            for (hex, t) in raw {
+                if let id = Self.data(hex: hex) { out[id] = Date(timeIntervalSince1970: t) }
+            }
+            return out
+        }
+        set {
+            withMutation(keyPath: \.deviceLastSeen) {
+                defaults.set(
+                    Dictionary(uniqueKeysWithValues: newValue.map { (Self.hex($0.key), $0.value.timeIntervalSince1970) }),
+                    forKey: Keys.deviceLastSeen)
+            }
+        }
+    }
+
+    private static func hex(_ d: Data) -> String { d.map { String(format: "%02x", $0) }.joined() }
+
+    private static func data(hex: String) -> Data? {
+        guard hex.count.isMultiple(of: 2) else { return nil }
+        var out = Data()
+        var i = hex.startIndex
+        while i < hex.endIndex {
+            let j = hex.index(i, offsetBy: 2)
+            guard let b = UInt8(hex[i..<j], radix: 16) else { return nil }
+            out.append(b)
+            i = j
+        }
+        return out
+    }
+
     private enum Keys {
+        static let deviceLastSeen = "keylet.deviceLastSeen"
         static let showSiteIcons = "keylet.showSiteIcons"
         static let lastPasswordUnlock = "keylet.lastPasswordUnlock"
         static let autoLock = "keylet.autoLockMinutes"

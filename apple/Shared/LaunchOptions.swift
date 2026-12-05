@@ -1,6 +1,6 @@
 import Foundation
 
-/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-logins FILE, --seed-demo, --seed-demo-devices, --show-recovery-kit, --pocket-open, --import-path PATH, --export-path PATH, --appearance light|dark, --ext-namespace NAME, --ext-auto-allow, --pocket-site URL, --pocket-site-browser NAME; KeyletUI also reads --pocket-sheet NAME), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
+/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-logins FILE, --seed-demo, --seed-demo-devices, --show-recovery-kit, --show-devices, --show-add-device, --pocket-open, --import-path PATH, --export-path PATH, --appearance light|dark, --ext-namespace NAME, --ext-auto-allow, --pocket-site URL, --pocket-site-browser NAME; KeyletUI also reads --pocket-sheet NAME), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
 struct LaunchOptions {
     var vaultURL: URL?
     var seedDemo = false
@@ -10,6 +10,10 @@ struct LaunchOptions {
     var pocketOpen = false
     /// Create a fresh demo vault and open onboarding at the Recovery Kit step, for screenshots.
     var showRecoveryKit = false
+    /// `--show-devices` / `--show-add-device`: after the demo unlock, open the vault window's Devices page (and its
+    /// "Add a device" step), for screenshots.
+    var showDevices = false
+    var showAddDevice = false
     /// `--sync-server URL`: the Keylet Sync server to use.
     var syncServer: URL?
     /// `--pair-dir PATH --pair-role sponsor|joiner`: file-based device pairing for two local apps.
@@ -60,6 +64,8 @@ struct LaunchOptions {
             case "--seed-demo-devices": options.seedDemoDevices = true
             case "--pocket-open": options.pocketOpen = true
             case "--show-recovery-kit": options.showRecoveryKit = true
+            case "--show-devices": options.showDevices = true
+            case "--show-add-device": options.showDevices = true; options.showAddDevice = true
             case "--sync-server":
                 if i + 1 < args.count { options.syncServer = URL(string: args[i + 1]); i += 1 }
             case "--pair-dir":

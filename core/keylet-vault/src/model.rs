@@ -1,6 +1,7 @@
 //! The item model and the Milestone A flat CBOR payload (read only by the migration; ADR 0003 §8).
 
 use crate::Error;
+use crate::kinds::{Card, Identity, Note, SshKey};
 use keylet_cbor::{self as cbor, Value};
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
@@ -22,11 +23,32 @@ mod key {
 /// Payload type number for logins.
 const TYPE_LOGIN: i128 = 0;
 
-/// The kind of an item. More kinds slot in here later.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// The kind of an item (ADR 0011 §3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum ItemKind {
-    /// A website/app login.
+    /// A website/app login (type 0).
     Login,
+    /// A secure note (type 1).
+    Note,
+    /// A payment card (type 2).
+    Card,
+    /// An identity (type 3).
+    Identity,
+    /// An SSH key (type 4).
+    SshKey,
+}
+
+impl ItemKind {
+    /// The item type number written to field 0.
+    pub fn type_number(self) -> i128 {
+        match self {
+            Self::Login => 0,
+            Self::Note => 1,
+            Self::Card => 2,
+            Self::Identity => 3,
+            Self::SshKey => 4,
+        }
+    }
 }
 
 /// A website/app login. All text is zeroized on drop.
@@ -91,6 +113,14 @@ impl core::fmt::Debug for Login {
 pub enum ItemData {
     /// A login.
     Login(Login),
+    /// A secure note.
+    Note(Note),
+    /// A payment card.
+    Card(Card),
+    /// An identity.
+    Identity(Identity),
+    /// An SSH key.
+    SshKey(SshKey),
 }
 
 impl ItemData {
@@ -98,6 +128,160 @@ impl ItemData {
     pub fn kind(&self) -> ItemKind {
         match self {
             Self::Login(_) => ItemKind::Login,
+            Self::Note(_) => ItemKind::Note,
+            Self::Card(_) => ItemKind::Card,
+            Self::Identity(_) => ItemKind::Identity,
+            Self::SshKey(_) => ItemKind::SshKey,
+        }
+    }
+
+    /// The title.
+    pub fn title(&self) -> &str {
+        match self {
+            Self::Login(l) => &l.title,
+            Self::Note(n) => &n.common.title,
+            Self::Card(c) => &c.common.title,
+            Self::Identity(i) => &i.common.title,
+            Self::SshKey(k) => &k.common.title,
+        }
+    }
+
+    /// The notes (a note's body).
+    pub fn notes(&self) -> &str {
+        match self {
+            Self::Login(l) => &l.notes,
+            Self::Note(n) => &n.common.notes,
+            Self::Card(c) => &c.common.notes,
+            Self::Identity(i) => &i.common.notes,
+            Self::SshKey(k) => &k.common.notes,
+        }
+    }
+
+    /// Pinned by the user.
+    pub fn favorite(&self) -> bool {
+        match self {
+            Self::Login(l) => l.favorite,
+            Self::Note(n) => n.common.favorite,
+            Self::Card(c) => c.common.favorite,
+            Self::Identity(i) => i.common.favorite,
+            Self::SshKey(k) => k.common.favorite,
+        }
+    }
+
+    /// Creation time, Unix milliseconds.
+    pub fn created_ms(&self) -> i64 {
+        match self {
+            Self::Login(l) => l.created_ms,
+            Self::Note(n) => n.common.created_ms,
+            Self::Card(c) => c.common.created_ms,
+            Self::Identity(i) => i.common.created_ms,
+            Self::SshKey(k) => k.common.created_ms,
+        }
+    }
+
+    /// Last modification time, Unix milliseconds.
+    pub fn modified_ms(&self) -> i64 {
+        match self {
+            Self::Login(l) => l.modified_ms,
+            Self::Note(n) => n.common.modified_ms,
+            Self::Card(c) => c.common.modified_ms,
+            Self::Identity(i) => i.common.modified_ms,
+            Self::SshKey(k) => k.common.modified_ms,
+        }
+    }
+
+    /// Time moved to trash, or `None`.
+    pub fn trashed_ms(&self) -> Option<i64> {
+        match self {
+            Self::Login(l) => l.trashed_ms,
+            Self::Note(n) => n.common.trashed_ms,
+            Self::Card(c) => c.common.trashed_ms,
+            Self::Identity(i) => i.common.trashed_ms,
+            Self::SshKey(k) => k.common.trashed_ms,
+        }
+    }
+
+    /// Sets the creation, modification and trash times (the vault's, not the caller's).
+    pub(crate) fn set_times(&mut self, created: i64, modified: i64, trashed: Option<i64>) {
+        match self {
+            Self::Login(l) => {
+                l.created_ms = created;
+                l.modified_ms = modified;
+                l.trashed_ms = trashed;
+            }
+            Self::Note(Note { common })
+            | Self::Card(Card { common, .. })
+            | Self::Identity(Identity { common, .. })
+            | Self::SshKey(SshKey { common, .. }) => {
+                common.created_ms = created;
+                common.modified_ms = modified;
+                common.trashed_ms = trashed;
+            }
+        }
+    }
+
+    /// Sets the trash time.
+    pub(crate) fn set_trashed(&mut self, t: Option<i64>) {
+        let (c, m) = (self.created_ms(), self.modified_ms());
+        self.set_times(c, m, t);
+    }
+
+    /// The unknown fields of the item (membership registers included).
+    pub fn extra(&self) -> &[(u64, Value)] {
+        match self {
+            Self::Login(l) => &l.extra,
+            Self::Note(n) => &n.common.extra,
+            Self::Card(c) => &c.common.extra,
+            Self::Identity(i) => &i.common.extra,
+            Self::SshKey(k) => &k.common.extra,
+        }
+    }
+
+    /// The note, if this is one.
+    pub fn as_note(&self) -> Option<&Note> {
+        match self {
+            Self::Note(n) => Some(n),
+            _ => None,
+        }
+    }
+
+    /// The card, if this is one.
+    pub fn as_card(&self) -> Option<&Card> {
+        match self {
+            Self::Card(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// The identity, if this is one.
+    pub fn as_identity(&self) -> Option<&Identity> {
+        match self {
+            Self::Identity(i) => Some(i),
+            _ => None,
+        }
+    }
+
+    /// The SSH key, if this is one.
+    pub fn as_ssh_key(&self) -> Option<&SshKey> {
+        match self {
+            Self::SshKey(k) => Some(k),
+            _ => None,
+        }
+    }
+
+    /// Normalises and checks the item against the API limits (ADR 0011 §6): card numbers lose
+    /// spaces and dashes, an SSH public key is derived or checked, and every cap is enforced.
+    /// Logins have no caps here.
+    ///
+    /// # Errors
+    /// [`crate::Error::InvalidItem`] naming (without content) what is wrong.
+    pub fn normalize_and_check(&mut self) -> Result<(), crate::Error> {
+        match self {
+            Self::Login(_) => Ok(()),
+            Self::Note(n) => n.check(),
+            Self::Card(c) => c.normalize_and_check(),
+            Self::Identity(i) => i.check(),
+            Self::SshKey(k) => k.normalize_and_check(),
         }
     }
 }
@@ -116,6 +300,7 @@ impl Item {
     pub fn as_login(&self) -> Option<&Login> {
         match &self.data {
             ItemData::Login(l) => Some(l),
+            _ => None,
         }
     }
 }
@@ -126,7 +311,9 @@ fn text(s: &str) -> Value {
 
 /// Serialises an item's data to the Milestone A flat payload.
 pub(crate) fn encode_flat(data: &ItemData) -> zeroize::Zeroizing<Vec<u8>> {
-    let ItemData::Login(l) = data;
+    let ItemData::Login(l) = data else {
+        return zeroize::Zeroizing::new(Vec::new());
+    };
     let k = |n: u64| Value::Int(i128::from(n));
     let mut m = vec![
         (k(key::TYPE), Value::Int(TYPE_LOGIN)),
@@ -295,7 +482,9 @@ mod tests {
             (1000, Value::Map(vec![(Value::Int(1), Value::Null)])),
         ];
         let b = encode_flat(&ItemData::Login(l.clone()));
-        let ItemData::Login(back) = decode_flat(&b).unwrap();
+        let ItemData::Login(back) = decode_flat(&b).unwrap() else {
+            panic!("not a login");
+        };
         assert_eq!(back.extra, l.extra);
         assert_eq!(encode_flat(&ItemData::Login(back)).as_slice(), b.as_slice());
     }

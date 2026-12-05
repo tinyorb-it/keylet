@@ -39,7 +39,9 @@ fn login(title: &str) -> Login {
 }
 
 fn lo(v: &UnlockedVault, id: &[u8; 16]) -> Login {
-    let ItemData::Login(l) = &v.get(id).unwrap().data;
+    let ItemData::Login(l) = &v.get(id).unwrap().data else {
+        panic!("not a login");
+    };
     l.clone()
 }
 

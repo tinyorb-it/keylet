@@ -33,7 +33,9 @@ fn unlock(path: &Path) -> UnlockedVault {
 }
 
 fn login<'a>(v: &'a UnlockedVault, id: &[u8; 16]) -> &'a Login {
-    let ItemData::Login(l) = &v.get(id).unwrap().data;
+    let ItemData::Login(l) = &v.get(id).unwrap().data else {
+        panic!("not a login");
+    };
     l
 }
 

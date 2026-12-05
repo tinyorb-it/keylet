@@ -151,7 +151,6 @@ fn titles(v: &UnlockedVault) -> Vec<String> {
 fn title_of(v: &UnlockedVault, id: &[u8; 16]) -> String {
     match &v.get(id).unwrap().data {
         ItemData::Login(l) => l.title.clone(),
-        #[allow(unreachable_patterns)]
         _ => panic!("not a login"),
     }
 }

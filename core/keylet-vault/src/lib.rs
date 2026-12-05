@@ -10,10 +10,13 @@
 pub use keylet_cbor as cbor;
 pub use keylet_sync;
 mod devices;
-mod fields;
+pub mod fields;
 mod index;
+mod kinds;
 mod model;
+mod order;
 mod passkeys;
+pub mod ssh;
 mod sync_round;
 mod vault;
 mod welcome;
@@ -21,13 +24,20 @@ mod welcome;
 pub use devices::{DeviceMeta, DeviceStatus, DeviceSummary};
 pub use index::{host_of, registrable_domain};
 pub use keylet_passkey;
+pub use kinds::{
+    Card, CardExpiry, Collection, Common, Identity, IdentityAddress, IdentityName,
+    MAX_COLLECTION_NAME, MAX_NOTES, MAX_TEXT, Note, SshKey, brand_of_number, luhn_valid,
+    normalize_card_number,
+};
 pub use model::{Item, ItemData, ItemKind, Login};
+pub use order::sort_key_between;
 pub use passkeys::{PasskeyCandidate, PasskeyDirectoryEntry};
 pub use sync_round::{HttpMethod, HttpRequest, HttpResponse, SyncReport, SyncRound};
 pub use vault::{
-    CreatedVault, GENERATOR_HISTORY_CAP, GeneratorEntry, GeneratorKind, HistoryEntry, HistoryField,
-    ImportOutcome, ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault,
-    device_record, device_record_with_meta,
+    CollectionInfo, CreatedVault, ExportBundle, ExportItem, GENERATOR_HISTORY_CAP, GeneratorEntry,
+    GeneratorKind, HistoryEntry, HistoryField, ImportBundle, ImportItem, ImportOutcome,
+    ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault, device_record,
+    device_record_with_meta,
 };
 pub use welcome::{ExportRef, MAX_EXPORT_LEN, PwVerify, Welcome};
 
@@ -77,6 +87,19 @@ pub enum Error {
     /// The Welcome or the export it pins is malformed, altered or not for this vault.
     #[error("invalid welcome")]
     InvalidWelcome,
+    /// An item was refused by an API limit or rule (ADR 0011 §6): the text says which, never
+    /// with the content.
+    #[error("invalid item: {0}")]
+    InvalidItem(&'static str),
+    /// The call needs an item of another kind (for example updating a card with login data).
+    #[error("wrong item kind")]
+    WrongKind,
+    /// The vault already holds the most collections it may (500).
+    #[error("too many collections")]
+    TooManyCollections,
+    /// An item may be in at most 100 collections.
+    #[error("item is in too many collections")]
+    TooManyMemberships,
     /// The item is too large to sync (its change would exceed the record size limit).
     #[error("this item is too large to sync")]
     ItemTooLarge,

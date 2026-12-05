@@ -1,14 +1,20 @@
 //! In-memory search index, built on unlock and zeroized on lock.
 
+use crate::model::ItemData;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
-/// Lowercased searchable text for one item.
+/// Lowercased searchable text for one item. Memory only, dropped on lock; never secret fields.
 #[derive(Zeroize, ZeroizeOnDrop)]
 pub(crate) struct IndexEntry {
     title: String,
     username: String,
     /// Normalised hosts of the item's URLs, in URL order.
     pub hosts: Vec<String>,
+    /// Display fields of the other kinds (an identity's name, email and company, a card's
+    /// holder and brand, an SSH key's comment).
+    extra: Vec<String>,
+    /// A secure note's body (owner decision, ADR 0011 §12 Q4); empty for every other kind.
+    body: String,
 }
 
 /// Extracts the lowercase host from a URL or bare host string: scheme, userinfo, port, path,
@@ -71,7 +77,64 @@ impl IndexEntry {
             title: title.to_lowercase(),
             username: username.to_lowercase(),
             hosts,
+            extra: Vec::new(),
+            body: String::new(),
         }
+    }
+
+    /// The entry of an item of any kind.
+    pub(crate) fn for_item(d: &ItemData) -> Self {
+        match d {
+            ItemData::Login(l) => Self::new(&l.title, &l.username, &l.urls),
+            ItemData::Note(n) => {
+                let mut e = Self::new(&n.common.title, "", &[]);
+                e.body = n.common.notes.to_lowercase();
+                e
+            }
+            ItemData::Card(c) => {
+                let mut e = Self::new(&c.common.title, "", &[]);
+                e.extra = [c.holder.as_str(), c.effective_brand().as_str()]
+                    .iter()
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_lowercase())
+                    .collect();
+                e
+            }
+            ItemData::Identity(i) => {
+                let mut e = Self::new(&i.common.title, "", &[]);
+                e.extra = [
+                    i.name.display().as_str(),
+                    i.email.as_str(),
+                    i.company.as_str(),
+                ]
+                .iter()
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_lowercase())
+                .collect();
+                e
+            }
+            ItemData::SshKey(k) => {
+                let mut e = Self::new(&k.common.title, "", &[]);
+                if let Some(info) = k.info()
+                    && !info.comment.is_empty()
+                {
+                    e.extra.push(info.comment.to_lowercase());
+                }
+                e
+            }
+        }
+    }
+
+    /// Whether `q` (lowercase) matches something other than the note body.
+    pub(crate) fn matches_outside_body(&self, q: &str) -> bool {
+        self.fields().any(|f| f.contains(q))
+    }
+
+    fn fields(&self) -> impl Iterator<Item = &str> {
+        std::iter::once(self.title.as_str())
+            .chain(std::iter::once(self.username.as_str()))
+            .chain(self.hosts.iter().map(String::as_str))
+            .chain(self.extra.iter().map(String::as_str))
     }
 
     pub(crate) fn title_lc(&self) -> &str {
@@ -104,24 +167,64 @@ impl IndexEntry {
         if self.title.starts_with(q) {
             return 3;
         }
-        let fields = || {
-            std::iter::once(self.title.as_str())
-                .chain(std::iter::once(self.username.as_str()))
-                .chain(self.hosts.iter().map(String::as_str))
-        };
-        if fields().any(|f| words(f).any(|w| w.starts_with(q))) {
+        if self.fields().any(|f| words(f).any(|w| w.starts_with(q))) {
             return 2;
         }
-        if fields().any(|f| f.contains(q)) {
+        if self.fields().any(|f| f.contains(q)) || self.body.contains(q) {
             return 1;
         }
         0
     }
 }
 
+/// A short excerpt of `text` around the first case-insensitive occurrence of `q` (lowercase),
+/// for a note found by its body: about 30 characters before the match and 70 after, trimmed
+/// to whole words where it can, with `…` where it cuts. `None` if `q` is not in `text`.
+pub(crate) fn excerpt(text: &str, q: &str) -> Option<String> {
+    // Lowercase per character, remembering which original character each lowercase one came from.
+    let (mut lc, mut origin) = (String::with_capacity(text.len()), Vec::new());
+    for (i, ch) in text.chars().enumerate() {
+        for l in ch.to_lowercase() {
+            lc.push(l);
+            origin.push(i);
+        }
+    }
+    let at = lc.find(q)?;
+    let start_char = origin[lc[..at].chars().count()];
+    let chars: Vec<char> = text.chars().collect();
+    let from = start_char.saturating_sub(30);
+    let to = (start_char + q.chars().count() + 70).min(chars.len());
+    let mut out: String = chars[from..to]
+        .iter()
+        .map(|c| if c.is_whitespace() { ' ' } else { *c })
+        .collect();
+    out = out.trim().to_owned();
+    if from > 0 {
+        out.insert(0, '…');
+    }
+    if to < chars.len() {
+        out.push('…');
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn excerpts() {
+        let t =
+            "Line one\nthe ROUTER password is on the fridge, said Bob and then more words after it";
+        let x = excerpt(t, "router").unwrap();
+        assert!(x.contains("ROUTER password"));
+        assert!(!x.contains('\n'));
+        assert_eq!(excerpt("abc", "z"), None);
+        let long = format!("{}needle{}", "a ".repeat(100), " b".repeat(100));
+        let x = excerpt(&long, "needle").unwrap();
+        assert!(x.starts_with('…') && x.ends_with('…') && x.contains("needle"));
+        assert!(x.chars().count() < 120);
+    }
 
     #[test]
     fn hosts() {

@@ -46,7 +46,9 @@ fn create_lock_unlock_roundtrip() {
         .unlock(PW, keys())
         .unwrap();
     let item = v.get(&id).unwrap();
-    let ItemData::Login(l) = &item.data;
+    let ItemData::Login(l) = &item.data else {
+        panic!("not a login");
+    };
     assert_eq!(
         (
             l.title.as_str(),

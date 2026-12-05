@@ -2,7 +2,8 @@ use crate::Error;
 use crate::devices::{DeviceMeta, DeviceStatus, DeviceSummary, open_meta, seal_meta};
 use crate::fields::{self, id as field};
 use crate::index::{IndexEntry, host_of};
-use crate::model::{self, Item, ItemData, Login};
+use crate::kinds::Collection;
+use crate::model::{self, Item, ItemData, ItemKind, Login};
 use crate::welcome::{ExportRef, PwVerify, Welcome};
 use keylet_cbor::Value;
 use keylet_crypto::{
@@ -40,6 +41,10 @@ pub(crate) fn now_ms() -> i64 {
 #[path = "transfer.rs"]
 mod transfer;
 pub use transfer::ImportOutcome;
+
+#[path = "collections.rs"]
+mod collections;
+pub use collections::{CollectionInfo, ExportBundle, ExportItem, ImportBundle, ImportItem};
 
 #[path = "history.rs"]
 mod history;
@@ -762,9 +767,15 @@ impl LockedVault {
 pub struct ItemSummary {
     /// Item id.
     pub id: [u8; 16],
+    /// The kind of item.
+    pub kind: ItemKind,
     /// Title.
     pub title: String,
-    /// Username.
+    /// One line under the title, by kind, never a secret field: a login's username, a card's
+    /// "Visa •••• 4242", an identity's name or email, an SSH key's "ED25519 · SHA256:ab12cd34…",
+    /// a note's first line (or, in search results, the part of the body that matched).
+    pub subtitle: String,
+    /// Username (logins only; empty for every other kind).
     pub username: String,
     /// Host of the first URL, if any.
     pub primary_host: Option<String>,
@@ -776,11 +787,23 @@ pub struct ItemSummary {
     pub modified_ms: i64,
     /// Whether the item is in the trash.
     pub trashed: bool,
+    /// The collections the item is in, in sidebar order: only known, not trashed ones.
+    pub collections: Vec<[u8; 16]>,
+}
+
+/// An engine item as the view files it.
+#[allow(clippy::large_enum_variant)]
+enum Tracked {
+    Purged([u8; 16]),
+    Collection([u8; 16], Collection),
+    Item(Item),
 }
 
 struct Entry {
     item: Item,
     index: IndexEntry,
+    /// The line under the title (see [`ItemSummary::subtitle`]).
+    subtitle: String,
 }
 
 /// An unlocked vault: keys, decrypted items and the search index live in memory until
@@ -800,8 +823,17 @@ pub struct UnlockedVault {
     /// commit writes it in the same transaction as the delta.
     meta_dirty: bool,
     engine: Engine,
-    /// The Login view of the engine's visible items, plus the search index.
+    /// The typed view of the engine's visible items (every kind this client lists), plus the
+    /// search index. Collections are in `collections`, never here.
     items: HashMap<[u8; 16], Entry>,
+    /// Every visible type-64 item (trashed ones too), by id.
+    collections: HashMap<[u8; 16], Collection>,
+    /// Membership field id → the known collections it names (more than one only on a 63-bit
+    /// collision, which a hostile member could arrange).
+    collection_by_m: HashMap<u64, Vec<[u8; 16]>>,
+    /// Membership field id → the purged items whose id maps to it. A membership found here is
+    /// an orphan: reads ignore it and the next write of its item clears it (ADR 0011 §5.3).
+    purged_by_m: HashMap<u64, Vec<[u8; 16]>>,
     /// A Recovery Key made by `begin_recovery_rotation` and not yet committed. Memory only;
     /// zeroized on drop, cancel, replace and lock.
     pending_recovery: Option<PendingRecovery>,
@@ -833,26 +865,63 @@ impl core::fmt::Debug for UnlockedVault {
     }
 }
 
-fn summary(e: &Entry) -> ItemSummary {
-    let ItemData::Login(l) = &e.item.data;
-    ItemSummary {
-        id: e.item.id,
-        title: l.title.clone(),
-        username: l.username.clone(),
-        primary_host: e.index.primary_host().map(str::to_owned),
-        has_totp: l.totp.as_deref().is_some_and(|t| !t.trim().is_empty()),
-        favorite: l.favorite,
-        modified_ms: l.modified_ms,
-        trashed: l.trashed_ms.is_some(),
-    }
-}
-
 fn sort_key(e: &Entry) -> (&str, [u8; 16]) {
     (e.index.title_lc(), e.item.id)
 }
 
 fn is_live(e: &Entry) -> bool {
-    e.item.as_login().is_some_and(|l| l.trashed_ms.is_none())
+    e.item.data.trashed_ms().is_none()
+}
+
+/// The line under an item's title (ADR 0011 §6): never a secret field.
+fn subtitle_of(data: &ItemData) -> String {
+    fn clip(s: &str, n: usize) -> String {
+        let mut out: String = s.chars().take(n).collect();
+        if s.chars().count() > n {
+            out.push('…');
+        }
+        out
+    }
+    match data {
+        ItemData::Login(l) => l.username.clone(),
+        ItemData::Note(n) => clip(
+            n.common
+                .notes
+                .lines()
+                .map(str::trim)
+                .find(|l| !l.is_empty())
+                .unwrap_or(""),
+            80,
+        ),
+        ItemData::Card(c) => {
+            let brand = c.effective_brand();
+            let four = c.last_four();
+            match (brand.is_empty(), four.is_empty()) {
+                (false, false) => format!("{brand} •••• {four}"),
+                (true, false) => format!("•••• {four}"),
+                (false, true) => brand,
+                (true, true) => c.holder.clone(),
+            }
+        }
+        ItemData::Identity(i) => {
+            let name = i.name.display();
+            if !name.is_empty() {
+                name
+            } else if !i.email.is_empty() {
+                i.email.clone()
+            } else {
+                i.company.clone()
+            }
+        }
+        ItemData::SshKey(k) => k.info().map_or_else(String::new, |info| {
+            let fp = info
+                .fingerprint
+                .strip_prefix("SHA256:")
+                .unwrap_or(&info.fingerprint);
+            let short: String = fp.chars().take(8).collect();
+            format!("{} · SHA256:{short}…", info.kind.label())
+        }),
+    }
 }
 
 /// Opens one item row to its unpadded plaintext payload (AEAD, epoch and padding checked).
@@ -1023,6 +1092,9 @@ impl UnlockedVault {
             meta_dirty: false,
             engine,
             items: HashMap::new(),
+            collections: HashMap::new(),
+            collection_by_m: HashMap::new(),
+            purged_by_m: HashMap::new(),
             pending_recovery: None,
             recovered_admin: None,
             throttle: Mutex::new(PasswordThrottle::default()),
@@ -1154,7 +1226,9 @@ impl UnlockedVault {
         let mut logins = Vec::with_capacity(rows.len());
         for row in &rows {
             let plain = open_row(kwk, &vault_id, epoch, row)?;
-            let ItemData::Login(l) = model::decode_flat(&plain)?;
+            let ItemData::Login(l) = model::decode_flat(&plain)? else {
+                return Err(Error::Corrupt);
+            };
             logins.push((row.item_id, l));
         }
         let now = engine_ms();
@@ -1258,40 +1332,76 @@ impl UnlockedVault {
     }
 
     fn insert_mem(&mut self, item: Item) {
-        let ItemData::Login(l) = &item.data;
-        let index = IndexEntry::new(&l.title, &l.username, &l.urls);
-        self.items.insert(item.id, Entry { item, index });
+        let index = IndexEntry::for_item(&item.data);
+        let subtitle = subtitle_of(&item.data);
+        self.items.insert(
+            item.id,
+            Entry {
+                item,
+                index,
+                subtitle,
+            },
+        );
+    }
+
+    /// How the view files one engine item.
+    fn classify(st: &ItemState) -> Option<Tracked> {
+        let id = *st.item_id();
+        if st.is_purged() {
+            Some(Tracked::Purged(id))
+        } else if let Some(c) = fields::collection_of(st) {
+            Some(Tracked::Collection(id, c))
+        } else {
+            fields::item_of(st).map(|data| Tracked::Item(Item { id, data }))
+        }
+    }
+
+    /// Files a classified item into the view: a typed item, a collection, or (purged) the
+    /// orphan index.
+    fn track(&mut self, t: Tracked) {
+        match t {
+            Tracked::Purged(id) => self
+                .purged_by_m
+                .entry(fields::membership_field(&id))
+                .or_default()
+                .push(id),
+            Tracked::Collection(id, c) => {
+                self.collection_by_m
+                    .entry(fields::membership_field(&id))
+                    .or_default()
+                    .push(id);
+                self.collections.insert(id, c);
+            }
+            Tracked::Item(item) => self.insert_mem(item),
+        }
     }
 
     fn rebuild_view(&mut self) {
         self.items.clear();
-        let logins: Vec<Item> = self
-            .engine
-            .visible_items()
-            .into_iter()
-            .filter_map(|st| {
-                fields::login_of(st).map(|l| Item {
-                    id: *st.item_id(),
-                    data: ItemData::Login(l),
-                })
-            })
-            .collect();
-        for item in logins {
-            self.insert_mem(item);
+        self.collections.clear();
+        self.collection_by_m.clear();
+        self.purged_by_m.clear();
+        let all: Vec<Tracked> = self.engine.items().filter_map(Self::classify).collect();
+        for t in all {
+            self.track(t);
         }
     }
 
     /// Brings one view entry in line with the engine.
     fn refresh(&mut self, id: &[u8; 16]) {
-        let login = self.engine.item(id).and_then(fields::login_of);
-        match login {
-            Some(l) => self.insert_mem(Item {
-                id: *id,
-                data: ItemData::Login(l),
-            }),
-            None => {
-                self.items.remove(id);
+        let m = fields::membership_field(id);
+        self.items.remove(id);
+        self.collections.remove(id);
+        for map in [&mut self.collection_by_m, &mut self.purged_by_m] {
+            if let Some(v) = map.get_mut(&m) {
+                v.retain(|x| x != id);
+                if v.is_empty() {
+                    map.remove(&m);
+                }
             }
+        }
+        if let Some(t) = self.engine.item(id).and_then(Self::classify) {
+            self.track(t);
         }
     }
 
@@ -1755,65 +1865,98 @@ impl UnlockedVault {
     }
 
     /// Adds a login, stamping `created_ms` and `modified_ms` with the current time.
-    pub fn add(&mut self, mut login: Login) -> Result<[u8; 16], Error> {
+    pub fn add(&mut self, login: Login) -> Result<[u8; 16], Error> {
+        self.add_item(ItemData::Login(login))
+    }
+
+    /// Adds an item of any kind, stamping `created_ms` and `modified_ms` with the current time.
+    /// The kind is written once, with the item, and no call changes it afterwards (ADR 0011 §3).
+    /// A card number loses spaces and dashes, an SSH key's public part is derived or checked
+    /// against its private key, and every API limit (§6) is enforced.
+    ///
+    /// # Errors
+    /// [`Error::InvalidItem`] for a refused value, [`Error::ReadOnly`], and the usual write errors.
+    pub fn add_item(&mut self, mut data: ItemData) -> Result<[u8; 16], Error> {
         self.require_edit()?;
+        data.normalize_and_check()?;
         let id: [u8; 16] = random_bytes()?;
         let now = now_ms();
-        login.created_ms = now;
-        login.modified_ms = now;
+        data.set_times(now, now, data.trashed_ms());
         self.engine
-            .put(id, fields::writes_for_new(&login), engine_ms())?;
+            .put(id, fields::writes_for_new_item(&data), engine_ms())?;
         let r = self.commit();
         self.refresh(&id);
         r.map(|()| id)
     }
 
-    /// Writes the difference between the current view and `new`; nothing if there is none.
-    fn apply(&mut self, id: &[u8; 16], old: &Login, mut new: Login) -> Result<(), Error> {
-        new.created_ms = old.created_ms;
-        new.modified_ms = old.modified_ms;
-        let mut writes = fields::diff(old, &new);
-        if writes.is_empty() {
-            return Ok(());
-        }
-        writes.push((field::MODIFIED, Value::Int(i128::from(now_ms()))));
+    /// Writes `writes` to one item, with the orphan sweep (ADR 0011 §5.3): memberships of
+    /// known-purged collections are cleared in the same op, so there is no extra op.
+    fn write_item(&mut self, id: &[u8; 16], mut writes: Vec<(u64, Value)>) -> Result<(), Error> {
+        let sweep = self.orphan_clears(id, &writes);
+        writes.extend(sweep);
         self.engine.put(*id, writes, engine_ms())?;
         let r = self.commit();
         self.refresh(id);
         r
     }
 
-    /// Replaces an item's content: only the fields that differ are written. Keeps
+    /// Writes the difference between the current view and `new`; nothing if there is none.
+    fn apply(&mut self, id: &[u8; 16], old: &ItemData, mut new: ItemData) -> Result<(), Error> {
+        new.set_times(old.created_ms(), old.modified_ms(), new.trashed_ms());
+        let mut writes = fields::diff_item(old, &new);
+        if writes.is_empty() {
+            return Ok(());
+        }
+        writes.push((field::MODIFIED, Value::Int(i128::from(now_ms()))));
+        self.write_item(id, writes)
+    }
+
+    /// Replaces a login's content: only the fields that differ are written. Keeps
     /// `created_ms` and sets `modified_ms` to now; a call that changes nothing writes nothing.
     pub fn update(&mut self, id: &[u8; 16], login: Login) -> Result<(), Error> {
-        self.require_edit()?;
-        let old = self.current(id)?;
-        self.apply(id, &old, login)
+        self.update_item(id, ItemData::Login(login))
     }
 
-    fn current(&self, id: &[u8; 16]) -> Result<Login, Error> {
-        self.get(id)?.as_login().cloned().ok_or(Error::Corrupt)
+    /// Replaces an item's content like [`UnlockedVault::update`]. `data` must be of the item's
+    /// own kind ([`Error::WrongKind`] otherwise: the kind never changes). An edit that leaves an
+    /// already over-limit item (written by a peer that ignored the API) no worse is allowed, so
+    /// such an item can still be favourited or trashed.
+    ///
+    /// # Errors
+    /// [`Error::NotFound`], [`Error::WrongKind`], [`Error::InvalidItem`], [`Error::ReadOnly`].
+    pub fn update_item(&mut self, id: &[u8; 16], mut data: ItemData) -> Result<(), Error> {
+        self.require_edit()?;
+        let old = self.get(id)?.data.clone();
+        if old.kind() != data.kind() {
+            return Err(Error::WrongKind);
+        }
+        if let Err(e) = data.normalize_and_check()
+            && old.clone().normalize_and_check().is_ok()
+        {
+            return Err(e);
+        }
+        self.apply(id, &old, data)
     }
 
-    fn edit(&mut self, id: &[u8; 16], f: impl FnOnce(&mut Login)) -> Result<(), Error> {
+    fn edit(&mut self, id: &[u8; 16], f: impl FnOnce(&mut ItemData)) -> Result<(), Error> {
         self.require_edit()?;
-        let old = self.current(id)?;
+        let old = self.get(id)?.data.clone();
         let mut new = old.clone();
         f(&mut new);
         self.apply(id, &old, new)
     }
 
-    /// Moves an item to the trash.
+    /// Moves an item to the trash. Its collection memberships are kept.
     pub fn trash(&mut self, id: &[u8; 16]) -> Result<(), Error> {
-        self.edit(id, |l| l.trashed_ms = Some(now_ms()))
+        self.edit(id, |d| d.set_trashed(Some(now_ms())))
     }
 
     /// Restores an item from the trash.
     pub fn restore(&mut self, id: &[u8; 16]) -> Result<(), Error> {
-        self.edit(id, |l| l.trashed_ms = None)
+        self.edit(id, |d| d.set_trashed(None))
     }
 
-    /// Permanently deletes an item (a purge on every device).
+    /// Permanently deletes an item (a purge on every device); its memberships go with it.
     pub fn delete_forever(&mut self, id: &[u8; 16]) -> Result<(), Error> {
         self.require_edit()?;
         if !self.items.contains_key(id) {
@@ -1830,15 +1973,40 @@ impl UnlockedVault {
         self.items.get(id).map(|e| &e.item).ok_or(Error::NotFound)
     }
 
+    /// The summary of one item.
+    fn summary_of(&self, e: &Entry) -> ItemSummary {
+        let d = &e.item.data;
+        ItemSummary {
+            id: e.item.id,
+            kind: d.kind(),
+            title: d.title().to_owned(),
+            subtitle: e.subtitle.clone(),
+            username: match d {
+                ItemData::Login(l) => l.username.clone(),
+                _ => String::new(),
+            },
+            primary_host: e.index.primary_host().map(str::to_owned),
+            has_totp: matches!(d, ItemData::Login(l) if l.totp.as_deref().is_some_and(|t| !t.trim().is_empty())),
+            favorite: d.favorite(),
+            modified_ms: d.modified_ms(),
+            trashed: d.trashed_ms().is_some(),
+            collections: self.collections_of(&e.item.id),
+        }
+    }
+
     /// All items (trashed ones flagged), sorted by title.
     pub fn list(&self) -> Vec<ItemSummary> {
         let mut v: Vec<&Entry> = self.items.values().collect();
         v.sort_by_key(|e| sort_key(e));
-        v.into_iter().map(summary).collect()
+        v.into_iter().map(|e| self.summary_of(e)).collect()
     }
 
     /// Non-trashed items matching `query`, best first: exact host, title prefix, word prefix,
     /// substring; ties by favourite then title. An empty query lists every non-trashed item.
+    /// Every kind is searched by its title and its non-secret display fields (an identity's
+    /// name, email and company, a card's holder and brand, an SSH key's comment) and a secure
+    /// note's body; never a secret field. A note found by its body shows a short excerpt of the
+    /// match as its subtitle. The index lives in memory only.
     pub fn search(&self, query: &str) -> Vec<ItemSummary> {
         let q = query.trim().to_lowercase();
         let q_host = host_of(&q);
@@ -1856,12 +2024,25 @@ impl UnlockedVault {
             })
             .collect();
         hits.sort_by(|a, b| {
-            let fav = |e: &Entry| e.item.as_login().is_some_and(|l| l.favorite);
+            let fav = |e: &Entry| e.item.data.favorite();
             b.0.cmp(&a.0)
                 .then(fav(b.1).cmp(&fav(a.1)))
                 .then_with(|| sort_key(a.1).cmp(&sort_key(b.1)))
         });
-        hits.into_iter().map(|(_, e)| summary(e)).collect()
+        hits.into_iter()
+            .map(|(score, e)| {
+                let mut s = self.summary_of(e);
+                if score == 1
+                    && !q.is_empty()
+                    && let ItemData::Note(n) = &e.item.data
+                    && !e.index.matches_outside_body(&q)
+                    && let Some(x) = crate::index::excerpt(&n.common.notes, &q)
+                {
+                    s.subtitle = x;
+                }
+                s
+            })
+            .collect()
     }
 
     /// Logins for the menu bar's site section (ADR 0006 §8), in one pass: every live login that
@@ -1878,15 +2059,18 @@ impl UnlockedVault {
         self.items
             .values()
             .filter(|e| is_live(e))
+            .filter(|e| matches!(e.item.data, ItemData::Login(_)))
             .filter(|e| {
                 h.as_deref().is_some_and(|h| e.index.host_score(h) > 0)
                     || (!label.is_empty()
                         && (e.index.title_lc().contains(&label)
                             || e.index.hosts.iter().any(|x| x.contains(&label))))
             })
-            .map(|e| {
-                let ItemData::Login(l) = &e.item.data;
-                (summary(e), l.urls.clone(), l.passkey.is_some())
+            .filter_map(|e| {
+                let ItemData::Login(l) = &e.item.data else {
+                    return None;
+                };
+                Some((self.summary_of(e), l.urls.clone(), l.passkey.is_some()))
             })
             .collect()
     }
@@ -1910,7 +2094,7 @@ impl UnlockedVault {
             b.0.cmp(&a.0)
                 .then_with(|| sort_key(a.1).cmp(&sort_key(b.1)))
         });
-        hits.into_iter().map(|(_, e)| summary(e)).collect()
+        hits.into_iter().map(|(_, e)| self.summary_of(e)).collect()
     }
 
     /// Changes the master password (CRYPTO §5.3, ADR 0003 §13): checks `old`, picks a fresh salt

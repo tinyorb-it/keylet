@@ -1,4 +1,4 @@
-//! The core mailbox client (`tuck-sync`) against the real Tuck Sync server, in-process.
+//! The core mailbox client (`keylet-sync`) against the real Keylet Sync server, in-process.
 
 use axum::{
     Router,
@@ -13,11 +13,11 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use tower::ServiceExt;
-use tuck_cbor::Value;
-use tuck_crypto::{AdminKey, DeviceId, DeviceKeys, ItemId, VaultId, VaultKey};
-use tuck_sync::mailbox::{decode_download_body, encode_ack_body, encode_upload_body, pow_header};
-use tuck_sync::{Anchor, DeviceRecord, Download, Engine};
-use tuck_sync_server::{Config, Server};
+use keylet_cbor::Value;
+use keylet_crypto::{AdminKey, DeviceId, DeviceKeys, ItemId, VaultId, VaultKey};
+use keylet_sync::mailbox::{decode_download_body, encode_ack_body, encode_upload_body, pow_header};
+use keylet_sync::{Anchor, DeviceRecord, Download, Engine};
+use keylet_sync_server::{Config, Server};
 
 const V: VaultId = [7; 16];
 const T0: u64 = 1_700_000_000_000;
@@ -152,7 +152,7 @@ impl T {
             b = b.header("authorization", a);
         }
         if let Some(p) = pow {
-            b = b.header("tuck-pow", p);
+            b = b.header("keylet-pow", p);
         }
         let mut req = b.body(Body::from(body)).unwrap();
         let peer: SocketAddr = "203.0.113.7:4000".parse().unwrap();
@@ -197,7 +197,7 @@ impl T {
                 assert_eq!(s, StatusCode::OK, "download");
                 let (hl, segs) = decode_download_body(&body).unwrap();
                 held = hl;
-                let more = h.get("tuck-more").is_some_and(|v| v == "1");
+                let more = h.get("keylet-more").is_some_and(|v| v == "1");
                 if let Some((last, _)) = segs.last() {
                     after = *last;
                 }

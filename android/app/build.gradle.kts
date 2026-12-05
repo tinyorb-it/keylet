@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "app.tuck"
+    namespace = "app.keylet"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "app.tuck.android"
+        applicationId = "app.keylet.android"
         minSdk = 30
         targetSdk = 37
         versionCode = 1
@@ -41,8 +41,8 @@ android {
     }
 
     sourceSets {
-        // The host libtuck_ffi.dylib, so JVM tests can run the real core (built by scripts/build-core.sh).
-        getByName("test").resources.directories.add("../tuck-core/src/test/resources")
+        // The host libkeylet_ffi.dylib, so JVM tests can run the real core (built by scripts/build-core.sh).
+        getByName("test").resources.directories.add("../keylet-core/src/test/resources")
     }
 }
 
@@ -54,7 +54,7 @@ kotlin {
 
 dependencies {
     implementation(project(":core-ui"))
-    implementation(project(":tuck-core"))
+    implementation(project(":keylet-core"))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)
     implementation(libs.androidx.lifecycle.process)

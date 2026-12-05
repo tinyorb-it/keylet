@@ -197,7 +197,7 @@ Recorded from the built Pocket (`design/prototypes/pocket/index.html`, Liquid va
 
 One small pocket-sized sheet of glass answers one question first: *which secret for the site I'm on?* The same structure appears in the Mac menu bar, the browser popup, on phones and in the Windows/Linux tray. It is friendly and rounded, close to Blip in feel without copying its brand, artwork or trade dress (PRODUCT.md), and it sits on the platform's own material rather than painting a card of its own.
 
-The panel is one regular Liquid Glass surface (radius 24). Content sits directly on it: monochrome ink labels, groups held by vibrant fills and 1px hairlines, never a second blurred layer. Colour is rationed. The only hues are the site's monogram, a faint wash of that monogram colour behind the hero, and one lining-violet prominent button. Rounded type carries the site name and the code digits; monospace carries secrets. Motion is quick and physical (the tuck, sheets that grow out of their footer icon) and disappears entirely when the user opens or types by keyboard.
+The panel is one regular Liquid Glass surface (radius 24). Content sits directly on it: monochrome ink labels, groups held by vibrant fills and 1px hairlines, never a second blurred layer. Colour is rationed. The only hues are the site's monogram, a faint wash of that monogram colour behind the hero, and one lining-violet prominent button. Rounded type carries the site name and the code digits; monospace carries secrets. Motion is quick and physical (the keylet, sheets that grow out of their footer icon) and disappears entirely when the user opens or types by keyboard.
 
 **Key Characteristics:**
 - One glass surface, no glass-on-glass; groups are fills and hairlines.
@@ -302,7 +302,7 @@ Squircle-feel rounded rectangles nested by size: panel 24, card/code well 16, 48
 - **Form fields (New login):** 36px, 10px radius, vibrant fill, hairline, focus 1.5px ink ring.
 
 ### Rows (results and Codes)
-46px minimum, 10px radius, 28px monogram at left, title (600) over account (Soft Ink). At rest a trailing meta (passkey icon, shield for 2-step); on hover/selection the meta is replaced by copy actions (username, code, password) and a hint ("⏎ Copy"). Selected: vibrant fill 2 plus hairline. A newly tucked row flashes a lining wash that fades over 1.4s.
+46px minimum, 10px radius, 28px monogram at left, title (600) over account (Soft Ink). At rest a trailing meta (passkey icon, shield for 2-step); on hover/selection the meta is replaced by copy actions (username, code, password) and a hint ("⏎ Copy"). Selected: vibrant fill 2 plus hairline. A newly keyleted row flashes a lining wash that fades over 1.4s.
 
 ### Badges and chips
 - **Badge:** 22px, fully round, vibrant fill with hairline, ink label 11.5px/600 and a Soft Ink icon (13px); 28px when it is a button.
@@ -320,11 +320,11 @@ Vibrant-fill track, 34px segments, selected segment Segment On with a hairline a
 ### Sheets (signature)
 A sheet is not a new surface. It clips open inside the same glass from the control that triggered it (inset clip-path from the icon's rect, round to half its short side, to the full 24px panel: 280ms open, 240ms close, ease-out), the hero wash fades out over 200ms, and the panel resizes with a 260ms soft spring. Header: rounded 20px title and an X.
 
-### The tuck (signature)
-Saving a new login folds its form into one row at the top of the results: a ghost of the form flies to the row's slot with a 360ms spring (translate and scale), fading out after the first 45%, while the new row fades in from 35% and siblings slide aside with the same spring. It ends with "Saved and tucked away." and the row's wash. Under Reduce Motion it is a 180ms crossfade.
+### The keylet (signature)
+Saving a new login folds its form into one row at the top of the results: a ghost of the form flies to the row's slot with a 360ms spring (translate and scale), fading out after the first 45%, while the new row fades in from 35% and siblings slide aside with the same spring. It ends with "Saved and keyleted away." and the row's wash. Under Reduce Motion it is a 180ms crossfade.
 
 ### Motion
-- **Easings:** ease-out cubic-bezier(0.23,1,0.32,1), ease-in-out (0.77,0,0.175,1), drawer (0.32,0.72,0,1); springs `linear()` curves for the tuck and the soft height spring.
+- **Easings:** ease-out cubic-bezier(0.23,1,0.32,1), ease-in-out (0.77,0,0.175,1), drawer (0.32,0.72,0,1); springs `linear()` curves for the keylet and the soft height spring.
 - **Panel open** 180ms (opacity, scale .97 → 1, 6px blur → 0); under Reduce Motion a 150ms fade.
 - **Keyboard**: anything triggered by keyboard (open shortcut, typing to filter, arrow selection) never animates; the panel snaps.
 - **Reduce Motion**: no scale on press, copy morph and sheets become crossfades, ping pulse stops, specular blob stays put.
@@ -342,7 +342,7 @@ Saving a new login folds its form into one row at the top of the results: a ghos
 - **Do** give every icon-only control an accessible name and a 44px coarse-pointer hit area.
 - **Do** provide the three fallbacks: Reduce Transparency (opaque paper), Increase Contrast (solid hairlines, stronger fills), Reduce Motion (crossfades and stepped ring).
 - **Do** use the system material on Apple, Material 3 tonal surfaces on Android, and Reduce Transparency rendering in the Chrome popup.
-- **Do** keep the voice warm and plain ("Copied. Clears in 30 seconds.", "Saved and tucked away.").
+- **Do** keep the voice warm and plain ("Copied. Clears in 30 seconds.", "Saved and keyleted away.").
 
 ### Don't:
 - **Don't** stack glass on glass or give inner groups their own backdrop blur.

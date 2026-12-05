@@ -1,8 +1,8 @@
 //! The JSON shapes of `web/desktop/API.md` / `src/api.ts` (camelCase), and the mapping from the
 //! core's records. The core crates stay serde-free (ADR 0007 section 1). No DTO carries a password.
 
+use keylet_ffi as core;
 use serde::{Deserialize, Serialize};
-use tuck_ffi as core;
 
 // ---------------------------------------------------------------- quick unlock ids
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -390,7 +390,7 @@ pub fn format_name(f: core::ImportFormat) -> &'static str {
         F::ChromeCsv => "Chrome, Edge or Brave (CSV)",
         F::FirefoxCsv => "Firefox (CSV)",
         F::AppleCsv => "Apple Passwords (CSV)",
-        F::TuckArchive => "Keylet archive",
+        F::KeyletArchive => "Keylet archive",
     }
 }
 

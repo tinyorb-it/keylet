@@ -1,24 +1,24 @@
 # ADR 0003 — Sync engine, device keys and pairing core (Phase 3 design pass)
 
 - **Status:** Accepted (design pass, 2026-11-17). Refines CRYPTO.md §3, §6 and §8; CRYPTO.md points here.
-- **Scope now:** `tuck-crypto` device keys, `tuck-cbor`, `tuck-sync` (PLAN 3.1) and the `tuck-pair` core (CPace + the §8.4 state machine). **Waits for the owner's iPhone / team ID:** BLE, iroh, on-device pairing, keychain storage of device keys (spikes 0.5a–d). **Built since:** the vault wiring and persistence (§8, §10). **Built since:** the export/Welcome wire form (§11). **Built since:** VK rotation (§12). **Built since:** the password-change op (§13). **Built since:** the mailbox (§14): core, server, `SyncRound`, FFI and app wiring. **Revised 2026-11-17:** device removal and causal stability (§5, §6: the admin key and order-free removal). **Next:** transports (3.3), on-device pairing.
+- **Scope now:** `keylet-crypto` device keys, `keylet-cbor`, `keylet-sync` (PLAN 3.1) and the `keylet-pair` core (CPace + the §8.4 state machine). **Waits for the owner's iPhone / team ID:** BLE, iroh, on-device pairing, keychain storage of device keys (spikes 0.5a–d). **Built since:** the vault wiring and persistence (§8, §10). **Built since:** the export/Welcome wire form (§11). **Built since:** VK rotation (§12). **Built since:** the password-change op (§13). **Built since:** the mailbox (§14): core, server, `SyncRound`, FFI and app wiring. **Revised 2026-11-17:** device removal and causal stability (§5, §6: the admin key and order-free removal). **Next:** transports (3.3), on-device pairing.
 
 ## 1. Device keys
 
-- `tuck_crypto::device::DeviceKeys` holds three 32-byte secrets: the Ed25519 seed of **DSK**, the X-Wing seed of **DKSK** (draft-11 `sk`, as `XWingKeyPair::from_seed`) and the Ed25519 seed of **NSK**. Public halves: `DPK` (32), `DKPK` (1216), `NPK` (32). Generated with `getrandom`, zeroized on drop, `Debug` redacted.
+- `keylet_crypto::device::DeviceKeys` holds three 32-byte secrets: the Ed25519 seed of **DSK**, the X-Wing seed of **DKSK** (draft-11 `sk`, as `XWingKeyPair::from_seed`) and the Ed25519 seed of **NSK**. Public halves: `DPK` (32), `DKPK` (1216), `NPK` (32). Generated with `getrandom`, zeroized on drop, `Debug` redacted.
 - **Per (device, vault).** A device that joins two vaults has two unrelated identities, so vaults can't be linked by key.
 - **Where they live.** The Rust core never persists them. It exports one 96-byte secret blob (`DSK ‖ DKSK ‖ NSK` seeds) that the platform stores as a single item, "available after first unlock, this device only" (CRYPTO §5.4):
-  - Apple: keychain generic password, service `app.tuck.device-keys`, account = hex(`vault_id`), `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not synchronizable, in the data-protection keychain of the app's access group. **Until the team ID exists (changed 2026-11-17):** TuckKit uses `FileDeviceKeyStore`, a `0600` file `.tuck-device-<hex vault_id>.keys` next to the vault. It is a development stopgap: the legacy login keychain prompts after every ad-hoc-signed rebuild and in `swift test`. It loses "this device only": a copy or backup of the folder carries the identity, so a restored copy can reuse seqs (equivocation). Replace it with the keychain store before any build leaves the owner's Mac.
+  - Apple: keychain generic password, service `app.keylet.device-keys`, account = hex(`vault_id`), `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly`, not synchronizable, in the data-protection keychain of the app's access group. **Until the team ID exists (changed 2026-11-17):** KeyletKit uses `FileDeviceKeyStore`, a `0600` file `.keylet-device-<hex vault_id>.keys` next to the vault. It is a development stopgap: the legacy login keychain prompts after every ad-hoc-signed rebuild and in `swift test`. It loses "this device only": a copy or backup of the folder carries the identity, so a restored copy can reuse seqs (equivocation). Replace it with the keychain store before any build leaves the owner's Mac.
   - Android: Keystore AES key wrapping the blob in app-private storage. Windows: DPAPI (+TPM). Linux: Secret Service.
 - Signatures: Ed25519 (`ed25519-dalek =3.0.0`, which shares `curve25519-dalek 5` and `sha2 0.11` with the existing tree), verification with `verify_strict` only.
 
 ## 2. Op-log (CRYPTO §6.4, refined)
 
 **Op** (deterministic CBOR map): `{0: v=1, 1: vault_id, 2: epoch, 3: device_id, 4: seq, 5: hlc, 6: kind, 7: body bstr}`.
-`SignedOp = Op_bytes ‖ Ed25519(DSK, "tuck/v1/op-sig" ‖ SHA-256(Op_bytes))`.
+`SignedOp = Op_bytes ‖ Ed25519(DSK, "keylet/v1/op-sig" ‖ SHA-256(Op_bytes))`.
 
-**OpRecord** (stored and sent): `device_id[16] ‖ u64(seq) ‖ Envelope(0x03, OLK_epoch, pad(SignedOp, 256), ctx_aad = "tuck/v1/op" ‖ vault_id ‖ device_id ‖ u64(seq))`.
-- *Why device_id/seq sit outside:* the receiver needs them to rebuild the AAD before it can decrypt. They are visible only to vault members: on a direct link they travel inside authenticated QUIC; on Tuck Sync, records are batched into a mailbox segment encrypted again under OLK with no device identity in its AAD (envelope kind 0x09, specified with the mailbox in 3.4). So CRYPTO rule 4 holds: the server can't link updates to devices.
+**OpRecord** (stored and sent): `device_id[16] ‖ u64(seq) ‖ Envelope(0x03, OLK_epoch, pad(SignedOp, 256), ctx_aad = "keylet/v1/op" ‖ vault_id ‖ device_id ‖ u64(seq))`.
+- *Why device_id/seq sit outside:* the receiver needs them to rebuild the AAD before it can decrypt. They are visible only to vault members: on a direct link they travel inside authenticated QUIC; on Keylet Sync, records are batched into a mailbox segment encrypted again under OLK with no device identity in its AAD (envelope kind 0x09, specified with the mailbox in 3.4). So CRYPTO rule 4 holds: the server can't link updates to devices.
 - **Order of checks:** AEAD (outer AAD) → unpad → split off the signature → `verify_strict` with the author's DPK when the record reaches the head of its device's sequence → strict-decode the Op. A record that fails AEAD or the signature is dropped and never counted. A **signed** record whose Op doesn't decode counts as received but has no effect. That covers a bad header, an unknown `v`, a header that disagrees with the outer `device_id`/`seq`/`epoch`, and a malformed body. So a buggy or newer peer can't stall a device's sequence.
 - Padding (Padmé, 256 B floor) matches §5.5 for rows at rest.
 
@@ -81,8 +81,8 @@ This revision closes the 2026-11-17 open problem (High): a removed device could 
 **The admin key.** The device list changes only with the master password or the Recovery Kit.
 - `ASK` is an Ed25519 seed, `rand(32)`, made once when the vault is created (or migrated, §8). `APK` is its public key.
 - Each device keeps two wraps of `ASK` in its header, and never holds ASK in the clear while the vault is just unlocked:
-  - `admin_wrap = Envelope(0x0A, AWK, ASK)`, with `AWK = HKDF(MKey, salt = vault_id, info = "tuck/v1/admin-wrap" ‖ device_id, 32)` and aad `"tuck/v1/admin-wrap" ‖ vault_id ‖ device_id`. MKey is the same Argon2id output that gives LUK (CRYPTO §5.1).
-  - `admin_rk_wrap = Sealed(0x15, to RPK, ASK, ctx "tuck/v1/rk-admin" ‖ vault_id ‖ device_id)`.
+  - `admin_wrap = Envelope(0x0A, AWK, ASK)`, with `AWK = HKDF(MKey, salt = vault_id, info = "keylet/v1/admin-wrap" ‖ device_id, 32)` and aad `"keylet/v1/admin-wrap" ‖ vault_id ‖ device_id`. MKey is the same Argon2id output that gives LUK (CRYPTO §5.1).
+  - `admin_rk_wrap = Sealed(0x15, to RPK, ASK, ctx "keylet/v1/rk-admin" ‖ vault_id ‖ device_id)`.
 - An admin action (sponsoring a joiner, removing a device) asks for the master password, opens `admin_wrap`, signs, and drops ASK.
 - *Why a random secret behind the password, not a key derived from it:*
   - APK never changes when the password changes or is recovered, so no key chain has to be ordered. Ordering a chain would reopen the back-dating problem.
@@ -97,7 +97,7 @@ This revision closes the 2026-11-17 open problem (High): a removed device could 
 - **Accepted limit:** ASK can't be revoked short of a new vault. Someone who learns the master password and holds one of the vault's devices, even a removed one, can keep removing devices: a denial of service. They can't make a removed device active again, add a trusted device, author a valid key op (so they can't read a new epoch), or cut anyone's edits. Changing the password doesn't end this, because "before the change" can always be claimed.
 
 **Admin-signed device ops.** `device_add` gains body key 6, and `device_remove`/`device_lost` gain body key 2:
-`admin_sig = Ed25519(ASK, "tuck/v1/admin-sig" ‖ vault_id ‖ author_id ‖ u64(seq) ‖ u32(epoch) ‖ u64(hlc) ‖ u8(kind) ‖ SHA-256(body without the signature key))`, verified with `verify_strict` under APK.
+`admin_sig = Ed25519(ASK, "keylet/v1/admin-sig" ‖ vault_id ‖ author_id ‖ u64(seq) ‖ u32(epoch) ‖ u64(hlc) ‖ u8(kind) ‖ SHA-256(body without the signature key))`, verified with `verify_strict` under APK.
 - *Why bind author, seq, epoch and hlc:* a signature can't be lifted into another op, and a device holding DSK but not ASK can't re-issue its own admin-signed op at the same seq with another clock (equivocation that would reorder adds).
 - Only the genesis's own `device_add` at seq 1 needs no admin signature, because the anchor covers it.
 - A device op without a valid admin signature is verified, kept and forwarded like any op, but changes nothing.
@@ -185,19 +185,19 @@ If anything fails, the transaction rolls back and the vault stays as it was; the
 
 ## 9. Pairing core (CRYPTO §8, refined)
 
-- **CPace:** CPACE-RISTR255-SHA512 per draft-irtf-cfrg-cpace-21, initiator-responder mode, implemented in `tuck-pair` on `curve25519-dalek` (ristretto255) + `sha2`; it must reproduce the draft's ristretto255 test vectors, including the invalid-point cases. `PRS`, `sid`, `ADa = ADb = empty` as §8.4. `CI = lv_cat("tuck/v1/pair/scanner", "tuck/v1/pair/displayer")` with the draft's `lv_cat`. Scalars: 64 random bytes reduced mod ℓ, zero rejected.
+- **CPace:** CPACE-RISTR255-SHA512 per draft-irtf-cfrg-cpace-21, initiator-responder mode, implemented in `keylet-pair` on `curve25519-dalek` (ristretto255) + `sha2`; it must reproduce the draft's ristretto255 test vectors, including the invalid-point cases. `PRS`, `sid`, `ADa = ADb = empty` as §8.4. `CI = lv_cat("keylet/v1/pair/scanner", "keylet/v1/pair/displayer")` with the draft's `lv_cat`. Scalars: 64 random bytes reduced mod ℓ, zero rejected.
 - **Messages:** `msg1 = 0x01 ‖ sid[16] ‖ Ya[32]` (A→B) · `msg2 = 0x02 ‖ Yb[32] ‖ tagB[32]` · `msg3 = 0x03 ‖ tagA[32]`.
-  - `K = HKDF(ISK, salt = sid, info = "tuck/v1/pair/k", 32)`; `T = SHA-256("tuck/v1/pair/T" ‖ msg1 ‖ 0x02 ‖ Yb)`.
-  - `tagX = HMAC-SHA256(HKDF(K, ∅, "tuck/v1/pair/cX", 32), T)` for X ∈ {A, B}, compared in constant time. B confirms first; A verifies tagB before sending tagA.
-  - Channel: `k_ab`/`k_ba = HKDF(K, ∅, "tuck/v1/pair/ab"|"ba", 32)`, XChaCha20-Poly1305, nonce = 16 zero bytes ‖ u64 counter (strictly sequential per direction), `aad = "tuck/v1/pair" ‖ T`.
+  - `K = HKDF(ISK, salt = sid, info = "keylet/v1/pair/k", 32)`; `T = SHA-256("keylet/v1/pair/T" ‖ msg1 ‖ 0x02 ‖ Yb)`.
+  - `tagX = HMAC-SHA256(HKDF(K, ∅, "keylet/v1/pair/cX", 32), T)` for X ∈ {A, B}, compared in constant time. B confirms first; A verifies tagB before sending tagA.
+  - Channel: `k_ab`/`k_ba = HKDF(K, ∅, "keylet/v1/pair/ab"|"ba", 32)`, XChaCha20-Poly1305, nonce = 16 zero bytes ‖ u64 counter (strictly sequential per direction), `aad = "keylet/v1/pair" ‖ T`.
   - Channel frames are raw `ct ‖ tag`, with no type byte. Each direction counts from 0: Hello is frame 0, the Welcome is frame 1.
-  - Hello (both ways, A first, after A's msg3): `fields_cbor ‖ sig[64]`, where `sig = Ed25519(DSK, "tuck/v1/pair/hello" ‖ T ‖ SHA-256(fields_cbor))`.
+  - Hello (both ways, A first, after A's msg3): `fields_cbor ‖ sig[64]`, where `sig = Ed25519(DSK, "keylet/v1/pair/hello" ‖ T ‖ SHA-256(fields_cbor))`.
     - Fields: `{0: device_id, 1: DPK, 2: DKPK (1216), 3: NPK, 4: platform (tstr ≤ 64 B), 5: role (0 joiner, 1 sponsor)}`.
     - Each side aborts unless the peer's role is the opposite of its own.
-  - `T_final = SHA-256(T ‖ SHA-256(helloA) ‖ SHA-256(helloB))` over the full Hello bytes, signature included; SAS = 4 × 6 bits of `HKDF(K ‖ T_final, ∅, "tuck/v1/pair/sas", 3)` over the 64-emoji table of the Matrix SAS spec (chosen for cross-platform legibility).
+  - `T_final = SHA-256(T ‖ SHA-256(helloA) ‖ SHA-256(helloB))` over the full Hello bytes, signature included; SAS = 4 × 6 bits of `HKDF(K ‖ T_final, ∅, "keylet/v1/pair/sas", 3)` over the 64-emoji table of the Matrix SAS spec (chosen for cross-platform legibility).
   - **Both users confirm the emoji.** "They match" on the sponsor sends the Welcome (§8.5, opaque to the state machine). On the joiner, a Welcome that arrived first is held, and the joiner reaches `Paired` only after its own "They match". "They don't match" on either side wipes everything and aborts. *Why both:* the sponsor's check stops a stranger joining the vault; the joiner's check stops someone who saw the code pulling the new device into *their* vault.
 - **One guess per code:** any failure (bad tag, AEAD failure, out-of-order message, bad Hello signature) aborts, and the code is burned. The caller must show a new one.
-- **LAN fallback name (§8.7, changed):** the mDNS instance name is `HKDF(first word, ∅, "tuck/v1/pair/lan", 8)` (hex), not a hash of the whole code. A hash of the whole 6-word code would let a LAN observer guess it offline; the first word leaks ≤ 10.3 bits, and the other five (≈ 51.7 bits) stay behind CPace's one online guess.
+- **LAN fallback name (§8.7, changed):** the mDNS instance name is `HKDF(first word, ∅, "keylet/v1/pair/lan", 8)` (hex), not a hash of the whole code. A hash of the whole 6-word code would let a LAN observer guess it offline; the first word leaks ≤ 10.3 bits, and the other five (≈ 51.7 bits) stay behind CPace's one online guess.
 
 ## 10. Persistence and vault wiring (store schema v3, built 2026-11-17)
 
@@ -220,13 +220,13 @@ If anything fails, the transaction rolls back and the vault stays as it was; the
 
 **Sealed export** (`Engine::seal_export`): what a sponsor hands a joiner; later also the snapshot inside a backup (§7.3).
 - `body` = CBOR `{0: v=1, 1: vault_id, 2: epoch, 3: author device_id, 4: snapshot_id (random, never 0¹⁶), 5: created_hlc, 6: genesis_id, 7: genesis_dpk, 8: base VV, 9: [base items, §4 array form, ascending item_id], 10: [records (bstr): log in (device, seq) order, then pending], 11: key ring (§12), 12: APK (absent if the vault has none, §5)}`.
-- `signed = body ‖ Ed25519(DSK_author, "tuck/v1/snap-sig" ‖ SHA-256(body))`.
-- `wire = author_device_id[16] ‖ snapshot_id[16] ‖ Envelope(0x04, OLK_epoch, pad(signed, 256), aad = "tuck/v1/snap" ‖ vault_id ‖ author_device_id ‖ snapshot_id)`.
+- `signed = body ‖ Ed25519(DSK_author, "keylet/v1/snap-sig" ‖ SHA-256(body))`.
+- `wire = author_device_id[16] ‖ snapshot_id[16] ‖ Envelope(0x04, OLK_epoch, pad(signed, 256), aad = "keylet/v1/snap" ‖ vault_id ‖ author_device_id ‖ snapshot_id)`.
 - **Open** (`Engine::join_sealed`): the outer ids → AEAD → unpad → split off the last 64 bytes → strict decode (canonical; `v`, vault, epoch, author and snapshot id must equal the outer values, the genesis must equal the anchor the caller got from the Welcome) → join as today → the author must be active in the joined registry and the signature must pass `verify_strict` with its DPK. Any failure discards the engine.
 - *Why sign:* OLK is shared by every member, so the envelope only proves "some member made this". After compaction the base items are no longer individually signed; the signature binds them to the author.
 
 **Welcome** (sponsor → joiner, frame 1 of the pairing channel, §9): CBOR `{0: v=1, 1: vault_id, 2: epoch, 3: VK, 4: genesis_id, 5: genesis_dpk, 6: RPK (absent if the vault has none), 7: pw_verify {0: salt_pw_S, 1: m_kib, 2: t, 3: p, 4: tag}, 8: export {0: snapshot_id, 1: length, 2: SHA-256(wire)}, 9: ASK (32 bytes; absent if the vault has no admin key, §5)}`. The joiner derives APK from ASK; it is the third anchor value and must equal export key 12. Integer keys ≥ 10 are reserved (sync mode, server URL, sponsor addresses: 3.3/3.4) and ignored; any other unknown top-level key is rejected. Two caps are checked at decode, because the joiner acts on them before it trusts anything: Argon2 memory ≤ the Desktop class (256 MiB), since the joiner runs Argon2 with the sponsor's parameters before it knows the password is right, and export length ≤ 256 MiB (`MAX_EXPORT_LEN`), so a transport can size the download from `len`.
-- `tag = HMAC-SHA256(HKDF-SHA256(ikm = MKey_S, salt = ∅, info = "tuck/v1/pw-verify", 32), vault_id)`.
+- `tag = HMAC-SHA256(HKDF-SHA256(ikm = MKey_S, salt = ∅, info = "keylet/v1/pw-verify", 32), vault_id)`.
 - It replaces CRYPTO §8.5's `device_list`: the device ops travel in the export and are checked against the genesis anchor in the Welcome. The export is pinned by length and hash, so the bulk transfer can use any transport. About 1.5 KB with an RPK, so it fits BLE.
 - It carries VK: zeroized on drop, `Debug` redacted.
 
@@ -239,7 +239,7 @@ If anything fails, the transaction rolls back and the vault stays as it was; the
 1. `Welcome::check_password(pw)`: Argon2 with the sponsor's parameters (they must pass `KdfParams::validate`, ceiling included), so a typo shows before the bulk transfer.
 2. `Vault::join(path, &welcome, pw, class, keys, export_wire)`: length and SHA-256 must match the Welcome; `join_sealed`; the device id is the one the sponsor added for this device's DPK; a fresh `salt_pw` and this device's class parameters give `wrap_pw`; `recovery_wrap` is sealed to RPK and bound to this device (§7.1); ASK from the Welcome must give the export's APK, and is kept as `admin_wrap` under this device's MKey and `admin_rk_wrap` to RPK (§5); one transaction creates the store with the genesis in its header and writes the whole delta (as `create`). Nothing is left on disk on failure, and an existing non-empty file is never touched.
 
-**Device metadata.** The joiner's request (`device_record_with_meta`) carries its metadata in PLAINTEXT CBOR `{0: name, 1: platform, 2: model}` in the record's `meta`: the joiner has no VK yet and the request travels only over the pairing channel. In `sponsor`, before `device_add`, the sponsor decodes and normalizes it (trim, strip control characters, name at most 64 chars, platform and model at most 32 each; plaintext over 1 KiB is dropped) and replaces it with Envelope 0x06 under `MetaKey` of the current epoch, bound to `"tuck/v1/meta" ‖ vault_id ‖ joiner_device_id`.
+**Device metadata.** The joiner's request (`device_record_with_meta`) carries its metadata in PLAINTEXT CBOR `{0: name, 1: platform, 2: model}` in the record's `meta`: the joiner has no VK yet and the request travels only over the pairing channel. In `sponsor`, before `device_add`, the sponsor decodes and normalizes it (trim, strip control characters, name at most 64 chars, platform and model at most 32 each; plaintext over 1 KiB is dropped) and replaces it with Envelope 0x06 under `MetaKey` of the current epoch, bound to `"keylet/v1/meta" ‖ vault_id ‖ joiner_device_id`.
 An empty `meta` stays empty; an Envelope, junk or an oversize value from a joiner is replaced with empty. The op log therefore only ever holds empty or sponsor-sealed meta, and a device that can't open one (unknown epoch, failed AEAD, bad CBOR) just shows no name. The genesis device seals its own at `create`. `UnlockedVault::devices()` lists the registry's devices with the opened metadata (older epochs open from the key ring).
 
 **Vault sync hooks** (for the transports, 3.3): `version_vector()`, `records_missing_from(peer_vv)`, `receive(records)` (commits and refreshes the view), `record_ack(device, vv)` (commits).
@@ -250,12 +250,12 @@ Refinements made while building it: key ops are sealed under the genesis key, de
 
 **When.** In the same user action as a `device_remove`/`device_lost` authored by this device, and on demand. Both re-check the master password, as `sponsor` does: a thief holding an unlocked device must not be able to lock the owner's other devices out. The vault authors the remove and the rotation and commits them in one transaction. A device can't remove itself.
 
-**Keys are named by `KeyId = (epoch, commit)`**, `commit = HMAC-SHA256(key = VK, "tuck/v1/vk-commit" ‖ vault_id ‖ u32(epoch))`. The creation epoch (0 for every vault Tuck makes) has exactly one key, the *genesis key*. Every member holds it, because rings are never pruned and every export carries the ring. Rotations always go above the creation epoch. Concurrent rotations can give a later epoch several keys (*candidates*).
+**Keys are named by `KeyId = (epoch, commit)`**, `commit = HMAC-SHA256(key = VK, "keylet/v1/vk-commit" ‖ vault_id ‖ u32(epoch))`. The creation epoch (0 for every vault Keylet makes) has exactly one key, the *genesis key*. Every member holds it, because rings are never pruned and every export carries the ring. Rotations always go above the creation epoch. Concurrent rotations can give a later epoch several keys (*candidates*).
 
 **Ops.** Both are *key ops*: verified, kept and forwarded like any op, **never compacted** (like device ops), not part of the registry replay. Both are **sealed under the genesis key** (op epoch = the creation epoch); a key op sealed under any other key is kept but has no effect. *Why (found while building):* a key op sealed under a newer key deadlocks a device that lacks that key, for example a device added concurrently with a rotation, whose grant would be sealed under the very key it needs. A removed device that still sees these records learns only epochs, commits and recipient ids, the same as the old-key sealing exposed; the keys travel inside deliveries.
 - `vk_rotate` (0x14): `{0: epoch', 1: commit, 2: [[device_id, delivery], …]}`. `epoch'` = 1 + the highest epoch with a valid candidate in the author's log, so a removal's rotation wins even when the remover was behind. One delivery per device active in the author's view, the author excluded, ascending `device_id` (may be empty).
 - `vk_grant` (0x16, new; 0x15 stays `recovery_rotate`): `{0: device_id, 1: [[epoch, commit], …], 2: delivery}`. Gives keys that already exist to one device; the list is strictly ascending and not empty.
-- **Delivery** = `Sealed(0x10, to the recipient's DKPK, n × (u32(epoch) ‖ VK), ctx_aad = "tuck/v1/vk-delivery" ‖ vault_id ‖ recipient_id ‖ author_id ‖ u64(seq))`. Entries come in the order the op lists them (one for a rotation). If any entry doesn't match its listed commit, or claims a key at or below the creation epoch other than the genesis key, the whole delivery is ignored. Binding `(author, seq)` stops a delivery being lifted into another op. Opening needs only DKSK.
+- **Delivery** = `Sealed(0x10, to the recipient's DKPK, n × (u32(epoch) ‖ VK), ctx_aad = "keylet/v1/vk-delivery" ‖ vault_id ‖ recipient_id ‖ author_id ‖ u64(seq))`. Entries come in the order the op lists them (one for a rotation). If any entry doesn't match its listed commit, or claims a key at or below the creation epoch other than the genesis key, the whole delivery is ignored. Binding `(author, seq)` stops a delivery being lifted into another op. Opening needs only DKSK.
 - Decode caps: ≤ 1024 deliveries per rotation, ≤ 4096 keys per grant.
 
 **Key ring.** Every key the device has ever held, `{KeyId → VK}`, never pruned: device and key ops are never compacted and stay sealed under their original key, and a joiner has to open them. Size: one 36-byte entry per candidate (100 rotations ≈ 3.6 KB). Stored as `sync_state` key 4 (array of `bstr(u32(epoch) ‖ VK)`, ascending by KeyId), so it is sealed under the current OLK: `wrap_pw` gives the current VK, which opens `sync_state`, which gives the ring. A `sync_state` without key 4 (written before rotation existed) means a ring holding only the current key.
@@ -318,7 +318,7 @@ A device that can't author (locked, removed, mismatched keys) does nothing. A re
 A master-password change on one device reaches every other active device as one op. Until now it re-wrapped only locally.
 
 **The op.** `password_change` (0x13), an ordinary op sealed under the author's write key: `{0: [[device_id, delivery], …], 1: admin_sig}`. Recipients are strictly ascending and unique, at most 1024. There is one delivery per device active in the author's view, the author excluded, and the list may be empty. `admin_sig` is the §5 signature (the same message, kind 0x13).
-- **Delivery** = `Sealed(0x11, to the recipient's DKPK, payload, ctx_aad = "tuck/v1/pw-delivery" ‖ vault_id ‖ recipient_id ‖ author_id ‖ u64(seq))`.
+- **Delivery** = `Sealed(0x11, to the recipient's DKPK, payload, ctx_aad = "keylet/v1/pw-delivery" ‖ vault_id ‖ recipient_id ‖ author_id ‖ u64(seq))`.
 - **Payload** = `salt_pw'[16] ‖ u32(m_kib) ‖ u32(t) ‖ u32(p) ‖ LUK_B'[32] ‖ admin_wrap_B'` (big-endian). The author picks a fresh `salt_pw'` for each recipient and runs Argon2id on the new password with the recipient's parameters. That gives `MKey_B'`, and from it `LUK_B'` and `AWK_B'` (CRYPTO §5.1, bound to the recipient's device id). `admin_wrap_B' = Envelope(0x0A, AWK_B', ASK)`.
 - *Why LUK and not a finished `wrap_pw`:* `wrap_pw` holds VK at one epoch. A recipient may sit at another epoch, and it must re-wrap at every later epoch switch without a prompt (§12 keeps LUK in memory for that). With LUK, the recipient wraps its own current VK.
   - The exposure is no worse than today. Opening a delivery needs the op's OLK and the recipient's DKSK. Anyone holding both already gets every key the recipient was ever sent, through its §12 deliveries, which also open with DKSK and an old key.
@@ -388,9 +388,9 @@ The marker is persisted as `sync_state` key 5, `[hlc, author, seq]`; it is absen
 - A payload with the wrong parameters, or a delivery lifted into another op, has no effect.
 - Restart keeps the marker.
 
-## 14. Tuck Sync mailbox (CRYPTO §9.3, PLAN 3.4) — Accepted 2026-11-17
+## 14. Keylet Sync mailbox (CRYPTO §9.3, PLAN 3.4) — Accepted 2026-11-17
 
-Tuck Sync is a drop box for devices that can't reach each other directly. It stores encrypted segments until every device they are meant for has acknowledged them, or for 90 days. It has no accounts and holds no device keys. It can't read, forge or link what it stores to a device identity.
+Keylet Sync is a drop box for devices that can't reach each other directly. It stores encrypted segments until every device they are meant for has acknowledged them, or for 90 days. It has no accounts and holds no device keys. It can't read, forge or link what it stores to a device identity.
 
 **Split.**
 - The core is **sans-IO**: it builds requests and consumes responses, and the platform runs the HTTP (URLSession on Apple). *Why:* no TLS stack or proxy code in the core, iOS background sessions keep working, and every platform already has HTTP.
@@ -399,12 +399,12 @@ Tuck Sync is a drop box for devices that can't reach each other directly. It sto
 **One mailbox per ring key.**
 - For a key `K = (epoch, commit)`: `MBID_K` and `MBT_K` (CRYPTO §3, HKDF of K's VK at its epoch).
 - Two candidates at one epoch get different mailboxes. A rotation always moves to a new one, which a removed device can't derive.
-- **Reader id** `rid(K, D) = HMAC-SHA256(MBT_K, "tuck/v1/mb-reader" ‖ device_id)[0..16]`. It is a per-mailbox pseudonym, so the server can't link a device across epochs. Every member holding K can compute any member's rid, because an uploader lists its readers.
+- **Reader id** `rid(K, D) = HMAC-SHA256(MBT_K, "keylet/v1/mb-reader" ‖ device_id)[0..16]`. It is a per-mailbox pseudonym, so the server can't link a device across epochs. Every member holding K can compute any member's rid, because an uploader lists its readers.
 
 **Segment** (envelope kind 0x09):
 - `plain` = CBOR `{0: v=1, 1: vault_id, 2: epoch, 3: commit, 4: writer device_id, 5: writer VV, 6: [records (bstr, OpRecord form §2)]}`.
-- `signed = plain ‖ Ed25519(DSK_writer, "tuck/v1/mb-seg-sig" ‖ SHA-256(plain))`.
-- `wire = Envelope(0x09, OLK_K, pad(signed, 1024), aad = "tuck/v1/mb-seg" ‖ vault_id ‖ u32(epoch))`. The floor is 1 KiB (CRYPTO §14 Q6). The rid travels outside, in the request.
+- `signed = plain ‖ Ed25519(DSK_writer, "keylet/v1/mb-seg-sig" ‖ SHA-256(plain))`.
+- `wire = Envelope(0x09, OLK_K, pad(signed, 1024), aad = "keylet/v1/mb-seg" ‖ vault_id ‖ u32(epoch))`. The floor is 1 KiB (CRYPTO §14 Q6). The rid travels outside, in the request.
 
 **Opening a segment:**
 1. AEAD, unpad, split off the signature, strict decode. The vault, epoch and commit must equal the mailbox's key. Otherwise the whole segment is dropped.
@@ -421,7 +421,7 @@ Tuck Sync is a drop box for devices that can't reach each other directly. It sto
   - A GET on an unknown mailbox answers 404. Clients treat that as an empty mailbox with an empty held list.
 - `GET /v1/mb/{mbid}/segments?rid={hex}&after={id}`:
   - Returns `u32 h ‖ h × u64` (ids of segments written by this rid that the server still holds), then `(u64 id ‖ u32 len ‖ bytes)…` for every segment after `after` that lists this rid.
-  - The batch is capped at 16 MiB, and `Tuck-More: 1` says to fetch again.
+  - The batch is capped at 16 MiB, and `Keylet-More: 1` says to fetch again.
 - `POST /v1/mb/{mbid}/ack`:
   - Body: `rid[16] ‖ u64 upto`. It removes the rid from every segment at or below `upto`.
   - A segment with no readers left is deleted.
@@ -430,11 +430,11 @@ Tuck Sync is a drop box for devices that can't reach each other directly. It sto
   - A mailbox with no segments, idle for 90 days, is deleted with its `H(MBT)`.
 - **Limits:** segment ≤ 4 MiB (clients split), ≤ 255 readers, mailbox ≤ 64 MiB, per-IP rate limits (429). `GET /health` is public.
   - A segment costs `len + 64 + 16 × readers` against the 64 MiB, until it is deleted. *Why:* otherwise 1-byte segments listing 255 readers grow the reader table without limit.
-  - Rate limits key IPv6 by /64. Behind a TLS proxy, `TUCK_TRUST_PROXY=1` takes the client address from the rightmost `X-Forwarded-For` entry. *Why:* otherwise every client behind the proxy shares one bucket.
+  - Rate limits key IPv6 by /64. Behind a TLS proxy, `KEYLET_TRUST_PROXY=1` takes the client address from the rightmost `X-Forwarded-For` entry. *Why:* otherwise every client behind the proxy shares one bucket.
   - An op record is at most 1 MiB (`MAX_RECORD`); authoring refuses a larger one (`ItemTooLarge`) and receive drops it. *Why (found in review):* a segment can't split one record, so a single huge note would have stopped every mailbox upload for good.
 - **Proof of work** on mailbox creation:
   - `GET /v1/pow` returns a challenge, `u64 time ‖ HMAC(server secret, time)[0..16]`.
-  - The client sends `Tuck-PoW: hex(challenge ‖ nonce u64)`, where `SHA-256("tuck/v1/pow" ‖ challenge ‖ mbid ‖ nonce)` has 20 leading zero bits. That is about a million hashes, well under a second.
+  - The client sends `Keylet-PoW: hex(challenge ‖ nonce u64)`, where `SHA-256("keylet/v1/pow" ‖ challenge ‖ mbid ‖ nonce)` has 20 leading zero bits. That is about a million hashes, well under a second.
   - The challenge is valid for 10 minutes. *Why:* mailboxes are free and anonymous, so this makes mass creation cost CPU without needing accounts.
 
 **Client state** (`sync_state` key 6, so it is sealed with the rest and written in the same commit). Per mailbox:
@@ -446,7 +446,7 @@ Tuck Sync is a drop box for devices that can't reach each other directly. It sto
 
 Uploads in flight live only in memory. A failed upload is simply planned again.
 
-Cursors and held segments belong to one server: a round that starts against a different (or unrecorded) server first resets every `after` to 0 and clears held segments, announced VVs and uploads in flight. The ack and `after` of a mailbox are the highest id among the segments that opened (AEAD and decode passed): a junk segment is skipped and never moves the cursor. A mailbox is read in at most 64 pages and 64 MiB per round (the next round resumes), and a page with `Tuck-More: 1` that doesn't advance past the cursor aborts the round.
+Cursors and held segments belong to one server: a round that starts against a different (or unrecorded) server first resets every `after` to 0 and clears held segments, announced VVs and uploads in flight. The ack and `after` of a mailbox are the highest id among the segments that opened (AEAD and decode passed): a junk segment is skipped and never moves the cursor. A mailbox is read in at most 64 pages and 64 MiB per round (the next round resumes), and a page with `Keylet-More: 1` that doesn't advance past the cursor aborts the round.
 
 **Which mailboxes to read and write.**
 - A device reads the mailbox of every key in its ring.
@@ -455,7 +455,7 @@ Cursors and held segments belong to one server: a round that starts against a di
 - For each active peer P other than itself, an uploader writes to `T(P)`. That is the highest key `(epoch, commit)` in its ring that P is **confirmed** to hold, or the genesis key. Confirmed means P authored K's rotation, or `acks[P]` covers the `vk_rotate` or `vk_grant` op that gave P the key. *Why not plain Holders (found while building):* a rotation lists its recipients as holders before they have the key, so the rotation itself would go into a mailbox they can't open yet. So a peer still at the old epoch gets the key ops it needs in the old mailbox, together with the records sealed at the new epoch, and they resolve in one batch (§12). This replaces CRYPTO §9.3's "pointer op".
 
 **Sync round** (`Engine` plans, the vault commits, the platform sends):
-1. GET every mailbox, following `Tuck-More`. The server's held list refreshes our held segments.
+1. GET every mailbox, following `Keylet-More`. The server's held list refreshes our held segments.
 2. Open every segment. Feed all their records to one `receive`, so key ops and records resolve together, and record the acks.
 3. Commit.
 4. POST an ack per mailbox, up to the last id read. Advance `after` only once the ack succeeds, so a lost ack means a duplicate download, never a lost segment.

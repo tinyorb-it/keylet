@@ -1,0 +1,10 @@
+[crates.keylet_ffi.bindings.kotlin]
+package_name = "app.keylet.core.ffi"
+
+# A variant field named `message` clashes with Throwable.message in UniFFI's Kotlin output,
+# so the Kotlin side calls it `detail` (Swift keeps `message`).
+[crates.keylet_ffi.bindings.kotlin.rename]
+"KeyletError.InvalidInput.message" = "detail"
+"KeyletError.Io.message" = "detail"
+"KeyletError.Internal.message" = "detail"
+"KeyletError.ImportMalformed.message" = "detail"

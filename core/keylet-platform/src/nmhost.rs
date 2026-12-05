@@ -1,13 +1,13 @@
 //! Native-messaging manifests for the browsers (ADR 0007 §4).
 //!
-//! Linux writes one `app.tuck.nm.json` per browser whose config folder exists. Windows writes
+//! Linux writes one `app.keylet.nm.json` per browser whose config folder exists. Windows writes
 //! the manifest to `%LOCALAPPDATA%\Keylet` and points an `HKCU` key of each browser at it.
 
 use crate::{Error, Result};
 use std::path::{Path, PathBuf};
 
 /// The native-messaging host name.
-pub const HOST_NAME: &str = "app.tuck.nm";
+pub const HOST_NAME: &str = "app.keylet.nm";
 
 /// What happened for one browser.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -215,7 +215,7 @@ mod tests {
     fn manifest_content() {
         let j = manifest_json(Path::new("/opt/keylet/keylet-nm"), ID).unwrap();
         let v: serde_json::Value = serde_json::from_str(&j).unwrap();
-        assert_eq!(v["name"], "app.tuck.nm");
+        assert_eq!(v["name"], "app.keylet.nm");
         assert_eq!(v["type"], "stdio");
         assert_eq!(v["path"], "/opt/keylet/keylet-nm");
         assert_eq!(
@@ -241,7 +241,7 @@ mod tests {
         assert!(r.browsers.iter().all(|b| b.done));
         let f = d
             .path()
-            .join("google-chrome/NativeMessagingHosts/app.tuck.nm.json");
+            .join("google-chrome/NativeMessagingHosts/app.keylet.nm.json");
         assert_eq!(std::fs::read_to_string(&f).unwrap(), json);
         assert!(!d.path().join("chromium").exists());
 

@@ -12,13 +12,13 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   ; Always try to remove it, and ignore failure (it may never have been registered).
-  nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "try { Get-AppxPackage app.tuck.Keylet | Remove-AppxPackage -ErrorAction Stop } catch { }; exit 0"'
+  nsExec::Exec 'powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass -Command "try { Get-AppxPackage app.keylet.Keylet | Remove-AppxPackage -ErrorAction Stop } catch { }; exit 0"'
   Pop $0
   ; The browser connection the app registers at every start (keylet-platform nmhost.rs). The vault,
   ; its keys and the settings stay: uninstalling never deletes the user's data.
-  DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\app.tuck.nm"
-  DeleteRegKey HKCU "Software\Microsoft\Edge\NativeMessagingHosts\app.tuck.nm"
-  DeleteRegKey HKCU "Software\Chromium\NativeMessagingHosts\app.tuck.nm"
-  DeleteRegKey HKCU "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\app.tuck.nm"
-  Delete "$LOCALAPPDATA\Keylet\app.tuck.nm.json"
+  DeleteRegKey HKCU "Software\Google\Chrome\NativeMessagingHosts\app.keylet.nm"
+  DeleteRegKey HKCU "Software\Microsoft\Edge\NativeMessagingHosts\app.keylet.nm"
+  DeleteRegKey HKCU "Software\Chromium\NativeMessagingHosts\app.keylet.nm"
+  DeleteRegKey HKCU "Software\BraveSoftware\Brave-Browser\NativeMessagingHosts\app.keylet.nm"
+  Delete "$LOCALAPPDATA\Keylet\app.keylet.nm.json"
 !macroend

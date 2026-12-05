@@ -16,16 +16,16 @@ use crate::quick;
 use crate::settings::{Settings, SettingsPatch};
 use crate::shell::Shell;
 use crate::sync::{self, Driver, SyncHost, SyncStatus, Transport};
+use keylet_ext_host::{BridgeCore, ExtStore, ServerConfig, ServerHandle, UsageStore};
+use keylet_ffi::{
+    self as core, DeviceMetaRecord, ExportFormat, KdfClass, KeyletError, KeyletVault, PendingImport,
+};
+use keylet_pair::code::WordCode;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tuck_ext_host::{BridgeCore, ExtStore, ServerConfig, ServerHandle, UsageStore};
-use tuck_ffi::{
-    self as core, DeviceMetaRecord, ExportFormat, KdfClass, PendingImport, TuckError, TuckVault,
-};
-use tuck_pair::code::WordCode;
 use zeroize::Zeroizing;
 
 /// The browser extension's fixed ID (same file the extension build and `keylet-nm` read).
@@ -90,7 +90,7 @@ struct Pending {
     skipped: u32,
 }
 
-/// Where the app keeps things. `vault_file` is `<dir>/vault.tuckdb` unless `--vault-path` (debug).
+/// Where the app keeps things. `vault_file` is `<dir>/vault.keyletdb` unless `--vault-path` (debug).
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub vault_file: PathBuf,
@@ -197,25 +197,25 @@ impl AppState {
     // ------------------------------------------------------------ vault handle
 
     /// The vault handle, opening the file on first use. `None` when there is no vault yet.
-    fn handle(&self) -> ApiResult<Option<Arc<TuckVault>>> {
+    fn handle(&self) -> ApiResult<Option<Arc<KeyletVault>>> {
         if let Some(v) = self.0.slot.handle() {
             return Ok(Some(v));
         }
         if !self.0.paths.vault_file.is_file() {
             return Ok(None);
         }
-        let v = TuckVault::open(self.0.paths.vault_file.to_string_lossy().into_owned())?;
+        let v = KeyletVault::open(self.0.paths.vault_file.to_string_lossy().into_owned())?;
         self.0.slot.set(Arc::clone(&v));
         Ok(Some(v))
     }
 
-    fn handle_or_no_vault(&self) -> ApiResult<Arc<TuckVault>> {
+    fn handle_or_no_vault(&self) -> ApiResult<Arc<KeyletVault>> {
         self.handle()?
             .ok_or_else(|| ApiError::new("no_vault", "There is no vault yet."))
     }
 
     /// The vault, which must be unlocked. Counts as activity for the idle lock.
-    fn open_vault(&self) -> ApiResult<Arc<TuckVault>> {
+    fn open_vault(&self) -> ApiResult<Arc<KeyletVault>> {
         let v = self.handle()?.ok_or_else(ApiError::locked)?;
         if !v.is_unlocked() {
             return Err(ApiError::locked());
@@ -282,7 +282,7 @@ impl AppState {
         let id = core::new_vault_id()?;
         // The keys are saved first, so a crash never leaves a vault whose keys were lost (ADR 0003).
         let keys = self.device_keys(&id)?;
-        let v = TuckVault::create(
+        let v = KeyletVault::create(
             self.0.paths.vault_file.to_string_lossy().into_owned(),
             (*password).clone(),
             kdf_class(),
@@ -334,10 +334,10 @@ impl AppState {
         let was = v.is_unlocked();
         match v.unlock_with_secret(luk.to_vec(), keys.to_vec()) {
             Ok(()) => {}
-            Err(TuckError::WrongPassword) => {
+            Err(KeyletError::WrongPassword) => {
                 // The password changed since: every wrap is stale (ADR 0005).
                 self.wipe_quick(&id);
-                return Err(TuckError::WrongPassword.into());
+                return Err(KeyletError::WrongPassword.into());
             }
             Err(e) => return Err(e.into()),
         }
@@ -423,18 +423,18 @@ impl AppState {
         let password = Zeroizing::new(password);
         match self.open_vault()?.verify_password((*password).clone()) {
             Ok(ok) => Ok(ok),
-            Err(TuckError::WrongPassword) => Ok(false),
+            Err(KeyletError::WrongPassword) => Ok(false),
             Err(e) => Err(e.into()),
         }
     }
 
     // ------------------------------------------------------------ items
 
-    fn passkey_flag(v: &TuckVault, id: &str) -> bool {
+    fn passkey_flag(v: &KeyletVault, id: &str) -> bool {
         v.get(id.to_owned()).is_ok_and(|r| r.passkey.is_some())
     }
 
-    fn summaries(v: &TuckVault, rows: &[core::ItemSummary]) -> Vec<ItemSummary> {
+    fn summaries(v: &KeyletVault, rows: &[core::ItemSummary]) -> Vec<ItemSummary> {
         rows.iter()
             .map(|r| ItemSummary::from_core(r, Self::passkey_flag(v, &r.id)))
             .collect()
@@ -535,7 +535,7 @@ impl AppState {
 
     /// The text of one field. Empty is `bad_request`. For `totp` this is the current code.
     fn field_value(
-        v: &TuckVault,
+        v: &KeyletVault,
         id: &str,
         field: Field,
         reveal: bool,
@@ -636,7 +636,7 @@ impl AppState {
 
     // ------------------------------------------------------------ import / export
 
-    /// `password` opens an encrypted `.tuck` archive or a password-protected Bitwarden file. Without
+    /// `password` opens an encrypted `.keylet` archive or a password-protected Bitwarden file. Without
     /// it those fail `archive_password_required`; a wrong one fails `archive_wrong_password`, which
     /// is a different code from `wrong_password` so the UI never treats it as an unlock attempt.
     pub fn import_begin(&self, path: String, password: Option<String>) -> ApiResult<ImportPreview> {
@@ -688,7 +688,7 @@ impl AppState {
     }
 
     /// Re-authenticates with the master password. The format follows the extension:
-    /// `.json` Bitwarden JSON, `.tuck` an encrypted archive (the master password is its password),
+    /// `.json` Bitwarden JSON, `.keylet` an encrypted archive (the master password is its password),
     /// anything else CSV.
     pub fn export(&self, path: String, password: String) -> ApiResult<u32> {
         let password = Zeroizing::new(password);
@@ -699,7 +699,7 @@ impl AppState {
             .map(str::to_ascii_lowercase);
         let (format, export_pw) = match ext.as_deref() {
             Some("json") => (ExportFormat::BitwardenJson, None),
-            Some("tuck") => (ExportFormat::TuckArchive, Some((*password).clone())),
+            Some("keylet") => (ExportFormat::KeyletArchive, Some((*password).clone())),
             _ => (ExportFormat::Csv, None),
         };
         let s = v.export_to_file(path, format, (*password).clone(), export_pw)?;
@@ -734,7 +734,7 @@ impl AppState {
         }
         let v = self.open_vault()?;
         if !v.verify_password((*password).clone())? {
-            return Err(TuckError::WrongPassword.into());
+            return Err(KeyletError::WrongPassword.into());
         }
         let id = v.vault_id()?;
         let secret = Zeroizing::new(v.unlock_secret()?);
@@ -807,7 +807,7 @@ impl AppState {
         .with_usage(usage);
         let server = match ext_server_config() {
             Ok(cfg) => {
-                tauri::async_runtime::block_on(async { tuck_ext_host::start(core.clone(), cfg) })
+                tauri::async_runtime::block_on(async { keylet_ext_host::start(core.clone(), cfg) })
                     .map_err(|e| eprintln!("keylet: extension bridge is off: {e}"))
                     .ok()
             }
@@ -1111,7 +1111,7 @@ impl AppState {
             .take_artifacts(Duration::from_secs(60))
             .map_err(|e| ApiError::new("pair_failed", e.to_string()))?;
         if !core::welcome_check_password(welcome.clone(), password.to_owned())? {
-            return Err(TuckError::WrongPassword.into());
+            return Err(KeyletError::WrongPassword.into());
         }
         let id = dto::hex(&core::welcome_vault_id(welcome.clone())?);
         let keys = session
@@ -1121,7 +1121,7 @@ impl AppState {
         std::fs::create_dir_all(&self.0.paths.dir)?;
         keylet_platform::devkeys::save(&self.0.paths.dir, &id, &keys)
             .map_err(|_| ApiError::internal("The device keys could not be saved."))?;
-        let joined = TuckVault::join(
+        let joined = KeyletVault::join(
             self.0.paths.vault_file.to_string_lossy().into_owned(),
             welcome,
             password.to_owned(),
@@ -1190,7 +1190,7 @@ impl AppState {
     pub fn plugin_vault(
         &self,
         wait: Duration,
-    ) -> Result<Arc<TuckVault>, keylet_platform::win_passkey::ctap::CtapError> {
+    ) -> Result<Arc<KeyletVault>, keylet_platform::win_passkey::ctap::CtapError> {
         use keylet_platform::win_passkey::ctap::CtapError;
         let v = self
             .handle()
@@ -1286,7 +1286,7 @@ impl AppState {
 struct SyncHostImpl(Weak<Inner>);
 
 impl SyncHost for SyncHostImpl {
-    fn vault(&self) -> Option<Arc<TuckVault>> {
+    fn vault(&self) -> Option<Arc<KeyletVault>> {
         self.0.upgrade()?.slot.handle()
     }
     fn server(&self) -> Option<String> {
@@ -1316,9 +1316,9 @@ impl PairHost for PairEmit {
 
 fn ext_server_config() -> std::io::Result<ServerConfig> {
     Ok(ServerConfig {
-        name: tuck_ext_host::default_name(None)?,
+        name: keylet_ext_host::default_name(None)?,
         #[cfg(windows)]
-        user_sid: Some(tuck_ext_host::address::current_user_sid()?),
+        user_sid: Some(keylet_ext_host::address::current_user_sid()?),
         #[cfg(not(windows))]
         user_sid: None,
     })
@@ -1390,7 +1390,7 @@ mod tests {
     fn state_with(shell: Arc<dyn Shell>) -> (tempfile::TempDir, AppState) {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(
-            dir.path().join("vault").join("v.tuckdb"),
+            dir.path().join("vault").join("v.keyletdb"),
             &dir.path().join("cfg"),
         );
         (dir, AppState::new(paths, shell))
@@ -2147,8 +2147,8 @@ mod tests {
 
         // Ask the sponsor's UDP responder for its TCP port, like a joiner would.
         let probe = {
-            let name = tuck_pair::code::lan_instance_name(&WordCode::parse(&code).unwrap());
-            [b"TUCKPAIR1".as_slice(), name.as_bytes()].concat()
+            let name = keylet_pair::code::lan_instance_name(&WordCode::parse(&code).unwrap());
+            [b"KEYLETPAIR1".as_slice(), name.as_bytes()].concat()
         };
         let udp = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
         udp.set_read_timeout(Some(std::time::Duration::from_secs(5)))

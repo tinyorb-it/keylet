@@ -1,0 +1,216 @@
+import AppKit
+import SwiftUI
+import KeyletKit
+import KeyletUI
+
+/// The model and the menu-bar controller, created once at launch (the controller needs AppKit's launch to finish).
+@MainActor
+final class KeyletAppContext {
+    static let shared = KeyletAppContext()
+
+    let model: AppModel
+    private let lockObserver: SystemLockObserver
+    var pocket: PocketController?
+
+    private init() {
+        let service: VaultService
+        do {
+            service = try VaultService(url: LaunchOptions.current.vaultURL)
+        } catch {
+            fatalError("Keylet couldn't prepare its vault location: \(error.localizedDescription)")
+        }
+        let defaults = LaunchOptions.current.settingsDefaults()
+        let model = AppModel(
+            service: service, settings: KeyletSettings(defaults: defaults), clipboard: SystemClipboard(),
+            syncSettings: SyncSettings(defaults: defaults), usage: ItemUsageStore(defaults: defaults))
+        AppModel.sweepExportLeftovers()
+        self.model = model
+        lockObserver = SystemLockObserver(model: model)
+        startExtensionBridge(service: service, model: model)
+        Task {
+            await model.start()
+            #if DEBUG
+            await DebugBootstrap.run(model: model, launch: LaunchOptions.current)
+            #endif
+        }
+    }
+}
+
+extension KeyletAppContext {
+    /// The browser extension channel (ADR 0006): a socket in the app's container, locked and unlocked with the vault.
+    private func startExtensionBridge(service: VaultService, model: AppModel) {
+        let host = AppExtensionHost(model: model) {
+            if let pocket = KeyletAppContext.shared.pocket, !pocket.isOpen { pocket.show(trigger: .keyboard) }
+        }
+        let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
+        guard let bridge = try? ExtensionBridge(
+            service: service, host: host, appVersion: version, usage: model.usage,
+            namespace: LaunchOptions.current.extNamespace) else { return }
+        #if DEBUG
+        if let url = LaunchOptions.current.pocketSite, let origin = ExtensionOrigin(url.absoluteString) {
+            model.debugSite = BrowserSite(
+                connectionID: -1, browserName: LaunchOptions.current.pocketSiteBrowser ?? "Browser",
+                origin: origin, title: "")
+        }
+        #endif
+        model.extensionBridge = bridge
+        model.onPhaseChange = { phase in bridge.lockChanged(locked: phase != .unlocked) }
+        bridge.start()
+    }
+}
+
+@MainActor
+final class KeyletAppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        #if DEBUG
+        switch LaunchOptions.current.appearance {
+        case .light: NSApp.appearance = NSAppearance(named: .aqua)
+        case .dark: NSApp.appearance = NSAppearance(named: .darkAqua)
+        case nil: break
+        }
+        #endif
+        let context = KeyletAppContext.shared
+        context.pocket = PocketController(model: context.model)
+        // SwiftUI skips the vault window's `.presented` launch behaviour when state restoration comes back empty
+        // (e.g. -ApplePersistenceIgnoreState). A reopen event to this process brings it, as a Dock click would.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { Self.presentVaultWindowIfMissing() }
+    }
+
+    private static func presentVaultWindowIfMissing() {
+        let shown = NSApp.windows.contains { $0.identifier?.rawValue.contains(WindowID.vault) == true && $0.isVisible }
+        guard !shown else { return }
+        let me = NSAppleEventDescriptor(processIdentifier: ProcessInfo.processInfo.processIdentifier)
+        let reopen = NSAppleEventDescriptor(
+            eventClass: AEEventClass(kCoreEventClass), eventID: AEEventID(kAEReopenApplication),
+            targetDescriptor: me, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
+        _ = try? reopen.sendEvent(options: [.noReply], timeout: 1)
+    }
+}
+
+@main
+struct KeyletApp: App {
+    @NSApplicationDelegateAdaptor(KeyletAppDelegate.self) private var delegate
+    private let model = KeyletAppContext.shared.model
+
+    var body: some Scene {
+        Window("Keylet", id: WindowID.vault) {
+            VaultWindowView(model: model)
+                .modifier(VaultWindowOpener())
+        }
+        .defaultSize(width: 860, height: 580)
+        .defaultLaunchBehavior(.presented)
+        .commands { KeyletCommands(model: model) }
+
+        // App menu › Settings… (⌘,): the same content as the Pocket's Settings sheet.
+        Settings { SettingsView(model: model) }
+    }
+}
+
+enum WindowID {
+    static let vault = "vault"
+}
+
+/// Supplies the `openVaultWindow` action to the views that show a "Open the vault window" button.
+struct VaultWindowOpener: ViewModifier {
+    @Environment(\.openWindow) private var openWindow
+
+    func body(content: Content) -> some View {
+        content.environment(\.openVaultWindow) {
+            openWindow(id: WindowID.vault)
+            NSApp.activate()
+        }
+    }
+}
+
+struct KeyletCommands: Commands {
+    let model: AppModel
+    @Environment(\.openWindow) private var openWindow
+    @FocusedValue(\.selectedVaultItem) private var selected
+    @FocusedBinding(\.vaultSection) private var vaultSection
+
+    private var unlocked: Bool { model.phase == .unlocked }
+
+    private func showVaultWindow() {
+        openWindow(id: WindowID.vault)
+        NSApp.activate()
+    }
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Login") {
+                openWindow(id: WindowID.vault)
+                NSApp.activate()
+                model.editorRequest = .new
+            }
+            .keyboardShortcut("n")
+            .disabled(model.phase != .unlocked || !model.canEdit)
+        }
+        CommandGroup(before: .sidebar) {
+            ForEach(Array(VaultSection.allCases.enumerated()), id: \.element) { index, section in
+                Button(section.rawValue) { vaultSection = section }
+                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
+                    .disabled(!unlocked || vaultSection == nil)
+            }
+            Divider()
+        }
+        CommandMenu("Vault") {
+            Button("Lock Keylet") { model.lock() }
+                .keyboardShortcut("l")
+                .disabled(model.phase != .unlocked)
+            Button("Sync Now") { Task { await model.syncNow() } }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(model.phase != .unlocked || model.syncServer == nil || model.syncStatus == .syncing)
+            Button("Show Pocket") { KeyletAppContext.shared.pocket?.toggle(trigger: .keyboard) }
+            Button("Find") { model.requestFind() }
+                .keyboardShortcut("f")
+                .disabled(model.phase != .unlocked)
+            Divider()
+            Button("Password Generator…") { model.generatorRequested = true; showVaultWindow() }
+                .keyboardShortcut("g", modifiers: [.command, .option])
+                .disabled(!unlocked)
+            Divider()
+            Button("Import…") { model.importRequested = true; showVaultWindow() }
+                .disabled(!model.canImport)
+            Button("Export…") { model.exportRequested = true; showVaultWindow() }
+                .disabled(!unlocked)
+            Button("Change Master Password…") { model.changePasswordRequested = true; showVaultWindow() }
+                .disabled(!unlocked)
+            Button("Recovery Kit…") {
+                model.recoveryKitRequest = model.hasRecovery ? .replace : .setUp
+                showVaultWindow()
+            }
+            .disabled(!unlocked)
+            Divider()
+            Button("Empty Trash…") { model.emptyTrashRequested = true; showVaultWindow() }
+                .disabled(!unlocked || !model.canEdit || model.trashedItems.isEmpty)
+        }
+        CommandMenu("Item") {
+            let item = selected
+            let live = unlocked && item != nil
+            let inTrash = item?.trashed ?? false
+            Button("Edit Login") { if let item { model.editorRequest = .edit(item.id) } }
+                .keyboardShortcut("e")
+                .disabled(!live || inTrash || !model.canEdit)
+            Divider()
+            // Always the core-backed copy (concealed clipboard, auto-clear); plain ⌘C is left to text fields.
+            Button("Copy Username") { if let item { Task { await model.copy(.username, itemID: item.id) } } }
+                .keyboardShortcut("c", modifiers: [.command, .option])
+                .disabled(!live || inTrash)
+            Button("Copy Password") { if let item { Task { await model.copy(.password, itemID: item.id) } } }
+                .keyboardShortcut("c", modifiers: [.command, .shift])
+                .disabled(!live || inTrash)
+            Button("Copy One-Time Code") { if let item { Task { await model.copy(.code, itemID: item.id) } } }
+                .keyboardShortcut("c", modifiers: [.command, .control])
+                .disabled(!live || inTrash)
+            Divider()
+            Button("Move to Trash") { item?.moveToTrash() }
+                .keyboardShortcut(.delete, modifiers: .command)
+                .disabled(!live || inTrash || !model.canEdit || item?.editingText == true)
+            Button("Restore") { item?.restore() }
+                .disabled(!live || !inTrash || !model.canEdit)
+            Button("Delete Forever…") { if let item { model.deleteForeverRequest = .init(id: item.id) } }
+                .keyboardShortcut(.delete, modifiers: [.command, .option])
+                .disabled(!live || !inTrash || !model.canEdit)
+        }
+    }
+}

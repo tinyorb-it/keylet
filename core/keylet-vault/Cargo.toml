@@ -1,0 +1,26 @@
+[package]
+name = "keylet-vault"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The vault data model"
+
+[dependencies]
+keylet-crypto = { path = "../keylet-crypto" }
+keylet-store = { path = "../keylet-store" }
+keylet-cbor = { path = "../keylet-cbor" }
+keylet-sync = { path = "../keylet-sync" }
+keylet-passkey = { path = "../keylet-passkey" }
+sha2 = "=0.11.1"
+zeroize = { version = "=1.9.1", features = ["derive"] }
+thiserror = "=2.0.21"
+psl = "=2.1.258"
+
+[dev-dependencies]
+keylet-crypto = { path = "../keylet-crypto", features = ["insecure-test-kdf"] }
+tempfile = "=3.27.0"
+rusqlite = { version = "=0.43.0", features = ["bundled"] }
+p256 = { version = "=0.14.0", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "pkcs8", "sha256"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "pkcs8", "zeroize", "fast"] }

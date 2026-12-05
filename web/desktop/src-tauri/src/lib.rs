@@ -1,8 +1,8 @@
 //! Keylet for Windows and Linux: the Tauri 2 shell (docs/adr/0007-windows-linux-desktop.md).
 //!
-//! - `state`: every command's logic over `tuck_ffi::TuckVault`, with no window types.
+//! - `state`: every command's logic over `keylet_ffi::KeyletVault`, with no window types.
 //! - `commands`: the thin Tauri wrappers (`web/desktop/API.md`).
-//! - `bridge`: the extension bridge's vault and UI plugs (`tuck-ext-host`).
+//! - `bridge`: the extension bridge's vault and UI plugs (`keylet-ext-host`).
 //! - `shell`: windows, Pocket placement, global shortcut, autostart.
 //! - `passkeys`, `plugin`: the Windows passkey plugin's vault backend and its registration calls.
 //! - `sync`, `pair`: the sync driver (reqwest over the core's sans-IO rounds) and adding a device
@@ -92,7 +92,7 @@ fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error
         Some(p) => p,
         None => keylet_platform::paths::vault_dir()
             .ok_or("no per-user data folder")?
-            .join("vault.tuckdb"),
+            .join("vault.keyletdb"),
     };
     let paths = Paths::new(vault_file, &app.path().app_config_dir()?);
     std::fs::create_dir_all(&paths.dir)?;

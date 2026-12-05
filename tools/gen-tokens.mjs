@@ -49,57 +49,57 @@ const px = (v) => `${v}px`;
 const filterFn = {
   blur: () => `blur(${px(glass.blur)})`,
   saturate: () => `saturate(${glass.saturate})`,
-  contrast: () => "contrast(var(--tuck-glass-contrast))",
-  brightness: () => "brightness(var(--tuck-glass-brightness))",
+  contrast: () => "contrast(var(--keylet-glass-contrast))",
+  brightness: () => "brightness(var(--keylet-glass-brightness))",
 };
 function cssThemeBlock(theme, indent) {
   const vars = [
-    ...colorEntries.map(([k, v]) => [`--tuck-${k}`, v[theme]]),
-    ...fillEntries.map(([k, v]) => [`--tuck-${k}`, v[theme]]),
-    ["--tuck-glass-fill", glass.fill[theme]],
-    ["--tuck-glass-fill-contrast", glass["fill-contrast"][theme]],
-    ["--tuck-glass-contrast", glass.contrast[theme]],
-    ["--tuck-glass-brightness", glass.brightness[theme]],
-    ["--tuck-glass-edge", glass.edge[theme]],
-    ["--tuck-glass-specular-opacity", glass.specular.opacity[theme]],
-    ["--tuck-glass-primary-highlight", glass.primaryHighlight[theme]],
-    ["--tuck-glass-wash", glass.wash[theme]],
-    ["--tuck-shadow-panel", shadows.panel[theme]],
-    ["--tuck-shadow-page", shadows.page[theme]],
+    ...colorEntries.map(([k, v]) => [`--keylet-${k}`, v[theme]]),
+    ...fillEntries.map(([k, v]) => [`--keylet-${k}`, v[theme]]),
+    ["--keylet-glass-fill", glass.fill[theme]],
+    ["--keylet-glass-fill-contrast", glass["fill-contrast"][theme]],
+    ["--keylet-glass-contrast", glass.contrast[theme]],
+    ["--keylet-glass-brightness", glass.brightness[theme]],
+    ["--keylet-glass-edge", glass.edge[theme]],
+    ["--keylet-glass-specular-opacity", glass.specular.opacity[theme]],
+    ["--keylet-glass-primary-highlight", glass.primaryHighlight[theme]],
+    ["--keylet-glass-wash", glass.wash[theme]],
+    ["--keylet-shadow-panel", shadows.panel[theme]],
+    ["--keylet-shadow-page", shadows.page[theme]],
   ];
   return vars.map(([k, v]) => `${indent}${k}: ${v};`).join("\n");
 }
 const linearFallback = `cubic-bezier(${easing["ease-drawer"].join(", ")})`;
 const cssStatic = [
-  ...hueEntries.map(([k, v]) => `  --tuck-mono-${k}: ${v};`),
-  `  --tuck-mono-text: ${tokens.monogram.text};`,
-  `  --tuck-mono-radius-ratio: ${tokens.monogram.radiusRatio};`,
-  ...radiiEntries.map(([k, v]) => `  --tuck-radius-${k}: ${px(v)};`),
-  ...spacingEntries.map(([k, v]) => `  --tuck-space-${k}: ${px(v)};`),
-  ...layoutEntries.map(([k, v]) => `  --tuck-layout-${kebab(k)}: ${px(v)};`),
-  ...hitEntries.map(([k, v]) => `  --tuck-hit-${k}: ${px(v)};`),
-  ...entries(tokens.typography.families).map(([k, v]) => `  --tuck-font-${k}: ${fontStacks[k] ?? v};`),
+  ...hueEntries.map(([k, v]) => `  --keylet-mono-${k}: ${v};`),
+  `  --keylet-mono-text: ${tokens.monogram.text};`,
+  `  --keylet-mono-radius-ratio: ${tokens.monogram.radiusRatio};`,
+  ...radiiEntries.map(([k, v]) => `  --keylet-radius-${k}: ${px(v)};`),
+  ...spacingEntries.map(([k, v]) => `  --keylet-space-${k}: ${px(v)};`),
+  ...layoutEntries.map(([k, v]) => `  --keylet-layout-${kebab(k)}: ${px(v)};`),
+  ...hitEntries.map(([k, v]) => `  --keylet-hit-${k}: ${px(v)};`),
+  ...entries(tokens.typography.families).map(([k, v]) => `  --keylet-font-${k}: ${fontStacks[k] ?? v};`),
   ...rampEntries.flatMap(([k, t]) => [
-    `  --tuck-type-${k}-family: var(--tuck-font-${t.family});`,
-    `  --tuck-type-${k}-size: ${px(t.size)};`,
-    `  --tuck-type-${k}-weight: ${t.weight};`,
-    `  --tuck-type-${k}-leading: ${t.lineHeight};`,
-    `  --tuck-type-${k}-tracking: ${t.tracking}em;`,
-    ...(t.tabular ? [`  --tuck-type-${k}-numeric: tabular-nums;`] : []),
-    ...(t.uppercase ? [`  --tuck-type-${k}-transform: uppercase;`] : []),
+    `  --keylet-type-${k}-family: var(--keylet-font-${t.family});`,
+    `  --keylet-type-${k}-size: ${px(t.size)};`,
+    `  --keylet-type-${k}-weight: ${t.weight};`,
+    `  --keylet-type-${k}-leading: ${t.lineHeight};`,
+    `  --keylet-type-${k}-tracking: ${t.tracking}em;`,
+    ...(t.tabular ? [`  --keylet-type-${k}-numeric: tabular-nums;`] : []),
+    ...(t.uppercase ? [`  --keylet-type-${k}-transform: uppercase;`] : []),
   ]),
-  `  --tuck-glass-blur: ${px(glass.blur)};`,
-  `  --tuck-glass-saturate: ${glass.saturate};`,
-  `  --tuck-glass-filter: ${glass.filterOrder.map((f) => filterFn[f]()).join(" ")};`,
-  ...glass.refraction.scales.map((v, i) => `  --tuck-glass-refraction-scale-${i + 1}: ${v};`),
-  `  --tuck-glass-refraction-blur-crisp: ${px(glass.refraction.blurCrisp)};`,
-  `  --tuck-glass-refraction-blur-soft: ${px(glass.refraction.blurSoft)};`,
-  `  --tuck-glass-specular-size: ${px(glass.specular.size)};`,
-  `  --tuck-shadow-primary: ${shadows.primary};`,
-  `  --tuck-shadow-monogram: ${shadows.monogram};`,
-  ...Object.entries(easing).map(([k, v]) => `  --tuck-${k}: cubic-bezier(${v.join(", ")});`),
-  ...Object.entries(durationMs).map(([k, v]) => `  --tuck-dur-${kebab(k)}: ${v}ms;`),
-  ...entries(springs).map(([k, v]) => `  --tuck-spring-${k}: ${v};`),
+  `  --keylet-glass-blur: ${px(glass.blur)};`,
+  `  --keylet-glass-saturate: ${glass.saturate};`,
+  `  --keylet-glass-filter: ${glass.filterOrder.map((f) => filterFn[f]()).join(" ")};`,
+  ...glass.refraction.scales.map((v, i) => `  --keylet-glass-refraction-scale-${i + 1}: ${v};`),
+  `  --keylet-glass-refraction-blur-crisp: ${px(glass.refraction.blurCrisp)};`,
+  `  --keylet-glass-refraction-blur-soft: ${px(glass.refraction.blurSoft)};`,
+  `  --keylet-glass-specular-size: ${px(glass.specular.size)};`,
+  `  --keylet-shadow-primary: ${shadows.primary};`,
+  `  --keylet-shadow-monogram: ${shadows.monogram};`,
+  ...Object.entries(easing).map(([k, v]) => `  --keylet-${k}: cubic-bezier(${v.join(", ")});`),
+  ...Object.entries(durationMs).map(([k, v]) => `  --keylet-dur-${kebab(k)}: ${v}ms;`),
+  ...entries(springs).map(([k, v]) => `  --keylet-spring-${k}: ${v};`),
 ].join("\n");
 write(
   "web/ui/src/tokens.css",
@@ -113,7 +113,7 @@ ${cssStatic}
 
 @supports not (transition-timing-function: linear(0, 1)) {
   :root {
-${entries(springs).map(([k]) => `    --tuck-spring-${k}: ${linearFallback};`).join("\n")}
+${entries(springs).map(([k]) => `    --keylet-spring-${k}: ${linearFallback};`).join("\n")}
   }
 }
 
@@ -156,7 +156,7 @@ const swiftRamp = rampEntries
   )
   .join("\n");
 write(
-  "apple/TuckKit/Sources/TuckKit/TuckTokens.swift",
+  "apple/KeyletKit/Sources/KeyletKit/KeyletTokens.swift",
   `// ${HEADER}
 // Glass (blur, refraction, specular, edge) and shadows are web-only tokens: Apple builds use the system
 // Liquid Glass (glassEffect / NSGlassEffectView), so none of that is generated here.
@@ -168,7 +168,7 @@ import UIKit
 import AppKit
 #endif
 
-public enum TuckTokens {
+public enum KeyletTokens {
     /// Adaptive colours: they resolve to the light or dark value from the current appearance.
     /// Ink-2, ok, warn and danger are the in-glass values; ink2Contrast is the Increase Contrast ink-2.
     public enum Colors {
@@ -226,8 +226,8 @@ ${swiftRamp}
         /// Cubic-bezier control points (x1, y1, x2, y2).
 ${swiftEasing}
 
-        /// Durations in seconds. The CSS linear() springs (tuck, soft) are web-only: native uses a system spring
-        /// of the matching duration (tuckDuration, heightFitDuration).
+        /// Durations in seconds. The CSS linear() springs (keylet, soft) are web-only: native uses a system spring
+        /// of the matching duration (keyletDuration, heightFitDuration).
 ${swiftDurations}
     }
 }
@@ -285,22 +285,22 @@ const ktEasing = Object.entries(easing)
 const ktRamp = rampEntries
   .map(
     ([k, t]) =>
-      `    val TYPE_${screaming(k)} = TuckTypeStyle(TuckFontFamily.${t.family.toUpperCase()}, ${ktDouble(t.size)}, ${t.weight}, ${ktDouble(t.lineHeight)}, ${ktDouble(t.tracking)}, ${!!t.tabular}, ${!!t.uppercase})`,
+      `    val TYPE_${screaming(k)} = KeyletTypeStyle(KeyletFontFamily.${t.family.toUpperCase()}, ${ktDouble(t.size)}, ${t.weight}, ${ktDouble(t.lineHeight)}, ${ktDouble(t.tracking)}, ${!!t.tabular}, ${!!t.uppercase})`,
   )
   .join("\n");
 write(
-  "android/core-ui/src/main/kotlin/app/tuck/ui/TuckTokens.kt",
+  "android/core-ui/src/main/kotlin/app/keylet/ui/KeyletTokens.kt",
   `// ${HEADER}
 // Glass (blur, refraction, specular, edge) and shadows are web-only tokens: Android uses Material 3 tonal
 // surfaces with no glass, so none of that is generated here.
 
-package app.tuck.ui
+package app.keylet.ui
 
-enum class TuckFontFamily { UI, DISPLAY, SECRET }
+enum class KeyletFontFamily { UI, DISPLAY, SECRET }
 
 /** Size in sp, weight as a CSS weight (100-900), tracking in em. DISPLAY is the rounded face, SECRET monospace. */
-data class TuckTypeStyle(
-    val family: TuckFontFamily,
+data class KeyletTypeStyle(
+    val family: KeyletFontFamily,
     val size: Double,
     val weight: Int,
     val lineHeight: Double,
@@ -309,7 +309,7 @@ data class TuckTypeStyle(
     val uppercase: Boolean,
 )
 
-object TuckTokens {
+object KeyletTokens {
     // Colours as 0xAARRGGBB, one light and one dark value per role. INK_2, OK, WARN and DANGER are the
     // in-glass values; INK_2_CONTRAST is the Increase Contrast ink-2.
 ${ktPair(colorEntries)}
@@ -335,8 +335,8 @@ ${ktRamp}
     // Cubic-bezier control points (x1, y1, x2, y2).
 ${ktEasing}
 
-    // Durations in milliseconds. The CSS linear() springs (tuck, soft) are web-only: use a platform
-    // spring of the matching duration (DURATION_TUCK_MS, DURATION_HEIGHT_FIT_MS).
+    // Durations in milliseconds. The CSS linear() springs (keylet, soft) are web-only: use a platform
+    // spring of the matching duration (DURATION_KEYLET_MS, DURATION_HEIGHT_FIT_MS).
 ${ktConsts(Object.entries(durationMs), "DURATION_", "_MS")}
 }
 `,

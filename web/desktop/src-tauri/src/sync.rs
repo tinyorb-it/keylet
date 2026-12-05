@@ -1,12 +1,15 @@
-//! The sync driver (ports `TuckKit` `VaultService.sync`, `HTTPTransport`, `SyncSettings`).
+//! The sync driver (ports `KeyletKit` `VaultService.sync`, `HTTPTransport`, `SyncSettings`).
 //!
-//! The core is sans-IO: `TuckVault::begin_sync` hands out `HttpRequestRecord`s and takes the
+//! The core is sans-IO: `KeyletVault::begin_sync` hands out `HttpRequestRecord`s and takes the
 //! answers. This module is the IO half. Rounds run on a worker thread, never on the UI thread, and
 //! are event-driven: after an edit ([`Driver::kick`]), after an unlock, and on a 5-minute timer
 //! that does nothing while the vault is locked. Requests and responses are never logged: they carry
 //! proof-of-work tokens and encrypted vault segments.
 
 use crate::error::ApiError;
+use keylet_ffi::{
+    HttpHeader, HttpRequestRecord, HttpResponseRecord, KeyletVault, SyncReportRecord,
+};
 use serde::Serialize;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -14,7 +17,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tuck_ffi::{HttpHeader, HttpRequestRecord, HttpResponseRecord, SyncReportRecord, TuckVault};
 
 pub const ROUND_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// Edits made within this window share one round.
@@ -164,7 +166,7 @@ impl Transport for ReqwestTransport {
 /// Runs one sync round to its end. `still_current` is false once the vault was locked, unlocked
 /// again or replaced meanwhile: the round then ends quietly with `Ok(None)`.
 pub fn run_round(
-    vault: &Arc<TuckVault>,
+    vault: &Arc<KeyletVault>,
     server: &str,
     transport: &dyn Transport,
     still_current: &dyn Fn() -> bool,
@@ -217,7 +219,7 @@ fn now_ms() -> i64 {
 /// What the driver needs from the app.
 pub trait SyncHost: Send + Sync {
     /// The vault, if one is open. The driver only syncs it while it is unlocked.
-    fn vault(&self) -> Option<Arc<TuckVault>>;
+    fn vault(&self) -> Option<Arc<KeyletVault>>;
     /// The configured server address.
     fn server(&self) -> Option<String>;
     /// Called whenever the status changes (the app emits `sync-status`).
@@ -366,8 +368,8 @@ impl Driver {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use keylet_ffi::{self as core, DeviceMetaRecord, KdfClass};
     use std::sync::Mutex as StdMutex;
-    use tuck_ffi::{self as core, DeviceMetaRecord, KdfClass};
 
     /// Answers like a fresh mailbox server (the same stub the Mac tests use): GETs 404, the first
     /// segment POST 403 until proof of work is attached, `GET /v1/pow` a 24-byte challenge, uploads
@@ -404,7 +406,7 @@ pub(crate) mod tests {
                 let pow = q
                     .headers
                     .iter()
-                    .any(|h| h.name.eq_ignore_ascii_case("tuck-pow"));
+                    .any(|h| h.name.eq_ignore_ascii_case("keylet-pow"));
                 return if pow {
                     r(200, vec![1; 8])
                 } else {
@@ -434,13 +436,13 @@ pub(crate) mod tests {
     }
 
     struct Host {
-        vault: Arc<TuckVault>,
+        vault: Arc<KeyletVault>,
         server: Option<String>,
         published: StdMutex<Vec<SyncStatus>>,
         changed: StdMutex<u32>,
     }
     impl SyncHost for Host {
-        fn vault(&self) -> Option<Arc<TuckVault>> {
+        fn vault(&self) -> Option<Arc<KeyletVault>> {
             Some(Arc::clone(&self.vault))
         }
         fn server(&self) -> Option<String> {
@@ -454,11 +456,11 @@ pub(crate) mod tests {
         }
     }
 
-    fn vault(dir: &Path) -> Arc<TuckVault> {
+    fn vault(dir: &Path) -> Arc<KeyletVault> {
         let id = core::new_vault_id().unwrap();
         let keys = core::generate_device_keys().unwrap();
-        let v = TuckVault::create(
-            dir.join("v.tuckdb").to_string_lossy().into_owned(),
+        let v = KeyletVault::create(
+            dir.join("v.keyletdb").to_string_lossy().into_owned(),
             "pw-one".into(),
             KdfClass::Constrained,
             keys,
@@ -477,7 +479,7 @@ pub(crate) mod tests {
         v
     }
 
-    fn host(v: Arc<TuckVault>, server: Option<&str>) -> Arc<Host> {
+    fn host(v: Arc<KeyletVault>, server: Option<&str>) -> Arc<Host> {
         Arc::new(Host {
             vault: v,
             server: server.map(str::to_owned),

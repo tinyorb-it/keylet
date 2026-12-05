@@ -36,7 +36,7 @@ Keylet stores passwords, passkeys, 2FA codes, cards, notes and identities on the
 ## Capabilities and Constraints
 - Item types (MVP): logins (multiple URLs, match rules, custom fields), passkeys, TOTP, secure notes, cards, identities. More types in v1 (PLAN.md §3.1).
 - Password/passphrase/PIN generator with a strength meter. A free authenticator on every device.
-- Import: Bitwarden, Chrome/Edge/Brave/Firefox CSV, Apple Passwords (MVP); more in v1. Export: `.tuck` encrypted, Bitwarden JSON, CSV.
+- Import: Bitwarden, Chrome/Edge/Brave/Firefox CSV, Apple Passwords (MVP); more in v1. Export: `.keylet` encrypted, Bitwarden JSON, CSV.
 - Sync modes: **Sync everywhere** (default) or **Sync only at home**. iPhone/iPad sync when the app or AutoFill opens.
 - Recovery: a Recovery Kit (shown once at setup) and an **optional encrypted backup** on Keylet Sync, sealed to the Recovery Key. Off by default, offered once during setup.
 - Security constraints: end-to-end encryption everywhere. The master password never leaves a device. Nothing on the server can be brute-forced. No web vault. No telemetry.
@@ -49,7 +49,7 @@ Keylet stores passwords, passkeys, 2FA codes, cards, notes and identities on the
 - Name: **Keylet** (provisional, see `docs/adr/0001-name.md`).
 - Feel: inspired by Blip, so friendly, rounded, one small window, devices as avatars, warm copy, quick playful motion. **Blip's own brand, artwork and trade dress must not be copied.**
 - Apple platforms use the system Liquid Glass material on the functional layer only.
-- Voice: warm and plain, never alarmist. "Copied. Clears in 30 seconds." · "Saved and tucked away." · "Can't reach Work PC. It'll catch up next time it's online."
+- Voice: warm and plain, never alarmist. "Copied. Clears in 30 seconds." · "Saved and keyleted away." · "Can't reach Work PC. It'll catch up next time it's online."
 
 ## Evidence on Hand
 None yet: no users, testimonials, reviews, benchmarks, audits or press. Future work must not invent any of these. Performance and security claims may only cite measured results (PLAN.md §8) and a published audit (PLAN.md Phase 9).

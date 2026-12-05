@@ -1340,7 +1340,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
-name = "tuck-cbor"
+name = "keylet-cbor"
 version = "0.0.0"
 dependencies = [
  "thiserror",
@@ -1348,7 +1348,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tuck-crypto"
+name = "keylet-crypto"
 version = "0.0.0"
 dependencies = [
  "argon2",
@@ -1366,7 +1366,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tuck-fuzz"
+name = "keylet-fuzz"
 version = "0.0.0"
 dependencies = [
  "aes",
@@ -1378,12 +1378,12 @@ dependencies = [
  "pbkdf2",
  "serde_json",
  "sha2",
- "tuck-crypto",
- "tuck-import",
+ "keylet-crypto",
+ "keylet-import",
 ]
 
 [[package]]
-name = "tuck-gen"
+name = "keylet-gen"
 version = "0.0.0"
 dependencies = [
  "getrandom",
@@ -1392,7 +1392,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tuck-import"
+name = "keylet-import"
 version = "0.0.0"
 dependencies = [
  "aes",
@@ -1407,17 +1407,17 @@ dependencies = [
  "sha2",
  "subtle",
  "thiserror",
- "tuck-cbor",
- "tuck-crypto",
- "tuck-gen",
- "tuck-otp",
- "tuck-passkey",
- "tuck-vault",
+ "keylet-cbor",
+ "keylet-crypto",
+ "keylet-gen",
+ "keylet-otp",
+ "keylet-passkey",
+ "keylet-vault",
  "zeroize",
 ]
 
 [[package]]
-name = "tuck-otp"
+name = "keylet-otp"
 version = "0.0.0"
 dependencies = [
  "data-encoding",
@@ -1429,7 +1429,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tuck-passkey"
+name = "keylet-passkey"
 version = "0.0.0"
 dependencies = [
  "ed25519-dalek",
@@ -1438,12 +1438,12 @@ dependencies = [
  "psl",
  "sha2",
  "thiserror",
- "tuck-cbor",
+ "keylet-cbor",
  "zeroize",
 ]
 
 [[package]]
-name = "tuck-store"
+name = "keylet-store"
 version = "0.0.0"
 dependencies = [
  "rusqlite",
@@ -1451,27 +1451,27 @@ dependencies = [
 ]
 
 [[package]]
-name = "tuck-sync"
+name = "keylet-sync"
 version = "0.0.0"
 dependencies = [
  "sha2",
  "thiserror",
- "tuck-cbor",
- "tuck-crypto",
+ "keylet-cbor",
+ "keylet-crypto",
  "zeroize",
 ]
 
 [[package]]
-name = "tuck-vault"
+name = "keylet-vault"
 version = "0.0.0"
 dependencies = [
  "sha2",
  "thiserror",
- "tuck-cbor",
- "tuck-crypto",
- "tuck-passkey",
- "tuck-store",
- "tuck-sync",
+ "keylet-cbor",
+ "keylet-crypto",
+ "keylet-passkey",
+ "keylet-store",
+ "keylet-sync",
  "zeroize",
 ]
 

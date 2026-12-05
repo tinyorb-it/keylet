@@ -25,7 +25,7 @@ Notation: `‖` concatenation · `u8/u16/u32/u64` big-endian unsigned integers �
 | Symmetric AEAD | XChaCha20-Poly1305 | `chacha20poly1305` |
 | Signatures | Ed25519 (RFC 8032), `verify_strict` | `ed25519-dalek` |
 | Public-key sealing | HPKE (RFC 9180) base mode: KEM **X-Wing** (X25519 + ML-KEM-768 hybrid), KDF HKDF-SHA256, AEAD ChaCha20Poly1305 | `hpke` 0.15 (KEM ID 0x647A, draft-connolly-cfrg-xwing-kem-11) over RustCrypto `x-wing`/`ml-kem` + `x25519-dalek`, exact versions pinned (§14 Q1) |
-| PAKE | CPace, CPACE-RISTR255-SHA512 (draft-irtf-cfrg-cpace-21) | own implementation in `tuck-pair` on `curve25519-dalek` (ristretto255) + `sha2` (§14 Q2) |
+| PAKE | CPace, CPACE-RISTR255-SHA512 (draft-irtf-cfrg-cpace-21) | own implementation in `keylet-pair` on `curve25519-dalek` (ristretto255) + `sha2` (§14 Q2) |
 | Passkeys | ECDSA P-256 / SHA-256 (ES256); Ed25519 (EdDSA) when the RP allows | `p256`, `ed25519-dalek` |
 | TOTP/HOTP | HMAC-SHA1/256/512 (RFC 4226/6238) | `hmac`, `sha1`, `sha2` |
 | Constant-time compare | — | `subtle` |
@@ -52,13 +52,13 @@ Notation: `‖` concatenation · `u8/u16/u32/u64` big-endian unsigned integers �
 
 | Label | Name | Use |
 |---|---|---|
-| `"tuck/v1/kwk"` | KWK | wraps item keys |
-| `"tuck/v1/olk"` | OLK | encrypts op-log entries and snapshots |
-| `"tuck/v1/mailbox-id"` | MBID | Keylet Sync mailbox address (first 16 bytes) |
-| `"tuck/v1/mailbox-token"` | MBT | bearer token for that mailbox. The server stores `H(MBT)` only |
-| `"tuck/v1/backup-write"` | BWT | write token for the backup slot. The server stores `H(BWT)` |
-| `"tuck/v1/discovery"` | DK | home-network discovery tags (§9.1) |
-| `"tuck/v1/meta"` | MK | encrypts device-list metadata (names, platforms) |
+| `"keylet/v1/kwk"` | KWK | wraps item keys |
+| `"keylet/v1/olk"` | OLK | encrypts op-log entries and snapshots |
+| `"keylet/v1/mailbox-id"` | MBID | Keylet Sync mailbox address (first 16 bytes) |
+| `"keylet/v1/mailbox-token"` | MBT | bearer token for that mailbox. The server stores `H(MBT)` only |
+| `"keylet/v1/backup-write"` | BWT | write token for the backup slot. The server stores `H(BWT)` |
+| `"keylet/v1/discovery"` | DK | home-network discovery tags (§9.1) |
+| `"keylet/v1/meta"` | MK | encrypts device-list metadata (names, platforms) |
 
 Including `epoch` in `info` means every rotation changes all derived keys and the mailbox address at once.
 
@@ -78,21 +78,21 @@ where header = magic ‖ version ‖ kind ‖ suite ‖ epoch   (9 bytes)
 
 | kind | Object | Key | `ctx_aad` |
 |---|---|---|---|
-| 0x01 | item payload | IK | `"tuck/v1/item" ‖ vault_id ‖ item_id[16]` |
-| 0x02 | wrapped item key | KWK | `"tuck/v1/ik" ‖ vault_id ‖ item_id` |
-| 0x03 | op-log entry | OLK | `"tuck/v1/op" ‖ vault_id ‖ device_id ‖ u64(seq)` |
-| 0x04 | snapshot | OLK | `"tuck/v1/snap" ‖ vault_id ‖ device_id ‖ snapshot_id[16]` |
-| 0x05 | local password wrap of VK | LUK (§5.1) | `"tuck/v1/lw-pw" ‖ vault_id ‖ device_id` |
-| 0x06 | device metadata | MK | `"tuck/v1/meta" ‖ vault_id ‖ device_id` |
-| 0x07 | `.tuck` export | EK (§11) | `"tuck/v1/export" ‖ export_id[16]` |
-| 0x08 | attachment chunk | per-attachment key, wrapped like IK | `"tuck/v1/att" ‖ vault_id ‖ item_id ‖ att_id[16] ‖ u32(chunk)` |
-| 0x0A | admin wrap | AWK (§5.1) | `"tuck/v1/admin-wrap" ‖ vault_id ‖ device_id` |
+| 0x01 | item payload | IK | `"keylet/v1/item" ‖ vault_id ‖ item_id[16]` |
+| 0x02 | wrapped item key | KWK | `"keylet/v1/ik" ‖ vault_id ‖ item_id` |
+| 0x03 | op-log entry | OLK | `"keylet/v1/op" ‖ vault_id ‖ device_id ‖ u64(seq)` |
+| 0x04 | snapshot | OLK | `"keylet/v1/snap" ‖ vault_id ‖ device_id ‖ snapshot_id[16]` |
+| 0x05 | local password wrap of VK | LUK (§5.1) | `"keylet/v1/lw-pw" ‖ vault_id ‖ device_id` |
+| 0x06 | device metadata | MK | `"keylet/v1/meta" ‖ vault_id ‖ device_id` |
+| 0x07 | `.keylet` export | EK (§11) | `"keylet/v1/export" ‖ export_id[16]` |
+| 0x08 | attachment chunk | per-attachment key, wrapped like IK | `"keylet/v1/att" ‖ vault_id ‖ item_id ‖ att_id[16] ‖ u32(chunk)` |
+| 0x0A | admin wrap | AWK (§5.1) | `"keylet/v1/admin-wrap" ‖ vault_id ‖ device_id` |
 
 Decryption rejects unknown `version`/`suite`/`kind`, and any `epoch` this device doesn't hold a key for.
 
-**Sealed box (public-key):** `Sealed := magic "TS" ‖ version 0x01 ‖ kind u8 ‖ suite 0x01 ‖ enc[1120] ‖ ct`. Here `enc` is the HPKE encapsulated key (X-Wing ciphertext, 1120 bytes) and `ct` is the HPKE `Seal(info = "tuck/v1/sealed/" ‖ kind, aad = header ‖ ctx_aad)`. Sealed kinds: 0x10 VK delivery to a device, 0x11 password-wrap delivery (§5.3), 0x12 backup (§7.3), 0x13 VK to the recovery key, 0x14 share to a person (v1), 0x15 admin key to the recovery key (§7.1).
+**Sealed box (public-key):** `Sealed := magic "TS" ‖ version 0x01 ‖ kind u8 ‖ suite 0x01 ‖ enc[1120] ‖ ct`. Here `enc` is the HPKE encapsulated key (X-Wing ciphertext, 1120 bytes) and `ct` is the HPKE `Seal(info = "keylet/v1/sealed/" ‖ kind, aad = header ‖ ctx_aad)`. Sealed kinds: 0x10 VK delivery to a device, 0x11 password-wrap delivery (§5.3), 0x12 backup (§7.3), 0x13 VK to the recovery key, 0x14 share to a person (v1), 0x15 admin key to the recovery key (§7.1).
 
-Sealed details (implemented in `tuck-crypto::sealed`):
+Sealed details (implemented in `keylet-crypto::sealed`):
 - HPKE base mode (RFC 9180 §5.1.1, `mode = 0x00`) with KEM 0x647A (X-Wing), KDF 0x0001 (HKDF-SHA256), AEAD 0x0003 (ChaCha20Poly1305). `header` for the AAD is the 5 bytes `magic ‖ version ‖ kind ‖ suite`.
 - An X-Wing private key is the 32-byte seed of draft-connolly-cfrg-xwing-kem-11 (derandomized key generation; the draft's `sk`). The public key is 1216 bytes and `enc` is 1120 bytes. A key pair is made from a seed directly (`XWingKeyPair::from_seed`), not through HPKE `DeriveKeyPair`.
 - Opening rejects, in this order and without panicking: input shorter than 5 + 1120 + 16 bytes, wrong magic, unknown version, unknown kind, unknown suite, a kind other than the one the caller expects, then AEAD failure (wrong key, wrong `ctx_aad`, tampering).
@@ -100,11 +100,11 @@ Sealed details (implemented in `tuck-crypto::sealed`):
 
 | kind | Object | `ctx_aad` |
 |---|---|---|
-| 0x13 | VK to the recovery key, stored in a device's local header (§5.2, §7.1) | `"tuck/v1/rk-wrap" ‖ vault_id ‖ device_id` |
+| 0x13 | VK to the recovery key, stored in a device's local header (§5.2, §7.1) | `"keylet/v1/rk-wrap" ‖ vault_id ‖ device_id` |
 | 0x12 | backup (§7.3) | `backup_id ‖ u64(seq)` |
-| 0x10 | VK delivery inside a `vk_rotate`/`vk_grant` op (ADR 0003 §12) | `"tuck/v1/vk-delivery" ‖ vault_id ‖ recipient_id ‖ author_id ‖ u64(seq)` |
+| 0x10 | VK delivery inside a `vk_rotate`/`vk_grant` op (ADR 0003 §12) | `"keylet/v1/vk-delivery" ‖ vault_id ‖ recipient_id ‖ author_id ‖ u64(seq)` |
 
-The plaintext of 0x13 is `VK ‖ u32(epoch)` (36 bytes). The plaintext of 0x10 is `n × (u32(epoch) ‖ VK)` (n ≥ 1; note the order), and each key is checked against `commit = HMAC-SHA256(VK, "tuck/v1/vk-commit" ‖ vault_id ‖ u32(epoch))` listed in the op. The wrap is stored per device, so its `ctx_aad` includes `device_id` (a wrap copied from another device or vault will not open). `ctx_aad` for 0x11 and 0x14 are fixed with their protocols (§5.3, §8, v1).
+The plaintext of 0x13 is `VK ‖ u32(epoch)` (36 bytes). The plaintext of 0x10 is `n × (u32(epoch) ‖ VK)` (n ≥ 1; note the order), and each key is checked against `commit = HMAC-SHA256(VK, "keylet/v1/vk-commit" ‖ vault_id ‖ u32(epoch))` listed in the op. The wrap is stored per device, so its `ctx_aad` includes `device_id` (a wrap copied from another device or vault will not open). `ctx_aad` for 0x11 and 0x14 are fixed with their protocols (§5.3, §8, v1).
 
 ## 5. Local storage and unlock (per device)
 
@@ -114,9 +114,9 @@ salt_pw   = rand(16)                       (per device, stored in the header)
 params    = {m_KiB, t, p}                  (per device class, stored in the header)
 pw_norm   = NFKC(password) as UTF-8        (no trimming, no case folding)
 MKey      = Argon2id(pw_norm, salt_pw, m, t, p, out = 32)
-LUK       = HKDF(MKey, salt = vault_id, info = "tuck/v1/luk" ‖ device_id, 32)
+LUK       = HKDF(MKey, salt = vault_id, info = "keylet/v1/luk" ‖ device_id, 32)
 wrap_pw   = Envelope(kind 0x05, key = LUK, plaintext = VK ‖ u32(epoch))
-AWK       = HKDF(MKey, salt = vault_id, info = "tuck/v1/admin-wrap" ‖ device_id, 32)
+AWK       = HKDF(MKey, salt = vault_id, info = "keylet/v1/admin-wrap" ‖ device_id, 32)
 admin_wrap = Envelope(kind 0x0A, key = AWK, plaintext = ASK)      (ADR 0003 §5)
 ```
 Default params by device class. Each device picks its own, because nothing password-derived leaves the device:
@@ -136,7 +136,7 @@ The app benchmarks at setup and may raise `t` (never lower it below the table). 
 |---|---|---|
 | Biometric (Apple) | Secure Enclave P-256 key with `kSecAccessControlBiometryCurrentSet` + `.privateKeyUsage`. Seal with `SecKeyCreateEncryptedData(.eciesEncryptionCofactorX963SHA256AESGCM, VK ‖ epoch)` | Re-enrolling biometrics invalidates it, so the password is needed once |
 | Biometric (Android) | Keystore AES-256-GCM key, `setUserAuthenticationRequired(true)`, `setInvalidatedByBiometricEnrollment(true)`, StrongBox when available, used through `BiometricPrompt.CryptoObject` | Wraps this device's LUK rather than VK ‖ epoch, so a password change needs the password once (ADR 0004 §1) |
-| Windows Hello | `KeyCredentialManager` key (RSA, PKCS#1 v1.5, so signatures are deterministic) signs a fixed challenge `H("tuck/v1/hello" ‖ vault_id ‖ device_id)`. `HKDF(H(sig), salt = vault_id, info = "tuck/v1/hello" ‖ device_id, 32)` wraps VK as an Envelope, plus a DPAPI layer | Same pattern as KeePassXC. If the signature ever changes, the AEAD fails, and Keylet asks for the password once and re-enrols. Never stored in Windows Credential Manager (§14 Q5) |
+| Windows Hello | `KeyCredentialManager` key (RSA, PKCS#1 v1.5, so signatures are deterministic) signs a fixed challenge `H("keylet/v1/hello" ‖ vault_id ‖ device_id)`. `HKDF(H(sig), salt = vault_id, info = "keylet/v1/hello" ‖ device_id, 32)` wraps VK as an Envelope, plus a DPAPI layer | Same pattern as KeePassXC. If the signature ever changes, the AEAD fails, and Keylet asks for the password once and re-enrols. Never stored in Windows Credential Manager (§14 Q5) |
 | Linux | Secret Service item + polkit prompt | Weakest platform; documented in the threat model |
 | Recovery | `Sealed(kind 0x13)` of `VK ‖ epoch` to `RPK` (§7) | Lets any device rotate VK without knowing RK |
 
@@ -151,12 +151,12 @@ Neither VK, ASK nor any item key changes. B's biometric wrap stays valid, and so
 ### 5.4 Device keys at rest
 DSK, DKSK and NSK are stored with "available after first unlock, this device only" protection (`kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` on Apple, Android Keystore-wrapped, DPAPI/TPM on Windows, Secret Service on Linux). They must be usable while the vault is locked, to receive sync data, password changes and pairing. They can't decrypt vault content: that needs VK.
 
-**Until the Apple team ID exists**, TuckKit keeps the device-key blob in a `0600` file next to the vault, a development stopgap (ADR 0003 §1). The core never persists device keys; it takes them from the platform at create, unlock, recover and join (ADR 0003 §10).
+**Until the Apple team ID exists**, KeyletKit keeps the device-key blob in a `0600` file next to the vault, a development stopgap (ADR 0003 §1). The core never persists device keys; it takes them from the platform at create, unlock, recover and join (ADR 0003 §10).
 
 ### 5.5 Local database
 SQLite (WAL). Every column holding user data is an Envelope. In plaintext: `item_id`, `epoch`, `hlc`, row sizes padded with Padmé, with a 256 B floor (§14 Q6), `device_id`, `seq`. No titles, URLs or usernames are ever stored in plaintext. The search index is built in memory after unlock and dropped on lock.
 
-Padding is applied inside the AEAD plaintext, not around the envelope: the plaintext is `data ‖ 0x80 ‖ 0x00…` (ISO/IEC 7816-4) up to `padded(len(data) + 1, floor)` bytes (§14 Q6), and unpadding rejects a missing `0x80`, non-zero bytes after it, or a length that isn't the canonical `padded()` value. Item payloads use the 256 B floor. The `wrap_pw` envelope (§5.1) carries `epoch` both in its header and inside its plaintext, and the two must match on unwrap. `tuck-crypto` accepts stored Argon2id parameters only if they meet the floor of at least one device class; the `insecure-test-kdf` cargo feature (tiny parameters, tests only) is inert in release builds.
+Padding is applied inside the AEAD plaintext, not around the envelope: the plaintext is `data ‖ 0x80 ‖ 0x00…` (ISO/IEC 7816-4) up to `padded(len(data) + 1, floor)` bytes (§14 Q6), and unpadding rejects a missing `0x80`, non-zero bytes after it, or a length that isn't the canonical `padded()` value. Item payloads use the 256 B floor. The `wrap_pw` envelope (§5.1) carries `epoch` both in its header and inside its plaintext, and the two must match on unwrap. `keylet-crypto` accepts stored Argon2id parameters only if they meet the floor of at least one device class; the `insecure-test-kdf` cargo feature (tiny parameters, tests only) is inert in release builds.
 
 ## 6. Vault state, op-log and sync messages
 
@@ -166,7 +166,7 @@ ItemPayload (CBOR map) := { 0: type u8, 1: fields [ Field ], 2: created hlc, 3: 
 Field := { 0: field_id u16, 1: kind u8 (text|secret|url|totp|passkey|card_number|…), 2: value bstr|tstr, 3: hlc u64 }
 StoredItem := item_id[16] ‖ Envelope(0x02, wrapped IK) ‖ Envelope(0x01, ItemPayload under IK)
 ```
-**Milestone A payload (flat `Login`, implemented in `tuck-vault`).** Until the field model above is needed for sync, a login is one CBOR map with these integer keys. Keys 1-5 stay reserved for the field model, so the two never collide. Decoding rejects anything not in deterministic form (RFC 8949 §4.2.1), and decoders **must preserve unknown integer keys** and write them back unchanged, so newer clients' fields survive edits by older ones.
+**Milestone A payload (flat `Login`, implemented in `keylet-vault`).** Until the field model above is needed for sync, a login is one CBOR map with these integer keys. Keys 1-5 stay reserved for the field model, so the two never collide. Decoding rejects anything not in deterministic form (RFC 8949 §4.2.1), and decoders **must preserve unknown integer keys** and write them back unchanged, so newer clients' fields survive edits by older ones.
 
 | Key | Field | CBOR type | Notes |
 |---|---|---|---|
@@ -206,7 +206,7 @@ Op (CBOR) := { 0: v=1, 1: vault_id, 2: epoch, 3: device_id, 4: seq u64 (per devi
 kinds: 0x01 item_put (body = StoredItem, or a field-level delta)  0x02 item_trash  0x03 item_restore
        0x04 item_purge  0x10 device_add  0x11 device_remove  0x12 device_lost  0x13 password_change (ADR 0003 §13)
        0x14 vk_rotate (§6.6)  0x15 recovery_rotate  0x16 vk_grant (ADR 0003 §12)  0x20 settings_put
-SignedOp := Op_bytes ‖ sig[64]   where sig = Ed25519(DSK, "tuck/v1/op-sig" ‖ H(Op_bytes))
+SignedOp := Op_bytes ‖ sig[64]   where sig = Ed25519(DSK, "keylet/v1/op-sig" ‖ H(Op_bytes))
 Wire/stored form := Envelope(kind 0x03, key = OLK, plaintext = SignedOp)
 ```
 On receipt: decrypt with OLK → parse → check that `device_id` is in the device list and was active at `hlc` → `verify_strict` the signature → check that `seq` = last_seen(device_id)+1, buffering it if ahead → apply.
@@ -235,20 +235,20 @@ Every 1 000 ops or 7 days, a device writes a `Snapshot := { vault_id, epoch, ver
 ```
 RK        = rand(16)
 Kit text  = Crockford-Base32(RK ‖ crc16(RK)) = 29 characters shown in groups of 4, e.g. "7KQ2-9WXM-…", plus a QR of the same
-RSK, RPK  = X-Wing.DeriveKeyPair(seed = HKDF(RK, salt = "tuck/v1/rk", info = "tuck/v1/recovery-kem", 32))
-backup_id = H("tuck/v1/backup-id" ‖ RPK)[0..16]
-BRT       = HKDF(RK, salt = "tuck/v1/rk", info = "tuck/v1/backup-read", 32)   (backup read token)
+RSK, RPK  = X-Wing.DeriveKeyPair(seed = HKDF(RK, salt = "keylet/v1/rk", info = "keylet/v1/recovery-kem", 32))
+backup_id = H("keylet/v1/backup-id" ‖ RPK)[0..16]
+BRT       = HKDF(RK, salt = "keylet/v1/rk", info = "keylet/v1/backup-read", 32)   (backup read token)
 ```
 `RPK` lives in synced vault state, so every device can seal to it. `RSK` and `BRT` exist only in memory while someone types or scans the Kit.
 
-Encoding details (implemented in `tuck-crypto::recovery`; vectors in `core/vectors/recovery.json`):
+Encoding details (implemented in `keylet-crypto::recovery`; vectors in `core/vectors/recovery.json`):
 - **Alphabet** (Crockford): `0123456789ABCDEFGHJKMNPQRSTVWXYZ`. The 18 bytes `RK ‖ crc16` are 144 bits, read most significant bit first in 5-bit groups: 28 full symbols, and a 29th symbol holding the last 4 bits plus one zero padding bit. A non-zero padding bit is rejected.
 - **crc16** is CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflection, no xorout; check value `"123456789"` → 0x29B1) over the 16 bytes of RK, appended big-endian. It catches typos only; it is not a MAC.
 - **Display:** groups of 4 separated by `-`; the 29 symbols make 7 groups of 4 and a last group of 1, e.g. `000G-40R4-0M30-E209-185G-R38E-1WXK-E`.
 - **Parsing** ignores case, spaces, other whitespace and `-`. `I` and `L` read as `1`, `O` as `0`; `U` and everything else outside the alphabet is invalid. Results, in this order: `BadCharacter { position }` (first invalid symbol within the first 29; `position` counts symbols only, from 0), `TooLong` (more than 29 symbols), `Incomplete` (fewer than 29), `BadChecksum`.
-- **Local header (schema v2):** a device stores `rpk` (the 1216-byte `RPK`) and `recovery_wrap = Sealed(kind 0x13, to RPK, plaintext = VK ‖ u32(epoch), ctx_aad = "tuck/v1/rk-wrap" ‖ vault_id ‖ device_id)` next to `wrap_pw`. Both are NULL on vaults created before v2. RK itself is never stored.
+- **Local header (schema v2):** a device stores `rpk` (the 1216-byte `RPK`) and `recovery_wrap = Sealed(kind 0x13, to RPK, plaintext = VK ‖ u32(epoch), ctx_aad = "keylet/v1/rk-wrap" ‖ vault_id ‖ device_id)` next to `wrap_pw`. Both are NULL on vaults created before v2. RK itself is never stored.
 - **Recovery (forgot the master password):** parse the Kit → derive `RSK` → open `recovery_wrap` → `VK` and `epoch` (the epoch must equal the header's) → pick a new master password: new `salt_pw`, same KDF parameters, new `wrap_pw` (kind 0x05). VK and every item key are unchanged, and the Kit keeps working. A Kit that parses but does not open the wrap is `WrongRecoveryKey`, distinct from a wrong password.
-- **Rotation / first-time creation** on an unlocked device, in two phases. *Begin:* generate `RK2` and derive `RPK2`, hold them in memory only (zeroized on cancel, on a second begin, and on lock) and show the new Kit; nothing is written, so the old Kit still works. *Commit* (after the person has confirmed they saved the new Kit): seal VK to `RPK2` and replace `rpk` and `recovery_wrap` in one SQLite statement; only now does the old Kit stop opening the vault. Starting a new Kit requires the master password, because commit also re-seals the admin key to `RPK2` (`admin_rk_wrap = Sealed(kind 0x15, to RPK, ASK, ctx_aad = "tuck/v1/rk-admin" ‖ vault_id ‖ device_id)`); only the offer right after a recovery skips it, using the admin key that recovery opened. Recovery opens `admin_rk_wrap` and re-wraps ASK under the new password. The same path adds a Recovery Key to a vault that has none.
+- **Rotation / first-time creation** on an unlocked device, in two phases. *Begin:* generate `RK2` and derive `RPK2`, hold them in memory only (zeroized on cancel, on a second begin, and on lock) and show the new Kit; nothing is written, so the old Kit still works. *Commit* (after the person has confirmed they saved the new Kit): seal VK to `RPK2` and replace `rpk` and `recovery_wrap` in one SQLite statement; only now does the old Kit stop opening the vault. Starting a new Kit requires the master password, because commit also re-seals the admin key to `RPK2` (`admin_rk_wrap = Sealed(kind 0x15, to RPK, ASK, ctx_aad = "keylet/v1/rk-admin" ‖ vault_id ‖ device_id)`); only the offer right after a recovery skips it, using the admin key that recovery opened. Recovery opens `admin_rk_wrap` and re-wraps ASK under the new password. The same path adds a Recovery Key to a vault that has none.
 
 Uses:
 - **Forgot the master password but still have a device:** enter RK → derive RSK → open `Sealed(0x13)` (stored in the local header) → VK → choose a new master password; it reaches every other active device as a §5.3 change, signed with the ASK the Kit opened (ADR 0003 §13).
@@ -278,14 +278,14 @@ Written ≥10 min after the last change and at most once an hour. The server kee
 
 ### 8.2 QR content
 ```
-"TUCK1:" ‖ Base32(secret[16] ‖ flags u8 ‖ crc16)
+"KEYLET1:" ‖ Base32(secret[16] ‖ flags u8 ‖ crc16)
 flags: bit0 = displayer is sponsor, bit1 = displayer accepts the LAN fallback
 Valid for 120 s. One use. Regenerated on dismiss.
 ```
 6-word fallback: `code` = 6 words from the EFF short wordlist (1 296 words, ≈ 62 bits), also 120 s and one use.
 
 ### 8.3 Bluetooth LE transport
-- `svc_uuid = UUIDv8(HKDF(secret, salt = "tuck/v1/ble", info = "svc", 16))`, so observers see a random UUID with no link to Keylet.
+- `svc_uuid = UUIDv8(HKDF(secret, salt = "keylet/v1/ble", info = "svc", 16))`, so observers see a random UUID with no link to Keylet.
 - **The scanner (phone) advertises** `svc_uuid` as a GATT peripheral. **The displayer (desktop) scans** and connects as central. This works with `btleplug` on Windows/Linux, which supports only the central role.
 - GATT: one write characteristic (central → peripheral) and one notify characteristic (peripheral → central). Frames: `u16 len ‖ bytes`, chunked to the negotiated MTU.
 - BLE link-layer pairing/bonding is **not used and not trusted**. All security comes from the steps below.
@@ -294,16 +294,16 @@ Valid for 120 s. One use. Regenerated on dismiss.
 ```
 1. CPace (draft-irtf-cfrg-cpace-21, CPACE-RISTR255-SHA512), initiator A = scanner, responder B = displayer
      PRS = secret (QR) | UTF-8 of the normalized 6 words (fallback)
-     CI  = "tuck/v1/pair/scanner" ‖ "tuck/v1/pair/displayer";  ADa = ADb = empty
+     CI  = "keylet/v1/pair/scanner" ‖ "keylet/v1/pair/displayer";  ADa = ADb = empty
      sid = rand(16), chosen by A and sent in clear with A's first message
-     → ISK (64);  K = HKDF(ISK, salt = sid, info = "tuck/v1/pair/k", 32)
+     → ISK (64);  K = HKDF(ISK, salt = sid, info = "keylet/v1/pair/k", 32)
 2. Key confirmation: A sends HMAC(HKDF(K,…,"cA"), T), B sends HMAC(HKDF(K,…,"cB"), T)
      T = transcript hash of all messages so far. Abort on mismatch (wrong code or attacker).
-3. Channel keys: k_ab = HKDF(K, "tuck/v1/pair/ab"), k_ba = HKDF(K, "tuck/v1/pair/ba")
-     messages = AEAD(k, nonce = u64 counter (zero-padded to 24 bytes), msg, aad = "tuck/v1/pair" ‖ T)
+3. Channel keys: k_ab = HKDF(K, "keylet/v1/pair/ab"), k_ba = HKDF(K, "keylet/v1/pair/ba")
+     messages = AEAD(k, nonce = u64 counter (zero-padded to 24 bytes), msg, aad = "keylet/v1/pair" ‖ T)
 4. Hello exchange (both directions):
-     Hello := { device_id, DPK, DKPK, NPK, platform, sig = Ed25519(DSK, "tuck/v1/pair/hello" ‖ T ‖ H(fields)) }
-5. SAS: 4 emoji = 4 × 6 bits of HKDF(K ‖ T_final, "tuck/v1/pair/sas") over a fixed 64-emoji table.
+     Hello := { device_id, DPK, DKPK, NPK, platform, sig = Ed25519(DSK, "keylet/v1/pair/hello" ‖ T ‖ H(fields)) }
+5. SAS: 4 emoji = 4 × 6 bits of HKDF(K ‖ T_final, "keylet/v1/pair/sas") over a fixed 64-emoji table.
      Both screens show them, and the user must tap "They match" on both devices: the sponsor's tap sends
      the Welcome, and the joiner's releases it (ADR 0003 §9).
 ```
@@ -316,22 +316,22 @@ Exact message bytes, key-confirmation order, the channel nonce, Hello encoding a
 **Refined by ADR 0003 §11 (2026-11-17):** exact Welcome encoding; `device_list` is replaced by a reference (length + SHA-256) to the sponsor's signed export, whose device ops are checked against the genesis anchor in the Welcome; sync mode and server URL are reserved keys until 3.3/3.4. Making a Welcome needs the master password again on the sponsor.
 
 ### 8.6 Master password on the joiner
-The joiner asks for the master password and checks it against `pw_verify = { salt_pw_S, params_S, tag = HMAC(HKDF(MKey_S, "tuck/v1/pw-verify"), vault_id) }`, sent only inside the pairing channel. After a match, the joiner derives its own `salt_pw`/`params` and writes its `wrap_pw` (§5.1). This is the only password-derived value that ever crosses devices. It goes only to a device the user just paired in person, and that device will hold an equally guessable `wrap_pw` anyway.
+The joiner asks for the master password and checks it against `pw_verify = { salt_pw_S, params_S, tag = HMAC(HKDF(MKey_S, "keylet/v1/pw-verify"), vault_id) }`, sent only inside the pairing channel. After a match, the joiner derives its own `salt_pw`/`params` and writes its `wrap_pw` (§5.1). This is the only password-derived value that ever crosses devices. It goes only to a device the user just paired in person, and that device will hold an equally guessable `wrap_pw` anyway.
 
-**Refined by ADR 0003 §11:** `tag = HMAC-SHA256(HKDF-SHA256(MKey_S, salt = ∅, info = "tuck/v1/pw-verify", 32), vault_id)`; the sponsor's parameters must pass the same floor and ceiling checks as a stored header.
+**Refined by ADR 0003 §11:** `tag = HMAC-SHA256(HKDF-SHA256(MKey_S, salt = ∅, info = "keylet/v1/pw-verify", 32), vault_id)`; the sponsor's parameters must pass the same floor and ceiling checks as a stored header.
 
 ### 8.7 Fallback transport
-For the 6-word code, or a QR on a device without Bluetooth: the same CPace handshake over the home network. Peers find each other with an mDNS service whose instance name is `HKDF(first word, ∅, "tuck/v1/pair/lan", 8)` (hex). Only the first word is used, so a LAN observer can't guess the whole code offline (ADR 0003 §9). The "Bluetooth only" setting disables this path.
+For the 6-word code, or a QR on a device without Bluetooth: the same CPace handshake over the home network. Peers find each other with an mDNS service whose instance name is `HKDF(first word, ∅, "keylet/v1/pair/lan", 8)` (hex). Only the first word is used, so a LAN observer can't guess the whole code offline (ADR 0003 §9). The "Bluetooth only" setting disables this path.
 
 ## 9. Sync transport
 
 ### 9.1 Home-network discovery
-mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0..8]` (hex). It rotates every 10 minutes, so only devices holding VK can recognize a sibling, and no device name or stable ID is broadcast. Keylet never attaches iroh's own mDNS or DNS/pkarr address lookup, so the stable EndpointId is never broadcast or published (§14 Q3).
+mDNS service `_keylet._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0..8]` (hex). It rotates every 10 minutes, so only devices holding VK can recognize a sibling, and no device name or stable ID is broadcast. Keylet never attaches iroh's own mDNS or DNS/pkarr address lookup, so the stable EndpointId is never broadcast or published (§14 Q3).
 
 ### 9.2 Peer connections (iroh 1.x)
 - Endpoint built with `Builder::empty()` (no address lookup, no default relays). Keylet then sets its relay to the Keylet Sync relay only, never n0's public relays, and adds one app-supplied `AddressLookup`. It is fed by §9.1 (LAN addresses) and the device records (relay URL). "Sync only at home" sets no relay at all.
-- QUIC through iroh, ALPN `"tuck/sync/1"`, authenticated by NPK (EndpointId).
-- **Vault membership proof**, both directions, immediately after connecting: `sig = Ed25519(DSK, "tuck/v1/peer" ‖ exporter)`, where `exporter` = TLS keying-material exporter (label `"EXPORTER-tuck-peer"`, 32 bytes). This binds the proof to this connection. Close if the DPK/NPK pair isn't an active device record.
+- QUIC through iroh, ALPN `"keylet/sync/1"`, authenticated by NPK (EndpointId).
+- **Vault membership proof**, both directions, immediately after connecting: `sig = Ed25519(DSK, "keylet/v1/peer" ‖ exporter)`, where `exporter` = TLS keying-material exporter (label `"EXPORTER-keylet-peer"`, 32 bytes). This binds the proof to this connection. Close if the DPK/NPK pair isn't an active device record.
 - Messages: `VV` (version vector) → `WANT` (ranges) → `OPS` (Envelopes 0x03, still OLK-encrypted inside QUIC) → `ACK`.
 
 ### 9.3 Keylet Sync (drop box)
@@ -346,31 +346,31 @@ mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0
 
 ## 10. Browser extension ↔ app
 
-- Chrome launches the native host `app.tuck.nm` (manifest `allowed_origins` = Keylet's extension ID only). The host relays over a per-user Unix socket / named pipe (owner-only permissions) to the running app.
-- **Pairing (once per browser profile):** the extension creates an X25519 keypair (kept in `chrome.storage.local`). The app shows a 6-digit SAS from `HKDF(X25519(app, ext) ‖ nonces, "tuck/v1/ext/sas")` and the extension shows the same. The user confirms in the app.
+- Chrome launches the native host `app.keylet.nm` (manifest `allowed_origins` = Keylet's extension ID only). The host relays over a per-user Unix socket / named pipe (owner-only permissions) to the running app.
+- **Pairing (once per browser profile):** the extension creates an X25519 keypair (kept in `chrome.storage.local`). The app shows a 6-digit SAS from `HKDF(X25519(app, ext) ‖ nonces, "keylet/v1/ext/sas")` and the extension shows the same. The user confirms in the app.
 - **Each session:** ephemeral X25519 + the static keys → `HKDF` → two directional AEAD keys with counter nonces.
 - **What crosses:** fill requests carry `{origin from chrome.tabs (not page-supplied), frame origin, field hints}`. Responses carry only the chosen credential, never VK, item keys or the whole vault. The vault list in the popup is fetched page by page, titles only, until the user opens an item.
 - Lock state is shared: locking the app invalidates the session keys.
 
 ## 11. Exports and imports
 
-- `.tuck` export (implemented in `tuck-import::archive`): `salt = rand(16)`, `export_id = rand(16)`, `EK = Argon2id(NFKC(export_password), salt, m = 256 MiB, t = 4, p = 4)`. File = `"TUCKX1" ‖ salt[16] ‖ m_kib u32 BE ‖ t u32 BE ‖ p u32 BE ‖ export_id[16] ‖ Envelope(0x07, EK, epoch 0, cbor)` with envelope AAD `"tuck/v1/export" ‖ export_id`. Salt and `export_id` are fresh per file. The header bytes are bound without a separate MAC: a changed salt or params derives a different key, and `export_id` is in the AAD. Import refuses params below the vault floor (§5.1) or above twice the export params (512 MiB, t = 8, p = 8), since the unauthenticated header is read before the AEAD check, so a hostile file cannot make an import spend more than that, and a wrong password and a damaged file both fail the AEAD as one error. The plaintext is a canonical CBOR map `{0: 1 (format version), 1: created_ms, 2: [item, …]}`; each item is a map keyed by the ADR 0003 §4 field ids (0 type, 1 favorite, 2 trashed_ms, 3 created_ms, 4 modified_ms, 16 title, 17 username, 18 password, 19 urls, 20 notes, 21 totp, 22 passkey record, unknown ids kept as they are). The export password is separate from the master password; the policy (at least 10 characters and zxcvbn ≥ 3) is enforced in core, not by the UI.
+- `.keylet` export (implemented in `keylet-import::archive`): `salt = rand(16)`, `export_id = rand(16)`, `EK = Argon2id(NFKC(export_password), salt, m = 256 MiB, t = 4, p = 4)`. File = `"KEYLETX1" ‖ salt[16] ‖ m_kib u32 BE ‖ t u32 BE ‖ p u32 BE ‖ export_id[16] ‖ Envelope(0x07, EK, epoch 0, cbor)` with envelope AAD `"keylet/v1/export" ‖ export_id`. Salt and `export_id` are fresh per file. The header bytes are bound without a separate MAC: a changed salt or params derives a different key, and `export_id` is in the AAD. Import refuses params below the vault floor (§5.1) or above twice the export params (512 MiB, t = 8, p = 8), since the unauthenticated header is read before the AEAD check, so a hostile file cannot make an import spend more than that, and a wrong password and a damaged file both fail the AEAD as one error. The plaintext is a canonical CBOR map `{0: 1 (format version), 1: created_ms, 2: [item, …]}`; each item is a map keyed by the ADR 0003 §4 field ids (0 type, 1 favorite, 2 trashed_ms, 3 created_ms, 4 modified_ms, 16 title, 17 username, 18 password, 19 urls, 20 notes, 21 totp, 22 passkey record, unknown ids kept as they are). The export password is separate from the master password; the policy (at least 10 characters and zxcvbn ≥ 3) is enforced in core, not by the UI.
 - Plain exports (CSV / Bitwarden JSON) need re-authentication and a warning, are written with owner-only file permissions (0600), and come with a reminder to delete them.
 - Imports parse in a sandboxed step (no network) and are fuzzed. The source file is never copied into app storage.
-- **Implemented importers (PLAN 1.5a, `core/tuck-import`, 2026-11-20):** the format is detected from content: Bitwarden JSON and CSV, Chrome/Edge/Brave CSV, Firefox CSV, Apple Passwords CSV.
+- **Implemented importers (PLAN 1.5a, `core/keylet-import`, 2026-11-20):** the format is detected from content: Bitwarden JSON and CSV, Chrome/Edge/Brave CSV, Firefox CSV, Apple Passwords CSV.
   - Limits: 64 MiB input, 100 000 entries, 64 KiB per field (a longer entry is skipped and counted). Errors carry no file content.
   - Item types Keylet can't hold yet (notes, cards, identities, SSH keys) are counted, not imported.
   - Custom fields and an unrecognised TOTP go into the notes, so nothing typed is lost.
   - A Bitwarden passkey (`fido2Credentials`, P-256 or Ed25519, GUID or `b64.` credential id) imports when its PKCS#8 key matches its declared algorithm and it has a user handle. Otherwise the login comes without it and the drop is counted.
   - Plain exports: Bitwarden JSON (with passkeys, private keys in the clear, so the re-authentication and warning above apply) and CSV in Bitwarden's layout (no formula escaping, which would corrupt passwords). Robustness is covered by proptest no-panic tests on stable. A `cargo-fuzz` run needs nightly and is still to do.
 - **In the apps (PLAN 1.5c, 2026-11-20):**
-  - Every export (`.tuck` too) needs the master password, checked in core by the vault's throttled password check (`logins_for_export`); a wrong one counts toward the same back-off as unlock. Exports are the only way a passkey private key leaves the vault, so an unlocked, unattended device is not one tap from a full dump. Exports hold live logins only.
-  - Core writes the file itself (`export_to_file`: `O_EXCL`, mode 0600, a partial file is removed), so the plaintext never becomes a Swift string. Without a chosen path the apps write into a fresh 0700 `TuckExport-<uuid>` folder in their temp directory, and the system file mover moves it where the person picks. Cancel, lock and the next launch delete that folder.
+  - Every export (`.keylet` too) needs the master password, checked in core by the vault's throttled password check (`logins_for_export`); a wrong one counts toward the same back-off as unlock. Exports are the only way a passkey private key leaves the vault, so an unlocked, unattended device is not one tap from a full dump. Exports hold live logins only.
+  - Core writes the file itself (`export_to_file`: `O_EXCL`, mode 0600, a partial file is removed), so the plaintext never becomes a Swift string. Without a chosen path the apps write into a fresh 0700 `KeyletExport-<uuid>` folder in their temp directory, and the system file mover moves it where the person picks. Cancel, lock and the next launch delete that folder.
   - Imports pass a path to core (`read_import_file`: regular files only, 64 MiB cap, read into zeroized memory). The parsed logins stay in a core `PendingImport`; the apps see only counts until the person confirms. Closing the sheet or locking discards it. The picker opens the file in place, so it is never copied into app storage.
   - An imported passkey whose account `(rp_id, user handle)` the vault already holds (or an earlier entry in the same file) is dropped from that login, never overwriting or duplicating one; the login still comes in and the drop is counted. Imported logins are live, keep their favourite flag and creation time (if not in the future), and land in one commit.
-  - A wrong `.tuck` password is its own error, kept apart from the master-password back-off. It isn't throttled in the app, since the file can be attacked offline anyway; the KDF cap above bounds the cost.
+  - A wrong `.keylet` password is its own error, kept apart from the master-password back-off. It isn't throttled in the app, since the file can be attacked offline anyway; the KDF cap above bounds the cost.
   - The UI also refuses an export password equal to the master password, shows a warning before a plain export, and reminds the person to delete a plain file afterwards.
-- **Password-protected Bitwarden JSON (PLAN 1.5d, 2026-11-20, `tuck-import::protected`):** mirrors the Bitwarden clients. Key = PBKDF2-HMAC-SHA256(password, salt string's UTF-8, iterations) or Argon2id(password, SHA-256(salt), t, m MiB, p); then HKDF-Expand-SHA256 only (no Extract) into `enc` and `mac` keys; EncString type 2 = AES-256-CBC/PKCS#7 + HMAC-SHA256 over `iv ‖ ct`, checked in constant time before decrypting. KDF limits are checked before any derivation (PBKDF2 5 000–2 000 000; Argon2id 16–512 MiB, t 2–10, p 1–16), so a hostile file can't make an import spend more. A MAC failure on `encKeyValidation_DO_NOT_EDIT` is a wrong password; one on `data` is a damaged file. The decrypted text goes through the plain Bitwarden parser with the same limits. Account-restricted exports (no `passwordProtected`) still can't be read. Fixtures come from `tools/bitwarden-fixtures/gen.mjs`, an independent Node implementation; a file made by Bitwarden itself has not been tested yet.
+- **Password-protected Bitwarden JSON (PLAN 1.5d, 2026-11-20, `keylet-import::protected`):** mirrors the Bitwarden clients. Key = PBKDF2-HMAC-SHA256(password, salt string's UTF-8, iterations) or Argon2id(password, SHA-256(salt), t, m MiB, p); then HKDF-Expand-SHA256 only (no Extract) into `enc` and `mac` keys; EncString type 2 = AES-256-CBC/PKCS#7 + HMAC-SHA256 over `iv ‖ ct`, checked in constant time before decrypting. KDF limits are checked before any derivation (PBKDF2 5 000–2 000 000; Argon2id 16–512 MiB, t 2–10, p 1–16), so a hostile file can't make an import spend more. A MAC failure on `encKeyValidation_DO_NOT_EDIT` is a wrong password; one on `data` is a damaged file. The decrypted text goes through the plain Bitwarden parser with the same limits. Account-restricted exports (no `passwordProtected`) still can't be read. Fixtures come from `tools/bitwarden-fixtures/gen.mjs`, an independent Node implementation; a file made by Bitwarden itself has not been tested yet.
 
 ## 12. Passkeys
 
@@ -381,7 +381,7 @@ mDNS service `_tuck._udp`, instance name `tag = HMAC(DK, u64(unix_time / 600))[0
 - RP ID check: done in core, not in the browser shim. `rp_id` must equal the effective domain or a registrable suffix of the caller origin (Public Suffix List). Calls from cross-origin iframes are refused unless the user allows them.
 - CXP/CXF (Credential Exchange) import/export maps 1:1 to these fields.
 
-**Implemented in `core/tuck-passkey` (2026-11-20, PLAN 1.4a):**
+**Implemented in `core/keylet-passkey` (2026-11-20, PLAN 1.4a):**
 - AAGUID `3d2db978-cf99-4798-a099-0e3bd5f417fc`.
 - Algorithm: the first of ES256 (-7) or EdDSA (-8) in the RP's `pubKeyCredParams` order; an empty list means ES256; anything else is refused.
 - Keys come only from `getrandom` bytes (a P-256 scalar is retried if invalid); no `rand_core`.
@@ -413,7 +413,7 @@ Facts as researched on 2026-11-16 (sources below). Each decision still has one c
      - Dropping it leaves every recorded sealed box open to a future quantum computer. That includes the long-lived Recovery backup (§7.2).
    - **Conditions.**
      - Pin exact crate versions.
-     - Phase 1.1 must pass the draft-11 X-Wing vectors and the HPKE vectors for 0x647A. If it doesn't, `tuck-crypto` implements the X-Wing combiner itself over `ml-kem` + `x25519-dalek` (one SHA3-256 call) and keeps `hpke` for the rest.
+     - Phase 1.1 must pass the draft-11 X-Wing vectors and the HPKE vectors for 0x647A. If it doesn't, `keylet-crypto` implements the X-Wing combiner itself over `ml-kem` + `x25519-dalek` (one SHA3-256 call) and keeps `hpke` for the rest.
      - The external review (PLAN Phase 9) covers it.
    - **Phase 1.1 result (2026-11-17):** `hpke` 0.15.1 over `x-wing` 0.1.1 and `ml-kem` 0.3.4 (despite its "draft 06" label, `x-wing` reproduces the draft-11 vectors) pass both gates, so the fallback combiner is not needed. Pinned: `hpke =0.15.1` with features `alloc, getrandom, mlkem, x25519, chacha, hkdfsha2` (no AES, no NIST curves); the rest are pinned through `Cargo.lock`. Encapsulation is checked only through the HPKE vector, because `hpke` does not expose deterministic X-Wing encapsulation.
    - **If the RFC changes the wire format,** that becomes a new suite byte. Old suites stay readable forever, because backups are long-lived.
@@ -423,7 +423,7 @@ Facts as researched on 2026-11-16 (sources below). Each decision still has one c
    - **Why not the existing crates.**
      - The RustCrypto `spake2` crate is a pre-release (0.5.0-pre.0). It warns it may not be constant-time, and it is unaudited.
      - The only Rust CPace crate (`pake-cpace` 0.1.7) hasn't had a release since Dec 2023.
-   - **So** `tuck-pair` implements CPACE-RISTR255-SHA512 itself, in about 200 lines on the audited `curve25519-dalek` (ristretto255) and `sha2`. It is checked against the draft's test vectors and is in the external review's scope.
+   - **So** `keylet-pair` implements CPACE-RISTR255-SHA512 itself, in about 200 lines on the audited `curve25519-dalek` (ristretto255) and `sha2`. It is checked against the draft's test vectors and is in the external review's scope.
    - The 128-bit QR path doesn't rely on the PAKE for its strength. Only the 6-word path does.
 3. **iroh: Keylet uses none of iroh's own discovery.**
    - **The current API.** iroh 1.x is out (1.4.1 on docs.rs), and "discovery" is now called "address lookup". `Endpoint::builder().empty()` starts with no address lookup and no relays.
@@ -435,7 +435,7 @@ Facts as researched on 2026-11-16 (sources below). Each decision still has one c
    - **Spike 0.5a still checks two things.**
      - A dial works from direct addresses alone.
      - A packet capture shows whether the peer's EndpointId appears in clear in the QUIC Initial, for example in the TLS SNI.
-   - **If it does,** devices switch to daily transport keys that only vault members can compute: `NSK_day = Ed25519 seed HKDF(DK, salt = device_id, info = "tuck/v1/nsk" ‖ u32(day), 32)`. Any member can derive any device's daily key. That is acceptable because identity is proved by the DSK signature in §9.2, not by the transport key.
+   - **If it does,** devices switch to daily transport keys that only vault members can compute: `NSK_day = Ed25519 seed HKDF(DK, salt = device_id, info = "keylet/v1/nsk" ‖ u32(day), 32)`. Any member can derive any device's daily key. That is acceptable because identity is proved by the DSK signature in §9.2, not by the transport key.
 4. **AutoFill memory: iPhone/iPad use the Constrained class, and the extension prefers biometrics.**
    - **The facts.** Password-manager vendors report an iOS AutoFill limit of about 120 MB in total. KeePassium recommends at most 32 MB for Argon2, and Strongbox requires less than 64 MB.
    - **iPhone/iPad.** They derive `wrap_pw` with the Constrained params (32 MiB, t = 6), in both the app and the extension, which share one `wrap_pw` through the app group.

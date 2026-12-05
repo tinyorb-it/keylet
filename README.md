@@ -2,14 +2,14 @@
 
 Keylet is a free, local-first password manager: your vault lives encrypted on your own devices and syncs directly between them. When no direct path exists, an optional drop-box server carries only ciphertext. One Rust core (`core/`) powers native apps on Apple platforms, Android, Windows and Linux, plus a Chromium extension that holds no vault and no keys.
 
-> Placeholder identifiers: the bundle/package prefix `app.tuck` is a placeholder until the name check (PLAN.md §0.1) and domain registration are done.
+> Placeholder identifiers: the bundle/package prefix `app.keylet` is a placeholder until the name check (PLAN.md §0.1) and domain registration are done.
 
 ## Repository layout
 
 | Path | What it is |
 |---|---|
 | `core/` | Rust workspace: crypto, vault, storage, sync, pairing, OTP, generator, import/export, passkeys, FFI, desktop BLE |
-| `apple/` | `TuckKit` Swift package (Xcode app + AutoFill extension targets arrive later) |
+| `apple/` | `KeyletKit` Swift package (Xcode app + AutoFill extension targets arrive later) |
 | `android/` | Kotlin + Compose apps (not started; generated tokens only) |
 | `web/` | pnpm workspace: `ui` (shared components + tokens.css), `extension` (Chromium MV3), `desktop` (Tauri 2 shell) |
 | `server/` | Keylet Sync drop box (Phase 3.4) |
@@ -24,7 +24,7 @@ Keylet is a free, local-first password manager: your vault lives encrypted on yo
 cd core && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test --workspace
 
 # Apple package (macOS 26+, Xcode 26+)
-cd apple/TuckKit && swift test
+cd apple/KeyletKit && swift test
 
 # Design tokens: regenerate CSS / Swift / Kotlin from design/tokens.json, then check WCAG contrast
 node tools/gen-tokens.mjs && node tools/check-contrast.mjs

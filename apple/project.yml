@@ -1,6 +1,6 @@
-name: Tuck
+name: Keylet
 options:
-  bundleIdPrefix: app.tuck
+  bundleIdPrefix: app.keylet
   deploymentTarget:
     macOS: "26.0"
     iOS: "26.0"
@@ -12,20 +12,20 @@ settings:
     MARKETING_VERSION: "0.1.0"
     CURRENT_PROJECT_VERSION: "1"
 packages:
-  TuckKit:
-    path: TuckKit
+  KeyletKit:
+    path: KeyletKit
 targets:
-  Tuck:
+  Keylet:
     type: application
     platform: macOS
     sources:
       - path: Shared
-      - path: Tuck
+      - path: Keylet
         excludes:
           - "*.entitlements"
     dependencies:
-      - package: TuckKit
-        product: TuckUI
+      - package: KeyletKit
+        product: KeyletUI
       - target: KeyletNM
         embed: true
         codeSign: true
@@ -37,12 +37,12 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           # Fast no-op once the XCFramework exists. Rebuild manually with apple/scripts/build-core.sh.
-          if [ ! -d "${SRCROOT}/TuckKit/Frameworks/TuckCoreFFI.xcframework" ]; then
+          if [ ! -d "${SRCROOT}/KeyletKit/Frameworks/KeyletCoreFFI.xcframework" ]; then
             export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
             "${SRCROOT}/scripts/build-core.sh"
           fi
     info:
-      path: Tuck/Info.plist
+      path: Keylet/Info.plist
       properties:
         CFBundleDisplayName: Keylet
         LSApplicationCategoryType: public.app-category.utilities
@@ -51,7 +51,7 @@ targets:
           NSAllowsLocalNetworking: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.tuck.Tuck
+        PRODUCT_BUNDLE_IDENTIFIER: app.keylet.Keylet
         PRODUCT_NAME: Keylet
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -60,11 +60,11 @@ targets:
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
         DEVELOPMENT_TEAM: ""
-        CODE_SIGN_ENTITLEMENTS: Tuck/Tuck.entitlements
+        CODE_SIGN_ENTITLEMENTS: Keylet/Keylet.entitlements
         SWIFT_STRICT_CONCURRENCY: complete
       configs:
         Debug:
-          CODE_SIGN_ENTITLEMENTS: Tuck/Tuck-Debug.entitlements
+          CODE_SIGN_ENTITLEMENTS: Keylet/Keylet-Debug.entitlements
   KeyletNM:
     type: tool
     platform: macOS
@@ -87,7 +87,7 @@ targets:
     settings:
       base:
         PRODUCT_NAME: keylet-nm
-        PRODUCT_BUNDLE_IDENTIFIER: app.tuck.Tuck
+        PRODUCT_BUNDLE_IDENTIFIER: app.keylet.Keylet
         GENERATE_INFOPLIST_FILE: NO
         CREATE_INFOPLIST_SECTION_IN_BINARY: YES
         INFOPLIST_FILE: KeyletNM/Info.plist
@@ -95,31 +95,31 @@ targets:
         CODE_SIGN_IDENTITY: "-"
         DEVELOPMENT_TEAM: ""
         CODE_SIGN_ENTITLEMENTS: KeyletNM/KeyletNM.entitlements
-        OTHER_CODE_SIGN_FLAGS: "--identifier app.tuck.Tuck"
+        OTHER_CODE_SIGN_FLAGS: "--identifier app.keylet.Keylet"
         ENABLE_HARDENED_RUNTIME: YES
         ENABLE_USER_SCRIPT_SANDBOXING: NO
         SWIFT_STRICT_CONCURRENCY: complete
         SKIP_INSTALL: YES
-  TuckiOS:
+  KeyletiOS:
     type: application
     platform: iOS
     sources:
       - path: Shared
-      - path: TuckiOS
+      - path: KeyletiOS
     dependencies:
-      - package: TuckKit
-        product: TuckUI
+      - package: KeyletKit
+        product: KeyletUI
     preBuildScripts:
       - name: Build Rust core if missing
         basedOnDependencyAnalysis: false
         script: |
           # Fast no-op once the XCFramework exists. Rebuild manually with apple/scripts/build-core.sh.
-          if [ ! -d "${SRCROOT}/TuckKit/Frameworks/TuckCoreFFI.xcframework" ]; then
+          if [ ! -d "${SRCROOT}/KeyletKit/Frameworks/KeyletCoreFFI.xcframework" ]; then
             export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
             "${SRCROOT}/scripts/build-core.sh"
           fi
     info:
-      path: TuckiOS/Info.plist
+      path: KeyletiOS/Info.plist
       properties:
         CFBundleDisplayName: Keylet
         LSApplicationCategoryType: public.app-category.utilities
@@ -141,7 +141,7 @@ targets:
           NSAllowsLocalNetworking: true
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.tuck.Tuck
+        PRODUCT_BUNDLE_IDENTIFIER: app.keylet.Keylet
         PRODUCT_NAME: Keylet
         GENERATE_INFOPLIST_FILE: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
@@ -153,64 +153,64 @@ targets:
         # The Rust core ships arm64 slices only (no Intel simulator); see scripts/build-core.sh.
         ARCHS: arm64
         EXCLUDED_ARCHS: x86_64
-  TuckiOSUITests:
+  KeyletiOSUITests:
     type: bundle.ui-testing
     platform: iOS
     sources:
-      - path: TuckiOSUITests
+      - path: KeyletiOSUITests
     dependencies:
-      - target: TuckiOS
+      - target: KeyletiOS
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.tuck.TuckiOSUITests
+        PRODUCT_BUNDLE_IDENTIFIER: app.keylet.KeyletiOSUITests
         GENERATE_INFOPLIST_FILE: YES
-        TEST_TARGET_NAME: TuckiOS
+        TEST_TARGET_NAME: KeyletiOS
         SWIFT_STRICT_CONCURRENCY: complete
         ARCHS: arm64
         EXCLUDED_ARCHS: x86_64
-  TuckMacUITests:
+  KeyletMacUITests:
     type: bundle.ui-testing
     platform: macOS
     sources:
-      - path: TuckMacUITests
+      - path: KeyletMacUITests
         excludes:
           - "*.entitlements"
     dependencies:
-      - target: Tuck
+      - target: Keylet
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: app.tuck.TuckMacUITests
-        CODE_SIGN_ENTITLEMENTS: TuckMacUITests/TuckMacUITests.entitlements
+        PRODUCT_BUNDLE_IDENTIFIER: app.keylet.KeyletMacUITests
+        CODE_SIGN_ENTITLEMENTS: KeyletMacUITests/KeyletMacUITests.entitlements
         GENERATE_INFOPLIST_FILE: YES
-        TEST_TARGET_NAME: Tuck
+        TEST_TARGET_NAME: Keylet
         SWIFT_STRICT_CONCURRENCY: complete
         CODE_SIGN_STYLE: Manual
         CODE_SIGN_IDENTITY: "-"
         DEVELOPMENT_TEAM: ""
 schemes:
-  TuckiOS:
+  KeyletiOS:
     build:
       targets:
-        TuckiOS: all
+        KeyletiOS: all
     test:
       config: Debug
       targets:
-        - TuckiOSUITests
+        - KeyletiOSUITests
     run:
       config: Debug
     archive:
       config: Release
-  Tuck:
+  Keylet:
     build:
       targets:
-        Tuck: all
+        Keylet: all
     test:
       config: Debug
       # PRIVACY: automatic screenshots on macOS capture the owner's whole screen.
       captureScreenshotsAutomatically: false
       deleteScreenshotsWhenEachTestSucceeds: true
       targets:
-        - TuckMacUITests
+        - KeyletMacUITests
     run:
       config: Debug
     archive:

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-logins FILE, --seed-demo, --seed-demo-devices, --show-recovery-kit, --pocket-open, --import-path PATH, --export-path PATH, --appearance light|dark, --ext-namespace NAME, --ext-auto-allow, --pocket-site URL, --pocket-site-browser NAME; TuckUI also reads --pocket-sheet NAME), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
+/// Command-line options (--vault-path, --defaults-suite, --sync-server, --pair-dir, --pair-role, --add-login, --seed-logins FILE, --seed-demo, --seed-demo-devices, --show-recovery-kit, --pocket-open, --import-path PATH, --export-path PATH, --appearance light|dark, --ext-namespace NAME, --ext-auto-allow, --pocket-site URL, --pocket-site-browser NAME; KeyletUI also reads --pocket-sheet NAME), parsed in DEBUG builds only. Shared by the macOS and iOS apps.
 struct LaunchOptions {
     var vaultURL: URL?
     var seedDemo = false

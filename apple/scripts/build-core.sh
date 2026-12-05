@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Builds the Rust core for Apple platforms and assembles what TuckKit needs:
-#   apple/TuckKit/Frameworks/TuckCoreFFI.xcframework   (static libs + C header + modulemap)
-#   apple/TuckKit/Sources/TuckCore/tuck_ffi.swift      (UniFFI-generated Swift bindings)
+# Builds the Rust core for Apple platforms and assembles what KeyletKit needs:
+#   apple/KeyletKit/Frameworks/KeyletCoreFFI.xcframework   (static libs + C header + modulemap)
+#   apple/KeyletKit/Sources/KeyletCore/keylet_ffi.swift      (UniFFI-generated Swift bindings)
 # Both outputs are build artefacts (gitignored). Safe to re-run.
 #
 # Usage: apple/scripts/build-core.sh [--debug]
@@ -23,11 +23,11 @@ done
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 CORE="$ROOT/core"
-KIT="$ROOT/apple/TuckKit"
-OUT_FRAMEWORK="$KIT/Frameworks/TuckCoreFFI.xcframework"
-OUT_SWIFT_DIR="$KIT/Sources/TuckCore"
+KIT="$ROOT/apple/KeyletKit"
+OUT_FRAMEWORK="$KIT/Frameworks/KeyletCoreFFI.xcframework"
+OUT_SWIFT_DIR="$KIT/Sources/KeyletCore"
 WORK="$ROOT/apple/.build-core"   # scratch (gitignored via apple/.build-core/)
-LIB=libtuck_ffi.a
+LIB=libkeylet_ffi.a
 TARGETS=(aarch64-apple-darwin aarch64-apple-ios aarch64-apple-ios-sim)
 
 installed="$(rustup target list --installed)"
@@ -39,14 +39,14 @@ for t in "${TARGETS[@]}"; do
   fi
 done
 
-# Keep the deployment targets in step with TuckKit/Package.swift.
+# Keep the deployment targets in step with KeyletKit/Package.swift.
 export MACOSX_DEPLOYMENT_TARGET=26.0
 export IPHONEOS_DEPLOYMENT_TARGET=26.0
 
 cd "$CORE"
 for t in "${TARGETS[@]}"; do
-  echo "==> cargo build ($PROFILE) tuck-ffi for $t"
-  cargo build ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"} -p tuck-ffi --target "$t"
+  echo "==> cargo build ($PROFILE) keylet-ffi for $t"
+  cargo build ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"} -p keylet-ffi --target "$t"
 done
 
 echo "==> generating Swift bindings"
@@ -58,8 +58,8 @@ cargo run -q ${CARGO_FLAGS[@]+"${CARGO_FLAGS[@]}"} -p uniffi-bindgen -- generate
 
 # Headers directory: UniFFI's header plus its modulemap, which must be named module.modulemap.
 mkdir -p "$WORK/headers"
-cp "$WORK/gen/tuck_ffiFFI.h" "$WORK/headers/"
-cp "$WORK/gen/tuck_ffiFFI.modulemap" "$WORK/headers/module.modulemap"
+cp "$WORK/gen/keylet_ffiFFI.h" "$WORK/headers/"
+cp "$WORK/gen/keylet_ffiFFI.modulemap" "$WORK/headers/module.modulemap"
 
 echo "==> assembling $OUT_FRAMEWORK"
 rm -rf "$OUT_FRAMEWORK"
@@ -72,11 +72,11 @@ xcodebuild -create-xcframework \
 
 echo "==> installing Swift bindings"
 mkdir -p "$OUT_SWIFT_DIR"
-cp "$WORK/gen/tuck_ffi.swift" "$OUT_SWIFT_DIR/tuck_ffi.swift"
+cp "$WORK/gen/keylet_ffi.swift" "$OUT_SWIFT_DIR/keylet_ffi.swift"
 rm -rf "$WORK"
 
 echo
 echo "Done ($PROFILE)."
 echo "  xcframework: $OUT_FRAMEWORK"
 du -sh "$OUT_FRAMEWORK"/*/"$LIB" | sed 's/^/    /'
-echo "  bindings:    $OUT_SWIFT_DIR/tuck_ffi.swift"
+echo "  bindings:    $OUT_SWIFT_DIR/keylet_ffi.swift"

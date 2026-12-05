@@ -1,0 +1,1153 @@
+import Foundation
+import Observation
+import CryptoKit
+import SwiftUI
+import KeyletKit
+
+/// Where an export landed. `isTemporary` files live in a private temp folder that `finishExport()` removes.
+public struct ExportOutcome: Sendable {
+    public let fileURL: URL
+    public let summary: ExportSummary
+    public let isTemporary: Bool
+}
+
+public enum CopyKind: Sendable { case password, username, code }
+
+/// What the last copy was, so views can flash "Copied" and VoiceOver can announce it.
+public struct CopyEvent: Equatable, Sendable {
+    public let id = UUID()
+    public let itemID: String
+    public let kind: CopyKind
+}
+
+/// The one thing the editor is asked to do.
+public enum EditorRequest: Identifiable, Hashable, Sendable {
+    case new
+    case edit(String)
+    public var id: String {
+        switch self {
+        case .new: "new"
+        case .edit(let id): "edit-\(id)"
+        }
+    }
+}
+
+/// A request to show the Recovery Kit flow from Settings.
+public enum RecoveryKitRequest: Identifiable, Hashable, Sendable {
+    /// The vault has no kit yet.
+    case setUp
+    /// Replace the current kit.
+    case replace
+    public var id: String { self == .setUp ? "set-up" : "replace" }
+}
+
+/// Where Keylet Sync stands, for Settings and the menu.
+public enum SyncStatus: Equatable, Sendable {
+    /// No sync server is set.
+    case off
+    case idle
+    case syncing
+    case synced(Date)
+    /// A plain-words reason.
+    case failed(String)
+}
+
+/// UI state on top of `VaultService`: vault phase, the item list, copy, back-off and auto-lock.
+/// Holds no passwords. Anything decrypted is cleared on `lock()`.
+@MainActor @Observable
+public final class AppModel {
+    public enum Phase: Equatable, Sendable { case starting, noVault, locked, unlocked }
+
+    public private(set) var phase: Phase = .starting {
+        didSet { if phase != oldValue { onPhaseChange?(phase) } }
+    }
+    /// Called on every phase change (the browser bridge follows lock and unlock through it).
+    @ObservationIgnored public var onPhaseChange: ((Phase) -> Void)?
+    /// The browser extension channel (macOS app); Settings › Browser lists its paired browsers.
+    @ObservationIgnored public var extensionBridge: ExtensionBridge?
+    /// Fills, copies and passkey sign-ins per login (ADR 0006 §8); orders the Pocket's site section.
+    @ObservationIgnored public let usage: ItemUsageStore
+    /// The site the user is on in a paired browser, resolved when the Pocket opens (§8). Nil: no site.
+    public private(set) var currentSite: BrowserSite?
+    /// The Pocket's site section for `currentSite`.
+    public private(set) var siteSections = SiteSections.empty
+    /// Live items in display order (favourites first). Cleared on lock.
+    public private(set) var items: [ItemSummary] = []
+    public private(set) var trashedItems: [ItemSummary] = []
+    /// Every device the vault knows, this device first. Cleared on lock.
+    public private(set) var devices: [DeviceSummary] = []
+    /// True while Argon2 or another vault call is running off the main actor.
+    public private(set) var isWorking = false
+    public private(set) var errorMessage: String?
+    public private(set) var lockedOutUntil: Date?
+    public private(set) var lastCopy: CopyEvent?
+    /// Increments on every write to the clipboard; drives haptic feedback.
+    public private(set) var copyTick = 0
+    /// Changes on every lock so views can drop any state they derived from decrypted data.
+    public private(set) var sessionID = UUID()
+
+    /// False when this device's keys are missing or don't match, so the vault is read-only (ADR 0003 §10).
+    public private(set) var canEdit = true
+    /// True when the vault has a Recovery Kit. Assumed true until checked so no warning flashes.
+    public private(set) var hasRecovery = true
+    /// Set by Settings (macOS shows it in the vault window); the flow itself lives in view state.
+    public var recoveryKitRequest: RecoveryKitRequest?
+    /// Set by Settings on the Mac to show Change Password in the vault window.
+    public var changePasswordRequested = false
+    /// Set by Settings on the Mac to show Import / Export in the vault window.
+    public var importRequested = false
+    public var exportRequested = false
+    /// Set by the Mac Vault menu to show the Password Generator in the vault window.
+    public var generatorRequested = false
+    #if DEBUG
+    /// DEBUG only (`--import-path`, `--export-path`): skip the file picker / save panel in UI tests.
+    public var debugImportURL: URL?
+    #if DEBUG
+    /// `--pocket-site URL`: the site the Pocket shows when no browser reports one.
+    public var debugSite: BrowserSite?
+    #endif
+    public var debugExportURL: URL?
+    /// DEBUG only (`--show-recovery-kit`): opens onboarding at the kit step with this kit.
+    public var debugOnboardingKit: String?
+    #endif
+
+    /// Set by ⌘N; the vault window presents the editor when it sees this.
+    public var editorRequest: EditorRequest?
+    /// Set by the Item menu (macOS); the detail view shows its one "Delete this login forever?" dialog for this id.
+    /// A fresh token each time, so a repeat request for the same id still registers as a change.
+    public var deleteForeverRequest: DeleteForeverRequest?
+    /// Set by the Vault menu and the Trash toolbar button (macOS); the vault window shows the one confirmation.
+    public var emptyTrashRequested = false
+    public struct DeleteForeverRequest: Equatable, Sendable {
+        public let id: String
+        let token = UUID()
+        public init(id: String) { self.id = id }
+    }
+    /// Bumped by ⌘F; search fields focus themselves when it changes.
+    public private(set) var findTick = 0
+
+    public let settings: KeyletSettings
+    public let service: VaultService
+    @ObservationIgnored private let clipboard: any Clipboard
+    @ObservationIgnored private let now: @MainActor () -> Date
+    @ObservationIgnored private let monotonic: @MainActor () -> ContinuousClock.Instant
+    /// When the master password was last typed correctly (unlock, recovery, or a check), by the monotonic clock.
+    @ObservationIgnored private var authenticatedAt: ContinuousClock.Instant?
+    @ObservationIgnored private var backoff = UnlockBackoff()
+    /// Parsed import waiting for confirmation; `lock()` discards it.
+    @ObservationIgnored private var pendingImport: ImportPreview?
+    /// Bumped when the import sheet closes, so a read still in flight is dropped when it lands.
+    private var importGeneration = 0
+    /// Temp folder holding the last export made without a destination; `finishExport()` / `lock()` remove it.
+    @ObservationIgnored private var pendingExportDirectory: URL?
+    /// Set by `readImport` when the file is a `.keylet` archive that needs its password (and none, or none
+    /// yet, was given). The view should then ask for the password and call `readImport` again. It is
+    /// reset at the start of every `readImport`; no error message is set for this case.
+    public private(set) var importNeedsPassword = false
+    @ObservationIgnored private var lastActivity: Date
+    @ObservationIgnored private var started = false
+    /// True while the vault is open in the service but the UI is still on a step that must finish
+    /// first (the Recovery Kit after creating a vault, or after recovering). A lock ends it.
+    @ObservationIgnored private var sessionHeld = false
+    @ObservationIgnored private var idleTask: Task<Void, Never>?
+    /// The in-flight `service.lock()`; unlock waits for it so a quick re-unlock can't race it.
+    @ObservationIgnored private var pendingLock: Task<Void, Never>?
+    @ObservationIgnored private let syncTransport: any HTTPTransport
+    @ObservationIgnored private let syncSettings: SyncSettings
+    @ObservationIgnored private var isSyncing = false
+    /// The one in-flight sync round, however it was started; `lock()` cancels it.
+    @ObservationIgnored private var activeSync: Task<SyncReport, any Error>?
+    @ObservationIgnored private var syncRun: UUID?
+    @ObservationIgnored private var syncLoopTask: Task<Void, Never>?
+    @ObservationIgnored private var syncDebounceTask: Task<Void, Never>?
+
+    public private(set) var syncStatus: SyncStatus = .off
+
+    // MARK: Quick unlock state (macOS only in effect; plain values so @Observable tracks them)
+
+    /// Raw names of the quick-unlock methods enabled for this vault.
+    private var quickUnlockRaw: Set<String> = []
+    /// True after a password change turned quick unlock off, so Settings can say to turn it back on.
+    public private(set) var quickUnlockNeedsReenable = false
+    /// Longest the master password may go unasked while quick unlock is on (ADR 0005 section 3).
+    public static let quickUnlockMaxAge: TimeInterval = 14 * 24 * 60 * 60
+
+    /// False when the master password was never typed here or not within 14 days: quick unlock is then not offered.
+    public var quickUnlockAllowed: Bool {
+        guard let last = settings.lastPasswordUnlock else { return false }
+        let age = now().timeIntervalSince(last)
+        return age <= Self.quickUnlockMaxAge
+    }
+
+    /// Quick unlock is on for some method but lapsed: the unlock screen says the password is needed.
+    public var quickUnlockLapsed: Bool { !quickUnlockRaw.isEmpty && !quickUnlockAllowed }
+
+    #if os(macOS)
+    /// Enabled methods for this vault.
+    public var quickUnlock: Set<QuickUnlockMethod> { Set(quickUnlockRaw.compactMap(QuickUnlockMethod.init(rawValue:))) }
+    private var quickStore: QuickUnlockStore { QuickUnlockStore(directory: service.quickUnlockDirectory) }
+    #endif
+
+    /// A server for this session only (DEBUG `--sync-server`); it wins over the saved setting and is
+    /// never written to `UserDefaults`, which a Release build of the same app shares.
+    public var syncServerOverride: URL? {
+        didSet {
+            if let url = syncServerOverride, !SyncSettings.isAllowed(url) { syncServerOverride = nil; return }
+            serverChanged()
+        }
+    }
+
+    /// The Keylet Sync server (https, or http on the user's own network); nil turns sync off. Setting
+    /// one saves it, drops any session override and syncs right away if unlocked.
+    public var syncServer: URL? {
+        get {
+            access(keyPath: \.syncServer)
+            return syncServerOverride ?? syncSettings.serverURL
+        }
+        set {
+            syncServerOverride = nil
+            withMutation(keyPath: \.syncServer) { try? syncSettings.setServerURL(newValue) }
+            serverChanged()
+        }
+    }
+
+    private func serverChanged() {
+        if syncServer == nil {
+            syncStatus = .off
+        } else {
+            if syncStatus == .off { syncStatus = .idle }
+            if phase == .unlocked { Task { [weak self] in await self?.syncNow() } }
+        }
+    }
+
+    public init(
+        service: VaultService,
+        settings: KeyletSettings = KeyletSettings(),
+        clipboard: any Clipboard,
+        now: @escaping @MainActor () -> Date = { Date() },
+        monotonic: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
+        syncTransport: any HTTPTransport = URLSessionTransport(),
+        syncSettings: SyncSettings = SyncSettings(),
+        usage: ItemUsageStore = ItemUsageStore()
+    ) {
+        self.usage = usage
+        self.syncTransport = syncTransport
+        self.syncSettings = syncSettings
+        self.syncStatus = syncSettings.serverURL == nil ? .off : .idle
+        self.service = service
+        self.settings = settings
+        self.clipboard = clipboard
+        self.now = now
+        self.monotonic = monotonic
+        self.lastActivity = now()
+    }
+
+    // MARK: Lifecycle
+
+    /// Works out whether there is a vault. Safe to call more than once.
+    public func start() async {
+        guard !started else { return }
+        started = true
+        phase = await service.vaultExists ? .locked : .noVault
+        #if os(macOS)
+        await refreshQuickUnlock()
+        if phase == .locked, quickUnlockAllowed, quickUnlock.contains(.macLogin) {
+            await quickUnlock(.macLogin)
+        }
+        #endif
+    }
+
+    public func clearError() { errorMessage = nil }
+
+    /// Creates the vault and goes straight to the unlocked app. Returns the Recovery Kit text, which
+    /// the caller must not keep (onboarding uses `beginVault` so it can show the kit first).
+    @discardableResult
+    public func createVault(password: String) async -> String? {
+        guard let kit = await beginVault(password: password) else { return nil }
+        await completeHeldSession()
+        return kit
+    }
+
+    /// Creates the vault but stays on the setup screen so the Recovery Kit can be shown once.
+    /// The kit text goes to the caller's view state only. Call `completeOnboarding()` afterwards.
+    public func beginVault(password: String) async -> String? {
+        guard phase == .noVault, !isWorking else { return nil }
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        do {
+            let kit = try await service.create(password: password)
+            sessionHeld = true
+            hasRecovery = true
+            authenticatedAt = monotonic()
+            settings.lastPasswordUnlock = now()
+            return kit
+        } catch {
+            errorMessage = message(for: error)
+            return nil
+        }
+    }
+
+    /// Leaves the setup screen for the unlocked app (after the kit step).
+    public func completeOnboarding() async { await completeHeldSession() }
+
+    /// Forgot the master password: sets a new one from the Recovery Kit. The app stays on the
+    /// recovery screen so it can offer a new kit; call `completeRecovery()` afterwards.
+    /// Returns `nil` on success, or the error (also shown via `errorMessage`).
+    public func recover(kit: String, newPassword: String) async -> VaultError? {
+        guard phase == .locked, !isWorking else { return .locked }
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        await pendingLock?.value
+        do {
+            try await service.recover(kit: kit, newPassword: newPassword)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            sessionHeld = true
+            authenticatedAt = monotonic()
+            settings.lastPasswordUnlock = now()
+            return nil
+        } catch {
+            errorMessage = message(for: error)
+            return (error as? VaultError) ?? .internalFailure(String(describing: type(of: error)))
+        }
+    }
+
+    public func completeRecovery() async { await completeHeldSession() }
+
+    private func completeHeldSession() async {
+        guard sessionHeld else { return }
+        sessionHeld = false
+        await enterUnlocked()
+    }
+
+    // MARK: Recovery Kit rotation
+
+    /// How long a typed master password counts as proof for showing a new Recovery Kit.
+    public static let recentAuthenticationWindow: Duration = .seconds(120)
+
+    /// True if the vault was unlocked or recovered (or the password re-checked) within the last two minutes.
+    public var isRecentlyAuthenticated: Bool {
+        guard let at = authenticatedAt else { return false }
+        return at.duration(to: monotonic()) < Self.recentAuthenticationWindow
+    }
+
+    /// Checks the master password for a sensitive action. Runs off the main actor; on success the
+    /// recent-authentication window restarts. Failures use the same message and back-off as unlock.
+    public func verifyPassword(_ password: String) async -> Bool {
+        guard !isWorking else { return false }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            if try await service.verifyPassword(password) {
+                backoff.recordSuccess()
+                lockedOutUntil = nil
+                authenticatedAt = monotonic()
+                return true
+            }
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        return false
+    }
+
+    /// Starts a new Recovery Kit and returns its text, for view state only. The current kit keeps
+    /// working until `commitRecoveryRotation()`. `password` is the master password (nil only right
+    /// after a recovery).
+    public func beginRecoveryRotation(password: String?) async -> String? {
+        errorMessage = nil
+        await pendingLock?.value
+        do {
+            return try await service.beginRecoveryRotation(password: password)
+        } catch {
+            handle(error)
+            return nil
+        }
+    }
+
+    /// Makes the pending kit the real one; the old kit stops working. Returns false on failure.
+    public func commitRecoveryRotation() async -> Bool {
+        errorMessage = nil
+        await pendingLock?.value
+        do {
+            try await service.commitRecoveryRotation()
+            hasRecovery = true
+            return true
+        } catch {
+            handle(error)
+            return false
+        }
+    }
+
+    /// Changes the master password. The old one is checked in the core, off the main actor; a wrong one
+    /// uses the same message and back-off as unlock. On success the change is synced promptly so other
+    /// devices get it. Returns `nil` on failure (the reason is in `errorMessage`).
+    public func changePassword(old: String, new: String) async -> PasswordChangeReport? {
+        guard !isWorking else { return nil }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return nil }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            let report = try await service.changePassword(old: old, new: new)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            settings.lastPasswordUnlock = now()
+            #if os(macOS)
+            // The unlock secret changed with the password, so every wrap is stale.
+            if !quickUnlockRaw.isEmpty, let id = await vaultIDForQuickUnlock() {
+                quickStore.disableAll(vaultID: id)
+                quickUnlockNeedsReenable = true
+            }
+            await refreshQuickUnlock()
+            #endif
+            scheduleSync()
+            return report
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        return nil
+    }
+
+    // MARK: Import and export
+
+    public var canImport: Bool { phase == .unlocked && canEdit }
+
+    /// Reads an import file in the core (the file's bytes never reach Swift). Uses file coordination so
+    /// iCloud and File Provider files are downloaded first. Returns nil on failure; if the file is an
+    /// archive that needs a password, `importNeedsPassword` becomes true and `errorMessage` stays nil.
+    public func readImport(from url: URL, password: String?) async -> ImportPreview? {
+        errorMessage = nil
+        importNeedsPassword = false
+        let generation = importGeneration
+        let session = sessionID
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            let path = try await Self.coordinatedPath(for: url)
+            let preview = try await service.readImport(path: path, password: password)
+            // The sheet closed or the vault locked while the file was being read: drop what was parsed.
+            guard generation == importGeneration, session == sessionID else {
+                preview.discard()
+                return nil
+            }
+            pendingImport?.discard()
+            pendingImport = preview
+            return preview
+        } catch VaultError.archivePasswordRequired {
+            importNeedsPassword = true
+        } catch VaultError.archiveWrongPassword {
+            // Stay on the password step so the user can try again. Never the master-password back-off.
+            importNeedsPassword = true
+            errorMessage = VaultError.archiveWrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        return nil
+    }
+
+    private nonisolated static func coordinatedPath(for url: URL) async throws -> String {
+        try await Task.detached {
+            var coordError: NSError?
+            var result: String?
+            NSFileCoordinator().coordinate(readingItemAt: url, options: [.withoutChanges], error: &coordError) {
+                result = $0.path
+            }
+            if let coordError { throw VaultError.storage(coordError.localizedDescription) }
+            guard let result else { throw VaultError.storage("The file could not be opened.") }
+            return result
+        }.value
+    }
+
+    /// Adds the previewed entries to the vault, then reloads the list and syncs.
+    public func commitImport(_ preview: ImportPreview) async -> ImportResult? {
+        errorMessage = nil
+        defer { if pendingImport?.id == preview.id { pendingImport = nil } }
+        do {
+            let result = try await service.commitImport(preview)
+            await refresh()
+            scheduleSync()
+            return result
+        } catch {
+            handle(error)
+            return nil
+        }
+    }
+
+    public func discardImport(_ preview: ImportPreview) {
+        preview.discard()
+        if pendingImport?.id == preview.id { pendingImport = nil }
+    }
+
+    /// The import sheet closed without importing: drops any parsed preview, including one still being read.
+    public func cancelImport() {
+        importGeneration &+= 1
+        pendingImport?.discard()
+        pendingImport = nil
+        importNeedsPassword = false
+    }
+
+    /// Exports the vault after re-checking the master password (same message and back-off as unlock).
+    /// With no `destination` the file goes to a private temp folder (mode 0700) as
+    /// "Keylet Export <date>.<ext>"; call `finishExport()` when the person is done with it.
+    public func export(
+        format: ExportFormat, masterPassword: String, exportPassword: String?, to destination: URL? = nil
+    ) async -> ExportOutcome? {
+        guard !isWorking else { return nil }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return nil }
+        isWorking = true
+        defer { isWorking = false }
+        finishExport()
+        let session = sessionID
+        var tempDir: URL?
+        let target: URL
+        do {
+            if let destination {
+                target = destination
+            } else {
+                let dir = FileManager.default.temporaryDirectory
+                    .appending(path: "KeyletExport-\(UUID().uuidString)", directoryHint: .isDirectory)
+                try FileManager.default.createDirectory(
+                    at: dir, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                tempDir = dir
+                let f = DateFormatter()
+                f.locale = Locale(identifier: "en_US_POSIX")
+                f.dateFormat = "yyyy-MM-dd"
+                target = dir.appending(path: "Keylet Export \(f.string(from: Date())).\(format.fileExtension)")
+            }
+            let summary = try await service.export(
+                toPath: target.path, format: format, masterPassword: masterPassword,
+                exportPassword: exportPassword)
+            // Locked while the export ran: don't leave the file behind for a later session.
+            guard session == sessionID else {
+                if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
+                return nil
+            }
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            pendingExportDirectory = tempDir
+            return ExportOutcome(fileURL: target, summary: summary, isTemporary: tempDir != nil)
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        if let tempDir { try? FileManager.default.removeItem(at: tempDir) }
+        return nil
+    }
+
+    /// Deletes the temp folder of the last export made without a destination.
+    public func finishExport() {
+        if let dir = pendingExportDirectory { try? FileManager.default.removeItem(at: dir) }
+        pendingExportDirectory = nil
+    }
+
+    /// Deletes every `KeyletExport-*` folder in the temp directory (best effort). Call at launch.
+    public nonisolated static func sweepExportLeftovers() {
+        let fm = FileManager.default
+        let tmp = fm.temporaryDirectory
+        guard let names = try? fm.contentsOfDirectory(atPath: tmp.path) else { return }
+        for name in names where name.hasPrefix("KeyletExport-") {
+            try? fm.removeItem(at: tmp.appending(path: name))
+        }
+    }
+
+    #if DEBUG
+    /// DEBUG only: gives `--seed-demo` a login that holds a passkey, through the real passkey API.
+    public func debugSeedPasskey() async throws {
+        let caller = PasskeyCaller.web(origin: "https://webauthn.io", topOrigin: nil, crossOriginAllowed: false)
+        let json = try Generator.passkeyClientDataJSON(.create, challenge: Data((0..<32).map { _ in UInt8.random(in: 0...255) }), caller: caller)
+        let hash = Data(SHA256.hash(data: Data(json.utf8)))
+        let input = PasskeyCreateInput(
+            rpId: "webauthn.io", rpName: "WebAuthn.io",
+            userHandle: Data((0..<16).map { _ in UInt8.random(in: 0...255) }),
+            userName: "alex@example.com", userDisplayName: "Alex", algorithms: [-7],
+            clientDataHash: hash, userVerified: true, userVerificationRequired: false,
+            excludeCredentials: [], attachTo: nil)
+        _ = try await service.passkeyRegister(caller: caller, input)
+        await refresh()
+    }
+    #endif
+
+    /// Re-reads the device list. A failure keeps the list on screen.
+    public func refreshDevices() async {
+        guard phase == .unlocked else { return }
+        let session = sessionID
+        do {
+            let fresh = try await service.devices()
+            // A lock during the await already cleared the list; don't refill it on the locked screen.
+            guard session == sessionID, phase == .unlocked else { return }
+            devices = fresh
+        } catch {
+            handle(error)
+        }
+    }
+
+    /// Removes another device and rotates the vault key. Same back-off rules as `changePassword`; on success
+    /// the removal goes out promptly (ADR 0003 section 13).
+    public func removeDevice(id: Data, password: String, lost: Bool) async -> Bool {
+        guard !isWorking else { return false }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await service.removeDevice(id: id, password: password, lost: lost)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            await refreshDevices()
+            scheduleSync()
+            return true
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        return false
+    }
+
+    /// Added under the wrong-password message on the unlock screen when sync is on.
+    public static let syncedUnlockHint = "If you changed it on another device, this one still opens with the old password until it syncs."
+
+    /// Drops a pending kit so the current one keeps working.
+    public func cancelRecoveryRotation() async { await service.cancelRecoveryRotation() }
+
+    /// Re-reads whether the vault has a Recovery Kit.
+    public func refreshRecovery() async { hasRecovery = await service.hasRecovery }
+
+    public func unlock(password: String) async {
+        guard phase == .locked, !isWorking, remainingLockout() == 0 else { return }
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        await pendingLock?.value
+        do {
+            try await service.unlock(password: password)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            settings.lastPasswordUnlock = now()
+            await enterUnlocked()
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            let base = VaultError.wrongPassword.errorDescription ?? ""
+            errorMessage = syncServer == nil ? base : base + " " + Self.syncedUnlockHint
+        } catch {
+            if !noteThrottle(error) { errorMessage = message(for: error) }
+        }
+    }
+
+    /// Seconds left before another unlock attempt is allowed.
+    public func remainingLockout() -> TimeInterval { backoff.remaining(at: now()) }
+
+    /// The words shown while attempts are refused.
+    public static func lockoutMessage(seconds: Int) -> String {
+        "Too many tries. Try again in \(seconds) second\(seconds == 1 ? "" : "s")."
+    }
+
+    /// Locks the vault and drops every decrypted value this model holds.
+    public func lock() {
+        idleTask?.cancel()
+        idleTask = nil
+        syncLoopTask?.cancel()
+        syncLoopTask = nil
+        syncDebounceTask?.cancel()
+        syncDebounceTask = nil
+        activeSync?.cancel()
+        activeSync = nil
+        syncRun = nil
+        isSyncing = false
+        if syncStatus == .syncing { syncStatus = .idle }
+        items = []
+        trashedItems = []
+        devices = []
+        lastCopy = nil
+        pendingImport?.discard()
+        pendingImport = nil
+        importNeedsPassword = false
+        finishExport()
+        editorRequest = nil
+        recoveryKitRequest = nil
+        changePasswordRequested = false
+        importRequested = false
+        deleteForeverRequest = nil
+        emptyTrashRequested = false
+        exportRequested = false
+        generatorRequested = false
+        errorMessage = nil
+        authenticatedAt = nil
+        sessionID = UUID()
+        canEdit = true
+        if phase == .unlocked || phase == .starting || sessionHeld { phase = .locked }
+        sessionHeld = false
+        let service = service
+        pendingLock = Task { await service.lock() }
+    }
+
+    private func enterUnlocked() async {
+        canEdit = await service.canEdit
+        phase = .unlocked
+        lastActivity = now()
+        await refreshRecovery()
+        await refresh()
+        await refreshDevices()
+        startIdleWatch()
+        startSyncLoop()
+        #if os(macOS)
+        await refreshQuickUnlock()
+        #endif
+    }
+
+    /// For a vault just made by joining another device's vault: the service is already unlocked.
+    public func vaultJoined() async {
+        guard phase == .noVault else { return }
+        // A joiner seals its own recovery wrap to the vault's Recovery Kit (ADR 0003 §11), so the
+        // kit the sponsor's owner saved opens this device too; ask the vault rather than assume.
+        hasRecovery = await service.hasRecovery
+        authenticatedAt = monotonic()
+        await enterUnlocked()
+    }
+
+    // MARK: Quick unlock (macOS, ADR 0005)
+
+    #if os(macOS)
+    private func vaultIDForQuickUnlock() async -> String? {
+        // Not cached: the vault can be replaced (recovery, joining), and the lookup is cheap.
+        try? await service.vaultID()
+    }
+
+    /// Re-reads which methods are on for this vault.
+    public func refreshQuickUnlock() async {
+        guard phase != .noVault, let id = await vaultIDForQuickUnlock() else {
+            quickUnlockRaw = []
+            return
+        }
+        let store = quickStore
+        quickUnlockRaw = Set(QuickUnlockMethod.allCases.filter { store.isEnabled($0, vaultID: id) }.map(\.rawValue))
+    }
+
+    /// Unlocks with a quick-unlock method. The Secure Enclave step runs off the main actor (it waits for
+    /// Touch ID and runs PBKDF2). Does not open the recent-authentication window.
+    public func quickUnlock(_ m: QuickUnlockMethod, pin: String? = nil) async {
+        guard phase == .locked, !isWorking, quickUnlockAllowed else { return }
+        isWorking = true
+        errorMessage = nil
+        defer { isWorking = false }
+        await pendingLock?.value
+        guard let id = await vaultIDForQuickUnlock() else { return }
+        let store = quickStore
+        var secret: Data
+        do {
+            secret = try await Task.detached {
+                try store.unwrap(m, pin: pin, vaultID: id, reason: "Unlock Keylet")
+            }.value
+        } catch {
+            await quickUnlockFailed(error, method: m)
+            return
+        }
+        defer { Self.zero(&secret) }
+        do {
+            try await service.unlock(secret: secret)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            // No authenticatedAt: a quick unlock is not proof of the master password.
+            await enterUnlocked()
+        } catch VaultError.wrongPassword, VaultError.passwordRequired {
+            store.disableAll(vaultID: id)
+            await refreshQuickUnlock()
+            errorMessage = "Your master password changed. Enter it once to turn quick unlock back on."
+        } catch {
+            if !noteThrottle(error) { errorMessage = message(for: error) }
+        }
+    }
+
+    private func quickUnlockFailed(_ error: any Error, method m: QuickUnlockMethod) async {
+        guard let e = error as? QuickUnlockError else {
+            errorMessage = message(for: error)
+            return
+        }
+        switch e {
+        case .cancelled, .unavailable: break
+        case .notSet: await refreshQuickUnlock()
+        case .biometryLockout: errorMessage = "Touch ID is locked. Use your master password."
+        case .wrongPIN(let remaining):
+            errorMessage = remaining == 1 ? "Wrong PIN. 1 try left." : "Wrong PIN. \(remaining) tries left."
+        case .invalidPIN: errorMessage = "Enter your 4–8 digit PIN."
+        case .invalidated:
+            await refreshQuickUnlock()
+            errorMessage = m == .pin
+                ? "Too many wrong PINs. Use your master password."
+                : "Quick unlock was turned off. Use your master password."
+        }
+    }
+
+    /// Turns a method on. Needs the vault unlocked and the master password (same back-off as `verifyPassword`).
+    public func enableQuickUnlock(_ m: QuickUnlockMethod, password: String, pin: String?) async -> Bool {
+        guard phase == .unlocked, !isWorking else { return false }
+        if m == .pin, !QuickUnlockPIN.isValid(pin ?? "") {
+            errorMessage = "Enter your 4–8 digit PIN."
+            return false
+        }
+        guard await verifyPassword(password) else { return false }
+        guard phase == .unlocked else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        guard let id = await vaultIDForQuickUnlock() else {
+            errorMessage = "Couldn't turn on quick unlock."
+            return false
+        }
+        let store = quickStore
+        var secret: Data
+        do {
+            secret = try await service.unlockSecret()
+        } catch {
+            handle(error)
+            return false
+        }
+        defer { Self.zero(&secret) }
+        let copy = secret
+        do {
+            try await Task.detached { try store.enable(m, secret: copy, pin: pin, vaultID: id) }.value
+        } catch QuickUnlockError.invalidPIN {
+            errorMessage = "Enter your 4–8 digit PIN."
+            return false
+        } catch QuickUnlockError.unavailable {
+            errorMessage = "This isn't available on this Mac."
+            return false
+        } catch {
+            errorMessage = "Couldn't turn on quick unlock."
+            return false
+        }
+        settings.lastPasswordUnlock = now()
+        quickUnlockNeedsReenable = false
+        await refreshQuickUnlock()
+        return true
+    }
+
+    /// Turns a method off. No password needed.
+    public func disableQuickUnlock(_ m: QuickUnlockMethod) {
+        Task {
+            if let id = await vaultIDForQuickUnlock() { quickStore.disable(m, vaultID: id) }
+            await refreshQuickUnlock()
+        }
+    }
+
+    /// The Mac was unlocked (screen unlock): opens the vault if macLogin is on.
+    public func macDidUnlock() async {
+        guard phase == .locked, quickUnlockAllowed else { return }
+        await refreshQuickUnlock()
+        if quickUnlock.contains(.macLogin) { await quickUnlock(.macLogin) }
+    }
+
+    private static func zero(_ data: inout Data) {
+        data.withUnsafeMutableBytes { raw in
+            if let base = raw.baseAddress { memset(base, 0, raw.count) }
+        }
+    }
+    #endif
+
+    // MARK: Sync
+
+    /// One sync round. Does nothing when locked, when no server is set, or while another round runs.
+    /// Failures only set `syncStatus`; they never raise an alert.
+    public func syncNow() async {
+        guard phase == .unlocked, !isSyncing, let server = syncServer else { return }
+        isSyncing = true
+        syncStatus = .syncing
+        let run = UUID()
+        syncRun = run
+        let service = service, transport = syncTransport
+        let task = Task { try await service.sync(server: server, transport: transport) }
+        activeSync = task
+        let result = await task.result
+        // Locked (or locked and unlocked again) meanwhile: `lock()` already settled the status.
+        guard syncRun == run else { return }
+        isSyncing = false
+        activeSync = nil
+        guard phase == .unlocked else { syncStatus = .idle; return }
+        switch result {
+        case .success(let report):
+            if report.recordsReceived > 0 || report.segmentsDownloaded > 0 { await refresh() }
+            await refreshDevices()
+            syncStatus = .synced(now())
+        case .failure(let error):
+            if error is CancellationError || task.isCancelled { syncStatus = .idle; return }
+            if let e = error as? VaultError, e == .locked { syncStatus = .idle; return }
+            syncStatus = .failed(message(for: error))
+        }
+    }
+
+    private func startSyncLoop() {
+        syncLoopTask?.cancel()
+        syncLoopTask = Task { [weak self] in
+            await self?.syncNow()
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(30))
+                guard let self, !Task.isCancelled else { return }
+                await self.syncNow()
+            }
+        }
+    }
+
+    /// Syncs shortly after an edit; quick successive edits share one round.
+    private func scheduleSync() {
+        guard syncServer != nil, phase == .unlocked else { return }
+        syncDebounceTask?.cancel()
+        syncDebounceTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.5))
+            guard let self, !Task.isCancelled else { return }
+            await self.syncNow()
+        }
+    }
+
+    // MARK: Auto-lock
+
+    /// Call on user interaction; resets the idle timer.
+    public func noteActivity() { lastActivity = now() }
+
+    /// Locks if idle for longer than the setting. Returns true if it locked.
+    @discardableResult
+    public func lockIfIdle() -> Bool {
+        guard phase == .unlocked else { return false }
+        let limit = TimeInterval(settings.autoLockMinutes * 60)
+        guard now().timeIntervalSince(lastActivity) >= limit else { return false }
+        lock()
+        return true
+    }
+
+    private func startIdleWatch() {
+        idleTask?.cancel()
+        idleTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                guard let self, !Task.isCancelled else { return }
+                if self.lockIfIdle() { return }
+            }
+        }
+    }
+
+    // MARK: Items
+
+    public func refresh() async {
+        guard phase == .unlocked else { return }
+        let session = sessionID
+        do {
+            let all = try await service.items()
+            // A lock during the await already cleared the items; don't refill them on the locked screen.
+            guard session == sessionID, phase == .unlocked else { return }
+            let live = all.filter { !$0.trashed }
+            items = HeroSelection.displayOrder(live)
+            trashedItems = all.filter(\.trashed).sorted { $0.modifiedMs > $1.modifiedMs }
+        } catch {
+            handle(error)
+        }
+    }
+
+    public var hero: (item: ItemSummary, reason: HeroSelection.Reason)? {
+        HeroSelection.pick(from: items, lastUsedID: settings.lastUsedItemID)
+    }
+
+    public func search(_ query: String) async -> [ItemSummary] {
+        let trimmed = query.trimmingCharacters(in: .whitespaces)
+        guard phase == .unlocked, !trimmed.isEmpty else { return [] }
+        do {
+            return try await service.search(trimmed).filter { !$0.trashed }
+        } catch {
+            handle(error)
+            return []
+        }
+    }
+
+    public func login(id: String) async -> LoginRecord? {
+        do { return try await service.login(id: id) } catch { handle(error); return nil }
+    }
+
+    public func totp(id: String) async -> TotpCode? {
+        try? await service.totp(id: id)
+    }
+
+    /// Adds (`id == nil`) or updates a login. Returns the id on success.
+    @discardableResult
+    public func save(_ input: LoginInput, id: String?) async -> String? {
+        do {
+            let saved: String
+            if let id {
+                try await service.update(id: id, input)
+                saved = id
+            } else {
+                saved = try await service.add(input)
+            }
+            await refresh()
+            scheduleSync()
+            return saved
+        } catch {
+            handle(error)
+            return nil
+        }
+    }
+
+    public func trash(id: String) async { await mutate { try await $0.trash(id: id) } }
+    public func restore(id: String) async { await mutate { try await $0.restore(id: id) } }
+    public func deleteForever(id: String) async { await mutate { try await $0.deleteForever(id: id) } }
+
+    /// Deletes forever every login currently in the Trash, then refreshes.
+    public func emptyTrash() async {
+        let ids = trashedItems.map(\.id)
+        guard !ids.isEmpty else { return }
+        await mutate { service in
+            for id in ids { try await service.deleteForever(id: id) }
+        }
+    }
+
+    private func mutate(_ body: (VaultService) async throws -> Void) async {
+        do {
+            try await body(service)
+            await refresh()
+            scheduleSync()
+        } catch {
+            handle(error)
+        }
+    }
+
+    public func requestFind() { findTick += 1 }
+
+    // MARK: The site you're on (ADR 0006 §8)
+
+    /// Looks up the site the user is on right now and its logins. Call when the Pocket opens. Clears both
+    /// when there is no bridge, no site, or the vault is locked.
+    public func refreshCurrentSite() async {
+        #if DEBUG
+        // `--pocket-site`: a fixed site for screenshots when no browser reports.
+        if let site = debugSite, phase == .unlocked, let core = extensionBridge?.core,
+            let sections = try? await core.siteSections(for: site), !sections.isEmpty {
+            currentSite = site
+            siteSections = sections
+            return
+        }
+        #endif
+        guard phase == .unlocked, let core = extensionBridge?.core, let site = await core.currentSite(),
+            let sections = try? await core.siteSections(for: site), !sections.isEmpty
+        else {
+            if currentSite != nil { currentSite = nil }
+            if !siteSections.isEmpty { siteSections = .empty }
+            return
+        }
+        currentSite = site
+        siteSections = sections
+    }
+
+    /// Asks the browser to fill `itemID` into its current tab. False when the browser is gone.
+    public func fillInBrowser(itemID: String) async -> Bool {
+        noteActivity()
+        guard let site = currentSite, let core = extensionBridge?.core else { return false }
+        return await core.requestFill(itemID: itemID, site: site)
+    }
+
+    // MARK: Copy
+
+    /// - Parameter recordsUsage: false when the caller counts the use itself (the browser bridge does).
+    public func copy(_ kind: CopyKind, itemID: String, recordsUsage: Bool = true) async {
+        noteActivity()
+        let text: String?
+        switch kind {
+        case .password: text = await login(id: itemID)?.password
+        case .username: text = await login(id: itemID)?.username
+        case .code: text = await totp(id: itemID)?.code
+        }
+        guard let text, !text.isEmpty else { return }
+        write(text)
+        settings.lastUsedItemID = itemID
+        if recordsUsage { usage.record(itemID, at: now()) }
+        let event = CopyEvent(itemID: itemID, kind: kind)
+        lastCopy = event
+        announce(kind)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(1.6))
+            guard let self, self.lastCopy == event else { return }
+            self.lastCopy = nil
+        }
+    }
+
+    /// Copies text that is not a stored item field (a generated password, a field in the detail pane).
+    public func copyText(_ text: String) {
+        noteActivity()
+        write(text)
+    }
+
+    private func write(_ text: String) {
+        copyTick += 1
+        let seconds = settings.clipboardClearSeconds
+        let delay: TimeInterval? = seconds > 0 ? TimeInterval(seconds) : nil
+        let token = clipboard.copyConcealed(text, expiresIn: delay)
+        guard let delay, !clipboard.expiresNatively else { return }
+        let clipboard = clipboard
+        Task {
+            try? await Task.sleep(for: .seconds(delay))
+            clipboard.clearIfUnchanged(since: token)
+        }
+    }
+
+    private func announce(_ kind: CopyKind) {
+        let what = switch kind {
+        case .password: "Password copied"
+        case .username: "Username copied"
+        case .code: "Code copied"
+        }
+        AccessibilityNotification.Announcement(what).post()
+    }
+
+    // MARK: Errors
+
+    private func handle(_ error: any Error) {
+        if let e = error as? VaultError, e == .locked {
+            lock()
+            return
+        }
+        if let e = error as? VaultError, e == .readOnly { canEdit = false }
+        if let e = error as? VaultError, e == .wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+        }
+        if noteThrottle(error) { return }
+        errorMessage = message(for: error)
+    }
+
+    /// The core's own password throttle: feeds the UI back-off so the countdown shows. Returns true if handled.
+    private func noteThrottle(_ error: any Error) -> Bool {
+        guard case VaultError.tooManyAttempts(let ms)? = error as? VaultError else { return false }
+        backoff.recordThrottle(retryAfter: TimeInterval(ms) / 1000, at: now())
+        lockedOutUntil = backoff.lockedUntil
+        errorMessage = message(for: error)
+        return true
+    }
+
+    private func message(for error: any Error) -> String {
+        (error as? LocalizedError)?.errorDescription ?? "Something went wrong. Please try again."
+    }
+}
+
+/// A quick-unlock PIN is 4 to 8 ASCII digits.
+public enum QuickUnlockPIN {
+    public static func isValid(_ pin: String) -> Bool {
+        (4...8).contains(pin.utf8.count) && pin.utf8.allSatisfy { $0 >= 0x30 && $0 <= 0x39 }
+    }
+}

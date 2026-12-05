@@ -5,10 +5,10 @@
 ## 1. Transport
 - `extension ⇄ (Chrome native messaging, stdio) ⇄ keylet-nm ⇄ (Unix socket) ⇄ Keylet.app`.
 - `keylet-nm` is a small Swift command-line tool embedded at `Keylet.app/Contents/Helpers/keylet-nm`. It is a **dumb relay**: it never sees plaintext (§3 encrypts end to end between the extension and the app).
-- **Socket:** `<app Application Support>/kx.sock`, where Application Support is the sandbox container (`~/Library/Containers/app.tuck.Tuck/Data/Library/Application Support`). Mode 0600. The app removes a stale file before binding. A second app instance that finds a live socket does not steal it.
-- **The host shares the app's container:** it is signed with the App Sandbox entitlement and the code-signing identifier `app.tuck.Tuck`, so it gets the same container and reaches the socket with no "access data from other apps" prompt. Fallback, only if the spike (PLAN step 1) shows that fails: an unsandboxed host connecting to the container path. The result is recorded here.
-- **Spike (2026-11-28):** two separately built command-line tools, each ad-hoc signed with the sandbox entitlement, the same identifier and an embedded `__info_plist` (a sandboxed tool without one dies with SIGTRAP), shared `~/Library/Containers/<id>`. One bound `…/Application Support/kx.sock` and the other connected, with no prompt. The path for `app.tuck.Tuck` is 86 bytes against the 104-byte `sun_path` limit: the app refuses to start the bridge, and logs it, if the path is longer.
-- **Host manifest** `app.tuck.nm.json`: `allowed_origins` = the extension's fixed ID only (the manifest carries a public `key`, so the unpacked ID is stable). It is installed into each Chromium browser's `NativeMessagingHosts` folder that exists (Yab: `~/Library/Application Support/Yab/Chromium/NativeMessagingHosts`, Chrome, Edge, Brave, Arc) by `apple/scripts/install-native-host.sh`.
+- **Socket:** `<app Application Support>/kx.sock`, where Application Support is the sandbox container (`~/Library/Containers/app.keylet.Keylet/Data/Library/Application Support`). Mode 0600. The app removes a stale file before binding. A second app instance that finds a live socket does not steal it.
+- **The host shares the app's container:** it is signed with the App Sandbox entitlement and the code-signing identifier `app.keylet.Keylet`, so it gets the same container and reaches the socket with no "access data from other apps" prompt. Fallback, only if the spike (PLAN step 1) shows that fails: an unsandboxed host connecting to the container path. The result is recorded here.
+- **Spike (2026-11-28):** two separately built command-line tools, each ad-hoc signed with the sandbox entitlement, the same identifier and an embedded `__info_plist` (a sandboxed tool without one dies with SIGTRAP), shared `~/Library/Containers/<id>`. One bound `…/Application Support/kx.sock` and the other connected, with no prompt. The path for `app.keylet.Keylet` is 86 bytes against the 104-byte `sun_path` limit: the app refuses to start the bridge, and logs it, if the path is longer.
+- **Host manifest** `app.keylet.nm.json`: `allowed_origins` = the extension's fixed ID only (the manifest carries a public `key`, so the unpacked ID is stable). It is installed into each Chromium browser's `NativeMessagingHosts` folder that exists (Yab: `~/Library/Application Support/Yab/Chromium/NativeMessagingHosts`, Chrome, Edge, Brave, Arc) by `apple/scripts/install-native-host.sh`.
 - **Framing:**
   - Browser ⇄ host: Chrome's format, a u32 native-endian length then UTF-8 JSON.
   - Host ⇄ app: a u32 **big-endian** length then the same JSON bytes.
@@ -26,8 +26,8 @@
 1. ext → `{"t":"pair1","v":1,"ext_pk":E_s,"n_e":16 B,"name":"Yab"}`. `name` is a label for the app's list (≤ 40 chars, stripped of control characters).
 2. app → `{"t":"pair2","app_pk":A_s,"n_a":16 B}`. Both sides compute:
    - `ss = X25519(·,·)`
-   - `prk = HKDF-Extract(salt = "tuck/v1/ext/pair", ikm = ss ‖ E_s ‖ A_s ‖ n_e ‖ n_a)`
-   - `sas = u32be(HKDF-Expand(prk, "tuck/v1/ext/sas", 4)) mod 1 000 000`, shown as 6 digits zero-padded `123 456`
+   - `prk = HKDF-Extract(salt = "keylet/v1/ext/pair", ikm = ss ‖ E_s ‖ A_s ‖ n_e ‖ n_a)`
+   - `sas = u32be(HKDF-Expand(prk, "keylet/v1/ext/sas", 4)) mod 1 000 000`, shown as 6 digits zero-padded `123 456`
 3. The app shows "A browser wants to connect to Keylet. Does it show **123 456**?" with Allow / Don't Allow. The extension shows the same number and "Confirm in Keylet".
    - On Allow, the app stores `{E_s, name, paired_ms}` in `<container>/…/ext-paired.json` (0600) and replies `{"t":"pair3","ok":true}`. The extension stores `A_s`.
    - Otherwise it replies `{"t":"pair3","ok":false}`.
@@ -40,11 +40,11 @@
   2. The app looks up `E_s`. If it is unknown it replies `{"t":"unpaired"}` and closes. Otherwise it creates the ephemeral key `a_e`, with public `A_e`.
 - **Shared values:**
   - `ikm = X25519(a_e,E_e) ‖ X25519(a_s,E_e) ‖ X25519(a_e,E_s)`. The extension computes the same values as `X25519(e_e,A_e) ‖ X25519(e_e,A_s) ‖ X25519(e_s,A_e)`.
-  - `th = SHA-256("tuck/v1/ext/session" ‖ E_s ‖ A_s ‖ E_e ‖ A_e ‖ n)`.
-  - `okm = HKDF-SHA256(salt = th, ikm, info = "tuck/v1/ext/keys", 64)`, giving `k_e2a = okm[0..32]` and `k_a2e = okm[32..64]`.
+  - `th = SHA-256("keylet/v1/ext/session" ‖ E_s ‖ A_s ‖ E_e ‖ A_e ‖ n)`.
+  - `okm = HKDF-SHA256(salt = th, ikm, info = "keylet/v1/ext/keys", 64)`, giving `k_e2a = okm[0..32]` and `k_a2e = okm[32..64]`.
 - **AEAD:** AES-256-GCM, chosen because WebCrypto has no ChaCha20.
   - Nonce `= 0x00000000 ‖ u64be(counter)`; each direction starts at 0 and adds 1 per message.
-  - AAD `= "tuck/v1/ext/m" ‖ dir`, where `dir` = `0x01` e2a or `0x02` a2e.
+  - AAD `= "keylet/v1/ext/m" ‖ dir`, where `dir` = `0x01` e2a or `0x02` a2e.
   - A frame is `{"t":"m","d":b64u(ct‖tag)}`. The receiver tracks the counter and never takes it from the wire. Any AEAD failure, gap or replay closes the connection.
 - **Confirmation:**
   - The app replies `{"t":"open2","eph":A_e,"conf":b64u(AEAD(k_a2e, counter 0, pt = "", aad))}`. That proves the app holds `a_s`. App messages then use counters from 1.

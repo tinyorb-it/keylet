@@ -3,13 +3,13 @@
 
 use crate::clip::Clip;
 use crate::shell::Shell;
+use keylet_ext_host as host;
+use keylet_ext_host::{BridgeError, BridgeUi, BridgeVault, CopyField, VaultResult};
+use keylet_ffi::{self as core, KeyletError, KeyletVault};
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
-use tuck_ext_host as host;
-use tuck_ext_host::{BridgeError, BridgeUi, BridgeVault, CopyField, VaultResult};
-use tuck_ffi::{self as core, TuckError, TuckVault};
 use zeroize::Zeroizing;
 
 /// How long a pairing dialog waits for the owner.
@@ -18,7 +18,7 @@ pub const PAIR_TIMEOUT: Duration = Duration::from_secs(90);
 /// The one vault handle, shared by the commands and the bridge. `None` until a vault exists.
 #[derive(Default)]
 pub struct VaultSlot {
-    vault: RwLock<Option<Arc<TuckVault>>>,
+    vault: RwLock<Option<Arc<KeyletVault>>>,
     /// Called after the extension wrote to the vault (a login or a passkey), so the app can sync
     /// and refresh what Windows knows about the passkeys.
     on_write: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -40,31 +40,33 @@ impl VaultSlot {
         }
     }
 
-    pub fn handle(&self) -> Option<Arc<TuckVault>> {
+    pub fn handle(&self) -> Option<Arc<KeyletVault>> {
         self.vault.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn set(&self, v: Arc<TuckVault>) {
+    pub fn set(&self, v: Arc<KeyletVault>) {
         *self.vault.write().unwrap_or_else(|e| e.into_inner()) = Some(v);
     }
 
-    fn with<T>(&self, f: impl FnOnce(&TuckVault) -> Result<T, TuckError>) -> VaultResult<T> {
+    fn with<T>(&self, f: impl FnOnce(&KeyletVault) -> Result<T, KeyletError>) -> VaultResult<T> {
         let v = self.handle().ok_or(BridgeError::Locked)?;
         f(&v).map_err(|e| map_err(&e))
     }
 }
 
-pub fn map_err(e: &TuckError) -> BridgeError {
+pub fn map_err(e: &KeyletError) -> BridgeError {
     match e {
-        TuckError::Locked => BridgeError::Locked,
-        TuckError::NotFound => BridgeError::NotFound,
-        TuckError::InvalidInput { .. } => BridgeError::InvalidInput,
-        TuckError::ReadOnly => BridgeError::ReadOnly,
-        TuckError::PasskeyNotAllowed => BridgeError::PasskeyNotAllowed,
-        TuckError::PasskeyExcluded => BridgeError::PasskeyExcluded,
-        TuckError::PasskeyUnsupported => BridgeError::PasskeyUnsupported,
-        TuckError::PasskeyUserVerificationRequired => BridgeError::PasskeyUserVerificationRequired,
-        TuckError::PasskeyOccupied => BridgeError::PasskeyOccupied,
+        KeyletError::Locked => BridgeError::Locked,
+        KeyletError::NotFound => BridgeError::NotFound,
+        KeyletError::InvalidInput { .. } => BridgeError::InvalidInput,
+        KeyletError::ReadOnly => BridgeError::ReadOnly,
+        KeyletError::PasskeyNotAllowed => BridgeError::PasskeyNotAllowed,
+        KeyletError::PasskeyExcluded => BridgeError::PasskeyExcluded,
+        KeyletError::PasskeyUnsupported => BridgeError::PasskeyUnsupported,
+        KeyletError::PasskeyUserVerificationRequired => {
+            BridgeError::PasskeyUserVerificationRequired
+        }
+        KeyletError::PasskeyOccupied => BridgeError::PasskeyOccupied,
         _ => BridgeError::Other,
     }
 }
@@ -480,13 +482,13 @@ impl BridgeUi for HubUi {
 mod tests {
     use super::*;
     use crate::shell::NullShell;
-    use tuck_ffi::KdfClass;
+    use keylet_ffi::KdfClass;
 
-    fn slot_with_vault() -> (tempfile::TempDir, Arc<VaultSlot>, Arc<TuckVault>) {
+    fn slot_with_vault() -> (tempfile::TempDir, Arc<VaultSlot>, Arc<KeyletVault>) {
         let dir = tempfile::tempdir().unwrap();
         let keys = core::generate_device_keys().unwrap();
-        let v = TuckVault::create(
-            dir.path().join("v.tuckdb").to_string_lossy().into_owned(),
+        let v = KeyletVault::create(
+            dir.path().join("v.keyletdb").to_string_lossy().into_owned(),
             "bridge pass".into(),
             KdfClass::Constrained,
             keys,

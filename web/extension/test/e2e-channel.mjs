@@ -15,7 +15,7 @@ import { b64u, unb64u, beginHandshake, loadStaticKey, sealFrame, openFrame } fro
 
 const subtle = webcrypto.subtle;
 const PKCS8_X25519 = Buffer.from("302e020100300506032b656e04220420", "hex");
-const APP_SUPPORT = join(homedir(), "Library/Containers/app.tuck.Tuck/Data/Library/Application Support");
+const APP_SUPPORT = join(homedir(), "Library/Containers/app.keylet.Keylet/Data/Library/Application Support");
 const DEMO_ORIGIN = "https://mail.acme.example.com";
 
 // A fixed test identity, so the pub can be pre-seeded in ext-paired.json (skipping the pairing dialog).

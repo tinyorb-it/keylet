@@ -1312,7 +1312,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tuck-cbor"
+name = "keylet-cbor"
 version = "0.0.0"
 dependencies = [
  "thiserror",
@@ -1320,7 +1320,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tuck-crypto"
+name = "keylet-crypto"
 version = "0.0.0"
 dependencies = [
  "argon2",
@@ -1338,7 +1338,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "tuck-mailbox-interop"
+name = "keylet-mailbox-interop"
 version = "0.1.0"
 dependencies = [
  "axum",
@@ -1346,15 +1346,15 @@ dependencies = [
  "tempfile",
  "tokio",
  "tower",
- "tuck-cbor",
- "tuck-crypto",
- "tuck-sync",
- "tuck-sync-server",
- "tuck-vault",
+ "keylet-cbor",
+ "keylet-crypto",
+ "keylet-sync",
+ "keylet-sync-server",
+ "keylet-vault",
 ]
 
 [[package]]
-name = "tuck-passkey"
+name = "keylet-passkey"
 version = "0.0.0"
 dependencies = [
  "ed25519-dalek",
@@ -1363,12 +1363,12 @@ dependencies = [
  "psl",
  "sha2",
  "thiserror",
- "tuck-cbor",
+ "keylet-cbor",
  "zeroize",
 ]
 
 [[package]]
-name = "tuck-store"
+name = "keylet-store"
 version = "0.0.0"
 dependencies = [
  "rusqlite",
@@ -1376,18 +1376,18 @@ dependencies = [
 ]
 
 [[package]]
-name = "tuck-sync"
+name = "keylet-sync"
 version = "0.0.0"
 dependencies = [
  "sha2",
  "thiserror",
- "tuck-cbor",
- "tuck-crypto",
+ "keylet-cbor",
+ "keylet-crypto",
  "zeroize",
 ]
 
 [[package]]
-name = "tuck-sync-server"
+name = "keylet-sync-server"
 version = "0.1.0"
 dependencies = [
  "axum",
@@ -1402,16 +1402,16 @@ dependencies = [
 ]
 
 [[package]]
-name = "tuck-vault"
+name = "keylet-vault"
 version = "0.0.0"
 dependencies = [
  "sha2",
  "thiserror",
- "tuck-cbor",
- "tuck-crypto",
- "tuck-passkey",
- "tuck-store",
- "tuck-sync",
+ "keylet-cbor",
+ "keylet-crypto",
+ "keylet-passkey",
+ "keylet-store",
+ "keylet-sync",
  "zeroize",
 ]
 

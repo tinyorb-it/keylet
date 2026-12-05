@@ -1,8 +1,8 @@
 //! Errors as the UI sees them: `{code, message}` (API.md). Messages never hold secrets.
 
+use keylet_ffi::KeyletError;
 use keylet_platform::Error as PlatformError;
 use serde::Serialize;
-use tuck_ffi::TuckError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApiError {
@@ -36,12 +36,12 @@ impl ApiError {
     }
 }
 
-impl From<TuckError> for ApiError {
-    fn from(e: TuckError) -> Self {
+impl From<KeyletError> for ApiError {
+    fn from(e: KeyletError) -> Self {
         let msg = e.to_string();
         match e {
-            TuckError::WrongPassword => Self::new("wrong_password", "Wrong password."),
-            TuckError::TooManyAttempts { retry_after_ms } => Self::new(
+            KeyletError::WrongPassword => Self::new("wrong_password", "Wrong password."),
+            KeyletError::TooManyAttempts { retry_after_ms } => Self::new(
                 "rate_limited",
                 format!(
                     "Too many wrong passwords. Try again in {} seconds.",
@@ -50,34 +50,34 @@ impl From<TuckError> for ApiError {
             ),
             // Their own codes (CRYPTO section 11): a wrong archive password must never reach the
             // master-password back-off, so it is not `wrong_password`.
-            TuckError::ArchivePasswordRequired
-            | TuckError::ImportEncryptedBitwarden {
+            KeyletError::ArchivePasswordRequired
+            | KeyletError::ImportEncryptedBitwarden {
                 password_protected: true,
             } => Self::new("archive_password_required", msg),
-            TuckError::ArchiveWrongPassword => Self::new("archive_wrong_password", msg),
-            TuckError::Locked => Self::locked(),
-            TuckError::NotFound => Self::not_found(),
-            TuckError::WrongRecoveryKey | TuckError::InvalidRecoveryKey | TuckError::NoRecovery => {
-                Self::new("bad_recovery_key", msg)
-            }
+            KeyletError::ArchiveWrongPassword => Self::new("archive_wrong_password", msg),
+            KeyletError::Locked => Self::locked(),
+            KeyletError::NotFound => Self::not_found(),
+            KeyletError::WrongRecoveryKey
+            | KeyletError::InvalidRecoveryKey
+            | KeyletError::NoRecovery => Self::new("bad_recovery_key", msg),
             // A migrating vault needs the password once; the UI falls back to the password field.
-            TuckError::PasswordRequired => Self::new("wrong_password", msg),
-            TuckError::ReadOnly => Self::unsupported(msg),
-            TuckError::Io { .. } => Self::new("io", msg),
-            TuckError::NoPendingRecovery
-            | TuckError::InvalidInput { .. }
-            | TuckError::PasskeyNotAllowed
-            | TuckError::PasskeyUnsupported
-            | TuckError::PasskeyUserVerificationRequired
-            | TuckError::PasskeyExcluded
-            | TuckError::PasskeyOccupied
-            | TuckError::ImportTooLarge
-            | TuckError::ImportUnrecognized
-            | TuckError::ImportMalformed { .. }
-            | TuckError::ImportEncryptedBitwarden { .. }
-            | TuckError::WeakExportPassword
-            | TuckError::FileExists => Self::bad_request(msg),
-            TuckError::Corrupt | TuckError::ExtChannel | TuckError::Internal { .. } => {
+            KeyletError::PasswordRequired => Self::new("wrong_password", msg),
+            KeyletError::ReadOnly => Self::unsupported(msg),
+            KeyletError::Io { .. } => Self::new("io", msg),
+            KeyletError::NoPendingRecovery
+            | KeyletError::InvalidInput { .. }
+            | KeyletError::PasskeyNotAllowed
+            | KeyletError::PasskeyUnsupported
+            | KeyletError::PasskeyUserVerificationRequired
+            | KeyletError::PasskeyExcluded
+            | KeyletError::PasskeyOccupied
+            | KeyletError::ImportTooLarge
+            | KeyletError::ImportUnrecognized
+            | KeyletError::ImportMalformed { .. }
+            | KeyletError::ImportEncryptedBitwarden { .. }
+            | KeyletError::WeakExportPassword
+            | KeyletError::FileExists => Self::bad_request(msg),
+            KeyletError::Corrupt | KeyletError::ExtChannel | KeyletError::Internal { .. } => {
                 Self::internal(msg)
             }
         }
@@ -116,26 +116,26 @@ mod tests {
     #[test]
     fn maps_core_errors_to_codes() {
         assert_eq!(
-            ApiError::from(TuckError::WrongPassword).code,
+            ApiError::from(KeyletError::WrongPassword).code,
             "wrong_password"
         );
-        assert_eq!(ApiError::from(TuckError::Locked).code, "locked");
+        assert_eq!(ApiError::from(KeyletError::Locked).code, "locked");
         assert_eq!(
-            ApiError::from(TuckError::WrongRecoveryKey).code,
+            ApiError::from(KeyletError::WrongRecoveryKey).code,
             "bad_recovery_key"
         );
-        let r = ApiError::from(TuckError::TooManyAttempts {
+        let r = ApiError::from(KeyletError::TooManyAttempts {
             retry_after_ms: 1500,
         });
         assert_eq!(r.code, "rate_limited");
         assert!(r.message.contains("2 seconds"));
-        assert_eq!(ApiError::from(TuckError::FileExists).code, "bad_request");
+        assert_eq!(ApiError::from(KeyletError::FileExists).code, "bad_request");
         assert_eq!(
-            ApiError::from(TuckError::ArchiveWrongPassword).code,
+            ApiError::from(KeyletError::ArchiveWrongPassword).code,
             "archive_wrong_password"
         );
         assert_eq!(
-            ApiError::from(TuckError::ArchivePasswordRequired).code,
+            ApiError::from(KeyletError::ArchivePasswordRequired).code,
             "archive_password_required"
         );
         assert_eq!(ApiError::from(PlatformError::Cancelled).code, "cancelled");

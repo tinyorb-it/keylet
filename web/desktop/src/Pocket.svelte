@@ -246,7 +246,7 @@
           {/if}
           {#if item.hasPassword}
             <div class="field code-field">
-              <div style="min-width:0"><dt>Password</dt><dd class="trunc" style={shown !== null ? "font-family:var(--tuck-font-secret)" : ""}>{shown ?? "••••••••••"}</dd></div>
+              <div style="min-width:0"><dt>Password</dt><dd class="trunc" style={shown !== null ? "font-family:var(--keylet-font-secret)" : ""}>{shown ?? "••••••••••"}</dd></div>
               <span style="display:flex">
                 <button type="button" class="icon-btn" aria-label={shown !== null ? "Hide password" : "Show password"} aria-pressed={shown !== null} onclick={reveal}><Icon name="eye" /></button>
                 {@render copyBtn(item.id, "password", "Copy password", "copy")}

@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 license = "GPL-3.0-only"
 publish = false
-description = "Keylet for Windows and Linux: the Tauri 2 shell (tray Pocket, window, commands over TuckVault, extension bridge)"
+description = "Keylet for Windows and Linux: the Tauri 2 shell (tray Pocket, window, commands over KeyletVault, extension bridge)"
 
 # Its own workspace: the core workspace must not depend on Tauri.
 [workspace]
@@ -37,14 +37,14 @@ serde_json = "=1.0.154"
 tokio = { version = "=1.54.1", features = ["rt", "sync", "time"] }
 zeroize = "=1.9.1"
 thiserror = "=2.0.21"
-tuck-ffi = { path = "../../../core/tuck-ffi" }
-tuck-ext-host = { path = "../../../core/tuck-ext-host" }
+keylet-ffi = { path = "../../../core/keylet-ffi" }
+keylet-ext-host = { path = "../../../core/keylet-ext-host" }
 keylet-platform = { path = "../../../core/keylet-platform" }
-tuck-pair = { path = "../../../core/tuck-pair" }
-tuck-crypto = { path = "../../../core/tuck-crypto" }
+keylet-pair = { path = "../../../core/keylet-pair" }
+keylet-crypto = { path = "../../../core/keylet-crypto" }
 url = "=2.5.9"
 sha2 = "=0.11.1"
-tuck-sync = { path = "../../../core/tuck-sync" }
+keylet-sync = { path = "../../../core/keylet-sync" }
 # Sync transport (ADR 0007 section 9): rustls with the ring provider (no aws-lc, which needs cmake
 # and NASM on Windows) and the platform certificate verifier; no native-tls.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "blocking"] }

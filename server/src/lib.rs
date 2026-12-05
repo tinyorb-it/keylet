@@ -33,7 +33,7 @@ pub const EXPIRY_SECS: u64 = 90 * 24 * 3600;
 /// A proof-of-work challenge is valid this long.
 pub const POW_VALID_SECS: u64 = 600;
 
-const POW_LABEL: &[u8] = b"tuck/v1/pow";
+const POW_LABEL: &[u8] = b"keylet/v1/pow";
 
 /// Unix-seconds clock, injectable so tests can jump ahead.
 pub type Clock = Arc<dyn Fn() -> u64 + Send + Sync>;
@@ -397,7 +397,7 @@ async fn upload(
             (next, bytes, used)
         }
         None => {
-            let pow = headers.get("tuck-pow").and_then(|v| v.to_str().ok());
+            let pow = headers.get("keylet-pow").and_then(|v| v.to_str().ok());
             if !s.pow_valid(pow, &mbid) {
                 return Err(StatusCode::FORBIDDEN);
             }
@@ -539,7 +539,7 @@ async fn download(
     let mut resp = out.into_response();
     if take < listed.len() {
         resp.headers_mut().insert(
-            HeaderName::from_static("tuck-more"),
+            HeaderName::from_static("keylet-more"),
             HeaderValue::from_static("1"),
         );
     }

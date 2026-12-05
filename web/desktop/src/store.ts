@@ -53,7 +53,7 @@ export function hue(key: string): string {
     h ^= k.charCodeAt(i);
     h = Math.imul(h, 16777619) >>> 0;
   }
-  return `var(--tuck-mono-${HUES[h % HUES.length]})`;
+  return `var(--keylet-mono-${HUES[h % HUES.length]})`;
 }
 /** Site icons by host, fetched once per run (the app also caches them on disk). */
 const icons = new Map<string, Promise<SiteIcon | null>>();

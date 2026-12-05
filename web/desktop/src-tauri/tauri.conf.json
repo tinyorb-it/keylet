@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Keylet",
   "version": "0.1.0",
-  "identifier": "app.tuck.Tuck",
+  "identifier": "app.keylet.Keylet",
   "build": {
     "frontendDist": "../dist",
     "beforeBuildCommand": "pnpm run build"
@@ -51,7 +51,7 @@
         "section": "utils",
         "desktopTemplate": "../packaging/linux/keylet.desktop.hbs",
         "files": {
-          "/usr/share/polkit-1/actions/app.tuck.Tuck.policy": "../packaging/linux/app.tuck.Tuck.policy"
+          "/usr/share/polkit-1/actions/app.keylet.Keylet.policy": "../packaging/linux/app.keylet.Keylet.policy"
         }
       },
       "appimage": {

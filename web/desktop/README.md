@@ -1,13 +1,13 @@
 # Keylet desktop (Windows and Linux)
 
-The Tauri 2 shell: a tray icon with Pocket, the main window, the vault commands over `TuckVault`, the browser extension bridge, quick unlock, clipboard handling, session lock and (on Windows 11) the passkey plugin. See `docs/adr/0007-windows-linux-desktop.md` and `PLAN.md`.
+The Tauri 2 shell: a tray icon with Pocket, the main window, the vault commands over `KeyletVault`, the browser extension bridge, quick unlock, clipboard handling, session lock and (on Windows 11) the passkey plugin. See `docs/adr/0007-windows-linux-desktop.md` and `PLAN.md`.
 
 ## Layout
 - `src/`: Svelte UI. `build.mjs` bundles it into `dist/`.
 - `src-tauri/`: the Rust app (binary `keylet`) and `tauri.conf.json`.
 - `packaging/windows/`: sparse package manifest, NSIS hooks (`installer-hooks.nsh`).
 - `packaging/linux/`: polkit policy, `.desktop` file and template, AppStream metainfo.
-- `flatpak/app.tuck.Tuck.yml`: Flatpak manifest.
+- `flatpak/app.keylet.Keylet.yml`: Flatpak manifest.
 - `scripts/stage-sidecar.mjs`: builds `keylet-nm` and stages it as the Tauri sidecar.
 
 ## The keylet-nm sidecar
@@ -43,12 +43,12 @@ pnpm run build
 node scripts/stage-sidecar.mjs
 cd src-tauri && cargo tauri build        # bundle/deb/*.deb and bundle/appimage/*.AppImage
 ```
-The `.deb` depends on `libayatana-appindicator3-1` and `libwebkit2gtk-4.1-0`, and installs `/usr/share/polkit-1/actions/app.tuck.Tuck.policy` (action `app.tuck.Tuck.unlock`, `auth_self`). The AppImage cannot install the policy, so it does not offer the "Require my system password" option.
+The `.deb` depends on `libayatana-appindicator3-1` and `libwebkit2gtk-4.1-0`, and installs `/usr/share/polkit-1/actions/app.keylet.Keylet.policy` (action `app.keylet.Keylet.unlock`, `auth_self`). The AppImage cannot install the policy, so it does not offer the "Require my system password" option.
 
 ### Flatpak
 ```sh
 flatpak install flathub org.gnome.Platform//49 org.gnome.Sdk//49 org.freedesktop.Sdk.Extension.rust-stable//25.08 org.freedesktop.Sdk.Extension.node22//25.08
-flatpak-builder --user --install --force-clean build-dir flatpak/app.tuck.Tuck.yml
+flatpak-builder --user --install --force-clean build-dir flatpak/app.keylet.Keylet.yml
 ```
 The manifest builds with network access for now. TODO: offline cargo and node sources. A browser outside the sandbox cannot start the native host inside it, so the Flatpak build cannot pair the extension; Settings says so and points to the `.deb` or AppImage.
 
@@ -72,7 +72,7 @@ Not covered: native file dialogs (export/import call the commands directly), the
 Installers
 - [ ] NSIS installer runs without an admin prompt, installs per user, and the WebView2 bootstrapper runs if the runtime is missing. Installer is under 15 MB.
 - [ ] `keylet.exe` and `keylet-nm.exe` sit in the same folder. Start menu entry works.
-- [ ] Uninstall removes the app and the sparse package (`Get-AppxPackage app.tuck.Keylet` is empty). With no `.msix` bundled, install and uninstall still succeed.
+- [ ] Uninstall removes the app and the sparse package (`Get-AppxPackage app.keylet.Keylet` is empty). With no `.msix` bundled, install and uninstall still succeed.
 
 Tray, Pocket, window (Steps 3)
 - [ ] First start shows the tray icon and no window flash. Left click opens Pocket; Esc or focus loss closes it. Right click shows the menu.
@@ -81,7 +81,7 @@ Tray, Pocket, window (Steps 3)
 - [ ] Idle memory under 60 MB RSS with the window closed.
 
 Extension pairing (Step 3, ADR 0006)
-- [ ] Install the extension in Chrome and in Edge. Settings > Browser lists both as installed. `reg query HKCU\Software\Google\Chrome\NativeMessagingHosts\app.tuck.nm` and the Edge key point at `%LOCALAPPDATA%\Keylet\app.tuck.nm.json`.
+- [ ] Install the extension in Chrome and in Edge. Settings > Browser lists both as installed. `reg query HKCU\Software\Google\Chrome\NativeMessagingHosts\app.keylet.nm` and the Edge key point at `%LOCALAPPDATA%\Keylet\app.keylet.nm.json`.
 - [ ] Pair: the SAS words match in the browser and the app, and Cancel works. Fill, copy, TOTP, save a new login, and passkey create and sign in from the extension.
 - [ ] With the app closed, the extension launches it through `keylet-nm`. A locked vault shows Pocket unlock.
 - [ ] Check the pipe: `\\.\pipe\keylet-kx-<SID>` exists, and a second Windows user cannot open it.
@@ -106,7 +106,7 @@ Sync
 
 ## First-run checklist: Linux (Ubuntu 24.04 GNOME, plus KDE if possible)
 Installers
-- [ ] `sudo apt install ./keylet_*.deb` pulls the two dependencies. `/usr/share/polkit-1/actions/app.tuck.Tuck.policy` exists and `pkaction --action-id app.tuck.Tuck.unlock` lists it. Launcher entry and icon appear. `sudo apt remove keylet` cleans up.
+- [ ] `sudo apt install ./keylet_*.deb` pulls the two dependencies. `/usr/share/polkit-1/actions/app.keylet.Keylet.policy` exists and `pkaction --action-id app.keylet.Keylet.unlock` lists it. Launcher entry and icon appear. `sudo apt remove keylet` cleans up.
 - [ ] The AppImage runs (`chmod +x`), and does not show the polkit option.
 - [ ] Flatpak (if built): starts, shows the tray (needs the AppIndicator extension on GNOME), and says the extension cannot pair.
 
@@ -115,7 +115,7 @@ Tray, Pocket, window
 - [ ] Same vault operations as on Windows. Check Wayland and X11.
 
 Extension pairing
-- [ ] Chrome and Chromium (and Edge, Brave, Vivaldi if present): `~/.config/<browser>/NativeMessagingHosts/app.tuck.nm.json` exists and points at `keylet-nm`. Pair, fill, copy, TOTP, save, passkeys. The extension launches the app when closed.
+- [ ] Chrome and Chromium (and Edge, Brave, Vivaldi if present): `~/.config/<browser>/NativeMessagingHosts/app.keylet.nm.json` exists and points at `keylet-nm`. Pair, fill, copy, TOTP, save, passkeys. The extension launches the app when closed.
 - [ ] Socket `$XDG_RUNTIME_DIR/keylet/kx.sock` is 0600 in a 0700 directory. Unset `XDG_RUNTIME_DIR` and confirm the `~/.local/state/keylet/` fallback.
 
 Quick unlock

@@ -133,7 +133,7 @@ export const generatePassphrase = (opts: PassphraseOptions = {}) => call<string>
 export const estimateStrength = (password: string) => call<Strength>("estimate_strength", { password });
 
 // ---------------------------------------------------------------- import / export
-/** `password` opens an encrypted `.tuck` / protected Bitwarden file. A wrong one rejects `archive_wrong_password` (never `wrong_password`). */
+/** `password` opens an encrypted `.keylet` / protected Bitwarden file. A wrong one rejects `archive_wrong_password` (never `wrong_password`). */
 export const importBegin = (path: string, password?: string) => call<ImportPreview>("import_begin", { path, password });
 export const importCommit = (importId: string) => call<ImportResult>("import_commit", { importId });
 export const exportVault = (path: string, password: string) => call<number>("export", { path, password });

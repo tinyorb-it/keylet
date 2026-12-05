@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Builds the Tuck conformance example and runs it through both relying-party libraries.
+# Builds the Keylet conformance example and runs it through both relying-party libraries.
 set -euo pipefail
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-tmp="$(mktemp "${TMPDIR:-/tmp}/tuck-conformance.XXXXXX")"
+tmp="$(mktemp "${TMPDIR:-/tmp}/keylet-conformance.XXXXXX")"
 trap 'rm -f "$tmp"' EXIT
 
-(cd "$here/../../core" && cargo run -q -p tuck-passkey --example conformance) >"$tmp"
+(cd "$here/../../core" && cargo run -q -p keylet-passkey --example conformance) >"$tmp"
 
 cd "$here"
 npm ci --silent --no-audit --no-fund

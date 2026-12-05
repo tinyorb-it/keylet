@@ -1,0 +1,8 @@
+[package]
+name = "keylet-ble-desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Bluetooth LE central-role support for Windows and Linux desktops, built on btleplug"

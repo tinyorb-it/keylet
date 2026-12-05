@@ -139,7 +139,7 @@ Web pages the user visits (autofill + passkeys)                               bo
 | Threat | Mitigation | Residual risk |
 |---|---|---|
 | Malicious import file (parser bugs) | Rust parsers, fuzzed (`cargo-fuzz`), no network during import, size limits | |
-| Plain export left on disk | Re-auth, warning, 0600 permissions, delete reminder; `.tuck` encrypted export as the default | The user keeps the file anyway |
+| Plain export left on disk | Re-auth, warning, 0600 permissions, delete reminder; `.keylet` encrypted export as the default | The user keeps the file anyway |
 
 ### 5.10 Passkeys and TOTP
 | Threat | Mitigation | Residual risk |

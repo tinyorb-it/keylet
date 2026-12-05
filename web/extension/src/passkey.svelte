@@ -117,22 +117,22 @@
 </main>
 
 <style>
-  :global(html), :global(body) { margin: 0; background: var(--tuck-paper); overflow: hidden; }
+  :global(html), :global(body) { margin: 0; background: var(--keylet-paper); overflow: hidden; }
   main {
     box-sizing: border-box;
-    padding: var(--tuck-space-lg);
-    color: var(--tuck-ink);
-    background: var(--tuck-paper);
-    font: 13px/1.35 var(--tuck-font-ui);
+    padding: var(--keylet-space-lg);
+    color: var(--keylet-ink);
+    background: var(--keylet-paper);
+    font: 13px/1.35 var(--keylet-font-ui);
     -webkit-font-smoothing: antialiased;
     display: flex;
     flex-direction: column;
-    gap: var(--tuck-space-md);
+    gap: var(--keylet-space-md);
     min-height: 120px;
   }
   h1 { margin: 0; font-size: 15px; font-weight: 600; }
-  .lead { margin: 0; color: var(--tuck-ink-2); overflow-wrap: anywhere; }
-  .lead b { color: var(--tuck-ink); font-weight: 600; }
+  .lead { margin: 0; color: var(--keylet-ink-2); overflow-wrap: anywhere; }
+  .lead b { color: var(--keylet-ink); font-weight: 600; }
   ul { list-style: none; margin: 0; padding: 0; max-height: 200px; overflow-y: auto; display: flex; flex-direction: column; gap: 2px; }
   .row {
     all: unset;
@@ -140,26 +140,26 @@
     display: flex;
     flex-direction: column;
     width: 100%;
-    padding: 6px var(--tuck-space-sm);
-    border-radius: var(--tuck-radius-row);
+    padding: 6px var(--keylet-space-sm);
+    border-radius: var(--keylet-radius-row);
     cursor: pointer;
   }
-  .row:hover, .row:focus-visible { background: var(--tuck-fill); }
-  .row:focus-visible { outline: 2px solid var(--tuck-lining); outline-offset: -2px; }
+  .row:hover, .row:focus-visible { background: var(--keylet-fill); }
+  .row:focus-visible { outline: 2px solid var(--keylet-lining); outline-offset: -2px; }
   .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .user { color: var(--tuck-ink-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .err { margin: 0; color: var(--tuck-danger); font-size: 12px; }
-  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--tuck-space-sm); }
+  .user { color: var(--keylet-ink-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .err { margin: 0; color: var(--keylet-danger); font-size: 12px; }
+  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: var(--keylet-space-sm); }
   .actions button {
     all: unset;
     box-sizing: border-box;
-    padding: 7px var(--tuck-space-lg);
-    border-radius: var(--tuck-radius-button);
+    padding: 7px var(--keylet-space-lg);
+    border-radius: var(--keylet-radius-button);
     font-weight: 600;
     cursor: pointer;
   }
-  .actions button:focus-visible { outline: 2px solid var(--tuck-lining-ink); outline-offset: 2px; }
+  .actions button:focus-visible { outline: 2px solid var(--keylet-lining-ink); outline-offset: 2px; }
   .actions button:disabled { opacity: 0.55; cursor: default; }
-  .primary { background: var(--tuck-lining); color: var(--tuck-lining-on); }
-  .ghost { background: var(--tuck-fill); color: var(--tuck-ink); }
+  .primary { background: var(--keylet-lining); color: var(--keylet-lining-on); }
+  .ghost { background: var(--keylet-fill); color: var(--keylet-ink); }
 </style>

@@ -14,7 +14,7 @@ export const budgets = [
 
 if (import.meta.url === `file://${process.argv[1]}`) {
   const width = Math.max(...budgets.map(([target]) => target.length));
-  console.log("Tuck performance budgets (PLAN.md §8): not measured yet\n");
+  console.log("Keylet performance budgets (PLAN.md §8): not measured yet\n");
   for (const [target, budget] of budgets) console.log(`${target.padEnd(width)}  ${budget}`);
   process.exit(0);
 }

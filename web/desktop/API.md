@@ -27,7 +27,7 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 
 ## Import / export (UI picks the path with the dialog plugin)
 - `import_begin(path, password?) -> ImportPreview {importId, source, count, duplicates, warnings}`; `import_commit(importId) -> {added, skipped, duplicates}`.
-  - An encrypted `.tuck` / password-protected Bitwarden file needs `password` (the file's own, not the master password): without it `import_begin` errs `archive_password_required`; a wrong one errs `archive_wrong_password`. Neither is `wrong_password`, so they never reach the unlock back-off (CRYPTO §11).
+  - An encrypted `.keylet` / password-protected Bitwarden file needs `password` (the file's own, not the master password): without it `import_begin` errs `archive_password_required`; a wrong one errs `archive_wrong_password`. Neither is `wrong_password`, so they never reach the unlock back-off (CRYPTO §11).
 - `export(path, password) -> count` (re-auths with the master password; errs `wrong_password`).
 
 ## Quick unlock, extension, settings
@@ -64,7 +64,7 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 
 ## Backend behaviour the UI can rely on (step 3)
 - `copy_field(totp)` copies the current code; `reveal_field(totp)` returns the stored secret (for the editor). Other fields are the same in both.
-- `export(path, password)` picks the format from the file extension: `.csv` (default), `.json` (Bitwarden JSON), `.tuck` (encrypted archive; the master password is its password). It never overwrites a file (`bad_request`).
+- `export(path, password)` picks the format from the file extension: `.csv` (default), `.json` (Bitwarden JSON), `.keylet` (encrypted archive; the master password is its password). It never overwrites a file (`bad_request`).
 - `import_begin` reads CSV/JSON files. The preview's `duplicates` is always 0. At commit the core skips any login that is an exact copy of a live one (title, username, password, URLs, one-time code, notes), and passkeys for an account it already holds: `import_commit.duplicates` counts the skipped logins, `skipped` the entries the file held that Keylet does not import. Importing the same file twice adds nothing the second time.
 - `recovery_kit(password)` rotates the Recovery Key and returns the new one (the old kit stops working). Changing the master password, or recovering, turns every quick-unlock method off.
 - `quick_methods()` lists only what the OS offers: Windows `hello` + `session`; Linux `keyring` (+ `polkit` when the policy file is installed). It is empty on macOS dev builds. `keyring` and `polkit` share one keyring item, so enabling one disables the other.
@@ -74,5 +74,5 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 - Closing the main window destroys it; Keylet stays in the tray. Windows are created when first shown and a hidden Pocket is destroyed after 60 s, so idle Keylet runs no WebView2 processes. `--hidden` (used by Open at login) starts without showing it.
 - Sync runs on a worker thread: after an edit made through these commands (2 s debounce), after an unlock, and every 5 minutes while the vault is unlocked. Edits saved by the browser extension wait for the next round. The server address is kept in `sync.json` next to the settings. The transport is reqwest over rustls; redirects are never followed and nothing is logged.
 - Device keys live in the platform secure store (`keylet-platform::devkeys`: DPAPI blob, Secret Service item, or a 0600 file where there is no keyring). This device's name and platform are sealed into the vault for the Devices list.
-- Pairing uses the LAN only: the joiner broadcasts a UDP probe on port 47831 (the first word of the code, hashed), the sponsor answers with a TCP port, and the `tuck-pair` handshake runs over it. Bluetooth is not used yet.
+- Pairing uses the LAN only: the joiner broadcasts a UDP probe on port 47831 (the first word of the code, hashed), the sponsor answers with a TCP port, and the `keylet-pair` handshake runs over it. Bluetooth is not used yet.
 - `windowsPasskeys` (Windows only; the UI shows the switch only there): `settings_set({windowsPasskeys: true})` registers Keylet as a passkey provider in Windows (`add_authenticator`), `false` unregisters it. It errs `unsupported` (message shown to the user) without package identity or off Windows 11, and then saves nothing. While on, Keylet pushes passkey metadata (rp id, user handle, user name and display name, credential id; never keys) to Windows after each unlock and each passkey add or delete (the app, the extension, an import, trash or delete). Windows asks Keylet for passkeys through COM (`--plugin-activate` starts the app hidden); a locked vault tries Windows Hello, else shows the Pocket unlock and waits up to 60 s.

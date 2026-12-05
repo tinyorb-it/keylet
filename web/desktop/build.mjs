@@ -25,4 +25,4 @@ cpSync("index.html", "dist/index.html");
 cpSync("src/app.css", "dist/app.css");
 cpSync("../ui/src/tokens.css", "dist/tokens.css");
 cpSync("src/fonts", "dist/fonts", { recursive: true });
-console.log("@tuck/desktop: wrote dist/");
+console.log("@keylet/desktop: wrote dist/");

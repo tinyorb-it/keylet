@@ -1,7 +1,7 @@
 #if DEBUG
 import Foundation
-import TuckKit
-import TuckUI
+import KeyletKit
+import KeyletUI
 
 /// DEBUG-only: creates or unlocks a throwaway vault and fills it with obviously fake logins.
 enum DebugBootstrap {

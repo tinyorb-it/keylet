@@ -1,5 +1,5 @@
 [package]
-name = "tuck-fuzz"
+name = "keylet-fuzz"
 version = "0.0.0"
 edition = "2024"
 publish = false
@@ -9,8 +9,8 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
-tuck-import = { path = "../tuck-import" }
-tuck-crypto = { path = "../tuck-crypto", features = ["insecure-test-kdf"] }
+keylet-import = { path = "../keylet-import" }
+keylet-crypto = { path = "../keylet-crypto", features = ["insecure-test-kdf"] }
 serde_json = "=1.0.154"
 data-encoding = "=2.11.1"
 sha2 = "=0.11.1"
@@ -45,8 +45,8 @@ doc = false
 bench = false
 
 [[bin]]
-name = "import_tuck"
-path = "fuzz_targets/import_tuck.rs"
+name = "import_keylet"
+path = "fuzz_targets/import_keylet.rs"
 test = false
 doc = false
 bench = false

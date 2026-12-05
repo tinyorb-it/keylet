@@ -1,0 +1,31 @@
+[package]
+name = "keylet-ffi"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The UniFFI boundary that exposes the core to Swift and Kotlin"
+
+[lib]
+crate-type = ["lib", "staticlib"]
+
+[dependencies]
+libc = "=0.2.191"
+keylet-crypto = { path = "../keylet-crypto" }
+keylet-vault = { path = "../keylet-vault" }
+keylet-otp = { path = "../keylet-otp" }
+keylet-gen = { path = "../keylet-gen" }
+keylet-import = { path = "../keylet-import" }
+keylet-ext = { path = "../keylet-ext" }
+thiserror = "=2.0.21"
+zeroize = "=1.9.1"
+uniffi = "=0.32.2"
+
+[dev-dependencies]
+keylet-ext = { path = "../keylet-ext", features = ["test-util"] }
+# Fast KDF for tests only; ignored in release builds (CRYPTO §5.1).
+keylet-crypto = { path = "../keylet-crypto", features = ["insecure-test-kdf"] }
+tempfile = "=3.27.0"
+keylet-store = { path = "../keylet-store" }
+p256 = { version = "=0.14.0", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "pkcs8", "sha256"] }

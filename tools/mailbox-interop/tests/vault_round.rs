@@ -1,4 +1,4 @@
-//! `tuck-vault`'s sans-IO sync round against the real Tuck Sync server, in-process: two
+//! `keylet-vault`'s sans-IO sync round against the real Keylet Sync server, in-process: two
 //! vaults that are never online together converge through the mailbox.
 
 use axum::{
@@ -16,9 +16,9 @@ use std::sync::{
     atomic::{AtomicU64, Ordering},
 };
 use tower::ServiceExt;
-use tuck_crypto::random_bytes;
-use tuck_sync_server::{Config, Server};
-use tuck_vault::{
+use keylet_crypto::random_bytes;
+use keylet_sync_server::{Config, Server};
+use keylet_vault::{
     DeviceKeys, HttpMethod, HttpRequest, HttpResponse, ItemData, KdfParams, LockedVault, Login,
     SyncReport, SyncRound, UnlockedVault, Vault, Welcome, device_record,
 };
@@ -240,7 +240,7 @@ async fn a_password_change_reaches_the_other_device_through_the_mailbox() {
     let locked = LockedVault::open(&path).unwrap();
     assert!(matches!(
         locked.unlock(PW, keys(2)),
-        Err(tuck_vault::Error::WrongPassword)
+        Err(keylet_vault::Error::WrongPassword)
     ));
     locked.unlock(NEW, keys(2)).unwrap();
 }

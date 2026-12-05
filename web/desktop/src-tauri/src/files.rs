@@ -29,7 +29,7 @@ pub fn load_or_create_device_keys(dir: &Path, vault_id: &str) -> ApiResult<Zeroi
     if let Some(k) = devkeys::load(dir, vault_id).map_err(keys_error)? {
         return Ok(k);
     }
-    let keys = Zeroizing::new(tuck_ffi::generate_device_keys()?);
+    let keys = Zeroizing::new(keylet_ffi::generate_device_keys()?);
     std::fs::create_dir_all(dir)?;
     devkeys::save(dir, vault_id, &keys).map_err(keys_error)?;
     Ok(keys)
@@ -42,7 +42,7 @@ pub fn device_keys_in_file(dir: &Path, vault_id: &str) -> bool {
 
 fn quick_state_path(dir: &Path, vault_id: &str) -> ApiResult<PathBuf> {
     checked(vault_id)?;
-    Ok(dir.join(format!(".tuck-quick-state-{vault_id}.json")))
+    Ok(dir.join(format!(".keylet-quick-state-{vault_id}.json")))
 }
 
 /// The methods turned on for this vault. A missing or unreadable file means none.

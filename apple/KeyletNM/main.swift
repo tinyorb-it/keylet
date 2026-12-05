@@ -4,7 +4,7 @@ import AppKit
 import Darwin
 import Foundation
 
-let bundleID = "app.tuck.Tuck"
+let bundleID = "app.keylet.Keylet"
 let maxFromBrowser = 64 * 1024
 let maxToBrowser = 1024 * 1024
 

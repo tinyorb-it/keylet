@@ -9,8 +9,8 @@
 //!   first word, ADR 0003) to the broadcast address; the sponsor answers with its TCP port.
 //! - **Channel:** TCP, frames are `u32 BE length || bytes`. Before the emoji check a frame is at
 //!   most [`PRE_AUTH_MAX`] bytes.
-//! - **Joiner record:** `TuckVault::sponsor` needs the joiner's `DeviceRecord` (KDF class, name),
-//!   which `tuck-pair`'s Hello does not carry. The joiner sends it as one extra frame right after
+//! - **Joiner record:** `KeyletVault::sponsor` needs the joiner's `DeviceRecord` (KDF class, name),
+//!   which `keylet-pair`'s Hello does not carry. The joiner sends it as one extra frame right after
 //!   the emoji appear, and the sponsor accepts it only if its device id and three public keys equal
 //!   the signed Hello that the user is about to confirm. The KDF parameters are validated by the
 //!   core, the device name is sanitised by `sponsor`; both are visible to the LAN (not secret).
@@ -21,6 +21,10 @@
 //! One wrong code ends the handshake for good (CPace gives one guess), so a failed attempt ends the
 //! session and the user starts again with a new code.
 
+use keylet_crypto::DeviceKeys;
+use keylet_pair::code::{WordCode, lan_instance_name};
+use keylet_pair::{Handshake, HelloFields, State};
+use keylet_sync::op::DeviceRecord;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::io::{Read, Write};
@@ -28,14 +32,10 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
-use tuck_crypto::DeviceKeys;
-use tuck_pair::code::{WordCode, lan_instance_name};
-use tuck_pair::{Handshake, HelloFields, State};
-use tuck_sync::op::DeviceRecord;
 use zeroize::Zeroizing;
 
 pub const DISCOVERY_PORT: u16 = 47831;
-const MAGIC: &[u8] = b"TUCKPAIR1";
+const MAGIC: &[u8] = b"KEYLETPAIR1";
 /// Largest frame accepted before the emoji are confirmed.
 const PRE_AUTH_MAX: usize = 8 * 1024;
 /// Largest Welcome or export frame (`MAX_EXPORT_LEN` is 256 MiB).
@@ -424,7 +424,7 @@ pub struct SponsorConfig {
 }
 
 pub fn keys_from_blob(blob: &[u8]) -> Option<DeviceKeys> {
-    let arr: [u8; tuck_crypto::DEVICE_SECRET_LEN] = blob.try_into().ok()?;
+    let arr: [u8; keylet_crypto::DEVICE_SECRET_LEN] = blob.try_into().ok()?;
     Some(DeviceKeys::from_secret_bytes(&arr))
 }
 

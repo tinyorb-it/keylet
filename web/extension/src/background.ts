@@ -14,7 +14,7 @@ import type {
   UiState, ItemInfo, TotpInfo,
 } from "./types.ts";
 
-const HOST = "app.tuck.nm";
+const HOST = "app.keylet.nm";
 const REQ_TIMEOUT = 10_000;
 const PAIR_TIMEOUT = 120_000;
 const TOKEN_TTL = 5 * 60_000;

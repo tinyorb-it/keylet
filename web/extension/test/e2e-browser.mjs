@@ -10,8 +10,8 @@ import http from "node:http";
 const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-core");
 
 const REPO = "/Users/glory/Documents/All-Projects/passwordManager";
-const APP = `${process.env.HOME}/Library/Developer/Xcode/DerivedData/Tuck-ekxjrzvhmtegoueebbfvmnqcxmft/Build/Products/Debug/Keylet.app`;
-const CONTAINER = `${process.env.HOME}/Library/Containers/app.tuck.Tuck/Data/Library/Application Support`;
+const APP = `${process.env.HOME}/Library/Developer/Xcode/DerivedData/Keylet-ekxjrzvhmtegoueebbfvmnqcxmft/Build/Products/Debug/Keylet.app`;
+const CONTAINER = `${process.env.HOME}/Library/Containers/app.keylet.Keylet/Data/Library/Application Support`;
 const EXT = `${REPO}/web/extension/dist`;
 const ID = fs.readFileSync(`${REPO}/web/extension/extension-id.txt`, "utf8").trim();
 const work = process.argv[2];
@@ -30,7 +30,7 @@ const frameWith = (page, part) => until(() => page.frames().find((f) => f.url().
 
 // ---- app
 const vault = path.join(work, "vault");
-const appArgs = ["--vault-path", vault, "--seed-demo", "--defaults-suite", "tuckext-e2e", "--ext-namespace", "e2e",
+const appArgs = ["--vault-path", vault, "--seed-demo", "--defaults-suite", "keyletext-e2e", "--ext-namespace", "e2e",
   "--ext-auto-allow", "-ApplePersistenceIgnoreState", "YES"];
 const appLog = fs.openSync(path.join(work, "app.log"), "w");
 const app = spawn(`${APP}/Contents/MacOS/Keylet`, appArgs, { stdio: ["ignore", appLog, appLog] });
@@ -43,8 +43,8 @@ const udd = path.join(work, "profile");
 fs.mkdirSync(path.join(udd, "NativeMessagingHosts"), { recursive: true });
 const wrapper = path.join(work, "nm.sh");
 fs.writeFileSync(wrapper, `#!/bin/sh\nKEYLET_NM_NAMESPACE=e2e exec "${APP}/Contents/Helpers/keylet-nm" "$@"\n`, { mode: 0o755 });
-fs.writeFileSync(path.join(udd, "NativeMessagingHosts", "app.tuck.nm.json"), JSON.stringify({
-  name: "app.tuck.nm", description: "Keylet e2e", path: wrapper, type: "stdio", allowed_origins: [`chrome-extension://${ID}/`],
+fs.writeFileSync(path.join(udd, "NativeMessagingHosts", "app.keylet.nm.json"), JSON.stringify({
+  name: "app.keylet.nm", description: "Keylet e2e", path: wrapper, type: "stdio", allowed_origins: [`chrome-extension://${ID}/`],
 }));
 
 // ---- local http login page

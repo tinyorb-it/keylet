@@ -5,13 +5,13 @@ use axum::{
     http::{Method, Request, StatusCode, header::HeaderMap},
 };
 use http_body_util::BodyExt;
+use keylet_sync_server::{Config, Server};
 use sha2::{Digest, Sha256};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
 };
 use tower::ServiceExt;
-use tuck_sync_server::{Config, Server};
 
 const T0: u64 = 1_800_000_000;
 const DAY: u64 = 86_400;
@@ -81,7 +81,7 @@ async fn send(
 
 fn pow_ok(challenge: &[u8], mbid: &[u8], nonce: u64, bits: u32) -> bool {
     let mut h = Sha256::new();
-    h.update(b"tuck/v1/pow");
+    h.update(b"keylet/v1/pow");
     h.update(challenge);
     h.update(mbid);
     h.update(nonce.to_be_bytes());
@@ -135,7 +135,7 @@ async fn upload_raw(
 ) -> (StatusCode, Vec<u8>) {
     let mut h = vec![("authorization", bearer(tok))];
     if let Some(p) = pow {
-        h.push(("tuck-pow", p));
+        h.push(("keylet-pow", p));
     }
     let (s, _, b) = send(
         &t.app,
@@ -193,7 +193,7 @@ async fn download_status(
     if s != StatusCode::OK {
         return (s, (vec![], vec![], false));
     }
-    let more = h.get("tuck-more").is_some_and(|v| v == "1");
+    let more = h.get("keylet-more").is_some_and(|v| v == "1");
     let hn = u32::from_be_bytes(b[..4].try_into().unwrap()) as usize;
     let mut p = 4;
     let mut held = vec![];

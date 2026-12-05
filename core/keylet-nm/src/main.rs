@@ -80,7 +80,7 @@ impl Relay {
 
     fn connect() -> Option<Stream> {
         let ns = std::env::var("KEYLET_NM_NAMESPACE").ok();
-        let name = tuck_ext_host::default_name(ns.as_deref())
+        let name = keylet_ext_host::default_name(ns.as_deref())
             .ok()?
             .to_name()
             .ok()?;

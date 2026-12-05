@@ -2846,10 +2846,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "keylet-cbor"
+version = "0.0.0"
+dependencies = [
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-crypto"
+version = "0.0.0"
+dependencies = [
+ "argon2",
+ "chacha20poly1305",
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "hkdf",
+ "hmac",
+ "hpke",
+ "sha2 0.11.1",
+ "subtle",
+ "thiserror 2.0.21",
+ "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
 name = "keylet-desktop"
 version = "0.0.0"
 dependencies = [
+ "keylet-crypto",
+ "keylet-ext-host",
+ "keylet-ffi",
+ "keylet-pair",
  "keylet-platform",
+ "keylet-sync",
  "reqwest",
  "rustls",
  "serde",
@@ -2865,13 +2896,133 @@ dependencies = [
  "tempfile",
  "thiserror 2.0.21",
  "tokio",
- "tuck-crypto",
- "tuck-ext-host",
- "tuck-ffi",
- "tuck-pair",
- "tuck-sync",
  "url",
  "window-vibrancy",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-ext"
+version = "0.0.0"
+dependencies = [
+ "aes-gcm",
+ "getrandom 0.4.3",
+ "hkdf",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "x25519-dalek",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-ext-host"
+version = "0.0.0"
+dependencies = [
+ "data-encoding",
+ "getrandom 0.4.3",
+ "interprocess",
+ "keylet-ext",
+ "keylet-vault",
+ "libc",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "tokio",
+ "widestring",
+ "windows-sys 0.61.2",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-ffi"
+version = "0.0.0"
+dependencies = [
+ "keylet-crypto",
+ "keylet-ext",
+ "keylet-gen",
+ "keylet-import",
+ "keylet-otp",
+ "keylet-vault",
+ "libc",
+ "thiserror 2.0.21",
+ "uniffi",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-gen"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "thiserror 2.0.21",
+ "zxcvbn",
+]
+
+[[package]]
+name = "keylet-import"
+version = "0.0.0"
+dependencies = [
+ "aes",
+ "argon2",
+ "cbc",
+ "csv",
+ "data-encoding",
+ "hkdf",
+ "hmac",
+ "keylet-cbor",
+ "keylet-crypto",
+ "keylet-gen",
+ "keylet-otp",
+ "keylet-passkey",
+ "keylet-vault",
+ "pbkdf2",
+ "serde_json",
+ "sha2 0.11.1",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-otp"
+version = "0.0.0"
+dependencies = [
+ "data-encoding",
+ "hmac",
+ "sha1",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-pair"
+version = "0.0.0"
+dependencies = [
+ "chacha20poly1305",
+ "curve25519-dalek",
+ "hkdf",
+ "hmac",
+ "keylet-cbor",
+ "keylet-crypto",
+ "keylet-gen",
+ "sha2 0.11.1",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-passkey"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "getrandom 0.4.3",
+ "keylet-cbor",
+ "p256",
+ "psl",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
  "zeroize",
 ]
 
@@ -2884,17 +3035,51 @@ dependencies = [
  "futures-util",
  "getrandom 0.4.3",
  "hkdf",
+ "keylet-cbor",
  "oo7",
  "serde_json",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "tokio",
- "tuck-cbor",
  "windows",
  "windows-core",
  "windows-future",
  "winreg",
  "zbus 6.5.0",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-store"
+version = "0.0.0"
+dependencies = [
+ "rusqlite",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "keylet-sync"
+version = "0.0.0"
+dependencies = [
+ "keylet-cbor",
+ "keylet-crypto",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-vault"
+version = "0.0.0"
+dependencies = [
+ "keylet-cbor",
+ "keylet-crypto",
+ "keylet-passkey",
+ "keylet-store",
+ "keylet-sync",
+ "psl",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
  "zeroize",
 ]
 
@@ -5967,191 +6152,6 @@ name = "try-lock"
 version = "0.2.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
-
-[[package]]
-name = "tuck-cbor"
-version = "0.0.0"
-dependencies = [
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-crypto"
-version = "0.0.0"
-dependencies = [
- "argon2",
- "chacha20poly1305",
- "ed25519-dalek",
- "getrandom 0.4.3",
- "hkdf",
- "hmac",
- "hpke",
- "sha2 0.11.1",
- "subtle",
- "thiserror 2.0.21",
- "unicode-normalization",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-ext"
-version = "0.0.0"
-dependencies = [
- "aes-gcm",
- "getrandom 0.4.3",
- "hkdf",
- "sha2 0.11.1",
- "thiserror 2.0.21",
- "x25519-dalek",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-ext-host"
-version = "0.0.0"
-dependencies = [
- "data-encoding",
- "getrandom 0.4.3",
- "interprocess",
- "libc",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tuck-ext",
- "tuck-vault",
- "widestring",
- "windows-sys 0.61.2",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-ffi"
-version = "0.0.0"
-dependencies = [
- "libc",
- "thiserror 2.0.21",
- "tuck-crypto",
- "tuck-ext",
- "tuck-gen",
- "tuck-import",
- "tuck-otp",
- "tuck-vault",
- "uniffi",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-gen"
-version = "0.0.0"
-dependencies = [
- "getrandom 0.4.3",
- "thiserror 2.0.21",
- "zxcvbn",
-]
-
-[[package]]
-name = "tuck-import"
-version = "0.0.0"
-dependencies = [
- "aes",
- "argon2",
- "cbc",
- "csv",
- "data-encoding",
- "hkdf",
- "hmac",
- "pbkdf2",
- "serde_json",
- "sha2 0.11.1",
- "subtle",
- "thiserror 2.0.21",
- "tuck-cbor",
- "tuck-crypto",
- "tuck-gen",
- "tuck-otp",
- "tuck-passkey",
- "tuck-vault",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-otp"
-version = "0.0.0"
-dependencies = [
- "data-encoding",
- "hmac",
- "sha1",
- "sha2 0.11.1",
- "thiserror 2.0.21",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-pair"
-version = "0.0.0"
-dependencies = [
- "chacha20poly1305",
- "curve25519-dalek",
- "hkdf",
- "hmac",
- "sha2 0.11.1",
- "subtle",
- "thiserror 2.0.21",
- "tuck-cbor",
- "tuck-crypto",
- "tuck-gen",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-passkey"
-version = "0.0.0"
-dependencies = [
- "ed25519-dalek",
- "getrandom 0.4.3",
- "p256",
- "psl",
- "sha2 0.11.1",
- "thiserror 2.0.21",
- "tuck-cbor",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-store"
-version = "0.0.0"
-dependencies = [
- "rusqlite",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "tuck-sync"
-version = "0.0.0"
-dependencies = [
- "sha2 0.11.1",
- "thiserror 2.0.21",
- "tuck-cbor",
- "tuck-crypto",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-vault"
-version = "0.0.0"
-dependencies = [
- "psl",
- "sha2 0.11.1",
- "thiserror 2.0.21",
- "tuck-cbor",
- "tuck-crypto",
- "tuck-passkey",
- "tuck-store",
- "tuck-sync",
- "zeroize",
-]
 
 [[package]]
 name = "turboshake"

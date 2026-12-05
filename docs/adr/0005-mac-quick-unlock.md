@@ -49,3 +49,39 @@ On 2026-12-05 the internal name "Tuck" was removed everywhere: bundle and app id
 crate, module, package and type names, UserDefaults keys, env vars, crypto labels (`keylet/v1/…`),
 the `.keylet` archive (magic `KEYLETX1`), the pairing QR prefix `KEYLET1:` and the mDNS service.
 Vaults, archives and quick-unlock blobs made before that date do not open; start a fresh vault.
+
+## 7. Amendment 2026-12-05: "Stay unlocked" (round 8, #9)
+**Why:** the owner was asked for Touch ID far too often: every sleep, screen lock and idle lock, and, because the
+Pocket's view stays alive while its panel is hidden, a prompt could also appear with nobody looking at the Mac.
+
+**One unlock, three doors.** One unlock (Touch ID, PIN, Mac login or the master password) opens the vault for the
+Pocket, the vault window and the browser extension. Nothing re-prompts because a window or the Pocket opened while
+the vault is unlocked: the unlock prompts exist only on the locked screens. Touch ID is raised by a locked screen
+only when it is on screen (the vault window when it shows; the Pocket when its panel is visible), once per lock.
+
+**The policy**, Settings › Stay unlocked (`KeyletSettings.stayUnlocked`, `StayUnlocked`):
+
+| Choice | Locks when |
+|---|---|
+| **While I'm using this Mac** (default) | the Mac sleeps, the screen locks, or Keylet has been idle for the Auto-lock time (1/5/15/60 min, default 15). Same as before. |
+| **1 hour**, **4 hours**, **8 hours** (opt-in) | that long after the unlock, whatever the activity. Sleep and screen lock do **not** lock. The Auto-lock time is not used. |
+
+For every choice, quitting Keylet, logging out, restarting or the lock button/menu locks at once, and the idle/time
+check also runs the moment the Mac wakes (timers do not run during sleep), so a limit that passed while asleep locks
+before anything is shown.
+
+**Properties kept (§3, §4):**
+- Keys exist only in memory while unlocked; a lock drops them (`AppModel.lock()` is the only path, nothing new keeps
+  a key past it). Nothing about the policy is written next to the vault except the choice itself, in UserDefaults.
+- The default keeps "lock on system lock". Only the longer choices relax it, and only after the owner picks one; the
+  picker says in plain words that anyone who can use the unlocked Mac can open Keylet until the time is up.
+- A quick unlock is still not proof of the master password: the 14-day rule and the master-password checks for
+  Change Password, Recovery Kit, Export, device removal and turning methods on are unchanged.
+- The browser extension still follows the vault's lock state (ADR 0006); it never opens a locked vault.
+
+**Threat model change:** with a longer choice, someone at the unlocked, screen-locked Mac gains nothing from Keylet
+that they could not get without it for the macOS session itself (the vault process is running as the user and its
+keys are in its memory), but they no longer need the owner's finger or password for up to 8 hours. A stolen, powered-
+off or logged-out Mac is unchanged. That trade is why the default stays "While I'm using this Mac".
+
+**Not changed:** Windows (ADR 0007) gets the same policy in its own round; iOS keeps its background-lock rule.

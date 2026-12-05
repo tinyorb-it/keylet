@@ -5,7 +5,13 @@ import KeyletKit
 enum DeviceCopy {
     static let unnamed = "Unnamed device"
     static let removedConfirmation = "Removed. Your other devices get the change when they next sync."
-    static let pairingNote = "Pairing a new phone or computer arrives in a later update."
+    static let addDeviceTitle = "Add a device"
+    static let addDeviceBody = "A new phone or computer joins over your home or office network with a six-word code. Keylet for Mac can't start that pairing yet, so for now add this vault from a device that can, and it will appear here when it syncs."
+    static let addDeviceSteps = [
+        "Open Keylet on the new device and choose to join an existing vault.",
+        "Keep both devices on the same network.",
+        "Enter the six-word code the vault shows, then confirm the pictures match.",
+    ]
     static let readOnlyNote = "This device can't make changes, so it can't remove other devices."
     static let removeBody = "It stops getting your new changes. What's already on it stays there, so if it was lost or stolen, change your most important passwords."
 
@@ -76,10 +82,13 @@ struct DevicesView: View {
         content
             .task { await model.refreshDevices() }
             .onChange(of: model.sessionID) { removing = nil; confirmation = nil }
-            .onDisappear { confirmation = nil }
+            .onDisappear { confirmation = nil; model.endAddDevice() }
             #if os(iOS)
             .sheet(item: $removing) { device in
                 RemoveDeviceSheet(model: model, device: device, cancel: { removing = nil }, done: didRemove)
+            }
+            .sheet(isPresented: Binding(get: { model.addDeviceRequested }, set: { if !$0 { model.endAddDevice() } })) {
+                AddDeviceStep(done: model.endAddDevice)
             }
             #endif
     }
@@ -144,6 +153,8 @@ struct DevicesView: View {
     @ViewBuilder private var content: some View {
         if let removing {
             RemoveDeviceSheet(model: model, device: removing, cancel: { self.removing = nil }, done: didRemove)
+        } else if model.addDeviceRequested {
+            AddDeviceStep(done: model.endAddDevice)
         } else {
             list
         }
@@ -207,12 +218,10 @@ struct DevicesView: View {
 
     private var footer: some View {
         VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
-            Button { } label: { Label("Add a device", systemImage: "plus") }
+            Button(action: model.beginAddDevice) { Label(DeviceCopy.addDeviceTitle, systemImage: "plus") }
                 .buttonStyle(KeyletButtonStyle())
-                .disabled(true)
-            Text(DeviceCopy.pairingNote)
-                .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
-                .fixedSize(horizontal: false, vertical: true)
+                .disabled(!model.canEdit)
+                .accessibilityIdentifier("devices.add")
             if !model.canEdit {
                 Text(DeviceCopy.readOnlyNote)
                     .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
@@ -289,6 +298,46 @@ private struct DeviceRow: View {
     /// Same hue and badge as the picture; removed devices stay neutral and badge-less.
     private var avatar: some View {
         DeviceAvatar(device: device, size: KeyletTokens.Layout.deviceAvatar, badge: 10, hue: hue)
+    }
+}
+
+/// What "Add a device" shows. A sheet on iOS; on the Mac it replaces the list inside the Pocket.
+struct AddDeviceStep: View {
+    let done: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
+                Text(DeviceCopy.addDeviceTitle)
+                    .keyletType(KeyletTokens.Typography.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("addDevice.title")
+                Text(DeviceCopy.addDeviceBody)
+                    .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                    .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: KeyletTokens.Spacing.xs) {
+                    ForEach(Array(DeviceCopy.addDeviceSteps.enumerated()), id: \.offset) { i, step in
+                        Text("\(i + 1). \(step)")
+                            .keyletType(KeyletTokens.Typography.body)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                Button("Done", action: done)
+                    .keyletPrimaryButton()
+                    .accessibilityIdentifier("addDevice.done")
+            }
+            #if os(iOS)
+            .padding(KeyletTokens.Spacing.xl)
+            #else
+            .padding(.horizontal, KeyletTokens.Spacing.lg)
+            .padding(.bottom, KeyletTokens.Spacing.lg)
+            #endif
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        #if os(iOS)
+        .background(KeyletTokens.Colors.paper)
+        .presentationDetents([.medium, .large])
+        #endif
     }
 }
 

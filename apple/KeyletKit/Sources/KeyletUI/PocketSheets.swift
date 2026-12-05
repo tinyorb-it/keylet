@@ -110,20 +110,81 @@ struct CodesSheet: View {
 
 // MARK: - Generate
 
+/// Grows or shrinks a generated password by a few characters (#24), keeping what is already there.
+enum PasswordResizer {
+    /// Whether `c` belongs to a class the options turned on, and which.
+    private enum Class: CaseIterable { case lower, upper, digit, symbol }
+
+    private static func classOf(_ c: Character) -> Class? {
+        if c.isASCII, c.isLowercase { return .lower }
+        if c.isASCII, c.isUppercase { return .upper }
+        if c.isASCII, c.isNumber { return .digit }
+        if !c.isLetter, !c.isNumber { return .symbol }
+        return nil
+    }
+
+    private static func enabled(_ options: PasswordOptions) -> [Class] {
+        Class.allCases.filter {
+            switch $0 {
+            case .lower: options.lowercase
+            case .upper: options.uppercase
+            case .digit: options.digits
+            case .symbol: options.symbols
+            }
+        }
+    }
+
+    /// `text` at `length` characters. Longer: `fresh(n)` supplies `n` new random characters that follow the options
+    /// (the caller draws them from the secure generator). Shorter: the end is cut, and if that dropped a whole class
+    /// the options turned on, one character from a class that has spare ones is swapped for a fresh one of it.
+    static func resize(_ text: String, to length: Int, options: PasswordOptions,
+                       fresh: (_ count: Int) throws -> [Character]) rethrows -> String {
+        var chars = Array(text)
+        if length > chars.count {
+            chars += try fresh(length - chars.count)
+        } else if length < chars.count {
+            chars.removeLast(chars.count - length)
+        }
+        let wanted = enabled(options)
+        for missing in wanted where !chars.contains(where: { classOf($0) == missing }) {
+            // A character of the missing class, from a fresh sample.
+            var replacement: Character?
+            for _ in 0..<8 where replacement == nil {
+                replacement = try fresh(max(8, length)).first { classOf($0) == missing }
+            }
+            guard let replacement else { continue }
+            var counts: [Class: Int] = [:]
+            for c in chars { if let k = classOf(c) { counts[k, default: 0] += 1 } }
+            // Only swap out a character whose class keeps another one (or whose class is not wanted at all).
+            let spare = chars.indices.filter {
+                guard let k = classOf(chars[$0]) else { return true }
+                return !wanted.contains(k) || (counts[k] ?? 0) > 1
+            }
+            if let at = spare.randomElement() { chars[at] = replacement }
+        }
+        return String(chars)
+    }
+}
+
 @Observable
 final class GeneratorModel {
     enum Mode: String, CaseIterable { case password = "Password", passphrase = "Passphrase" }
 
-    var mode = Mode.password { didSet { regenerate() } }
-    var length = 20.0 { didSet { regenerate() } }
-    var lowercase = true { didSet { regenerate() } }
-    var uppercase = true { didSet { regenerate() } }
-    var digits = true { didSet { regenerate() } }
-    var symbols = true { didSet { regenerate() } }
-    var avoidAmbiguous = false { didSet { regenerate() } }
-    var words = 5.0 { didSet { regenerate() } }
-    var capitalize = false { didSet { regenerate() } }
-    var includeNumber = false { didSet { regenerate() } }
+    // A setter fires `didSet` even when the value did not change (a slider held at its end writes the same value
+    // on every drag event), so each one compares with the old value first.
+    var mode = Mode.password { didSet { if mode != oldValue { regenerate() } } }
+    /// Dragging changes the length by whole characters; the current password grows or shrinks, it is not replaced.
+    var length = 20.0 {
+        didSet { if Int(length) != Int(oldValue) { resizeCurrent() } }
+    }
+    var lowercase = true { didSet { if lowercase != oldValue { regenerate() } } }
+    var uppercase = true { didSet { if uppercase != oldValue { regenerate() } } }
+    var digits = true { didSet { if digits != oldValue { regenerate() } } }
+    var symbols = true { didSet { if symbols != oldValue { regenerate() } } }
+    var avoidAmbiguous = false { didSet { if avoidAmbiguous != oldValue { regenerate() } } }
+    var words = 5.0 { didSet { if Int(words) != Int(oldValue) { regenerate() } } }
+    var capitalize = false { didSet { if capitalize != oldValue { regenerate() } } }
+    var includeNumber = false { didSet { if includeNumber != oldValue { regenerate() } } }
 
     private(set) var output: Generated?
     private(set) var error: String?
@@ -131,6 +192,33 @@ final class GeneratorModel {
     init() { regenerate() }
 
     var rating: EntropyRating? { output.map { Generator.rating(forEntropyBits: $0.entropyBits) } }
+
+    private var passwordOptions: PasswordOptions {
+        PasswordOptions(length: UInt32(length), lowercase: lowercase, uppercase: uppercase,
+                        digits: digits, symbols: symbols, avoidAmbiguous: avoidAmbiguous)
+    }
+
+    /// The length changed: append or cut characters of the current password. Falls back to a fresh one when there
+    /// is none yet.
+    func resizeCurrent() {
+        guard mode == .password, let current = output?.text, !current.isEmpty else { return regenerate() }
+        let options = passwordOptions
+        do {
+            let text = try PasswordResizer.resize(current, to: Int(length), options: options) { count in
+                var sample = try Generator.password(PasswordOptions(
+                    length: UInt32(max(8, count)), lowercase: options.lowercase, uppercase: options.uppercase,
+                    digits: options.digits, symbols: options.symbols, avoidAmbiguous: options.avoidAmbiguous)).text
+                defer { sample = "" }
+                return Array(sample.shuffled().prefix(max(count, 0)))
+            }
+            // The entropy of a random password depends only on its options and length.
+            let bits = try Generator.password(options).entropyBits
+            output = Generated(text: text, entropyBits: bits)
+            error = nil
+        } catch {
+            regenerate()
+        }
+    }
 
     func regenerate() {
         do {
@@ -284,16 +372,26 @@ struct SettingsSheet: View {
                 }
                 #endif
 
+                #if os(macOS)
                 VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
-                    Text("Auto-lock after").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
+                    Text("Stay unlocked").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
                         .accessibilityHidden(true)
-                    Picker("Auto-lock after", selection: $settings.autoLockMinutes) {
-                        ForEach(KeyletSettings.autoLockChoices, id: \.self) {
-                            Text($0 == 60 ? "1 hr" : "\($0) min").tag($0)
-                        }
+                    Picker("Stay unlocked", selection: $settings.stayUnlocked) {
+                        ForEach(StayUnlocked.allCases) { Text($0.title).tag($0) }
                     }
                     .keyletSettingPicker()
+                    .accessibilityIdentifier("settings.stayUnlocked")
+                    Text(settings.stayUnlocked.summary)
+                        .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                        .fixedSize(horizontal: false, vertical: true)
                 }
+                #endif
+
+                #if os(macOS)
+                if settings.stayUnlocked == .whileUsing { autoLockPicker(settings) }
+                #else
+                autoLockPicker(settings)
+                #endif
 
                 VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
                     Text("Clear clipboard after").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
@@ -352,6 +450,20 @@ struct SettingsSheet: View {
                 .privacyCover()
         }
         #endif
+    }
+
+    private func autoLockPicker(_ settings: KeyletSettings) -> some View {
+        @Bindable var settings = settings
+        return VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
+            Text("Auto-lock after").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
+                .accessibilityHidden(true)
+            Picker("Auto-lock after", selection: $settings.autoLockMinutes) {
+                ForEach(KeyletSettings.autoLockChoices, id: \.self) {
+                    Text($0 == 60 ? "1 hr" : "\($0) min").tag($0)
+                }
+            }
+            .keyletSettingPicker()
+        }
     }
 
     private var passwordRow: some View {

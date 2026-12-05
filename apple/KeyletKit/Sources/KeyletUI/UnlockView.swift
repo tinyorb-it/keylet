@@ -14,6 +14,7 @@ public struct UnlockView: View {
     @State private var showNoKitNote = false
     @FocusState private var focused: Bool
     #if os(macOS)
+    @Environment(\.pocketPresentation) private var presentation
     @State private var pin = ""
     /// nil follows the default (PIN field when PIN is on and Touch ID isn't); set once the user toggles.
     @State private var pinChoice: Bool?
@@ -103,9 +104,11 @@ public struct UnlockView: View {
         .onAppear { focused = true }
         .task { await model.refreshRecovery() }
         #if os(macOS)
-        .task {
+        // The Pocket's view lives on while its panel is hidden, so it must not raise a Touch ID prompt nobody asked
+        // for (every lock used to). It asks once per lock, when the panel is actually shown.
+        .task(id: askingAllowed) {
             await model.refreshQuickUnlock()
-            guard !autoTriggered, offersTouchID, !recovering else { return }
+            guard askingAllowed, !autoTriggered, offersTouchID, !recovering else { return }
             autoTriggered = true
             await model.quickUnlock(.touchID)
         }
@@ -125,6 +128,9 @@ public struct UnlockView: View {
     }
 
     #if os(macOS)
+    /// The vault window asks as soon as it shows; the Pocket only while its panel is visible.
+    private var askingAllowed: Bool { !compact || presentation.isVisible }
+
     private var offersTouchID: Bool {
         model.quickUnlockAllowed && model.quickUnlock.contains(.touchID) && QuickUnlockStore.isTouchIDAvailable
     }

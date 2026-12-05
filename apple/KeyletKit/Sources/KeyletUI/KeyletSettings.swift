@@ -26,6 +26,17 @@ public final class KeyletSettings {
         }
     }
 
+    /// How long one unlock lasts (macOS). Default: while using the Mac.
+    public var stayUnlocked: StayUnlocked {
+        get {
+            access(keyPath: \.stayUnlocked)
+            return defaults.string(forKey: Keys.stayUnlocked).flatMap(StayUnlocked.init(rawValue:)) ?? .whileUsing
+        }
+        set {
+            withMutation(keyPath: \.stayUnlocked) { defaults.set(newValue.rawValue, forKey: Keys.stayUnlocked) }
+        }
+    }
+
     /// Seconds until a copied secret is cleared from the clipboard; 0 means never.
     public var clipboardClearSeconds: Int {
         get {
@@ -66,6 +77,7 @@ public final class KeyletSettings {
     private enum Keys {
         static let lastPasswordUnlock = "keylet.lastPasswordUnlock"
         static let autoLock = "keylet.autoLockMinutes"
+        static let stayUnlocked = "keylet.stayUnlocked"
         static let clipboardClear = "keylet.clipboardClearSeconds"
         static let lastUsed = "keylet.lastUsedItemID"
     }

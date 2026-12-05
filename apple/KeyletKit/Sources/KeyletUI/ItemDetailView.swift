@@ -61,6 +61,10 @@ struct ItemDetailView: View {
         }
         #if os(macOS)
         .toolbar { toolbarActions }
+        // The system's scroll-edge band under the toolbar is only as wide as the content column (520 pt), so it shows
+        // as a darker inset rectangle that flickers when a toolbar button is hovered. The column starts below the
+        // toolbar, so there is nothing to blend: no band.
+        .scrollEdgeEffectHidden(true, for: .top)
         #endif
         .confirmationDialog("Delete this login forever?", isPresented: $confirmDelete) {
             Button("Delete Forever", role: .destructive) {

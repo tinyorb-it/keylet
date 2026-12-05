@@ -76,6 +76,12 @@ final class KeyletAppDelegate: NSObject, NSApplicationDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { Self.presentVaultWindowIfMissing() }
     }
 
+    /// Closing the vault window keeps Keylet running in the menu bar (the Pocket, the browser extension and the
+    /// global shortcut all need the process). Stated here so a SwiftUI default can never quit the app instead;
+    /// Quit Keylet (⌘Q, or the menu bar item's menu) is the way out. The Dock icon and the Pocket's "Open the vault
+    /// window" bring the window back.
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
+
     private static func presentVaultWindowIfMissing() {
         let shown = NSApp.windows.contains { $0.identifier?.rawValue.contains(WindowID.vault) == true && $0.isVisible }
         guard !shown else { return }

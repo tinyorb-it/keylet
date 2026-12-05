@@ -92,6 +92,8 @@ public final class AppModel {
     public private(set) var hasRecovery = true
     /// Set by Settings (macOS shows it in the vault window); the flow itself lives in view state.
     public var recoveryKitRequest: RecoveryKitRequest?
+    /// True while the Devices screen shows its "Add a device" step (the button's action; cleared on lock).
+    public private(set) var addDeviceRequested = false
     /// Set by Settings on the Mac to show Change Password in the vault window.
     public var changePasswordRequested = false
     /// Set by Settings on the Mac to show Import / Export in the vault window.
@@ -145,6 +147,8 @@ public final class AppModel {
     /// reset at the start of every `readImport`; no error message is set for this case.
     public private(set) var importNeedsPassword = false
     @ObservationIgnored private var lastActivity: Date
+    /// When the vault was last unlocked; the "Stay unlocked" session limit counts from here.
+    @ObservationIgnored private var unlockedAt: Date?
     @ObservationIgnored private var started = false
     /// True while the vault is open in the service but the UI is still on a step that must finish
     /// first (the Recovery Kit after creating a vault, or after recovering). A lock ends it.
@@ -584,6 +588,14 @@ public final class AppModel {
     }
     #endif
 
+    /// "Add a device" was pressed: show its step. Only an unlocked vault that can write may sponsor a device.
+    public func beginAddDevice() {
+        guard phase == .unlocked, canEdit else { return }
+        addDeviceRequested = true
+    }
+
+    public func endAddDevice() { addDeviceRequested = false }
+
     /// Re-reads the device list. A failure keeps the list on screen.
     public func refreshDevices() async {
         guard phase == .unlocked else { return }
@@ -688,6 +700,7 @@ public final class AppModel {
         editorRequest = nil
         recoveryKitRequest = nil
         changePasswordRequested = false
+        addDeviceRequested = false
         importRequested = false
         deleteForeverRequest = nil
         emptyTrashRequested = false
@@ -695,6 +708,7 @@ public final class AppModel {
         generatorRequested = false
         errorMessage = nil
         authenticatedAt = nil
+        unlockedAt = nil
         sessionID = UUID()
         canEdit = true
         if phase == .unlocked || phase == .starting || sessionHeld { phase = .locked }
@@ -707,6 +721,7 @@ public final class AppModel {
         canEdit = await service.canEdit
         phase = .unlocked
         lastActivity = now()
+        unlockedAt = lastActivity
         await refreshRecovery()
         await refresh()
         await refreshDevices()
@@ -924,14 +939,25 @@ public final class AppModel {
     /// Call on user interaction; resets the idle timer.
     public func noteActivity() { lastActivity = now() }
 
-    /// Locks if idle for longer than the setting. Returns true if it locked.
+    /// Locks when the "Stay unlocked" policy says so: idle for the Auto-lock time (the default policy), or the chosen
+    /// hours since the unlock. Returns true if it locked.
     @discardableResult
     public func lockIfIdle() -> Bool {
         guard phase == .unlocked else { return false }
-        let limit = TimeInterval(settings.autoLockMinutes * 60)
-        guard now().timeIntervalSince(lastActivity) >= limit else { return false }
+        let current = now()
+        let shouldLock = settings.stayUnlocked.shouldLock(
+            idleFor: current.timeIntervalSince(lastActivity),
+            unlockedFor: current.timeIntervalSince(unlockedAt ?? lastActivity),
+            idleLimit: TimeInterval(settings.autoLockMinutes * 60))
+        guard shouldLock else { return false }
         lock()
         return true
+    }
+
+    /// The Mac went to sleep or locked its screen. The default policy locks; the longer ones stay unlocked until
+    /// their time is up (checked now, because timers do not run while the Mac sleeps).
+    public func systemDidLock() {
+        if settings.stayUnlocked.locksOnSystemLock { lock() } else { lockIfIdle() }
     }
 
     private func startIdleWatch() {

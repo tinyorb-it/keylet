@@ -163,7 +163,8 @@ private struct VaultBrowser: View {
                         .help("Lock Keylet (⌘L)")
                 }
             }
-            .navigationSplitViewColumnWidth(min: 240, ideal: 280, max: 360)
+            .navigationSplitViewColumnWidth(
+                min: SidebarSnap.minWidth, ideal: SidebarSnap.defaultWidth, max: SidebarSnap.maxWidth)
         } detail: {
             if let id = selection, let item = (model.items + model.trashedItems).first(where: { $0.id == id }) {
                 ItemDetailView(model: model, item: item) { selection = nil }
@@ -177,6 +178,10 @@ private struct VaultBrowser: View {
         }
         .syncSubtitle(model)
         #if os(macOS)
+        .sidebarSnapping()
+        // Esc with an item open closes it (back to "Select a login"). A sheet (the editor) takes Esc first, and the
+        // search field uses it to clear itself before it gets here.
+        .onExitCommand { if selection != nil { selection = nil } }
         .focusedSceneValue(\.selectedVaultItem, selectedItem)
         .focusedSceneValue(\.vaultSection, $section)
         .confirmationDialog("Empty the Trash?", isPresented: $model.emptyTrashRequested) {

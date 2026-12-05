@@ -58,6 +58,8 @@ pub struct ImportOutcome {
     pub invalid_skipped: u32,
     /// Logins added.
     pub added: u32,
+    /// Notes, cards, identities and SSH keys added.
+    pub other_added: u32,
     /// Imported passkeys dropped because the vault (or an earlier login in the batch) already
     /// holds a passkey for the same `(rp_id, user_handle)`; the login itself was still added.
     pub passkeys_already_present: u32,
@@ -123,6 +125,7 @@ impl UnlockedVault {
             .collect();
         let now = now_ms();
         let mut ids = Vec::with_capacity(logins.len());
+        let mut other = 0usize;
         let mut created_collections = Vec::new();
         let mut failed = None;
         // Resolve every imported collection once, up front: an empty Bitwarden folder is kept too.
@@ -209,6 +212,9 @@ impl UnlockedVault {
                 failed = Some(Error::from(e));
                 break;
             }
+            if !matches!(data, ItemData::Login(_)) {
+                other += 1;
+            }
             ids.push(id);
         }
         let r = self.commit();
@@ -219,7 +225,8 @@ impl UnlockedVault {
             return Err(e);
         }
         r?;
-        out.added = u32::try_from(ids.len()).unwrap_or(u32::MAX);
+        out.other_added = u32::try_from(other).unwrap_or(u32::MAX);
+        out.added = u32::try_from(ids.len() - other).unwrap_or(u32::MAX);
         Ok(out)
     }
 

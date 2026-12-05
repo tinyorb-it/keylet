@@ -15,6 +15,7 @@ mod big_alloc;
 #[global_allocator]
 static GLOBAL: big_alloc::BigAlloc = big_alloc::BigAlloc;
 
+mod items;
 mod pairing;
 
 use std::path::Path;
@@ -30,6 +31,10 @@ use zeroize::Zeroizing;
 mod account_history;
 pub use account_history::{
     GeneratorEntryRecord, GeneratorKindRecord, HistoryEntryRecord, HistoryFieldRecord,
+};
+pub use items::{
+    CardInput, CardRecord, CollectionRecord, IdentityInput, IdentityRecord, ItemKind, NoteInput,
+    NoteRecord, SshKeyRecord,
 };
 
 uniffi::setup_scaffolding!();
@@ -121,6 +126,26 @@ pub enum KeyletError {
     /// The caller passed something invalid.
     #[error("invalid input: {message}")]
     InvalidInput { message: String },
+    /// An item is over a limit or breaks a rule of its kind (a card number that is not 8 to 19
+    /// digits, an SSH key that does not parse, a note over 64 KiB). `message` is a fixed
+    /// description from the core and never contains item content.
+    #[error("invalid item: {message}")]
+    InvalidItem { message: String },
+    /// The call is for another kind of item (an item never changes its kind).
+    #[error("this item is of another kind")]
+    WrongItemKind,
+    /// The vault already holds the most collections it allows (500).
+    #[error("too many collections")]
+    TooManyCollections,
+    /// An item is already in the most collections it may be in (100).
+    #[error("the item is in too many collections")]
+    TooManyMemberships,
+    /// The SSH key file is protected by a passphrase; call again with it.
+    #[error("the SSH key needs its passphrase")]
+    SshPassphraseRequired,
+    /// The passphrase does not open the SSH key.
+    #[error("wrong SSH key passphrase")]
+    SshWrongPassphrase,
     /// A file-system or database problem.
     #[error("storage error: {message}")]
     Io { message: String },
@@ -155,6 +180,10 @@ impl From<keylet_vault::Error> for KeyletError {
             E::ItemTooLarge => Self::InvalidInput {
                 message: "this item is too large to sync".into(),
             },
+            E::InvalidItem(m) => Self::InvalidItem { message: m.into() },
+            E::WrongKind => Self::WrongItemKind,
+            E::TooManyCollections => Self::TooManyCollections,
+            E::TooManyMemberships => Self::TooManyMemberships,
             E::InvalidWelcome => Self::InvalidInput {
                 message: "invalid welcome".into(),
             },
@@ -400,20 +429,30 @@ pub struct SiteCandidateRecord {
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct ItemSummary {
     pub id: String,
+    pub kind: ItemKind,
     pub title: String,
+    /// One line under the title, by kind, never a secret: a login's username, a card's
+    /// "Visa •••• 4242", an identity's name or email, an SSH key's "ED25519 · SHA256:…", a
+    /// note's first line (or, in search results, the part of the body that matched).
+    pub subtitle: String,
     pub username: String,
     pub primary_host: Option<String>,
     pub has_totp: bool,
     pub favorite: bool,
     pub modified_ms: i64,
     pub trashed: bool,
+    /// The collections the item is in (collection item ids, hex), in sidebar order.
+    pub collections: Vec<String>,
 }
 
 impl From<keylet_vault::ItemSummary> for ItemSummary {
     fn from(s: keylet_vault::ItemSummary) -> Self {
         Self {
             id: hex_id(&s.id),
+            kind: s.kind.into(),
             title: s.title,
+            subtitle: s.subtitle,
+            collections: s.collections.iter().map(hex_id).collect(),
             username: s.username,
             primary_host: s.primary_host,
             has_totp: s.has_totp,
@@ -1245,7 +1284,9 @@ impl KeyletVault {
         let raw = parse_id(&id)?;
         self.with_unlocked(|v| {
             let item = v.get(&raw)?;
-            let ItemData::Login(l) = &item.data;
+            let ItemData::Login(l) = &item.data else {
+                return Err(keylet_vault::Error::WrongKind);
+            };
             Ok(LoginRecord {
                 id: hex_id(&item.id),
                 title: l.title.clone(),
@@ -1398,7 +1439,7 @@ impl KeyletVault {
                 .get(&raw)?
                 .as_login()
                 .cloned()
-                .ok_or(keylet_vault::Error::Corrupt)?;
+                .ok_or(keylet_vault::Error::WrongKind)?;
             v.update(&raw, to_login(input, base))
         })
     }
@@ -1423,7 +1464,9 @@ impl KeyletVault {
         let raw = parse_id(&id)?;
         self.with_unlocked(|v| {
             let item = v.get(&raw)?;
-            let ItemData::Login(l) = &item.data;
+            let ItemData::Login(l) = &item.data else {
+                return Ok(None);
+            };
             let Some(src) = l.totp.as_deref().filter(|t| !t.trim().is_empty()) else {
                 return Ok(None);
             };
@@ -1619,6 +1662,12 @@ pub struct ImportSkipped {
     pub empty: u32,
     pub too_large: u32,
     pub passkeys_unsupported: u32,
+    /// Entries whose own data is unusable: a card number that is not 8 to 19 digits, an SSH key
+    /// that does not parse, is passphrase-protected or does not match its public key.
+    pub invalid: u32,
+    /// Single values dropped from entries that were kept (a card expiry that is not a month and
+    /// a four-digit year).
+    pub fields_dropped: u32,
 }
 
 impl From<keylet_import::Skipped> for ImportSkipped {
@@ -1632,17 +1681,19 @@ impl From<keylet_import::Skipped> for ImportSkipped {
             empty: s.empty,
             too_large: s.too_large,
             passkeys_unsupported: s.passkeys_unsupported,
+            invalid: s.invalid,
+            fields_dropped: s.fields_dropped,
         }
     }
 }
 
-/// A parsed import file waiting for the user to confirm. The logins stay in Rust (zeroized on
+/// A parsed import file waiting for the user to confirm. The entries stay in Rust (zeroized on
 /// `discard`, on commit and on drop) and never cross the boundary.
 #[derive(uniffi::Object)]
 pub struct PendingImport {
     format: ImportFormat,
     skipped: ImportSkipped,
-    logins: Mutex<Option<Vec<Login>>>,
+    parsed: Mutex<Option<keylet_import::Imported>>,
 }
 
 impl std::fmt::Debug for PendingImport {
@@ -1652,14 +1703,17 @@ impl std::fmt::Debug for PendingImport {
 }
 
 impl PendingImport {
-    fn count(&self, f: impl Fn(&Login) -> bool) -> u32 {
-        let g = self.logins.lock().unwrap_or_else(|e| e.into_inner());
-        let n = g.as_ref().map_or(0, |v| v.iter().filter(|l| f(l)).count());
-        count_u32(n)
+    fn count(&self, f: impl Fn(&keylet_import::Imported) -> usize) -> u32 {
+        let g = self.parsed.lock().unwrap_or_else(|e| e.into_inner());
+        count_u32(g.as_ref().map_or(0, f))
     }
 
-    fn take(&self) -> Option<Vec<Login>> {
-        self.logins.lock().unwrap_or_else(|e| e.into_inner()).take()
+    fn of_kind(&self, kind: keylet_vault::ItemKind) -> u32 {
+        self.count(|i| i.items.iter().filter(|d| d.kind() == kind).count())
+    }
+
+    fn take(&self) -> Option<keylet_import::Imported> {
+        self.parsed.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 }
 
@@ -1675,15 +1729,41 @@ impl PendingImport {
 
     /// Logins still waiting to be committed; 0 after `discard` or a commit.
     pub fn login_count(&self) -> u32 {
-        self.count(|_| true)
+        self.count(|i| i.logins.len())
     }
 
     /// Of those, how many carry a passkey.
     pub fn passkey_count(&self) -> u32 {
-        self.count(|l| l.passkey.is_some())
+        self.count(|i| i.logins.iter().filter(|l| l.passkey.is_some()).count())
     }
 
-    /// Drops (and zeroizes) the parsed logins now.
+    /// Secure notes waiting to be committed.
+    pub fn note_count(&self) -> u32 {
+        self.of_kind(keylet_vault::ItemKind::Note)
+    }
+
+    /// Cards waiting to be committed.
+    pub fn card_count(&self) -> u32 {
+        self.of_kind(keylet_vault::ItemKind::Card)
+    }
+
+    /// Identities waiting to be committed.
+    pub fn identity_count(&self) -> u32 {
+        self.of_kind(keylet_vault::ItemKind::Identity)
+    }
+
+    /// SSH keys waiting to be committed.
+    pub fn ssh_key_count(&self) -> u32 {
+        self.of_kind(keylet_vault::ItemKind::SshKey)
+    }
+
+    /// Folders and collections of the file (Bitwarden folders and organisation collections
+    /// become collections). One named like a collection the vault already has joins it.
+    pub fn collection_count(&self) -> u32 {
+        self.count(|i| i.collections.len())
+    }
+
+    /// Drops (and zeroizes) the parsed entries now.
     pub fn discard(&self) {
         drop(self.take());
     }
@@ -1692,11 +1772,21 @@ impl PendingImport {
 /// What a committed import did.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Record)]
 pub struct ImportResult {
+    /// Logins added.
     pub added: u32,
     /// Imported passkeys dropped because the vault already had one for that account.
     pub passkeys_already_present: u32,
     /// Logins not added because the vault already holds an exact copy.
     pub duplicates_skipped: u32,
+    /// Notes, cards, identities and SSH keys added.
+    pub other_items_added: u32,
+    /// Collections created.
+    pub collections_added: u32,
+    /// Collections not created (the vault holds 500, or the name was empty); their memberships
+    /// were dropped.
+    pub collections_skipped: u32,
+    /// Entries the vault refused for a limit or rule of their kind.
+    pub invalid_skipped: u32,
 }
 
 /// A format Keylet can export to.
@@ -1717,6 +1807,40 @@ pub struct ExportSummary {
     pub passkeys: u32,
     /// Passkeys the chosen format cannot carry (CSV only).
     pub passkeys_left_out: u32,
+    pub notes: u32,
+    pub cards: u32,
+    pub identities: u32,
+    pub ssh_keys: u32,
+    /// Collections written (Bitwarden JSON writes them as folders).
+    pub collections: u32,
+    /// Items the format cannot hold at all (CSV: cards, identities and SSH keys).
+    pub items_left_out: u32,
+    /// Memberships the format cannot hold: Bitwarden keeps one folder per item, the first by
+    /// sidebar order.
+    pub memberships_left_out: u32,
+    /// Items carrying fields this version does not know, which plain-text formats never write.
+    pub unknown_fields_left_out: u32,
+    /// Trashed items and collections, which no export carries.
+    pub trashed_left_out: u32,
+}
+
+impl From<keylet_import::ExportReport> for ExportSummary {
+    fn from(r: keylet_import::ExportReport) -> Self {
+        Self {
+            logins: r.logins,
+            passkeys: r.passkeys,
+            passkeys_left_out: r.passkeys_left_out,
+            notes: r.notes,
+            cards: r.cards,
+            identities: r.identities,
+            ssh_keys: r.ssh_keys,
+            collections: r.collections,
+            items_left_out: r.items_left_out,
+            memberships_left_out: r.memberships_left_out,
+            unknown_fields_left_out: r.unknown_fields_left_out,
+            trashed_left_out: r.trashed_left_out,
+        }
+    }
 }
 
 fn count_u32(n: usize) -> u32 {
@@ -1778,32 +1902,39 @@ pub fn read_import_file(
     Ok(Arc::new(PendingImport {
         format: imported.format.into(),
         skipped: imported.skipped.into(),
-        logins: Mutex::new(Some(imported.logins)),
+        parsed: Mutex::new(Some(imported)),
     }))
 }
 
 #[uniffi::export]
 impl KeyletVault {
-    /// Adds the pending import's logins to this vault in one write. The pending import is
-    /// used up whatever the outcome: a second commit fails with `InvalidInput`, and a locked
-    /// vault drops (zeroizes) the logins.
+    /// Adds the pending import's entries (logins, notes, cards, identities, SSH keys) and its
+    /// collections to this vault. The pending import is used up whatever the outcome: a second
+    /// commit fails with `InvalidInput`, and a locked vault drops (zeroizes) the entries.
     pub fn import_commit(&self, pending: Arc<PendingImport>) -> Result<ImportResult, KeyletError> {
-        let logins = pending.take().ok_or_else(|| KeyletError::InvalidInput {
+        let imported = pending.take().ok_or_else(|| KeyletError::InvalidInput {
             message: "import already used".into(),
         })?;
-        let out = self.with_unlocked(|v| v.import_logins(logins))?;
+        let bundle = imported.into_bundle();
+        let out = self.with_unlocked(|v| v.import_bundle(bundle))?;
         Ok(ImportResult {
             added: out.added,
             passkeys_already_present: out.passkeys_already_present,
             duplicates_skipped: out.duplicates_skipped,
+            other_items_added: out.other_added,
+            collections_added: out.collections_added,
+            collections_skipped: out.collections_skipped,
+            invalid_skipped: out.invalid_skipped,
         })
     }
 
-    /// Writes every non-trashed login to a new file at `path` (mode 0600; an existing file is
+    /// Writes every non-trashed item to a new file at `path` (mode 0600; an existing file is
     /// never touched: `FileExists`). `master_password` is checked like any password check
-    /// (`WrongPassword`, `TooManyAttempts`). A `.keylet` archive needs a strong `export_password`
-    /// (`WeakExportPassword`) and is encrypted; the other formats are plain text. Slow for
-    /// archives (Argon2), so call it off the main thread.
+    /// (`WrongPassword`, `TooManyAttempts`). A `.keylet` archive (version 2: every item type and
+    /// the collections with every membership) needs a strong `export_password`
+    /// (`WeakExportPassword`) and is encrypted; Bitwarden JSON holds every type and writes
+    /// collections as folders; CSV holds logins and notes. The summary says what each format
+    /// left out. Slow for archives (Argon2), so call it off the main thread.
     pub fn export_to_file(
         &self,
         path: String,
@@ -1821,32 +1952,26 @@ impl KeyletVault {
         {
             return Err(KeyletError::WeakExportPassword);
         }
-        let logins = match &*self.guard()? {
-            State::Unlocked(v) => v.logins_for_export(&master_password)?,
+        let bundle = match &*self.guard()? {
+            State::Unlocked(v) => v.export_bundle(&master_password)?,
             _ => return Err(KeyletError::Locked),
         };
-        let with_passkey = logins.iter().filter(|l| l.passkey.is_some()).count();
-        let data: Zeroizing<Vec<u8>> = match format {
-            ExportFormat::KeyletArchive => keylet_import::export_keylet(
-                &logins,
+        let (data, report): (Zeroizing<Vec<u8>>, keylet_import::ExportReport) = match format {
+            ExportFormat::KeyletArchive => keylet_import::export_keylet_bundle(
+                &bundle,
                 export_password.as_deref().map_or("", String::as_str),
             )?,
             ExportFormat::BitwardenJson => {
-                let s = keylet_import::export_bitwarden_json(&logins);
-                Zeroizing::new(s.as_bytes().to_vec())
+                let e = keylet_import::export_bitwarden_json_bundle(&bundle);
+                (Zeroizing::new(e.json.as_bytes().to_vec()), e.report)
             }
             ExportFormat::Csv => {
-                let s = keylet_import::export_csv(&logins);
-                Zeroizing::new(s.as_bytes().to_vec())
+                let e = keylet_import::export_csv_bundle(&bundle);
+                (Zeroizing::new(e.csv.as_bytes().to_vec()), e.report)
             }
         };
-        let csv = format == ExportFormat::Csv;
-        let summary = ExportSummary {
-            logins: count_u32(logins.len()),
-            passkeys: if csv { 0 } else { count_u32(with_passkey) },
-            passkeys_left_out: if csv { count_u32(with_passkey) } else { 0 },
-        };
-        drop(logins);
+        drop(bundle);
+        let summary = ExportSummary::from(report);
 
         let mut opts = std::fs::OpenOptions::new();
         opts.write(true).create_new(true);

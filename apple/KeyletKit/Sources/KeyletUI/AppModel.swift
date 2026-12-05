@@ -1057,8 +1057,10 @@ public final class AppModel {
     }
 
     /// Adds (`id == nil`) or updates a login. Returns the id on success.
+    /// - Parameter generated: the password the editor's Generate button made, if any. When the login is saved with
+    ///   exactly that password it counts as used and goes into the generator history (#26).
     @discardableResult
-    public func save(_ input: LoginInput, id: String?) async -> String? {
+    public func save(_ input: LoginInput, id: String?, generated: String? = nil) async -> String? {
         do {
             let saved: String
             if let id {
@@ -1070,6 +1072,7 @@ public final class AppModel {
             await refresh()
             scheduleSync()
             Haptics.play(.save)
+            if let generated, generated == input.password { await recordGenerated(generated, kind: .password) }
             return saved
         } catch {
             handle(error)
@@ -1169,6 +1172,55 @@ public final class AppModel {
         noteActivity()
         write(text)
         AccessibilityNotification.Announcement("Copied").post()
+    }
+
+    // MARK: Account history (#35)
+
+    /// The past values of a login's fields, grouped by field for the History view. Empty when there are none, the
+    /// vault is locked or the item is gone.
+    public func itemHistory(id: String) async -> [HistorySection] {
+        do { return AccountHistory.sections(from: try await service.itemHistory(id: id)) } catch {
+            handle(error)
+            return []
+        }
+    }
+
+    /// Writes an old value back as the current one: an ordinary edit, so the value it replaces becomes history.
+    /// Refreshes the list (the detail pane reloads) and syncs. False if it did not go through.
+    @discardableResult
+    public func restoreHistoryValue(itemID: String, field: HistoryFieldRecord, value: String) async -> Bool {
+        noteActivity()
+        let done = await mutate { try await $0.restoreHistoryValue(id: itemID, field: field, value: value) }
+        if done { Haptics.play(.save) }
+        return done
+    }
+
+    // MARK: Generator history (#26)
+
+    /// The last 50 generated values this device remembers, newest first. Empty while locked.
+    public func generatorHistory() async -> [GeneratorEntryRecord] {
+        guard phase == .unlocked else { return [] }
+        do { return try await service.generatorHistory() } catch {
+            handle(error)
+            return []
+        }
+    }
+
+    /// Remembers a value the person copied or used. Never called for a slider tick or a regenerate.
+    public func recordGenerated(_ text: String, kind: GeneratorKindRecord) async {
+        guard phase == .unlocked else { return }
+        do { try await service.recordGenerated(text, kind: kind) } catch { handle(error) }
+    }
+
+    /// Copies a generated value (with the usual copy feedback) and remembers it.
+    public func copyGenerated(_ text: String, kind: GeneratorKindRecord) async {
+        copyText(text)
+        await recordGenerated(text, kind: kind)
+    }
+
+    public func clearGeneratorHistory() async {
+        guard phase == .unlocked else { return }
+        do { try await service.clearGeneratorHistory() } catch { handle(error) }
     }
 
     /// Whether `kind` of `itemID` was just copied (the "Copied" state of a row, button or code).

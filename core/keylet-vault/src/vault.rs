@@ -41,6 +41,14 @@ pub(crate) fn now_ms() -> i64 {
 mod transfer;
 pub use transfer::ImportOutcome;
 
+#[path = "history.rs"]
+mod history;
+pub use history::{HistoryEntry, HistoryField};
+
+#[path = "generator.rs"]
+mod generator;
+pub use generator::{GENERATOR_HISTORY_CAP, GeneratorEntry, GeneratorKind};
+
 fn engine_ms() -> u64 {
     u64::try_from(now_ms()).unwrap_or(0)
 }

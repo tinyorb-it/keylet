@@ -33,8 +33,8 @@ pub use kdf::{
     pw_verify_tag, unwrap_vk, wrap_vk,
 };
 pub use keys::{
-    AeadKey, Bwt, DeviceId, DiscoveryKey, ExportKey, ItemId, ItemKey, Kwk, Luk, MKey, Mbid, Mbt,
-    MetaKey, Olk, VaultId, VaultKey, derive, labels, mailbox_reader_id, random_bytes,
+    AeadKey, Bwt, DeviceId, DiscoveryKey, ExportKey, ItemId, ItemKey, Kwk, Lrk, Luk, MKey, Mbid,
+    Mbt, MetaKey, Olk, VaultId, VaultKey, derive, labels, mailbox_reader_id, random_bytes,
 };
 pub use recovery::{KIT_SYMBOLS, RecoveryKey, RecoveryKeyError, aad_rk_wrap, backup_id};
 pub use sealed::{

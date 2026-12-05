@@ -38,6 +38,8 @@ pub enum Kind {
     MailboxSegment = 0x09,
     /// Admin-key wrap, key `AWK`.
     AdminWrap = 0x0A,
+    /// Local-only record (never synced), key `LRK` (CRYPTO §5.7).
+    LocalRecord = 0x0B,
 }
 
 impl Kind {
@@ -53,6 +55,7 @@ impl Kind {
             0x08 => Self::Attachment,
             0x09 => Self::MailboxSegment,
             0x0A => Self::AdminWrap,
+            0x0B => Self::LocalRecord,
             other => return Err(Error::UnknownKind(other)),
         })
     }
@@ -88,6 +91,10 @@ pub mod aad {
     /// Kind 0x0A: `"keylet/v1/admin-wrap" ‖ vault_id ‖ device_id`.
     pub fn admin_wrap(vault_id: &VaultId, device_id: &DeviceId) -> Vec<u8> {
         cat(&[b"keylet/v1/admin-wrap", vault_id, device_id])
+    }
+    /// Kind 0x0B: `"keylet/v1/local" ‖ vault_id ‖ name`.
+    pub fn local_record(vault_id: &VaultId, name: &[u8]) -> Vec<u8> {
+        cat(&[b"keylet/v1/local", vault_id, name])
     }
     /// Kind 0x06: `"keylet/v1/meta" ‖ vault_id ‖ device_id`.
     pub fn device_meta(vault_id: &VaultId, device_id: &DeviceId) -> Vec<u8> {
@@ -357,5 +364,44 @@ mod tests {
             5u64.to_be_bytes()
         );
         assert_eq!(aad::attachment(&v, &i, &d, 9).len(), 13 + 16 * 3 + 4);
+    }
+
+    #[test]
+    fn local_record_is_bound_to_vault_and_name() {
+        let (v, other_v) = ([1u8; 16], [2u8; 16]);
+        let k = crate::Lrk::from_bytes([5; 32]);
+        let e = seal(
+            Kind::LocalRecord,
+            &k,
+            2,
+            b"secret",
+            &aad::local_record(&v, b"generator_history"),
+        )
+        .unwrap();
+        assert_eq!(e[3], 0x0B);
+        assert_eq!(peek_header(&e).unwrap(), (Kind::LocalRecord, 2));
+        let open_as = |vault: &VaultId, name: &[u8]| {
+            open(
+                Kind::LocalRecord,
+                &k,
+                2,
+                &e,
+                &aad::local_record(vault, name),
+            )
+        };
+        assert_eq!(&**open_as(&v, b"generator_history").unwrap(), b"secret");
+        assert_eq!(open_as(&other_v, b"generator_history"), Err(Error::Decrypt));
+        assert_eq!(open_as(&v, b"other"), Err(Error::Decrypt));
+        // An item payload key must not open a local record, whatever the context.
+        assert_eq!(
+            open(
+                Kind::ItemPayload,
+                &k,
+                2,
+                &e,
+                &aad::local_record(&v, b"generator_history")
+            ),
+            Err(Error::WrongKind)
+        );
     }
 }

@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 4;
+pub const SCHEMA_VERSION: u32 = 5;
 
 /// Store errors. Messages never include blob contents.
 #[derive(Debug, thiserror::Error)]
@@ -150,6 +150,13 @@ const V3_TABLES: &str = "CREATE TABLE ops (
     );
     CREATE UNIQUE INDEX ops_log ON ops (device_id, seq) WHERE pending = 0;";
 
+/// Device-local records that are never synced (CRYPTO §5.7). `name` is plaintext and fixed by
+/// the code (not user data); `record` is an envelope.
+const V5_TABLES: &str = "CREATE TABLE IF NOT EXISTS local_records (
+        name TEXT PRIMARY KEY,
+        record BLOB NOT NULL
+    );";
+
 fn u32_of(v: i64) -> Result<u32, Error> {
     u32::try_from(v).map_err(|_| Error::Malformed)
 }
@@ -236,6 +243,7 @@ impl Store {
             );",
         )?;
         tx.execute_batch(V3_TABLES)?;
+        tx.execute_batch(V5_TABLES)?;
         tx.execute(
             "INSERT INTO meta (id, schema_version, vault_id, device_id, epoch, salt_pw,
                                kdf_m, kdf_t, kdf_p, wrap_pw, rpk, recovery_wrap,
@@ -332,6 +340,19 @@ impl Store {
                  COMMIT;",
             );
             if let Err(e) = r {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(e.into());
+            }
+        }
+        if from < 5 {
+            // v4 -> v5: device-local records (the generator history; CRYPTO §5.7).
+            let sql = format!(
+                "BEGIN IMMEDIATE;
+                 {V5_TABLES}
+                 UPDATE meta SET schema_version = 5;
+                 COMMIT;"
+            );
+            if let Err(e) = self.conn.execute_batch(&sql) {
                 let _ = self.conn.execute_batch("ROLLBACK");
                 return Err(e.into());
             }
@@ -567,6 +588,36 @@ impl Store {
         Ok(self
             .conn
             .execute("DELETE FROM items WHERE item_id = ?1", [item_id])?
+            > 0)
+    }
+
+    /// Reads one device-local record (an envelope), or `None`.
+    pub fn local_record(&self, name: &str) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT record FROM local_records WHERE name = ?1",
+                [name],
+                |r| r.get(0),
+            )
+            .optional()?)
+    }
+
+    /// Inserts or replaces a device-local record. Never synced, never part of an export.
+    pub fn put_local_record(&self, name: &str, record: &[u8]) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO local_records (name, record) VALUES (?1, ?2)
+             ON CONFLICT(name) DO UPDATE SET record = excluded.record",
+            params![name, record],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes a device-local record. Returns whether one existed.
+    pub fn delete_local_record(&self, name: &str) -> Result<bool, Error> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM local_records WHERE name = ?1", [name])?
             > 0)
     }
 
@@ -824,7 +875,7 @@ mod tests {
             .unwrap();
         }
         let s = Store::open(&p).unwrap();
-        assert_eq!(version(&s), 4);
+        assert_eq!(version(&s), SCHEMA_VERSION);
         let m = s.meta().unwrap();
         assert_eq!(
             (m.admin_pk, m.admin_wrap, m.admin_rk_wrap),
@@ -1062,5 +1113,40 @@ mod tests {
         assert!(r.is_err());
         assert!(s.ops().unwrap().is_empty());
         assert_eq!(s.sync_state().unwrap(), None);
+    }
+
+    #[test]
+    fn local_records_roundtrip_replace_and_delete() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = Store::create(&dir.path().join("v.db"), &meta()).unwrap();
+        assert_eq!(s.local_record("generator_history").unwrap(), None);
+        s.put_local_record("generator_history", b"one").unwrap();
+        s.put_local_record("other", b"x").unwrap();
+        s.put_local_record("generator_history", b"two").unwrap();
+        assert_eq!(
+            s.local_record("generator_history").unwrap(),
+            Some(b"two".to_vec())
+        );
+        assert!(s.delete_local_record("generator_history").unwrap());
+        assert!(!s.delete_local_record("generator_history").unwrap());
+        assert_eq!(s.local_record("generator_history").unwrap(), None);
+        assert_eq!(s.local_record("other").unwrap(), Some(b"x".to_vec()));
+    }
+
+    #[test]
+    fn v4_database_migrates_and_gains_local_records() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v4.db");
+        let s = Store::create(&p, &meta()).unwrap();
+        s.conn
+            .execute_batch("DROP TABLE local_records; UPDATE meta SET schema_version = 4;")
+            .unwrap();
+        drop(s);
+        let s = Store::open(&p).unwrap();
+        assert_eq!(version(&s), SCHEMA_VERSION);
+        s.put_local_record("n", b"v").unwrap();
+        drop(s);
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.local_record("n").unwrap(), Some(b"v".to_vec()));
     }
 }

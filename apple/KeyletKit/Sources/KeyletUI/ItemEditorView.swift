@@ -15,6 +15,8 @@ public struct ItemEditorView: View {
     @State private var notes = ""
     @State private var favorite = false
     @State private var revealed = false
+    /// The password the Generate button last made; if the login is saved with exactly it, it counts as used (#26).
+    @State private var generatedPassword: String?
     @State private var loaded = false
     @State private var saving = false
     @State private var confirmTrash = false
@@ -217,6 +219,7 @@ public struct ItemEditorView: View {
     private func generate() {
         if let generated = try? Generator.password() {
             password = generated.text
+            generatedPassword = generated.text
             revealed = true
         }
     }
@@ -253,7 +256,7 @@ public struct ItemEditorView: View {
             totp: trimmedOtp.isEmpty ? nil : trimmedOtp,
             favorite: favorite)
         Task {
-            let saved = await model.save(input, id: editingID)
+            let saved = await model.save(input, id: editingID, generated: generatedPassword)
             saving = false
             if saved != nil { onDone() } else { loadError = model.errorMessage }
         }

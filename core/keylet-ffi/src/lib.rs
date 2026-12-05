@@ -25,6 +25,11 @@ use keylet_vault::{
 };
 use zeroize::Zeroizing;
 
+mod account_history;
+pub use account_history::{
+    GeneratorEntryRecord, GeneratorKindRecord, HistoryEntryRecord, HistoryFieldRecord,
+};
+
 uniffi::setup_scaffolding!();
 
 // ---------------------------------------------------------------------------------------------

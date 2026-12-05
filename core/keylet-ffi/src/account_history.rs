@@ -1,0 +1,264 @@
+//! Account history and the generator history over the FFI (round 8 #35, #26).
+//!
+//! Kept apart from `lib.rs` so it merges cleanly. Read-only for account history: restoring a
+//! value is an ordinary `update` made by the app.
+
+use crate::{KeyletError, KeyletVault, hex_id, parse_id};
+use keylet_vault::{GeneratorKind, HistoryEntry, HistoryField};
+
+/// A login field that keeps history.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum HistoryFieldRecord {
+    Title,
+    Username,
+    Password,
+    Urls,
+    Notes,
+    Totp,
+}
+
+impl From<HistoryField> for HistoryFieldRecord {
+    fn from(f: HistoryField) -> Self {
+        match f {
+            HistoryField::Title => Self::Title,
+            HistoryField::Username => Self::Username,
+            HistoryField::Password => Self::Password,
+            HistoryField::Urls => Self::Urls,
+            HistoryField::Notes => Self::Notes,
+            HistoryField::Totp => Self::Totp,
+        }
+    }
+}
+
+/// One past value of one field, with when and where it was written. The value is a secret for
+/// the password and one-time-code fields; the UI masks those until asked.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct HistoryEntryRecord {
+    pub field: HistoryFieldRecord,
+    /// Empty when the field had been cleared. For `Urls`, every address, one per line.
+    pub value: String,
+    /// When the value was written, Unix milliseconds.
+    pub at_ms: i64,
+    /// The writing device's id, 32 lowercase hex characters.
+    pub device_id: String,
+    pub device_name: Option<String>,
+    pub this_device: bool,
+}
+
+impl std::fmt::Debug for HistoryEntryRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("HistoryEntryRecord { [redacted] }")
+    }
+}
+
+impl From<HistoryEntry> for HistoryEntryRecord {
+    fn from(e: HistoryEntry) -> Self {
+        Self {
+            field: e.field.into(),
+            value: e.value,
+            at_ms: i64::try_from(e.at_ms).unwrap_or(i64::MAX),
+            device_id: hex_id(&e.device),
+            device_name: e.device_name,
+            this_device: e.this_device,
+        }
+    }
+}
+
+/// What a generated value was.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum GeneratorKindRecord {
+    Password,
+    Passphrase,
+}
+
+impl From<GeneratorKindRecord> for GeneratorKind {
+    fn from(k: GeneratorKindRecord) -> Self {
+        match k {
+            GeneratorKindRecord::Password => Self::Password,
+            GeneratorKindRecord::Passphrase => Self::Passphrase,
+        }
+    }
+}
+
+impl From<GeneratorKind> for GeneratorKindRecord {
+    fn from(k: GeneratorKind) -> Self {
+        match k {
+            GeneratorKind::Password => Self::Password,
+            GeneratorKind::Passphrase => Self::Passphrase,
+        }
+    }
+}
+
+/// One remembered generated value.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct GeneratorEntryRecord {
+    pub value: String,
+    /// When it was recorded, Unix milliseconds.
+    pub at_ms: i64,
+    pub kind: GeneratorKindRecord,
+}
+
+impl std::fmt::Debug for GeneratorEntryRecord {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("GeneratorEntryRecord { [redacted] }")
+    }
+}
+
+#[uniffi::export]
+impl KeyletVault {
+    /// The past values of a login's title, username, password, addresses, notes and
+    /// one-time-code secret: grouped by field in reading order, newest first within a field, at
+    /// most 32 per field (ADR 0003 §4). The current value is not included. Read-only; to restore
+    /// a value, call `update` with it.
+    pub fn item_history(&self, id: String) -> Result<Vec<HistoryEntryRecord>, KeyletError> {
+        let raw = parse_id(&id)?;
+        self.with_unlocked(|v| Ok(v.item_history(&raw)?.into_iter().map(Into::into).collect()))
+    }
+
+    /// The last 50 generated values this device remembers, newest first. Local to this device:
+    /// never synced, never exported.
+    pub fn generator_history(&self) -> Result<Vec<GeneratorEntryRecord>, KeyletError> {
+        self.with_unlocked(|v| {
+            Ok(v.generator_history()?
+                .into_iter()
+                .map(|e| GeneratorEntryRecord {
+                    value: e.value.clone(),
+                    at_ms: e.at_ms,
+                    kind: e.kind.into(),
+                })
+                .collect())
+        })
+    }
+
+    /// Remember a value the person copied or used (not every slider tick). A value already in
+    /// the list moves to the top.
+    pub fn record_generated(
+        &self,
+        value: String,
+        kind: GeneratorKindRecord,
+    ) -> Result<(), KeyletError> {
+        self.with_unlocked(|v| v.record_generated(&value, kind.into()))
+    }
+
+    /// Forget every remembered generated value.
+    pub fn clear_generator_history(&self) -> Result<(), KeyletError> {
+        self.with_unlocked(|v| v.clear_generator_history())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{KdfClass, LoginInput, new_vault_id};
+    use std::sync::Arc;
+
+    fn make() -> (tempfile::TempDir, Arc<KeyletVault>) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("v.keyletdb").to_string_lossy().into_owned();
+        let v = KeyletVault::create(
+            path,
+            "correct horse".into(),
+            KdfClass::Constrained,
+            vec![7u8; 96],
+            new_vault_id().unwrap(),
+            None,
+        )
+        .unwrap();
+        (dir, v)
+    }
+
+    fn input(password: &str, username: &str) -> LoginInput {
+        LoginInput {
+            title: "Site".into(),
+            username: username.into(),
+            password: password.into(),
+            urls: vec!["https://example.com".into()],
+            notes: String::new(),
+            totp: None,
+            favorite: false,
+        }
+    }
+
+    #[test]
+    fn item_history_maps_fields_values_and_devices() {
+        let (_d, v) = make();
+        let id = v.add(input("pw0", "me")).unwrap();
+        assert!(v.item_history(id.clone()).unwrap().is_empty());
+        v.update(id.clone(), input("pw1", "me")).unwrap();
+        v.update(id.clone(), input("pw2", "me2")).unwrap();
+        let h = v.item_history(id.clone()).unwrap();
+        let pw: Vec<_> = h
+            .iter()
+            .filter(|e| e.field == HistoryFieldRecord::Password)
+            .map(|e| e.value.as_str())
+            .collect();
+        assert_eq!(pw, ["pw1", "pw0"]);
+        let user = h
+            .iter()
+            .find(|e| e.field == HistoryFieldRecord::Username)
+            .unwrap();
+        assert_eq!(user.value, "me");
+        assert!(user.this_device && user.at_ms > 1_700_000_000_000);
+        assert_eq!(user.device_id.len(), 32);
+        assert!(!format!("{h:?}").contains("pw1"));
+        // Restore = an ordinary update with the old value.
+        v.update(id.clone(), input("pw0", "me2")).unwrap();
+        assert_eq!(v.get(id.clone()).unwrap().password, "pw0");
+        let after: Vec<_> = v
+            .item_history(id)
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.field == HistoryFieldRecord::Password)
+            .map(|e| e.value)
+            .collect();
+        assert_eq!(after, ["pw2", "pw1", "pw0"]);
+    }
+
+    #[test]
+    fn item_history_errors() {
+        let (_d, v) = make();
+        assert!(matches!(
+            v.item_history("zz".into()),
+            Err(KeyletError::InvalidInput { .. })
+        ));
+        assert!(matches!(
+            v.item_history("00000000000000000000000000000000".into()),
+            Err(KeyletError::NotFound)
+        ));
+        v.lock().unwrap();
+        assert!(matches!(
+            v.item_history("00000000000000000000000000000000".into()),
+            Err(KeyletError::Locked)
+        ));
+    }
+
+    #[test]
+    fn generator_history_records_clears_and_caps() {
+        let (_d, v) = make();
+        assert!(v.generator_history().unwrap().is_empty());
+        v.record_generated("first".into(), GeneratorKindRecord::Password)
+            .unwrap();
+        v.record_generated("a b c".into(), GeneratorKindRecord::Passphrase)
+            .unwrap();
+        let h = v.generator_history().unwrap();
+        assert_eq!(h.len(), 2);
+        assert_eq!(h[0].value, "a b c");
+        assert_eq!(h[0].kind, GeneratorKindRecord::Passphrase);
+        assert!(!format!("{h:?}").contains("a b c"));
+        for i in 0..60 {
+            v.record_generated(format!("p{i}"), GeneratorKindRecord::Password)
+                .unwrap();
+        }
+        assert_eq!(v.generator_history().unwrap().len(), 50);
+        v.clear_generator_history().unwrap();
+        assert!(v.generator_history().unwrap().is_empty());
+    }
+
+    #[test]
+    fn generator_history_is_not_an_item() {
+        let (_d, v) = make();
+        v.record_generated("secret-gen".into(), GeneratorKindRecord::Password)
+            .unwrap();
+        assert!(v.list().unwrap().is_empty());
+    }
+}

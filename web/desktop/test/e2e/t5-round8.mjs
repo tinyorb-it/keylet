@@ -113,10 +113,10 @@ const theme = (t) => main.evaluate((t) => (document.documentElement.dataset.them
   await setLen(30);
   const p30 = await out();
   check("#24 shrinking cuts the end", [...p30].length === 30 && p64.startsWith(p30.slice(0, 20)), `${p30}`);
-  await main.getByRole("button", { name: "New", exact: true }).click();
+  await main.getByRole("button", { name: "Generate another" }).click();
   await sleep(400);
   const fresh = await out();
-  check("#24 New makes a different password", fresh !== p30 && [...fresh].length === 30);
+  check("#24 Generate another makes a different password", fresh !== p30 && [...fresh].length === 30);
   // Dragging the slider across many values must not replace the password every tick.
   const seen = new Set();
   for (let n = 30; n <= 40; n++) { await slider.evaluate((el, n) => { el.value = String(n); el.dispatchEvent(new Event("input", { bubbles: true })); }, n); await sleep(60); seen.add((await out()).slice(0, 16)); }

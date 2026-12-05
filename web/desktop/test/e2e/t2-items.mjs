@@ -164,7 +164,7 @@ await step("generator", async () => {
   await g.waitFor();
   const pw1 = await g.getByLabel("Generated password").innerText();
   check("generator makes a password", pw1.length >= 16, `${pw1.length} chars`);
-  await g.getByRole("button", { name: "Passphrase" }).click();
+  await g.getByRole("radio", { name: "Passphrase" }).click();
   await sleep(300);
   const pp = await g.getByLabel("Generated passphrase").innerText();
   check("passphrase mode", pp.split(/[-\s]/).length >= 4, pp.replace(/\w/g, "x"));

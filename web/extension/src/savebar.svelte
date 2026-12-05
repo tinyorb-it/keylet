@@ -10,7 +10,9 @@
   let phase = $state<Phase>("loading");
   let root: HTMLElement | undefined = $state();
 
-  const verb = $derived(info?.state === "changed" ? "Update" : "Save");
+  let username = $state("");
+  const edited = $derived(info !== null && username.trim() !== info.username);
+  const verb = $derived(info?.state === "changed" && !edited ? "Update" : "Save");
 
   function tell(msg: { type: "close" } | { type: "size"; h: number }): void {
     window.parent.postMessage({ keylet: 1, ...msg }, "*");
@@ -19,7 +21,7 @@
   async function commit(): Promise<void> {
     phase = "saving";
     try {
-      await savebar.commit(token);
+      await savebar.commit(token, username.trim());
       phase = "saved";
       setTimeout(() => tell({ type: "close" }), 1400);
     } catch {
@@ -39,6 +41,7 @@
     void (async () => {
       try {
         info = await savebar.info(token);
+        username = info.username;
         phase = "ask";
       } catch {
         phase = "gone";
@@ -57,15 +60,27 @@
   {#if (phase === "ask" || phase === "saving" || phase === "failed") && info}
     <div class="body">
       <p class="head">
-        {#if info.state === "changed"}
-          Update password for {info.username || "this login"} on {info.host}?
+        {#if info.state === "changed" && !edited}
+          Update password on {info.host}?
+        {:else if info.signup}
+          Save new login for {info.host}?
         {:else}
           Save login for {info.host}?
         {/if}
       </p>
-      {#if info.state === "new" && info.username}
-        <p class="user">{info.username}</p>
-      {/if}
+      <label class="user">
+        <span>Username</span>
+        <input
+          type="text"
+          bind:value={username}
+          disabled={phase === "saving"}
+          placeholder="No username"
+          autocomplete="off"
+          autocapitalize="off"
+          spellcheck="false"
+          onkeydown={(e) => e.key === "Enter" && phase !== "saving" && void commit()}
+        />
+      </label>
       {#if phase === "failed"}
         <p class="err" role="alert">Couldn't save. Is Keylet unlocked?</p>
       {/if}
@@ -95,7 +110,18 @@
   }
   .body { display: flex; flex-direction: column; gap: 2px; }
   .head { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
-  .user { margin: 0; color: var(--keylet-ink-2); font-size: 12px; overflow-wrap: anywhere; }
+  .user { display: flex; flex-direction: column; gap: 3px; margin-top: var(--keylet-space-sm); color: var(--keylet-ink-2); font-size: 12px; }
+  .user input {
+    box-sizing: border-box;
+    width: 100%;
+    padding: 7px var(--keylet-space-md);
+    border: 0.5px solid var(--keylet-separator, rgba(120, 120, 140, 0.35));
+    border-radius: var(--keylet-radius-button);
+    background: var(--keylet-fill);
+    color: var(--keylet-ink);
+    font: inherit;
+  }
+  .user input:focus-visible { outline: 2px solid var(--keylet-lining-ink); outline-offset: 1px; }
   .err { margin: 4px 0 0; color: var(--keylet-danger); font-size: 12px; }
   .saved { margin: 0; font-weight: 600; color: var(--keylet-ok); }
   .actions { display: flex; justify-content: flex-end; gap: var(--keylet-space-sm); }

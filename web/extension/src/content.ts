@@ -52,9 +52,17 @@ function main(): void {
   const offers = createOffers(
     () => detection,
     (c) => {
-      void chrome.runtime.sendMessage({ type: "saveOffer", username: c.username, password: c.password }).catch(() => {});
+      void chrome.runtime.sendMessage({ type: "saveOffer", username: c.username, password: c.password, signup: c.signup === true }).catch(() => {});
     },
     (pw) => Promise.resolve(filledFp !== "" && fp(pw) === filledFp),
+    {
+      // Two-step logins: the name typed on the first step waits in the background (memory only, ~5 min).
+      remember: (username) => void chrome.runtime.sendMessage({ type: "rememberUser", username }).catch(() => {}),
+      recall: async () => {
+        const res = (await chrome.runtime.sendMessage({ type: "recallUser" })) as { ok: boolean; data?: { username?: unknown } } | undefined;
+        return res?.ok && typeof res.data?.username === "string" ? res.data.username : "";
+      },
+    },
   );
 
   const onIcon = (field: HTMLInputElement): void => {
@@ -68,7 +76,14 @@ function main(): void {
     })();
   };
 
+  let href = location.href;
+  const navigated = (): void => {
+    if (location.href === href) return;
+    href = location.href;
+    offers.onNavigate();
+  };
   const rescan = (): void => {
+    navigated(); // SPA route changes always touch the DOM, so this catches history.pushState too
     detection = scan(document);
     ui.syncIcons(iconTargets(detection), onIcon);
     offers.onRescan();
@@ -101,6 +116,11 @@ function main(): void {
   });
   addEventListener("focusin", () => schedule(60), true);
   addEventListener("pageshow", () => schedule(0));
+  addEventListener("pagehide", () => offers.onPageHide());
+  addEventListener("popstate", navigated);
+  addEventListener("hashchange", navigated);
+  // Chromium's Navigation API also sees history.pushState/replaceState calls made by the page.
+  (window as unknown as { navigation?: EventTarget }).navigation?.addEventListener("navigatesuccess", navigated);
 
   const origin = (e: Event): Element | null => {
     const t = e.composedPath()[0];
@@ -117,11 +137,13 @@ function main(): void {
   addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || !e.isTrusted) return;
     const t = origin(e);
+    if (t) offers.onActivate(t, e.isTrusted);
     if (t?.localName === "input") offers.onSubmitLike(t, e.isTrusted);
   }, true);
   addEventListener("click", (e) => {
     if (!e.isTrusted) return;
     const t = origin(e);
+    if (t) offers.onActivate(t, e.isTrusted);
     const btn = t && looksLikeSubmit(t);
     if (btn) offers.onSubmitLike(btn, e.isTrusted);
   }, true);

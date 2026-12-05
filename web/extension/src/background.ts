@@ -9,6 +9,7 @@ import { PkError, createPasskeyBg } from "./passkey-bg.ts";
 import { createActiveSiteReporter, siteTitle } from "./activesite.ts";
 import type { Site } from "./activesite.ts";
 import { sameSite } from "./site.ts";
+import { createStepUsers } from "./userstep.ts";
 import type {
   ActiveTabMatches, AnyRequest, CopyField, ListItem, MatchItem, Phase, Response, SaveInfo, StateChanged, ToContent,
   UiState, ItemInfo, TotpInfo,
@@ -503,7 +504,15 @@ const passkeys_ = createPasskeyBg({
 chrome.tabs.onUpdated.addListener((tabId, info) => {
   if (info.status === "loading" && info.url) passkeys_.clearTab(tabId);
 });
-chrome.tabs.onRemoved.addListener((tabId) => passkeys_.clearTab(tabId));
+// Usernames typed on a login's first step, kept per tab and site (memory only, see userstep.ts).
+const stepUsers = createStepUsers(sameSite);
+chrome.tabs.onRemoved.addListener((tabId) => {
+  passkeys_.clearTab(tabId);
+  stepUsers.forget(tabId);
+});
+chrome.tabs.onUpdated.addListener((tabId, info) => {
+  if (info.url) stepUsers.navigated(tabId, originOf(info.url));
+});
 
 // ---------------------------------------------------------------- active site (ADR 0006 §8)
 async function currentSite(): Promise<Site> {
@@ -562,6 +571,7 @@ interface SaveToken {
   username: string;
   password: string;
   state: "new" | "changed";
+  signup: boolean;
   id?: string;
   expires: number;
   /** The sign-in usually navigates away: re-show the bar when the next page on the same origin loads (until this time). */
@@ -729,6 +739,15 @@ async function handleContent(req: AnyRequest, sender: chrome.runtime.MessageSend
       });
       return { token };
     }
+    case "rememberUser": {
+      if (!sameSite(frameOrigin, topOrigin)) throw new BgError("denied");
+      stepUsers.remember(tab.id!, frameOrigin, str(req.username, 1024));
+      return {};
+    }
+    case "recallUser": {
+      if (!sameSite(frameOrigin, topOrigin)) throw new BgError("denied");
+      return { username: stepUsers.recall(tab.id!, frameOrigin) };
+    }
     case "saveOffer": {
       if (!sameSite(frameOrigin, topOrigin)) throw new BgError("denied"); // the top frame or a same-site frame only
       const username = str(req.username, 1024);
@@ -747,6 +766,7 @@ async function handleContent(req: AnyRequest, sender: chrome.runtime.MessageSend
         username,
         password,
         state,
+        signup: req.signup === true,
         id: typeof r.item_id === "string" ? r.item_id : undefined,
         expires: Date.now() + TOKEN_TTL,
         reshowUntil: Date.now() + SAVE_RESHOW_MS,
@@ -791,15 +811,32 @@ async function handleSaveBar(req: AnyRequest, sender: chrome.runtime.MessageSend
   switch (req.type) {
     case "saveInfo": {
       const t = saveToken(req.token, sender);
-      return { state: t.state, username: t.username, host: new URL(t.origin).host } satisfies SaveInfo;
+      return { state: t.state, signup: t.signup, username: t.username, host: new URL(t.origin).host } satisfies SaveInfo;
     }
     case "saveCommit": {
       const t = saveToken(req.token, sender);
       saveTokens.delete(req.token);
-      const args: Record<string, unknown> = { origin: t.origin, username: t.username, password: t.password };
-      if (t.state === "changed" && t.id) args.item_id = t.id;
+      let username = t.username;
+      let state = t.state;
+      let id = t.id;
+      // The user may have corrected the username in the bar: ask the app again what saving it means.
+      const edited = typeof req.username === "string" ? str(req.username, 1024).trim() : username;
+      if (edited !== username) {
+        username = edited;
+        const c = await request("save_check", { origin: t.origin, username, password: t.password });
+        if (c.state === "same") {
+          t.password = "";
+          return { id: typeof c.item_id === "string" ? c.item_id : "" };
+        }
+        if (c.state !== "new" && c.state !== "changed") throw new BgError("bad_request");
+        state = c.state;
+        id = typeof c.item_id === "string" ? c.item_id : undefined;
+      }
+      const args: Record<string, unknown> = { origin: t.origin, username, password: t.password };
+      if (state === "changed" && id) args.item_id = id;
       const r = await request("save_commit", args);
       t.password = "";
+      stepUsers.forget(t.tabId);
       return { id: r.item_id as string };
     }
     case "saveDismiss": {
@@ -815,7 +852,7 @@ async function handleSaveBar(req: AnyRequest, sender: chrome.runtime.MessageSend
 
 const PAGE_TYPES = new Set(["getState", "pair", "launchApp", "unlock", "list", "item", "copy", "totp", "generate", "matchesForActiveTab", "fillActiveTab"]);
 const MENU_TYPES = new Set(["menuMatches", "menuFill", "menuPasskey", "menuUnlock", "menuLaunch"]);
-const CONTENT_TYPES = new Set(["openMenu", "saveOffer", "passkeyCreate", "passkeyGet", "passkeyAbort"]);
+const CONTENT_TYPES = new Set(["openMenu", "rememberUser", "recallUser", "saveOffer", "passkeyCreate", "passkeyGet", "passkeyAbort"]);
 const PASSKEY_TYPES = new Set(["pkInfo", "pkChoose", "pkOther", "pkCancel", "pkUnlock", "pkLaunch"]);
 const SAVEBAR_TYPES = new Set(["saveInfo", "saveCommit", "saveDismiss"]);
 

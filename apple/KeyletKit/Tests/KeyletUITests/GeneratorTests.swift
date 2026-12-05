@@ -102,4 +102,50 @@ import KeyletKit
         #expect(text.count == 64)
         #expect(text.allSatisfy { $0.isLetter })
     }
+
+    // MARK: Chips and PIN (#25)
+
+    @Test func chipsMirrorTheCharacterSets() {
+        let gen = GeneratorModel()
+        for set in GeneratorModel.CharSet.allCases { #expect(gen.isOn(set)) }
+        #expect(gen.toggle(.symbols))
+        #expect(!gen.isOn(.symbols) && gen.symbols == false)
+        #expect(gen.enabledSetCount == 3)
+        #expect(gen.output?.text.contains { !$0.isLetter && !$0.isNumber } == false)
+    }
+
+    @Test func theLastSetThatIsOnStaysOn() throws {
+        let gen = GeneratorModel()
+        gen.toggle(.upper); gen.toggle(.digits); gen.toggle(.symbols)
+        #expect(gen.isOn(.lower) && gen.enabledSetCount == 1)
+        #expect(!gen.canToggle(.lower))
+        let before = try #require(gen.output?.text)
+        #expect(!gen.toggle(.lower))  // refused: nothing changes, no new password
+        #expect(gen.isOn(.lower) && gen.output?.text == before)
+        #expect(gen.canToggle(.upper))
+        #expect(gen.toggle(.upper))
+        #expect(gen.output?.text != before)
+    }
+
+    @Test func aPinIsDigitsAndTheLengthResizesIt() throws {
+        let gen = GeneratorModel()
+        gen.mode = .pin
+        let pin = try #require(gen.output?.text)
+        #expect(pin.count == 6 && pin.allSatisfy { $0.isASCII && $0.isNumber })
+        gen.pinLength = 9
+        let longer = try #require(gen.output?.text)
+        #expect(longer.count == 9 && longer.hasPrefix(pin))
+        gen.pinLength = 4
+        #expect(gen.output?.text == String(longer.prefix(4)))
+        let bits = try #require(gen.output?.entropyBits)
+        #expect(abs(bits - 4 * log2(10.0)) < 0.001)
+    }
+
+    @Test func switchingTypeMakesAFreshValueOfThatType() throws {
+        let gen = GeneratorModel()
+        gen.mode = .passphrase
+        #expect(gen.output?.text.contains("-") == true)
+        gen.mode = .password
+        #expect(gen.output?.text.count == 20)
+    }
 }

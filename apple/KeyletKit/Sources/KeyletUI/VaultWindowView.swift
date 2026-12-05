@@ -78,6 +78,15 @@ private struct VaultBrowser: View {
     /// The window's height, so sheets are never taller than the window that presents them.
     @State private var windowHeight: CGFloat = 580
 
+    /// Leading edge of the content toolbar on the Mac (next to the sidebar toggle, as before).
+    private static var actionPlacement: ToolbarItemPlacement {
+        #if os(macOS)
+        .navigation
+        #else
+        .automatic
+        #endif
+    }
+
     private var sheetHeight: CGFloat { min(580, max(320, windowHeight - 48)) }
 
     private var listed: [ItemSummary] {
@@ -91,79 +100,56 @@ private struct VaultBrowser: View {
     var body: some View {
         @Bindable var model = model
         NavigationSplitView {
-            // The section picker is pinned to the top; the list or the empty state fills the rest, so the picker
-            // never moves when the list empties.
-            VStack(spacing: 0) {
-                if !model.canEdit {
-                    ReadOnlyBanner()
-                        .padding(.horizontal, KeyletTokens.Spacing.md)
-                        .padding(.top, KeyletTokens.Spacing.md)
-                }
-                Picker("Section", selection: $section) {
-                    ForEach(VaultSection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .accessibilityLabel("Section")
-                .padding(KeyletTokens.Spacing.md)
-
-                Group {
-                    if listed.isEmpty {
-                        if section == .codes {
-                            ContentUnavailableView(
-                                hits != nil ? "No matches" : "No one-time codes",
-                                systemImage: "clock",
-                                description: Text(hits != nil ? "Try a different search." : "Logins with a one-time code show up here."))
-                        } else {
+            // The list (or the empty state) fills the whole column and scrolls under the section picker and the
+            // search field; the system blurs what passes under them (scroll-edge effect, #33). The picker is a safe-
+            // area bar, so it stays pinned and the list starts below it.
+            Group {
+                if listed.isEmpty {
+                    if section == .codes {
+                        ContentUnavailableView(
+                            hits != nil ? "No matches" : "No one-time codes",
+                            systemImage: "clock",
+                            description: Text(hits != nil ? "Try a different search." : "Logins with a one-time code show up here."))
+                    } else {
                         ContentUnavailableView(
                             section == .trash ? "Trash is empty" : (hits != nil ? "No matches" : "No logins yet"),
                             systemImage: section == .trash ? "trash" : "key",
                             description: Text(section == .trash ? "Logins you remove wait here." : hits != nil ? "Try a different search." : "Add your first login with the + button."))
-                        }
-                    } else if section == .codes {
-                        #if os(macOS)
-                        List(listed, id: \.id, selection: $selection) { item in
-                            CodeListRow(model: model, item: item, code: ticker.codes[item.id])
-                        }
-                        .listStyle(.sidebar)
-                        .liveCodes(ticker, ids: listed.map(\.id), model: model)
-                        #endif
-                    } else {
-                        List(listed, id: \.id, selection: $selection) { item in
-                            VaultRow(item: item, selected: selection == item.id)
-                        }
-                        .listStyle(.sidebar)
                     }
+                } else if section == .codes {
+                    #if os(macOS)
+                    List(listed, id: \.id, selection: $selection) { item in
+                        CodeListRow(model: model, item: item, code: ticker.codes[item.id])
+                    }
+                    .listStyle(.sidebar)
+                    .liveCodes(ticker, ids: listed.map(\.id), model: model)
+                    #endif
+                } else {
+                    List(listed, id: \.id, selection: $selection) { item in
+                        VaultRow(item: item, selected: selection == item.id)
+                    }
+                    .listStyle(.sidebar)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
-            .frame(maxHeight: .infinity, alignment: .top)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .safeAreaBar(edge: .top, spacing: 0) {
+                VStack(spacing: 0) {
+                    if !model.canEdit {
+                        ReadOnlyBanner()
+                            .padding(.horizontal, KeyletTokens.Spacing.md)
+                            .padding(.top, KeyletTokens.Spacing.md)
+                    }
+                    Picker("Section", selection: $section) {
+                        ForEach(VaultSection.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .accessibilityLabel("Section")
+                    .padding(KeyletTokens.Spacing.md)
+                }
+            }
             .searchable(text: $query, placement: .sidebar, prompt: "Search")
             .searchFocused($searchFocused)
-            .toolbar {
-                ToolbarItem {
-                    Button { model.editorRequest = .new } label: { Label("New Login", systemImage: "plus") }
-                        .help("New login (⌘N)")
-                        .disabled(!model.canEdit)
-                }
-                #if os(macOS)
-                ToolbarItem {
-                    Button { model.generatorRequested = true } label: { Label("Password Generator…", systemImage: "dice") }
-                        .help("Password Generator (⌥⌘G)")
-                }
-                if section == .trash && !model.trashedItems.isEmpty {
-                    ToolbarItem {
-                        Button { model.emptyTrashRequested = true } label: { Label("Empty Trash…", systemImage: "trash.slash") }
-                            .help("Delete everything in the Trash forever")
-                            .disabled(!model.canEdit)
-                    }
-                }
-                #endif
-                ToolbarItem {
-                    Button { model.lock() } label: { Label("Lock Keylet", systemImage: "lock") }
-                        .help("Lock Keylet (⌘L)")
-                }
-            }
             .navigationSplitViewColumnWidth(
                 min: SidebarSnap.minWidth, ideal: SidebarSnap.defaultWidth, max: SidebarSnap.maxWidth)
         } detail: {
@@ -175,6 +161,35 @@ private struct VaultBrowser: View {
                 } else {
                     ContentUnavailableView("Select a login", systemImage: "key.viewfinder")
                 }
+            }
+        }
+        // Window-level actions sit in the window toolbar, not in the sidebar column's. A toolbar declared inside the
+        // sidebar column is laid out against the sidebar's trailing edge, so while the column animates open or closed
+        // AppKit re-lays out and re-renders every item (and its glass) on each frame. That was half the main-thread time
+        // of the animation (the #11 stutter); items in the window toolbar keep their place and the animation is
+        // just the split view's frame.
+        .toolbar {
+            ToolbarItem(placement: Self.actionPlacement) {
+                Button { model.editorRequest = .new } label: { Label("New Login", systemImage: "plus") }
+                    .help("New login (⌘N)")
+                    .disabled(!model.canEdit)
+            }
+            #if os(macOS)
+            ToolbarItem(placement: Self.actionPlacement) {
+                Button { model.generatorRequested = true } label: { Label("Password Generator…", systemImage: "dice") }
+                    .help("Password Generator (⌥⌘G)")
+            }
+            if section == .trash && !model.trashedItems.isEmpty {
+                ToolbarItem(placement: Self.actionPlacement) {
+                    Button { model.emptyTrashRequested = true } label: { Label("Empty Trash…", systemImage: "trash.slash") }
+                        .help("Delete everything in the Trash forever")
+                        .disabled(!model.canEdit)
+                }
+            }
+            #endif
+            ToolbarItem(placement: Self.actionPlacement) {
+                Button { model.lock() } label: { Label("Lock Keylet", systemImage: "lock") }
+                    .help("Lock Keylet (⌘L)")
             }
         }
         .syncSubtitle(model)
@@ -280,20 +295,11 @@ private struct CodeListRow: View {
         HStack(spacing: KeyletTokens.Spacing.md) {
             ItemIdentity(item: item)
             Spacer(minLength: 0)
-            // The code and countdown read as one element; the copy button stays separate.
-            HStack(spacing: KeyletTokens.Spacing.sm) {
-                Text(code.map { groupedCode($0.code) } ?? "--- ---")
-                    .font(.system(size: 15, weight: .semibold, design: .rounded).monospacedDigit())
-                    .contentTransition(.identity)
-                if let code { CodeRing(remaining: Int(code.secondsRemaining), period: Int(code.period), size: 16) }
-            }
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel(item.username.isEmpty ? item.title : "\(item.title), \(item.username)")
-            .accessibilityValue(code.map(spokenCode) ?? "Loading")
-            Button { Task { await model.copy(.code, itemID: item.id) } } label: { Image(systemName: "doc.on.doc") }
-                .buttonStyle(.borderless)
-                .accessibilityLabel("Copy one-time code for \(item.title)")
-                .help("Copy one-time code")
+            // The code is the control: click it and it reads "Copied" for 1.5 s (no copy icon, #22).
+            CodeCopyButton(
+                code: code, copied: model.isCopied(.code, itemID: item.id),
+                animated: model.lastCopy?.animated ?? true
+            ) { Task { await model.copy(.code, itemID: item.id) } }
         }
         .tag(item.id)
     }

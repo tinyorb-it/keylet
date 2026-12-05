@@ -12,6 +12,7 @@ struct ItemDetailView: View {
     @State private var revealed = false
     @State private var ticker = CodeTicker()
     @State private var confirmDelete = false
+    @State private var flash = CopyFlash()
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -159,9 +160,12 @@ struct ItemDetailView: View {
     }
 
     private func copyButton(_ label: String, _ text: String) -> some View {
-        Button { model.copyText(text) } label: { Image(systemName: "doc.on.doc") }
+        Button { model.copyText(text); flash.fire(label) } label: {
+            CopyIcon(copied: flash.isActive(label), animated: flash.animated)
+        }
             .buttonStyle(KeyletIconButtonStyle())
             .accessibilityLabel("Copy \(label.lowercased())")
+            .accessibilityValue(flash.isActive(label) ? "Copied" : "")
             .help("Copy \(label.lowercased())")
     }
 
@@ -184,7 +188,7 @@ struct ItemDetailView: View {
                 .textSelection(.enabled)
         } trailing: {
             HStack(spacing: 2) {
-                Button { revealed.toggle() } label: { Image(systemName: revealed ? "eye.slash" : "eye") }
+                Button { revealed.toggle(); Haptics.play(.toggle) } label: { Image(systemName: revealed ? "eye.slash" : "eye") }
                     .buttonStyle(KeyletIconButtonStyle())
                     .accessibilityLabel(revealed ? "Hide password" : "Show password")
                     .help(revealed ? "Hide password" : "Show password")
@@ -208,13 +212,21 @@ struct ItemDetailView: View {
     }
 
     private var codeRow: some View {
-        rowChrome("One-time code") {
-            LiveCodeLabel(code: ticker.codes[item.id], style: KeyletTokens.Typography.headline)
+        let copied = model.isCopied(.code, itemID: item.id)
+        return rowChrome("One-time code") {
+            // The code is the control: click it and it reads "Copied" for 1.5 s (no copy icon, #22).
+            Button { Task { await model.copy(.code, itemID: item.id) } } label: {
+                LiveCodeLabel(code: ticker.codes[item.id], style: KeyletTokens.Typography.headline,
+                              copied: copied, animated: model.lastCopy?.animated ?? true)
+            }
+            .buttonStyle(CodeCopyStyle())
+            .padding(.leading, -KeyletTokens.Spacing.sm)
+            .disabled(ticker.codes[item.id] == nil)
+            .accessibilityLabel("Copy code")
+            .accessibilityValue(copied ? "Copied" : ticker.codes[item.id].map(spokenCode) ?? "Loading")
+            .help("Copy code")
         } trailing: {
-            Button { Task { await model.copy(.code, itemID: item.id) } } label: { Image(systemName: "doc.on.doc") }
-                .buttonStyle(KeyletIconButtonStyle())
-                .accessibilityLabel("Copy one-time code")
-                .help("Copy one-time code")
+            EmptyView()
         }
     }
 }

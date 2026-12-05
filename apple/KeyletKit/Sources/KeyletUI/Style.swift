@@ -539,10 +539,13 @@ func spokenCode(_ code: TotpCode) -> String {
 struct LiveCodeLabel: View {
     let code: TotpCode?
     var style = KeyletTokens.Typography.code
+    /// While true the digits read "Copied" (#22).
+    var copied = false
+    var animated = true
 
     var body: some View {
         HStack(spacing: KeyletTokens.Spacing.md) {
-            Text(code.map { groupedCode($0.code) } ?? "--- ---")
+            CodeDigits(text: code.map { groupedCode($0.code) } ?? "--- ---", copied: copied, animated: animated)
                 .keyletType(style)
                 .foregroundStyle(KeyletTokens.Colors.ink)
                 .contentTransition(.identity)

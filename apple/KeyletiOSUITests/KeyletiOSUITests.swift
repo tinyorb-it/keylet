@@ -100,7 +100,7 @@ final class KeyletiOSUITests: XCTestCase {
     func testSeededVaultShowsHero() throws {
         launch(seed: true)
         XCTAssertTrue(exists(app.buttons["Copy password"].firstMatch))
-        let code = app.buttons["Copy one-time code"].firstMatch
+        let code = app.buttons["Copy code"].firstMatch
         XCTAssertTrue(exists(code))
         // The 6-digit code is the hero's code label; read it from whichever element carries it.
         let pattern = #"\d{3} \d{3}"#

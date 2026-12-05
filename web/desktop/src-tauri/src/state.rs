@@ -1270,9 +1270,7 @@ impl AppState {
             self.0.shell.hide_main();
             true
         } else {
-            self.0
-                .shell
-                .emit("tray-hint", serde_json::Value::Null);
+            self.0.shell.emit("tray-hint", serde_json::Value::Null);
             false
         }
     }

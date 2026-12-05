@@ -208,7 +208,13 @@ mod tests {
     #[test]
     fn a_window_larger_than_the_work_area_is_pinned_to_its_corner() {
         let work = Rect::new(0, 0, 300, 400);
-        let (x, y) = beside_tray_icon(Rect::new(250, 380, 24, 24), (W, H), Rect::new(0, 0, 300, 448), work, 8);
+        let (x, y) = beside_tray_icon(
+            Rect::new(250, 380, 24, 24),
+            (W, H),
+            Rect::new(0, 0, 300, 448),
+            work,
+            8,
+        );
         assert_eq!((x, y), (8, 8));
     }
 

@@ -75,7 +75,9 @@ pub fn pocket_blurred(app: &AppHandle) {
     let app = app.clone();
     let shown = POCKET_SHOWN_MS.load(Ordering::Relaxed);
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(u64::try_from(SHOW_SETTLE_MS - since + 50).unwrap_or(50)));
+        std::thread::sleep(Duration::from_millis(
+            u64::try_from(SHOW_SETTLE_MS - since + 50).unwrap_or(50),
+        ));
         if POCKET_SHOWN_MS.load(Ordering::Relaxed) != shown {
             return; // shown again meanwhile
         }
@@ -267,9 +269,17 @@ impl TauriShell {
             .map(|p| (p.x.round() as i32, p.y.round() as i32));
         let probe = icon.map(|r| r.center()).or(pointer);
         let monitor = probe
-            .and_then(|(x, y)| app.monitor_from_point(f64::from(x), f64::from(y)).ok().flatten())
+            .and_then(|(x, y)| {
+                app.monitor_from_point(f64::from(x), f64::from(y))
+                    .ok()
+                    .flatten()
+            })
             .or_else(|| app.primary_monitor().ok().flatten())
-            .or_else(|| app.available_monitors().ok().and_then(|m| m.into_iter().next()));
+            .or_else(|| {
+                app.available_monitors()
+                    .ok()
+                    .and_then(|m| m.into_iter().next())
+            });
         let Some(m) = monitor else { return };
         let scale = m.scale_factor();
         let mon = Rect::new(

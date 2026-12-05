@@ -280,9 +280,7 @@ pub async fn nm_install_status(state: State<'_, AppState>) -> ApiResult<Vec<NmBr
 
 /// One row per supported browser (Settings > Browser).
 #[tauri::command]
-pub async fn browsers(
-    state: State<'_, AppState>,
-) -> ApiResult<Vec<crate::browsers::BrowserRow>> {
+pub async fn browsers(state: State<'_, AppState>) -> ApiResult<Vec<crate::browsers::BrowserRow>> {
     run(&state, |s| {
         s.require_unlocked()?;
         Ok(s.browsers())

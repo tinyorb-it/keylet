@@ -57,7 +57,10 @@ const DEFS: [Def; 5] = [
         reg_key: r"Software\Microsoft\Edge\NativeMessagingHosts",
         app_path: Some("msedge.exe"),
         exe_in: &[
-            ("ProgramFiles(x86)", r"Microsoft\Edge\Application\msedge.exe"),
+            (
+                "ProgramFiles(x86)",
+                r"Microsoft\Edge\Application\msedge.exe",
+            ),
             ("ProgramFiles", r"Microsoft\Edge\Application\msedge.exe"),
         ],
         linux_config: "microsoft-edge",
@@ -70,8 +73,14 @@ const DEFS: [Def; 5] = [
         reg_key: r"Software\BraveSoftware\Brave-Browser\NativeMessagingHosts",
         app_path: Some("brave.exe"),
         exe_in: &[
-            ("ProgramFiles", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
-            ("LOCALAPPDATA", r"BraveSoftware\Brave-Browser\Application\brave.exe"),
+            (
+                "ProgramFiles",
+                r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            ),
+            (
+                "LOCALAPPDATA",
+                r"BraveSoftware\Brave-Browser\Application\brave.exe",
+            ),
         ],
         linux_config: "BraveSoftware/Brave-Browser",
         linux_bins: &["brave-browser", "brave"],
@@ -339,10 +348,15 @@ pub fn rows(host: Option<&Path>, ext_id: &str, devices: &[ExtDevice]) -> Vec<Bro
 pub fn install(id: &str, host: Option<&Path>, ext_id: &str) -> ApiResult<()> {
     let d = def(id)?;
     let host = host.ok_or_else(|| {
-        ApiError::unsupported("The keylet-nm helper was not found next to Keylet. Reinstall Keylet.")
+        ApiError::unsupported(
+            "The keylet-nm helper was not found next to Keylet. Reinstall Keylet.",
+        )
     })?;
     if sys::exe(d).is_none() {
-        return Err(ApiError::unsupported(format!("{} isn't installed.", d.name)));
+        return Err(ApiError::unsupported(format!(
+            "{} isn't installed.",
+            d.name
+        )));
     }
     sys::register(d, host, ext_id)
 }
@@ -413,7 +427,11 @@ mod tests {
         std::fs::write(&file, manifest(&host, ID).unwrap()).unwrap();
         assert!(manifest_ok(&file, &host, ID));
         // Another extension id, or a helper that moved: not registered any more.
-        assert!(!manifest_ok(&file, &host, "ponmlkjihgfedcbaponmlkjihgfedcba"));
+        assert!(!manifest_ok(
+            &file,
+            &host,
+            "ponmlkjihgfedcbaponmlkjihgfedcba"
+        ));
         let moved = d.path().join("other").join("keylet-nm.exe");
         assert!(!manifest_ok(&file, &moved, ID));
         assert!(!manifest_ok(&d.path().join("missing.json"), &host, ID));
@@ -427,7 +445,10 @@ mod tests {
         ids.sort_unstable();
         ids.dedup();
         assert_eq!(ids.len(), 5);
-        assert!(r.iter().all(|b| !b.helper_installed), "no helper, none installed");
+        assert!(
+            r.iter().all(|b| !b.helper_installed),
+            "no helper, none installed"
+        );
         assert!(def("netscape").is_err());
     }
 

@@ -2,7 +2,10 @@
   import { onMount } from "svelte";
   import { copyField, copySecret, getItem, revealField, totpCodes, updateItem, type Field, type ItemDetail, type TotpCode } from "./api.ts";
   import { friendly, groupCode } from "./store.ts";
+  import { COPY_FLASH_MS } from "./motion.ts";
+  import CodeButton from "./CodeButton.svelte";
   import Icon from "./Icon.svelte";
+  import Morph from "./Morph.svelte";
   import Mono from "./Mono.svelte";
   import Ring from "./Ring.svelte";
 
@@ -43,7 +46,7 @@
       await copyField(id, field);
       copied = field;
       clearTimeout(copiedTimer);
-      copiedTimer = setTimeout(() => (copied = null), 1600);
+      copiedTimer = setTimeout(() => (copied = null), COPY_FLASH_MS);
     } catch (e) {
       error = friendly(e);
     }
@@ -130,7 +133,7 @@
       await copySecret(u);
       copiedUrl = i;
       clearTimeout(copiedTimer);
-      copiedTimer = setTimeout(() => (copiedUrl = null), 1600);
+      copiedTimer = setTimeout(() => (copiedUrl = null), COPY_FLASH_MS);
     } catch (e) {
       error = friendly(e);
     }
@@ -150,7 +153,7 @@
       {#if item.username}
         <div class="field f-row">
           <div class="f-main"><dt>Username</dt><dd class="sel-text">{item.username}</dd></div>
-          <button class="icon-btn" class:done={copied === "username"} aria-label="Copy username" title="Copy username (Ctrl+Alt+C)" onclick={() => copy("username")}><Icon name={copied === "username" ? "check" : "copy"} size={17} /></button>
+          <button class="icon-btn" class:done={copied === "username"} aria-label="Copy username" title="Copy username (Ctrl+Alt+C)" onclick={() => copy("username")}><Morph a="copy" b="check" on={copied === "username"} /></button>
         </div>
       {/if}
       {#if item.hasPassword}
@@ -159,15 +162,15 @@
             <dt>Password</dt>
             <dd class="pw" aria-label={shown === null ? "Hidden" : undefined}>{#if shown === null}{MASK}{:else}{#each segs(shown) as g}<span class={g.k}>{g.t}</span>{/each}{/if}</dd>
           </div>
-          <button class="icon-btn" aria-label={shown === null ? "Show password" : "Hide password"} title={shown === null ? "Show password" : "Hide password"} aria-pressed={shown !== null} onclick={reveal}><Icon name={shown === null ? "eye" : "eye-off"} size={18} /></button>
-          <button class="icon-btn" class:done={copied === "password"} aria-label="Copy password" title="Copy password (Ctrl+Shift+C)" onclick={() => copy("password")}><Icon name={copied === "password" ? "check" : "copy"} size={17} /></button>
+          <button class="icon-btn" aria-label={shown === null ? "Show password" : "Hide password"} title={shown === null ? "Show password" : "Hide password"} aria-pressed={shown !== null} onclick={reveal}><Morph a="eye" b="eye-off" on={shown !== null} /></button>
+          <button class="icon-btn" class:done={copied === "password"} aria-label="Copy password" title="Copy password (Ctrl+Shift+C)" onclick={() => copy("password")}><Morph a="copy" b="check" on={copied === "password"} /></button>
         </div>
       {/if}
       {#if item.hasTotp && !trashed}
+        <!-- No copy icon: pressing the code copies it and the digits turn into "Copied" (round 8, #22). -->
         <div class="field f-row">
-          <div class="f-main"><dt>One-time code</dt><dd class="d-code" class:low={!!code && code.remaining <= 5}>{code ? groupCode(code.code) : "••• •••"}</dd></div>
+          <div class="f-main"><dt>One-time code</dt><dd><CodeButton class="d-code" code={code ? groupCode(code.code) : "••• •••"} low={!!code && code.remaining <= 5} copied={copied === "totp"} onclick={() => copy("totp")} /></dd></div>
           <span class="ring-slot">{#if code}<Ring remaining={code.remaining} period={code.period} size={26} />{/if}</span>
-          <button class="icon-btn" class:done={copied === "totp"} aria-label="Copy code" title="Copy one-time code (Ctrl+Alt+Shift+C)" onclick={() => copy("totp")}><Icon name={copied === "totp" ? "check" : "copy"} size={17} /></button>
         </div>
       {/if}
       {#if item.hasPasskey}
@@ -179,16 +182,17 @@
       {#each item.urls as u, i (u + i)}
         <div class="field f-row">
           <div class="f-main"><dt>Website</dt><dd class="sel-text trunc">{u}</dd></div>
-          <button class="icon-btn" class:done={copiedUrl === i} aria-label="Copy website" title="Copy website" onclick={() => copyUrl(u, i)}><Icon name={copiedUrl === i ? "check" : "copy"} size={17} /></button>
+          <button class="icon-btn" class:done={copiedUrl === i} aria-label="Copy website" title="Copy website" onclick={() => copyUrl(u, i)}><Morph a="copy" b="check" on={copiedUrl === i} /></button>
         </div>
       {/each}
       {#if item.notes}
         <div class="field f-row">
           <div class="f-main"><dt>Notes</dt><dd class="notes sel-text">{item.notes}</dd></div>
-          <button class="icon-btn" class:done={copied === "notes"} aria-label="Copy notes" title="Copy notes" onclick={() => copy("notes")}><Icon name={copied === "notes" ? "check" : "copy"} size={17} /></button>
+          <button class="icon-btn" class:done={copied === "notes"} aria-label="Copy notes" title="Copy notes" onclick={() => copy("notes")}><Morph a="copy" b="check" on={copied === "notes"} /></button>
         </div>
       {/if}
     </dl>
+    <span class="sr-only" role="status" aria-live="polite">{(copied && copied !== "totp") || copiedUrl !== null ? "Copied" : ""}</span>
     {#if error}<p class="notice d-notice" role="alert">{error}</p>{/if}
     {#if trashed}<p class="muted d-foot">In the Trash · updated {when(item.updatedAt)}</p>{/if}
   {:else if error}

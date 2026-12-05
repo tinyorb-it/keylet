@@ -175,6 +175,14 @@ Data that belongs to this device only: never an item, never an op, never in a sn
 - **Failure.** A record that does not open or parse reads as empty and the next write replaces it. It is a convenience, not data anyone depends on.
 - **Clearing** deletes the row (`secure_delete` is on, §5.5). Locking drops the keys; nothing is cached in memory.
 - **Not in the test vectors.** Same primitives as every other kind; the context binding is covered by unit tests.
+### 5.8 Website icon cache (Windows, round 8 #28)
+The Windows app keeps the same kind of per-device cache as §5.6 under `<vault folder>/cache/site-icons/`. Same design, different cipher (the Windows app already links XChaCha20-Poly1305; no new primitive is introduced):
+- **Keys.** HKDF-SHA256 over `KeyletVault::unlock_secret()` (32 bytes), `salt = vault_id`, `info = "keylet/v1/desktop/site-icons/content"` and `"…/name"`. Held only while unlocked: the `vault-locked` event drops them and everything decrypted.
+- **File name.** `hex(HMAC-SHA256(name key, host)[..16]).icon`.
+- **File.** `0x01 ‖ nonce[24] ‖ XChaCha20-Poly1305(record) ‖ tag`, associated data `"keylet/v1/desktop/site-icon|" ‖ vault_id ‖ "|" ‖ file name`. The record is fetched-at, checked-at, a full-bleed flag, the MIME type and the image bytes (PNG, JPEG, GIF, WebP, ICO or SVG, re-checked by signature when read).
+- **Key change.** `keys.check` is a sealed empty record under the content key. If it does not open at unlock (another vault, or a password change made a new unlock secret), every `.icon` file is deleted and the check is written again. Unencrypted files from the first release are deleted on the first unlock.
+- **Fetching and freshness.** Unchanged from the first release (site's own origin over HTTPS, public names only). A hit is fresh for 30 days; a miss, or a failed refresh (the old icon is kept), waits 3 days. Turning Settings › Show website icons off deletes the folder.
+- **Status.** Not an Envelope kind, not in the test vectors, no external review (as §5.6).
 
 ## 6. Vault state, op-log and sync messages
 

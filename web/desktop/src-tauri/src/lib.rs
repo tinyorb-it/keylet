@@ -36,7 +36,7 @@ use std::sync::Arc;
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+use tauri::{AppHandle, Listener, Manager, RunEvent, WindowEvent};
 use tauri_plugin_autostart::MacosLauncher;
 use tauri_plugin_global_shortcut::ShortcutState;
 
@@ -112,9 +112,10 @@ fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error
     let shell: Arc<dyn Shell> = Arc::new(TauriShell(handle.clone()));
     let state = AppState::new(paths, Arc::clone(&shell));
     app.manage(state.clone());
-    app.manage(Arc::new(crate::icons::IconCache::new(
-        cache_dir.join("site-icons"),
-    )));
+    let icons = Arc::new(crate::icons::IconCache::new(cache_dir.join("site-icons")));
+    app.manage(Arc::clone(&icons));
+    // A lock drops the icon cache's keys and everything it decrypted.
+    app.listen("vault-locked", move |_| icons.lock());
 
     // Windows starts the app with `--plugin-activate` to serve a passkey request. It stays hidden;
     // a locked vault shows the Pocket unlock (`AppState::plugin_vault`). The class object is

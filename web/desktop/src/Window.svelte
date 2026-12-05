@@ -13,13 +13,18 @@
   import Devices from "./Devices.svelte";
   import Dialogs, { type Kind } from "./Dialogs.svelte";
   import Editor from "./Editor.svelte";
+  import CodeButton from "./CodeButton.svelte";
   import Generator from "./Generator.svelte";
   import Icon from "./Icon.svelte";
+  import MidText from "./MidText.svelte";
   import Modal from "./Modal.svelte";
+  import Morph from "./Morph.svelte";
   import Mono from "./Mono.svelte";
   import Ring from "./Ring.svelte";
   import Settings from "./Settings.svelte";
   import { customTitleBar, dragRegion } from "./Caption.svelte";
+  import { COPY_FLASH_MS, dur } from "./motion.ts";
+  import { fade } from "svelte/transition";
   import { SIDEBAR_DEFAULT, SIDEBAR_MIN, restoreWidth, sidebarMax, snapWidth } from "./sidebar.ts";
 
   type View = "logins" | "codes" | "trash";
@@ -52,6 +57,15 @@
   let searchEl = $state<HTMLInputElement>();
   let detailEl = $state<ReturnType<typeof Detail>>();
   let seq = 0;
+  /** The list scrolled under the toolbar and search: they blur what slides beneath them (#33). */
+  let listScrolled = $state(false);
+  let headH = $state(140);
+  /** A login that was just saved: its row flashes a wash (DESIGN.md "Rows"). */
+  let flashId = $state<string | null>(null);
+  /** The login that is leaving the list (Trash, restore, delete): only its row fades out. */
+  let leaving = $state<string | null>(null);
+  let flashTimer: ReturnType<typeof setTimeout> | undefined;
+  let leaveTimer: ReturnType<typeof setTimeout> | undefined;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   /** Esc closed the open item: lists reloading in the background must not open the first one again. */
   let userClosed = false;
@@ -203,7 +217,13 @@
     shown = null;
     if (id) void tick().then(() => document.getElementById(`r-${id}`)?.focus());
   }
+  function leave(id: string) {
+    leaving = id;
+    clearTimeout(leaveTimer);
+    leaveTimer = setTimeout(() => (leaving = null), 400);
+  }
   function advance(id: string) {
+    leave(id);
     const i = rows.findIndex((r) => r.id === id);
     rows = rows.filter((r) => r.id !== id);
     userClosed = false;
@@ -249,6 +269,9 @@
     userClosed = false;
     mode = "view";
     rev++;
+    flashId = d.id;
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => (flashId = null), 1500);
     if (view === "codes" && !d.hasTotp) {
       view = "logins";
       query = "";
@@ -262,7 +285,7 @@
     if (await guard(() => copyField(id, "totp"))) {
       copiedCode = id;
       clearTimeout(copiedTimer);
-      copiedTimer = setTimeout(() => (copiedCode = null), 1600);
+      copiedTimer = setTimeout(() => (copiedCode = null), COPY_FLASH_MS);
     }
   }
   async function focusSearch() {
@@ -358,6 +381,8 @@
     return () => {
       clearInterval(t);
       clearTimeout(copiedTimer);
+      clearTimeout(flashTimer);
+      clearTimeout(leaveTimer);
       window.removeEventListener("keydown", onKey);
       void offSync.then((f) => f());
       void offItems.then((f) => f());
@@ -374,30 +399,35 @@
     <div class="sb-resize" role="separator" aria-orientation="vertical" aria-label="Resize sidebar. Arrow keys change the width, Home or double click resets it."
       aria-valuenow={sbShown} aria-valuemin={SIDEBAR_MIN} aria-valuemax={sbMax} tabindex="0"
       onpointerdown={startResize} ondblclick={resetWidth} onkeydown={onResizeKey}></div>
-    <div class="tb" use:dragRegion>
-      <span class="tb-space"></span>
-      <div class="capsule" role="group" aria-label="Vault actions">
-        <button class="tb-btn" aria-label="New login" title="New login (Ctrl+N)" disabled={editing} onclick={startNew}><Icon name="plus" size={21} /></button>
-        <button class="tb-btn" aria-label="Generator" title="Password generator (Ctrl+Alt+G)" onclick={() => (genOpen = true)}><Icon name="dice" size={21} /></button>
-        <button class="tb-btn" aria-label="Lock" title="Lock Keylet (Ctrl+L)" onclick={() => lock()}><Icon name="lock" size={21} /></button>
+    <!-- The list scrolls under the head (toolbar, search, sections), which blurs what slides beneath it. -->
+    <div class="sb-body">
+    <div class="sb-head" class:scrolled={listScrolled} bind:offsetHeight={headH}>
+      <div class="tb" use:dragRegion>
+        <span class="tb-space"></span>
+        <div class="capsule" role="group" aria-label="Vault actions">
+          <button class="tb-btn" aria-label="New login" title="New login (Ctrl+N)" disabled={editing} onclick={startNew}><Icon name="plus" size={21} /></button>
+          <button class="tb-btn" aria-label="Generator" title="Password generator (Ctrl+Alt+G)" onclick={() => (genOpen = true)}><Icon name="dice" size={21} /></button>
+          <button class="tb-btn" aria-label="Lock" title="Lock Keylet (Ctrl+L)" onclick={() => lock()}><Icon name="lock" size={21} /></button>
+        </div>
+        <button class="tb-btn round" aria-label="Hide sidebar" title="Hide sidebar (Ctrl+Alt+S)" onclick={() => (sideOpen = false)}><Icon name="sidebar" size={21} /></button>
       </div>
-      <button class="tb-btn round" aria-label="Hide sidebar" title="Hide sidebar (Ctrl+Alt+S)" onclick={() => (sideOpen = false)}><Icon name="sidebar" size={21} /></button>
-    </div>
-    <!-- In the Trash the search keeps its place, empty and hidden, so the list does not jump. -->
-    <div class="search sb-search" class:reserved={trashed} inert={trashed}>
+      <!-- In the Trash the search keeps its place, empty and hidden, so the list does not jump. -->
+      <div class="search sb-search" class:reserved={trashed} inert={trashed}>
         <span class="search-ic"><Icon name="search" /></span>
         <input bind:this={searchEl} type="text" bind:value={query} oninput={onQuery} onkeydown={onSearchKey}
           placeholder="Search" aria-label={view === "codes" ? "Search codes" : "Search logins"} autocomplete="off" spellcheck="false" />
         {#if query}<button class="clear" aria-label="Clear search" onclick={() => { query = ""; onQuery(); searchEl?.focus(); }}><Icon name="close" /></button>{/if}
-    </div>
-    <div class="seg sb-seg" role="tablist" aria-label="Section" tabindex="-1" onkeydown={onSegKey}>
-      {#each SECTIONS as s (s.id)}
-        <button id="seg-{s.id}" role="tab" aria-selected={view === s.id} tabindex={view === s.id ? 0 : -1}
-          aria-keyshortcuts={s.key} title="{s.label} ({s.key.replace('Control', 'Ctrl')})" onclick={() => go(s.id)}>{s.label}</button>
-      {/each}
+      </div>
+      <div class="seg sb-seg" role="tablist" aria-label="Section" tabindex="-1" onkeydown={onSegKey}>
+        {#each SECTIONS as s (s.id)}
+          <button id="seg-{s.id}" role="tab" aria-selected={view === s.id} tabindex={view === s.id ? 0 : -1}
+            aria-keyshortcuts={s.key} title="{s.label} ({s.key.replace('Control', 'Ctrl')})" onclick={() => go(s.id)}>{s.label}</button>
+        {/each}
+      </div>
     </div>
 
-    <div class="sb-list" role="tabpanel" aria-label={SECTIONS.find((s) => s.id === view)?.label}>
+    <div class="sb-list" role="tabpanel" aria-label={SECTIONS.find((s) => s.id === view)?.label} style="--head-h:{headH}px"
+      onscroll={(e) => (listScrolled = e.currentTarget.scrollTop > 2)}>
       {#if loaded && ids.length === 0}
         <div class="unavail">
           <Icon name={view === "codes" ? "clock" : view === "trash" ? "trash" : "key"} size={34} />
@@ -407,34 +437,38 @@
       {:else if view === "codes"}
         <ul class="rows">
           {#each shownCodes as c, i (c.itemId)}
+            <!-- The code is the copy button: no copy icon. The row itself opens the login. -->
             <li class="row" class:sel={c.itemId === selId}>
               <button id="r-{c.itemId}" class="row-main" aria-current={c.itemId === selId ? "true" : undefined} onclick={() => select(c.itemId)} onkeydown={(e) => onRowKey(e, i)}>
                 <Mono title={c.title} host={c.host} size={28} />
-                <span class="row-text"><span class="row-title trunc">{c.title}</span></span>
-                <span class="row-code" class:low={c.remaining <= 5} aria-label="Code {c.code}">{groupCode(c.code)}</span>
+                <span class="row-text"><span class="row-title trunc">{c.title}</span>{#if c.host}<span class="row-sub trunc">{c.host.replace(/^www\./, "")}</span>{/if}</span>
+              </button>
+              <span class="row-meta">
+                <CodeButton class="row-code" code={groupCode(c.code)} low={c.remaining <= 5} copied={copiedCode === c.itemId} label="Copy code for {c.title}" onclick={() => copyCode(c.itemId)} />
                 <Ring remaining={c.remaining} period={c.period} size={22} />
-              </button>
-              <button class="icon-btn" class:done={copiedCode === c.itemId} aria-label="Copy code for {c.title}" title="Copy code" onclick={() => copyCode(c.itemId)}>
-                <Icon name={copiedCode === c.itemId ? "check" : "copy"} />
-              </button>
+              </span>
             </li>
           {/each}
         </ul>
       {:else}
         <ul class="rows">
           {#each rows as r, i (r.id)}
-            <li class="row" class:sel={r.id === selId}>
+            <li class="row" class:sel={r.id === selId} class:flash={r.id === flashId} out:fade={{ duration: leaving === r.id ? dur(160) : 0 }}>
               <button id="r-{r.id}" class="row-main" aria-current={r.id === selId ? "true" : undefined} onclick={() => select(r.id)} onkeydown={(e) => onRowKey(e, i)}>
                 <Mono title={r.title} host={r.host} size={28} />
-                <span class="row-text"><span class="row-title trunc">{r.title}</span>{#if r.subtitle}<span class="row-sub trunc">{r.subtitle}</span>{/if}</span>
-                {#if r.favorite}<span class="row-ic row-fav" title="Favorite"><Icon name="star-fill" size={13} /><span class="sr-only">Favorite</span></span>{/if}
-                {#if r.hasTotp}<span class="row-ic" title="Has a one-time code"><Icon name="shield" size={14} /><span class="sr-only">Has a code</span></span>{/if}
+                <span class="row-text"><span class="row-title trunc">{r.title}</span>{#if r.subtitle}<span class="row-sub"><MidText text={r.subtitle} /></span>{/if}</span>
+                <!-- Two slots, star then shield, kept even when empty so the icons line up from row to row. -->
+                <span class="row-meta">
+                  <span class="row-ic row-fav">{#if r.favorite}<Icon name="star-fill" size={12} /><span class="sr-only">Favorite</span>{/if}</span>
+                  <span class="row-ic">{#if r.hasTotp}<Icon name="shield" size={12} /><span class="sr-only">Has a code</span>{/if}</span>
+                </span>
               </button>
             </li>
           {/each}
         </ul>
         {#if next}<button class="ghost more" onclick={more}>Show more</button>{/if}
       {/if}
+    </div>
     </div>
     {#if trashed && rows.length}
       <div class="sb-foot"><button class="secondary small" onclick={() => (dlg = "confirm-empty")}><Icon name="trash" />Empty Trash…</button></div>
@@ -459,7 +493,7 @@
             <button class="tb-btn" aria-label="Edit" title="Edit this login (Ctrl+E)" disabled={!shown} onclick={() => startEdit(shown)}><Icon name="pencil" size={21} /></button>
             <button class="tb-btn" aria-label={shown?.favorite ? "Remove from favorites" : "Add to favorites"} aria-pressed={!!shown?.favorite} disabled={!shown}
               title={shown?.favorite ? "Remove from favorites (Ctrl+D)" : "Add to favorites (Ctrl+D)"} onclick={() => detailEl?.toggleFavorite()}>
-              <Icon name={shown?.favorite ? "star-fill" : "star"} size={21} />
+              <Morph a="star" b="star-fill" on={!!shown?.favorite} size={21} />
             </button>
             <button class="tb-btn" aria-label="Move to Trash" title="Move to Trash (Ctrl+Backspace)" onclick={doTrash}><Icon name="trash" size={21} /></button>
           {/if}

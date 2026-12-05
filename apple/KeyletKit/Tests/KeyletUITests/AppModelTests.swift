@@ -443,6 +443,75 @@ import KeyletKit
         #expect(model.phase == .locked)
     }
 
+    // MARK: Stay unlocked (#9, ADR 0005 amendment)
+
+    @Test func stayUnlockedDefaultsToWhileUsing() {
+        #expect(KeyletSettings(defaults: TestDefaults.make("keyletui-stay")).stayUnlocked == .whileUsing)
+        #expect(StayUnlocked.whileUsing.locksOnSystemLock)
+        #expect(StayUnlocked.allCases.filter(\.locksOnSystemLock) == [.whileUsing])
+        #expect(StayUnlocked.allCases.compactMap(\.sessionLimit) == [3600, 14400, 28800])
+    }
+
+    @Test func whileUsingLocksOnSystemLockAndIdle() async throws {
+        let clock = Clock()
+        let (model, _, dir) = try makeModel(clock: clock)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        await model.createVault(password: password)
+        model.systemDidLock()
+        #expect(model.phase == .locked)
+    }
+
+    @Test(arguments: [StayUnlocked.oneHour, .fourHours, .eightHours])
+    func longerChoicesSurviveScreenLockAndIdleUntilTheirTime(_ policy: StayUnlocked) async throws {
+        let clock = Clock()
+        let (model, _, dir) = try makeModel(clock: clock)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        await model.createVault(password: password)
+        model.settings.stayUnlocked = policy
+        model.settings.autoLockMinutes = 1
+        let limit = try #require(policy.sessionLimit)
+        // Idle far beyond the Auto-lock time, screen locks, Mac sleeps: still unlocked, no prompt needed.
+        clock.now.addTimeInterval(limit / 2)
+        model.systemDidLock()
+        #expect(!model.lockIfIdle())
+        #expect(model.phase == .unlocked)
+        // Opening the Pocket or window is not an unlock event: activity does not change the session.
+        model.noteActivity()
+        clock.now.addTimeInterval(limit / 2 - 1)
+        #expect(!model.lockIfIdle())
+        clock.now.addTimeInterval(1)
+        #expect(model.lockIfIdle())
+        #expect(model.phase == .locked)
+    }
+
+    @Test func aWakeAfterTheLimitLocksEvenThoughTimersWereAsleep() async throws {
+        let clock = Clock()
+        let (model, _, dir) = try makeModel(clock: clock)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        await model.createVault(password: password)
+        model.settings.stayUnlocked = .oneHour
+        clock.now.addTimeInterval(3600 + 5)
+        model.systemDidLock()  // the screen lock after the Mac slept past the limit
+        #expect(model.phase == .locked)
+    }
+
+    @Test func switchingBackToWhileUsingAppliesIdleAgain() async throws {
+        let clock = Clock()
+        let (model, _, dir) = try makeModel(clock: clock)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        await model.createVault(password: password)
+        model.settings.stayUnlocked = .eightHours
+        model.settings.autoLockMinutes = 5
+        clock.now.addTimeInterval(10 * 60)
+        #expect(!model.lockIfIdle())
+        model.settings.stayUnlocked = .whileUsing
+        #expect(model.lockIfIdle())
+    }
+
     @Test func heroFollowsLastCopiedThenFavouriteThenFirst() async throws {
         let (model, clipboard, dir) = try makeModel()
         defer { try? FileManager.default.removeItem(at: dir) }

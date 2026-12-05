@@ -47,6 +47,26 @@ import KeyletKit
         #expect(model.devices.count == 2)
     }
 
+    /// The "Add a device" button's action is `model.beginAddDevice`: it must switch the step on, and a lock must clear it.
+    @Test func addDeviceActionShowsItsStepAndLockClearsIt() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let model = try makeModel(url: dir.appending(path: "v.keyletdb"))
+        await model.start()
+        model.beginAddDevice()
+        #expect(!model.addDeviceRequested, "nothing to add to before a vault is unlocked")
+        await model.createVault(password: password)
+        #expect(!model.addDeviceRequested)
+        model.beginAddDevice()
+        #expect(model.addDeviceRequested)
+        model.endAddDevice()
+        #expect(!model.addDeviceRequested)
+        model.beginAddDevice()
+        model.lock()
+        #expect(!model.addDeviceRequested)
+        #expect(!DeviceCopy.addDeviceBody.isEmpty && !DeviceCopy.addDeviceSteps.isEmpty)
+    }
+
     @Test func wrongPasswordFailsAndCountsTowardBackoff() async throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }

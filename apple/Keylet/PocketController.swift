@@ -42,6 +42,14 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private var lockItem: NSMenuItem?
 
     private var fit = PocketFit()
+    /// The frame the panel was last told to take. Resizes are judged against this, never against the live frame, which
+    /// is mid-animation while a resize runs.
+    private var targetFrame = NSRect.zero
+    /// The screen the panel opened on; resizes use its height, so the cap never changes while it is open.
+    private var presentedVisibleFrame = NSRect.zero
+    /// Invalidate the completion of a replaced frame or alpha animation.
+    private var frameToken = 0
+    private var alphaToken = 0
     /// The last measured home state, so the next opening starts at the right height without a resize.
     private var lastHome = PocketFitKind.home(bodyHeight: nil)
     private var globalMonitor: Any?
@@ -112,6 +120,13 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
             .environment(\.activateBrowser) { name in Self.activateBrowser(named: name) }
         let host = NSHostingView(rootView: root)
         host.sizingOptions = []  // the panel, not the content, owns the window size
+        // The window is fully clear; the rounded content is the only opaque shape, so the system shadow follows
+        // its corners instead of a square.
+        host.wantsLayer = true
+        host.layer?.backgroundColor = NSColor.clear.cgColor
+        host.layer?.cornerRadius = KeyletTokens.Radii.sheet
+        host.layer?.cornerCurve = .continuous
+        host.layer?.masksToBounds = true
         panel.contentView = host
         panel.delegate = self
     }
@@ -198,22 +213,19 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
         let animated = PocketMotion.animates(trigger, reduceMotion: reduceMotion)
         fit = PocketFit(kind: lastHome)  // every opening starts at the home height
         let screen = anchorScreen()
-        let size = CGSize(width: KeyletTokens.Layout.panelWidth,
-                          height: PocketLayout.height(
-                            for: fit.kind, maxHeight: PocketLayout.maxHeight(visibleHeight: screen.visibleFrame.height)))
-        panel.setFrame(PocketLayout.frame(size: size, anchorX: anchorX(on: screen), visibleFrame: screen.visibleFrame),
-                       display: false)
+        presentedVisibleFrame = screen.visibleFrame
+        // Always set the frame, cancelling any resize or fade that was still running when the panel last closed.
+        setFrame(PocketLayout.openingFrame(kind: fit.kind, anchorX: anchorX(on: screen), visibleFrame: presentedVisibleFrame),
+                 animated: false)
+        setAlpha(animated ? 0 : 1, animated: false)
         presentation.willShow()
         presentation.isShown = !animated
-        panel.alphaValue = animated ? 0 : 1
         panel.makeKeyAndOrderFront(nil)
         installMonitors()
+        // The content has not drawn yet: take the shadow from the first real frame.
+        DispatchQueue.main.async { [weak self] in self?.panel.invalidateShadow() }
         guard animated else { return }
-        NSAnimationContext.runAnimationGroup { context in
-            context.duration = KeyletTokens.Motion.popDuration
-            context.timingFunction = Self.easeOut
-            panel.animator().alphaValue = 1
-        }
+        setAlpha(1, animated: true, duration: KeyletTokens.Motion.popDuration)
         let c = KeyletTokens.Motion.easeOut
         withAnimation(.timingCurve(c[0], c[1], c[2], c[3], duration: KeyletTokens.Motion.popDuration)) { presentation.isShown = true }
     }
@@ -225,16 +237,10 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
         generation += 1
         let token = generation
         if PocketMotion.animates(trigger, reduceMotion: reduceMotion) {
-            NSAnimationContext.runAnimationGroup({ context in
-                context.duration = KeyletTokens.Motion.popFrostedDuration
-                context.timingFunction = Self.easeOut
-                panel.animator().alphaValue = 0
-            }, completionHandler: { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, self.generation == token else { return }
-                    self.finishClose()
-                }
-            })
+            setAlpha(0, animated: true, duration: KeyletTokens.Motion.popFrostedDuration) { [weak self] in
+                guard let self, self.generation == token else { return }
+                self.finishClose()
+            }
         } else {
             finishClose()
         }
@@ -243,7 +249,9 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private func finishClose() {
         panel.orderOut(nil)
         presentation.didHide()
-        panel.alphaValue = 1
+        setAlpha(1, animated: false)
+        // A resize still running at close must not outlive the panel: park it at its target.
+        setFrame(targetFrame, animated: false)
         presentation.isShown = true
     }
 
@@ -294,27 +302,62 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private func apply(_ newFit: PocketFit) {
         fit = newFit
         if case .home = newFit.kind { lastHome = newFit.kind }
-        guard isOpen else { return }
-        let screen = panel.screen ?? anchorScreen()
-        let height = PocketLayout.height(
-            for: newFit.kind, maxHeight: PocketLayout.maxHeight(visibleHeight: screen.visibleFrame.height))
-        guard abs(panel.frame.height - height) >= 1 else { return }
-        let target = PocketLayout.resized(panel.frame, toHeight: height)
-        if PocketMotion.animates(newFit.trigger, reduceMotion: reduceMotion) {
-            NSAnimationContext.runAnimationGroup { context in
+        guard isOpen,
+              let target = PocketLayout.fittedFrame(target: targetFrame, kind: newFit.kind, visibleFrame: presentedVisibleFrame)
+        else { return }
+        setFrame(target, animated: PocketMotion.animates(newFit.trigger, reduceMotion: reduceMotion))
+    }
+
+    /// The one place the panel's frame changes. `targetFrame` is recorded first; a direct (non-animated) change
+    /// replaces any animation in flight, and whichever change comes last decides the final frame.
+    private func setFrame(_ frame: NSRect, animated: Bool) {
+        targetFrame = frame
+        frameToken += 1
+        let token = frameToken
+        if animated {
+            NSAnimationContext.runAnimationGroup({ context in
                 context.duration = KeyletTokens.Motion.heightFitDuration
                 context.timingFunction = Self.easeDrawer
-                panel.animator().setFrame(target, display: true)
-            }
+                panel.animator().setFrame(frame, display: true)
+            }, completionHandler: { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.frameToken == token else { return }
+                    self.settleFrame()
+                }
+            })
         } else {
-            // Setting a frame directly also cancels a running animated resize.
             NSAnimationContext.runAnimationGroup { context in
                 context.duration = 0
                 context.allowsImplicitAnimation = false
-                panel.animator().setFrame(target, display: true)
+                panel.animator().setFrame(frame, display: true)
             }
+            settleFrame()
         }
+    }
+
+    /// Ends on the target exactly, and redraws the shadow for that frame (it was cut for an earlier size otherwise).
+    private func settleFrame() {
+        if panel.frame != targetFrame { panel.setFrame(targetFrame, display: true) }
         panel.invalidateShadow()
+    }
+
+    /// Fades the panel. Setting the alpha directly does not stop a fade still running, so a reopening during a
+    /// fade-out used to end invisible; every change goes through here and the latest one wins.
+    private func setAlpha(_ alpha: CGFloat, animated: Bool, duration: TimeInterval = 0, completion: (@MainActor () -> Void)? = nil) {
+        alphaToken += 1
+        let token = alphaToken
+        NSAnimationContext.runAnimationGroup({ context in
+            context.duration = animated ? duration : 0
+            context.allowsImplicitAnimation = animated
+            if animated { context.timingFunction = Self.easeOut }
+            panel.animator().alphaValue = alpha
+        }, completionHandler: { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.alphaToken == token else { return }
+                if self.panel.alphaValue != alpha { self.panel.alphaValue = alpha }
+                completion?()
+            }
+        })
     }
 
     // MARK: Geometry

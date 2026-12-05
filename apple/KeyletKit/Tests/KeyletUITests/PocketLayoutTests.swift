@@ -52,6 +52,56 @@ import KeyletKit
         #expect(smaller.height == 300)
     }
 
+    // MARK: Opening and resizing (#12)
+
+    @Test func openingFrameDependsOnlyOnTheStateAndTheScreen() {
+        let a = PocketLayout.openingFrame(kind: .home(bodyHeight: 300), anchorX: 900, visibleFrame: screen)
+        let b = PocketLayout.openingFrame(kind: .home(bodyHeight: 300), anchorX: 900, visibleFrame: screen)
+        #expect(a == b)
+        #expect(a.height == PocketLayout.height(for: .home(bodyHeight: 300), maxHeight: 560))
+        #expect(a.width == KeyletTokens.Layout.panelWidth)
+        #expect(a.maxY == screen.maxY - PocketLayout.topGap)
+        // A state with no measured home yet opens at the full height (setup and unlock screens).
+        #expect(PocketLayout.openingFrame(kind: .home(bodyHeight: nil), anchorX: 900, visibleFrame: screen).height == 560)
+    }
+
+    @Test func openingOnASmallScreenIsCappedToIt() {
+        let small = CGRect(x: 0, y: 0, width: 1280, height: 500)
+        let f = PocketLayout.openingFrame(kind: .sheet, anchorX: 600, visibleFrame: small)
+        #expect(f.height == 500 - PocketLayout.screenReserve)
+        #expect(f.maxY <= small.maxY)
+    }
+
+    @Test func aResizeToTheSizeItAlreadyHeadsForDoesNothing() {
+        let target = PocketLayout.openingFrame(kind: .sheet, anchorX: 900, visibleFrame: screen)
+        #expect(PocketLayout.fittedFrame(target: target, kind: .sheet, visibleFrame: screen) == nil)
+        // Under a point of difference is noise.
+        let almost = CGRect(x: target.minX, y: target.maxY - 559.5, width: target.width, height: 559.5)
+        #expect(PocketLayout.fittedFrame(target: almost, kind: .sheet, visibleFrame: screen) == nil)
+    }
+
+    /// The race: a resize to 300 is running, the panel is mid-flight at 480; a request for 480 must still be honoured,
+    /// because the panel is heading for 300. Comparing with the live frame skipped it and the panel ended at 300.
+    @Test func resizeIsJudgedAgainstTheTargetNotTheMidAnimationFrame() throws {
+        let full = PocketLayout.openingFrame(kind: .sheet, anchorX: 900, visibleFrame: screen)
+        let toSmall = try #require(PocketLayout.fittedFrame(target: full, kind: .home(bodyHeight: 100), visibleFrame: screen))
+        #expect(toSmall.height == 240)
+        let midFlightHeight = PocketLayout.height(for: .results(count: 6), maxHeight: 560)
+        let back = try #require(PocketLayout.fittedFrame(
+            target: toSmall, kind: .results(count: 6), visibleFrame: screen))
+        #expect(back.height == midFlightHeight)
+        #expect(back.maxY == full.maxY)
+        #expect(back.minX == full.minX)
+    }
+
+    @Test func resizeKeepsTheTopEdgeAndClampsToTheScreen() throws {
+        let small = CGRect(x: 0, y: 0, width: 1280, height: 400)
+        let open = PocketLayout.openingFrame(kind: .home(bodyHeight: 100), anchorX: 600, visibleFrame: small)
+        let grown = try #require(PocketLayout.fittedFrame(target: open, kind: .sheet, visibleFrame: small))
+        #expect(grown.maxY == open.maxY)
+        #expect(grown.height == 400 - PocketLayout.screenReserve)
+    }
+
     // MARK: Height
 
     @Test func maxHeightIsTheHomeHeightOnABigScreenAndShrinksOnASmallOne() {
@@ -161,5 +211,34 @@ import KeyletKit
         #expect(p.isVisible)
         p.didHide()
         #expect(!p.isVisible)
+    }
+}
+
+@MainActor
+@Suite struct SidebarSnapTests {
+    @Test func withinTwelvePointsSnapsToTheDefault() {
+        #expect(SidebarSnap.snapTarget(for: 268) == 280)
+        #expect(SidebarSnap.snapTarget(for: 292) == 280)
+        #expect(SidebarSnap.snapTarget(for: 275.3) == 280)
+    }
+
+    @Test func beyondTwelveOrExactlyAtTheDefaultLeavesTheWidthAlone() {
+        #expect(SidebarSnap.snapTarget(for: 267.9) == nil)
+        #expect(SidebarSnap.snapTarget(for: 292.1) == nil)
+        #expect(SidebarSnap.snapTarget(for: 280) == nil)
+        #expect(SidebarSnap.snapTarget(for: 0) == nil)  // a hidden sidebar
+        #expect(SidebarSnap.snapTarget(for: 360) == nil)
+    }
+
+    @Test func theDefaultIsInsideTheLimitsAndTheSnapWindowDoesNotReachThem() {
+        #expect((SidebarSnap.minWidth...SidebarSnap.maxWidth).contains(SidebarSnap.defaultWidth))
+        #expect(SidebarSnap.defaultWidth - SidebarSnap.threshold > SidebarSnap.minWidth)
+        #expect(SidebarSnap.defaultWidth + SidebarSnap.threshold < SidebarSnap.maxWidth)
+    }
+
+    @Test func aClickNearTheDividerHitsIt() {
+        #expect(SidebarSnap.isOnDivider(x: 283, dividerX: 280))
+        #expect(SidebarSnap.isOnDivider(x: 272, dividerX: 280))
+        #expect(!SidebarSnap.isOnDivider(x: 250, dividerX: 280))
     }
 }

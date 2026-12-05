@@ -1,16 +1,22 @@
 #if os(macOS)
 import AppKit
 
-/// Locks the vault on system sleep and screen lock, and feeds in-app activity to the idle timer.
+/// Applies the Stay-unlocked policy on system sleep and screen lock, and feeds in-app activity to the idle timer.
 public final class SystemLockObserver {
     private var tokens: [(center: NotificationCenter, token: NSObjectProtocol)] = []
     private var monitor: Any?
 
     public init(model: AppModel) {
         let lock: @Sendable (Notification) -> Void = { _ in
-            MainActor.assumeIsolated { model.lock() }
+            MainActor.assumeIsolated { model.systemDidLock() }
         }
+        // Timers are suspended during sleep: check the policy's time limit the moment the Mac wakes.
         let workspace = NSWorkspace.shared.notificationCenter
+        tokens.append((workspace, workspace.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { _ in
+            MainActor.assumeIsolated { model.lockIfIdle() }
+        }))
         tokens.append((workspace, workspace.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: lock)))
         let distributed = DistributedNotificationCenter.default()

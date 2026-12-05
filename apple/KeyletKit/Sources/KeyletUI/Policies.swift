@@ -129,3 +129,57 @@ nonisolated public enum BackgroundLockPolicy {
         locksImmediately(autoLockMinutes: autoLockMinutes) || elapsed >= .seconds(autoLockMinutes * 60)
     }
 }
+
+/// How long one unlock lasts (ADR 0005, amendment 2026-12-05). One unlock opens the vault for the Pocket, the vault
+/// window and the browser extension alike; the vault locks only when this policy says so, never because a window or
+/// the Pocket opened.
+nonisolated public enum StayUnlocked: String, CaseIterable, Identifiable, Sendable {
+    /// Default. Locks on sleep, screen lock and after the idle time (Auto-lock). Logout and quit end the session.
+    case whileUsing
+    /// Opt-in: stays unlocked through screen lock and sleep, and locks that long after the unlock.
+    case oneHour, fourHours, eightHours
+
+    public var id: String { rawValue }
+
+    /// Hours after the unlock when the vault locks, whatever the activity; nil for `whileUsing`.
+    public var sessionLimit: TimeInterval? {
+        switch self {
+        case .whileUsing: nil
+        case .oneHour: 60 * 60
+        case .fourHours: 4 * 60 * 60
+        case .eightHours: 8 * 60 * 60
+        }
+    }
+
+    /// Whether sleep and screen lock lock the vault.
+    public var locksOnSystemLock: Bool { self == .whileUsing }
+
+    public var title: String {
+        switch self {
+        case .whileUsing: "While I'm using this Mac"
+        case .oneHour: "1 hour"
+        case .fourHours: "4 hours"
+        case .eightHours: "8 hours"
+        }
+    }
+
+    /// One plain sentence under the picker.
+    public var summary: String {
+        switch self {
+        case .whileUsing:
+            "Keylet locks when the Mac sleeps or locks its screen, and after the idle time below."
+        case .oneHour, .fourHours, .eightHours:
+            "One unlock lasts \(title) from now on, even if the Mac locks its screen or sleeps. Quitting Keylet or logging out always locks. Anyone who can use your unlocked Mac can open Keylet until then."
+        }
+    }
+
+    /// Whether the vault should lock now.
+    /// - Parameters:
+    ///   - idleFor: seconds since the last key press or click in Keylet.
+    ///   - unlockedFor: seconds since the vault was unlocked.
+    ///   - idleLimit: the Auto-lock setting in seconds (used by `whileUsing` only).
+    public func shouldLock(idleFor: TimeInterval, unlockedFor: TimeInterval, idleLimit: TimeInterval) -> Bool {
+        if let sessionLimit { return unlockedFor >= sessionLimit }
+        return idleFor >= idleLimit
+    }
+}

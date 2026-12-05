@@ -103,6 +103,24 @@ nonisolated public enum PocketLayout {
                       width: size.width, height: size.height)
     }
 
+    /// The frame the panel opens at for `kind`: the height for that state, centred under `anchorX`. Opening never
+    /// animates and never depends on where an earlier resize got to, so every opening is the same for the same state.
+    public static func openingFrame(kind: PocketFitKind, anchorX: CGFloat, visibleFrame: CGRect) -> CGRect {
+        let size = CGSize(width: KeyletTokens.Layout.panelWidth,
+                          height: height(for: kind, maxHeight: maxHeight(visibleHeight: visibleFrame.height)))
+        return frame(size: size, anchorX: anchorX, visibleFrame: visibleFrame)
+    }
+
+    /// The frame a resize should head for, or nil when the panel is already there.
+    /// `target` is the frame the panel was last told to take, *not* its current (possibly mid-animation) frame: judging
+    /// by the live frame skips a request that happens to equal a mid-flight height and leaves the animation running to a
+    /// stale size.
+    public static func fittedFrame(target: CGRect, kind: PocketFitKind, visibleFrame: CGRect) -> CGRect? {
+        let wanted = height(for: kind, maxHeight: maxHeight(visibleHeight: visibleFrame.height))
+        guard abs(target.height - wanted) >= 1 else { return nil }
+        return resized(target, toHeight: wanted)
+    }
+
     /// `frame` with a new height and the same top edge (the panel grows and shrinks downwards).
     public static func resized(_ frame: CGRect, toHeight height: CGFloat) -> CGRect {
         CGRect(x: frame.minX, y: frame.maxY - height, width: frame.width, height: height)

@@ -74,7 +74,20 @@ public final class KeyletSettings {
         }
     }
 
+    /// Show each website's own icon in lists, details and the Pocket. Default on. Off: no icon is asked for, and the
+    /// saved ones are deleted. The icon comes from the site itself, never from a favicon service.
+    public var showSiteIcons: Bool {
+        get {
+            access(keyPath: \.showSiteIcons)
+            return defaults.object(forKey: Keys.showSiteIcons) as? Bool ?? true
+        }
+        set {
+            withMutation(keyPath: \.showSiteIcons) { defaults.set(newValue, forKey: Keys.showSiteIcons) }
+        }
+    }
+
     private enum Keys {
+        static let showSiteIcons = "keylet.showSiteIcons"
         static let lastPasswordUnlock = "keylet.lastPasswordUnlock"
         static let autoLock = "keylet.autoLockMinutes"
         static let stayUnlocked = "keylet.stayUnlocked"

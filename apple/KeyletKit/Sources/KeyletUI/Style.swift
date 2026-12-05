@@ -316,39 +316,75 @@ extension View {
 
 // MARK: - Monogram
 
+extension View {
+    /// Lets the monograms below show each site's own icon (macOS; iOS keeps letters).
+    @ViewBuilder func siteIcons(_ model: AppModel) -> some View {
+        #if os(macOS)
+        environment(\.siteIcons, model.siteIcons)
+        #else
+        self
+        #endif
+    }
+}
+
 struct Monogram: View {
     let title: String
     /// Hue key: the site host when there is one, else the title.
     let key: String
+    /// The site whose own icon replaces the letter once it is known; nil for devices and the like.
+    let host: String?
     var size: CGFloat = 30
     @ScaledMetric(relativeTo: .body) private var scale: CGFloat = 1
+    @Environment(\.siteIcons) private var icons
 
     private var hue: Color { KeyletTokens.Monogram.all[MonogramHash.hueIndex(for: key)] }
+
+    /// The 84 pt hero keeps its letter: a 16 pt favicon blown up that far only looks blurry.
+    private var wantsIcon: Bool { host != nil && size < KeyletTokens.Layout.monogramHero }
 
     var body: some View {
         let radius = size == KeyletTokens.Layout.monogramHero
             ? KeyletTokens.Radii.monogramHero : size * KeyletTokens.Monogram.radiusRatio
         let side = size * min(scale, 1.6)
-        RoundedRectangle(cornerRadius: radius)
-            .fill(hue)
-            .frame(width: side, height: side)
-            .overlay {
-                Text(String(title.first.map { Character($0.uppercased()) } ?? "?"))
-                    .font(.system(size: side * 0.46, weight: .semibold, design: .rounded))
-                    .foregroundStyle(KeyletTokens.Monogram.text)
+        let slot = wantsIcon && icons?.isEnabled == true ? host.flatMap { icons?.slot(for: $0) } : nil
+        ZStack {
+            RoundedRectangle(cornerRadius: radius)
+                .fill(hue)
+                .frame(width: side, height: side)
+                .overlay {
+                    Text(String(title.first.map { Character($0.uppercased()) } ?? "?"))
+                        .font(.system(size: side * 0.46, weight: .semibold, design: .rounded))
+                        .foregroundStyle(KeyletTokens.Monogram.text)
+                }
+            if let image = slot?.image {
+                SiteIconTile(image: image, full: slot?.full ?? false, side: side, radius: radius)
             }
-            .accessibilityHidden(true)
+        }
+        .frame(width: side, height: side)
+        .task(id: IconRequest(host: wantsIcon ? host : nil, epoch: icons?.epoch ?? 0, enabled: icons?.isEnabled ?? false)) {
+            guard let host, wantsIcon else { return }
+            await icons?.load(host: host)
+        }
+        .accessibilityHidden(true)
+    }
+
+    private struct IconRequest: Hashable {
+        let host: String?
+        let epoch: Int
+        let enabled: Bool
     }
 
     init(item: ItemSummary, size: CGFloat = 30) {
         self.title = item.title
         self.key = item.primaryHost ?? item.title
+        self.host = item.primaryHost
         self.size = size
     }
 
     init(title: String, key: String, size: CGFloat = 30) {
         self.title = title
         self.key = key
+        self.host = nil
         self.size = size
     }
 }

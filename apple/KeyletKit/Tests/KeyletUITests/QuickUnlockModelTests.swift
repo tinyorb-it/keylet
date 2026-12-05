@@ -6,7 +6,11 @@ import KeyletKit
 @testable import KeyletUI
 
 @MainActor
-private final class Clock { var date = Date(timeIntervalSince1970: 1_800_000_000) }
+private final class Clock {
+    var date = Date(timeIntervalSince1970: 1_800_000_000)
+    /// When the Mac "started"; a test restarts it by moving this.
+    var boot: Date? = Date(timeIntervalSince1970: 1_799_990_000)
+}
 
 @MainActor
 private func makeModel(clock: Clock) throws -> (AppModel, URL, UserDefaults) {
@@ -16,7 +20,7 @@ private func makeModel(clock: Clock) throws -> (AppModel, URL, UserDefaults) {
     let suite = TestDefaults.make(name: name)
     let model = AppModel(
         service: service, settings: KeyletSettings(defaults: suite), clipboard: InMemoryClipboard(),
-        now: { clock.date }, syncSettings: SyncSettings(defaults: suite))
+        now: { clock.date }, syncSettings: SyncSettings(defaults: suite), bootTime: { clock.boot })
     return (model, dir, suite)
 }
 
@@ -42,6 +46,57 @@ private let pw = "correct horse battery staple"
         #expect(model.settings.lastPasswordUnlock == clock.date)
         #expect(model.quickUnlockAllowed)
         clock.date = clock.date.addingTimeInterval(15 * 24 * 3600)
+        #expect(!model.quickUnlockAllowed)
+    }
+
+    @Test func passwordUnlockRecordsTheBootSession() async throws {
+        let clock = Clock()
+        let (model, dir, suite) = try makeModel(clock: clock)
+        defer { cleanUp(dir, suite) }
+        await model.start()
+        await model.createVault(password: pw)
+        #expect(model.settings.lastPasswordUnlockBoot == clock.boot)
+    }
+
+    @Test func requireMasterAfterRestartBlocksQuickUnlockUntilThePasswordIsTyped() async throws {
+        let clock = Clock()
+        let (model, dir, suite) = try makeModel(clock: clock)
+        defer { cleanUp(dir, suite) }
+        await model.start()
+        await model.createVault(password: pw)
+        model.lock()
+        // Off (the default): a restart changes nothing.
+        clock.boot = clock.boot!.addingTimeInterval(3600)
+        #expect(model.quickUnlockAllowed)
+
+        model.settings.requireMasterAfterRestart = true
+        #expect(!model.quickUnlockAllowed)
+        #expect(model.needsPasswordAfterRestart)
+        // Typing the master password in the new boot session lifts it, until the next restart.
+        await model.unlock(password: pw)
+        #expect(model.quickUnlockAllowed)
+        model.lock()
+        #expect(model.quickUnlockAllowed)
+        clock.boot = clock.boot!.addingTimeInterval(3600)
+        #expect(!model.quickUnlockAllowed)
+        // A wrong password doesn't count.
+        await model.unlock(password: "nope nope nope nope")
+        #expect(!model.quickUnlockAllowed)
+    }
+
+    @Test func requireMasterAfterRestartFailsClosedWithoutARecord() async throws {
+        let clock = Clock()
+        let (model, dir, suite) = try makeModel(clock: clock)
+        defer { cleanUp(dir, suite) }
+        await model.start()
+        await model.createVault(password: pw)
+        model.lock()
+        model.settings.requireMasterAfterRestart = true
+        #expect(model.quickUnlockAllowed)
+        model.settings.lastPasswordUnlockBoot = nil // an upgrade from before the setting existed
+        #expect(!model.quickUnlockAllowed)
+        clock.boot = nil // the kernel can't say
+        model.settings.lastPasswordUnlockBoot = Date()
         #expect(!model.quickUnlockAllowed)
     }
 

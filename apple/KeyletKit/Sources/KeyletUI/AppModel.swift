@@ -72,7 +72,14 @@ public final class AppModel {
     /// Called on every phase change (the browser bridge follows lock and unlock through it).
     @ObservationIgnored public var onPhaseChange: ((Phase) -> Void)?
     /// The browser extension channel (macOS app); Settings › Browser lists its paired browsers.
-    @ObservationIgnored public var extensionBridge: ExtensionBridge?
+    @ObservationIgnored public var extensionBridge: ExtensionBridge? {
+        didSet { pushExtensionPreferences() }
+    }
+    /// Hands Settings › Autofill (blocked sites, inline list) to the browser bridge.
+    private func pushExtensionPreferences() {
+        extensionBridge?.setPreferences(settings.extensionPreferences)
+    }
+
     /// Fills, copies and passkey sign-ins per login (ADR 0006 §8); orders the Pocket's site section.
     @ObservationIgnored public let usage: ItemUsageStore
     /// The site the user is on in a paired browser, resolved when the Pocket opens (§8). Nil: no site.
@@ -144,6 +151,8 @@ public final class AppModel {
     #endif
     @ObservationIgnored private let clipboard: any Clipboard
     @ObservationIgnored private let now: @MainActor () -> Date
+    /// When the Mac started (injected so tests can "restart" it).
+    @ObservationIgnored private let bootTime: @MainActor () -> Date?
     @ObservationIgnored private let monotonic: @MainActor () -> ContinuousClock.Instant
     /// When the master password was last typed correctly (unlock, recovery, or a check), by the monotonic clock.
     @ObservationIgnored private var authenticatedAt: ContinuousClock.Instant?
@@ -192,7 +201,19 @@ public final class AppModel {
     public var quickUnlockAllowed: Bool {
         guard let last = settings.lastPasswordUnlock else { return false }
         let age = now().timeIntervalSince(last)
-        return age <= Self.quickUnlockMaxAge
+        return age <= Self.quickUnlockMaxAge && !needsPasswordAfterRestart
+    }
+
+    /// "Require master password after restart" is on and the Mac restarted since the password was last typed.
+    public var needsPasswordAfterRestart: Bool {
+        !RestartPolicy.allowsQuickUnlock(
+            required: settings.requireMasterAfterRestart, stored: settings.lastPasswordUnlockBoot, current: bootTime())
+    }
+
+    /// The master password was just typed: the 14-day clock and the boot session both restart from now.
+    private func recordPasswordUnlock() {
+        settings.lastPasswordUnlock = now()
+        settings.lastPasswordUnlockBoot = bootTime()
     }
 
     /// Quick unlock is on for some method but lapsed: the unlock screen says the password is needed.
@@ -244,8 +265,10 @@ public final class AppModel {
         monotonic: @escaping @MainActor () -> ContinuousClock.Instant = { .now },
         syncTransport: any HTTPTransport = URLSessionTransport(),
         syncSettings: SyncSettings = SyncSettings(),
-        usage: ItemUsageStore = ItemUsageStore()
+        usage: ItemUsageStore = ItemUsageStore(),
+        bootTime: @escaping @MainActor () -> Date? = { BootClock.current() }
     ) {
+        self.bootTime = bootTime
         self.usage = usage
         self.syncTransport = syncTransport
         self.syncSettings = syncSettings
@@ -261,6 +284,7 @@ public final class AppModel {
         self.now = now
         self.monotonic = monotonic
         self.lastActivity = now()
+        settings.onExtensionPreferencesChange = { [weak self] in self?.pushExtensionPreferences() }
     }
 
     // MARK: Lifecycle
@@ -301,7 +325,7 @@ public final class AppModel {
             sessionHeld = true
             hasRecovery = true
             authenticatedAt = monotonic()
-            settings.lastPasswordUnlock = now()
+            recordPasswordUnlock()
             return kit
         } catch {
             errorMessage = message(for: error)
@@ -327,7 +351,7 @@ public final class AppModel {
             lockedOutUntil = nil
             sessionHeld = true
             authenticatedAt = monotonic()
-            settings.lastPasswordUnlock = now()
+            recordPasswordUnlock()
             return nil
         } catch {
             errorMessage = message(for: error)
@@ -420,7 +444,7 @@ public final class AppModel {
             backoff.recordSuccess()
             lockedOutUntil = nil
             authenticatedAt = monotonic()
-            settings.lastPasswordUnlock = now()
+            recordPasswordUnlock()
             #if os(macOS)
             // The unlock secret changed with the password, so every wrap is stale.
             if !quickUnlockRaw.isEmpty, let id = await vaultIDForQuickUnlock() {
@@ -673,7 +697,7 @@ public final class AppModel {
             backoff.recordSuccess()
             lockedOutUntil = nil
             authenticatedAt = monotonic()
-            settings.lastPasswordUnlock = now()
+            recordPasswordUnlock()
             await enterUnlocked()
         } catch VaultError.wrongPassword {
             backoff.recordFailure(at: now())
@@ -894,7 +918,7 @@ public final class AppModel {
             errorMessage = "Couldn't turn on quick unlock."
             return false
         }
-        settings.lastPasswordUnlock = now()
+        recordPasswordUnlock()
         quickUnlockNeedsReenable = false
         await refreshQuickUnlock()
         return true
@@ -1079,6 +1103,33 @@ public final class AppModel {
 
     public func trash(id: String) async { if await mutate({ try await $0.trash(id: id) }) { Haptics.play(.delete) } }
     public func restore(id: String) async { await mutate { try await $0.restore(id: id) } }
+
+    /// Moves several logins to the Trash in one pass (bulk selection). One list refresh and one sync at the end.
+    public func trash(ids: [String]) async {
+        guard !ids.isEmpty else { return }
+        if await mutate({ service in for id in ids { try await service.trash(id: id) } }) { Haptics.play(.delete) }
+    }
+
+    /// Sets or clears the favourite star on several logins in one pass (bulk selection). Logins already in that
+    /// state are left alone. Returns how many changed.
+    @discardableResult
+    public func setFavorite(_ favorite: Bool, ids: [String]) async -> Int {
+        var changed = 0
+        let ok = await mutate { service in
+            for id in ids {
+                let r = try await service.login(id: id)
+                guard r.favorite != favorite else { continue }
+                try await service.update(
+                    id: id,
+                    LoginInput(
+                        title: r.title, username: r.username, password: r.password, urls: r.urls,
+                        notes: r.notes, totp: r.totp, favorite: favorite))
+                changed += 1
+            }
+        }
+        if ok && changed > 0 { Haptics.play(.save) }
+        return changed
+    }
     public func deleteForever(id: String) async { if await mutate({ try await $0.deleteForever(id: id) }) { Haptics.play(.delete) } }
 
     /// Deletes forever every login currently in the Trash, then refreshes.

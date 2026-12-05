@@ -7,9 +7,8 @@ import { isRtl, menuLeft, placeIcon } from "./place.ts";
 
 const Z = "2147483647";
 const KEY_SVG =
-  '<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><rect width="20" height="20" rx="6" fill="#5B45E0"/>' +
-  '<circle cx="8" cy="10" r="3" fill="none" stroke="#fff" stroke-width="1.8"/>' +
-  '<path d="M11 10h6M15 10v2.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round" fill="none"/></svg>';
+  '<svg viewBox="0 0 20 20" aria-hidden="true"><rect width="20" height="20" rx="6" fill="#5B45E0"/>' +
+  '<g fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="10" r="3"/><path d="M11 10h6M15 10v2.6"/></g></svg>';
 
 interface Shell {
   host: HTMLElement;
@@ -49,7 +48,8 @@ function parseFrameMsg(data: unknown): FrameMsg | null {
 
 export interface Ui {
   syncIcons(targets: HTMLInputElement[], onClick: (field: HTMLInputElement) => void): void;
-  openMenu(field: HTMLInputElement, token: string): void;
+  /** `focus` false: the list opened by itself on focus, so the field keeps the keyboard. */
+  openMenu(field: HTMLInputElement, token: string, focus?: boolean): void;
   closeMenu(): void;
   showSavebar(token: string): void;
   showPasskey(token: string): void;
@@ -151,7 +151,7 @@ export function createUi(): Ui {
     menu = null;
   }
 
-  const openMenu: Ui["openMenu"] = (field, token) => {
+  const openMenu: Ui["openMenu"] = (field, token, focus = true) => {
     closeMenu();
     const { host, root } = shell(
       `left:0 !important;top:0 !important;width:${MENU_W}px !important;`,
@@ -168,7 +168,7 @@ export function createUi(): Ui {
       closeMenu();
     };
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape" && e.isTrusted) closeMenu();
+      if ((e.key === "Escape" || e.key === "Tab") && e.isTrusted) closeMenu();
     };
     const onMsg = (e: MessageEvent): void => {
       if (!menu || e.source !== frame.contentWindow || e.origin !== frameOrigin) return;
@@ -186,7 +186,7 @@ export function createUi(): Ui {
     addEventListener("message", onMsg);
     addEventListener("scroll", onMove, { capture: true, passive: true });
     addEventListener("resize", onMove, { passive: true });
-    frame.addEventListener("load", () => frame.focus());
+    if (focus) frame.addEventListener("load", () => frame.focus());
     menu = {
       host,
       frame,

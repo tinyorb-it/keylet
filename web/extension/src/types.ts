@@ -81,6 +81,7 @@ export type MenuRequest =
 
 // ---- Requests from content scripts ----
 export type ContentRequest =
+  | { type: "prefs" }
   | { type: "openMenu" }
   | { type: "saveOffer"; username: string; password: string; signup?: boolean }
   | { type: "rememberUser"; username: string }

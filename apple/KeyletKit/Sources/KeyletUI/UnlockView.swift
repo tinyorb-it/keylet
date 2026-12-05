@@ -59,7 +59,9 @@ public struct UnlockView: View {
                 passwordField
             }
             if model.quickUnlockLapsed {
-                Text("Enter your master password. Keylet asks for it every 14 days.")
+                Text(model.needsPasswordAfterRestart
+                     ? "Enter your master password. Your Mac restarted, and you asked Keylet to check once after that."
+                     : "Enter your master password. Keylet asks for it every 14 days.")
                     .keyletType(KeyletTokens.Typography.body)
                     .foregroundStyle(KeyletInk2())
                     .multilineTextAlignment(.center)

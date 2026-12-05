@@ -64,6 +64,12 @@ public final class ExtensionBridge: Sendable {
         Task { await core.lockChanged(locked: locked) }
     }
 
+    /// Tell the extension what Settings › Autofill now says (blocked sites, inline list).
+    public func setPreferences(_ prefs: ExtensionPreferences) {
+        let core = core
+        Task { await core.setPreferences(prefs) }
+    }
+
     public func pairedBrowsers() async -> [PairedBrowser] { await core.pairedBrowsers() }
     public func removePaired(pub: String) async { await core.removePaired(pub: pub) }
 }

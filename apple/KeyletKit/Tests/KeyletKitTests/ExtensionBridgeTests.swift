@@ -557,6 +557,26 @@ final class Client {
         #expect(try await c.call("status")["locked"] as? Bool == false)
     }
 
+    @Test func preferencesAnswerEvenWhileLockedAndPushWhenTheyChange() async throws {
+        let rig = try await Rig(unlocked: false)
+        let c = try await rig.client()
+        // Defaults: nothing blocked, the list opens on focus. Works locked, like `status`.
+        let first = try await c.call("prefs")
+        #expect(first["ok"] as? Bool == true)
+        #expect(first["blocked"] as? [String] == [])
+        #expect(first["show_list"] as? Bool == true)
+
+        await rig.core.setPreferences(ExtensionPreferences(blockedSites: ["bank.com"], showListOnFocus: false))
+        #expect(try c.ini.unframe(try #require(c.sink.next()))["ev"] as? String == "prefs")
+        let second = try await c.call("prefs")
+        #expect(second["blocked"] as? [String] == ["bank.com"])
+        #expect(second["show_list"] as? Bool == false)
+
+        // The same preferences again say nothing.
+        await rig.core.setPreferences(ExtensionPreferences(blockedSites: ["bank.com"], showListOnFocus: false))
+        #expect(c.sink.next() == nil)
+    }
+
     @Test func lockSendsEventThenClosesEverySession() async throws {
         let rig = try await Rig()
         let ini = try await rig.pairedBrowser()

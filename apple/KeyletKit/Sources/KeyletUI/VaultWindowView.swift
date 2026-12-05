@@ -75,6 +75,9 @@ private struct VaultBrowser: View {
     @State private var hits: [ItemSummary]?
     @FocusState private var searchFocused: Bool
     @State private var ticker = CodeTicker()
+    /// The checkbox mode of the Logins list (#29).
+    @State private var bulk = BulkSelection()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The window's height, so sheets are never taller than the window that presents them.
     @State private var windowHeight: CGFloat = 580
 
@@ -126,9 +129,17 @@ private struct VaultBrowser: View {
                     #endif
                 } else {
                     List(listed, id: \.id, selection: $selection) { item in
-                        VaultRow(item: item, selected: selection == item.id)
+                        VaultRow(item: item, selected: selection == item.id, rowSelection: rowSelection(for: item))
                     }
                     .listStyle(.sidebar)
+                    #if os(macOS)
+                    // ⌘A while the checkbox mode is on (the search field keeps its own ⌘A).
+                    .onKeyPress("a", phases: .down) { press in
+                        guard bulk.isActive, press.modifiers == .command else { return .ignored }
+                        bulk.selectAll(listed.map(\.id))
+                        return .handled
+                    }
+                    #endif
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -148,6 +159,16 @@ private struct VaultBrowser: View {
                     .padding(KeyletTokens.Spacing.md)
                 }
             }
+            #if os(macOS)
+            .safeAreaBar(edge: .bottom, spacing: 0) {
+                if bulk.isActive && section == .logins {
+                    BulkActionBar(
+                        count: bulk.count, allFavourite: allCheckedAreFavourite, canEdit: model.canEdit,
+                        favourite: { applyFavourite() }, trash: { trashChecked() }, done: { endBulk(animated: true) })
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                }
+            }
+            #endif
             .searchable(text: $query, placement: .sidebar, prompt: "Search")
             .searchFocused($searchFocused)
             .navigationSplitViewColumnWidth(
@@ -197,7 +218,9 @@ private struct VaultBrowser: View {
         .sidebarSnapping()
         // Esc with an item open closes it (back to "Select a login"). A sheet (the editor) takes Esc first, and the
         // search field uses it to clear itself before it gets here.
-        .onExitCommand { if selection != nil { selection = nil } }
+        .onExitCommand {
+            if bulk.isActive { endBulk(animated: false) } else if selection != nil { selection = nil }
+        }
         .focusedSceneValue(\.selectedVaultItem, selectedItem)
         .focusedSceneValue(\.vaultSection, $section)
         .confirmationDialog("Empty the Trash?", isPresented: $model.emptyTrashRequested) {
@@ -259,11 +282,47 @@ private struct VaultBrowser: View {
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { windowHeight = $0 }
         .onChange(of: query) { runSearch() }
-        .onChange(of: section) { selection = nil }
+        .onChange(of: section) { selection = nil; endBulk(animated: false) }
+        // Rows that leave the list (a search, a sync, a trash) leave the selection too.
+        .onChange(of: listed.map(\.id)) { bulk.prune(keeping: listed.map(\.id)) }
         .onChange(of: model.findTick) { searchFocused = true }
     }
 
     #if os(macOS)
+    private func rowSelection(for item: ItemSummary) -> RowSelection? {
+        guard section == .logins else { return nil }
+        return RowSelection(active: bulk.isActive, checked: bulk.contains(item.id)) { extend in
+            withAnimation(reduceMotion ? nil : .keylet(0.18)) {
+                if extend { bulk.extend(to: item.id, in: listed.map(\.id)) } else { bulk.toggle(item.id) }
+            }
+        }
+    }
+
+    private var checkedItems: [ItemSummary] { listed.filter { bulk.contains($0.id) } }
+    private var allCheckedAreFavourite: Bool { !checkedItems.isEmpty && checkedItems.allSatisfy(\.favorite) }
+
+    private func endBulk(animated: Bool) {
+        withAnimation(animated && !reduceMotion ? .keylet(0.18) : nil) { bulk.exit() }
+    }
+
+    private func applyFavourite() {
+        let ids = checkedItems.map(\.id)
+        let make = !allCheckedAreFavourite
+        Task {
+            await model.setFavorite(make, ids: ids)
+            endBulk(animated: true)
+        }
+    }
+
+    private func trashChecked() {
+        let ids = checkedItems.map(\.id)
+        Task {
+            await model.trash(ids: ids)
+            if let selection, ids.contains(selection) { self.selection = nil }
+            endBulk(animated: true)
+        }
+    }
+
     private var selectedItem: SelectedVaultItem? {
         guard let id = selection, let item = (model.items + model.trashedItems).first(where: { $0.id == id }) else { return nil }
         return SelectedVaultItem(
@@ -311,18 +370,68 @@ private struct CodeListRow: View {
 private struct VaultRow: View {
     let item: ItemSummary
     let selected: Bool
+    #if os(macOS)
+    var rowSelection: RowSelection?
+    #endif
     @State private var hovering = false
 
     var body: some View {
-        ItemRow(item: item)
+        #if os(macOS)
+        ItemRow(item: item, selection: rowSelection)
             .tag(item.id)
             .onHover { hovering = $0 }
-            #if os(macOS)
+            // Checked rows keep the stronger fill; clicking elsewhere in the row still opens the login.
             .listRowBackground(
                 RoundedRectangle(cornerRadius: KeyletTokens.Radii.row, style: .continuous)
-                    .fill(KeyletFill())
-                    .opacity(hovering && !selected ? 1 : 0)
+                    .fill(KeyletFill(strong: rowSelection?.checked == true))
+                    .opacity(rowSelection?.checked == true || (hovering && !selected) ? 1 : 0)
                     .padding(.horizontal, KeyletTokens.Spacing.xs))
-            #endif
+        #else
+        ItemRow(item: item)
+            .tag(item.id)
+        #endif
     }
 }
+
+#if os(macOS)
+/// The bar at the bottom of the sidebar while rows are checked: how many, Favourite, Move to Trash, Done.
+/// (Export of a subset isn't supported by the core, so it isn't offered here.)
+private struct BulkActionBar: View {
+    let count: Int
+    let allFavourite: Bool
+    let canEdit: Bool
+    let favourite: () -> Void
+    let trash: () -> Void
+    let done: () -> Void
+
+    var body: some View {
+        HStack(spacing: KeyletTokens.Spacing.sm) {
+            Text(count == 0 ? "None selected" : "\(count) selected")
+                .keyletType(KeyletTokens.Typography.title)
+                .monospacedDigit()
+                .lineLimit(1)
+                .accessibilityIdentifier("bulk.count")
+            Spacer(minLength: 0)
+            Button(action: favourite) { Image(systemName: allFavourite ? "star.slash" : "star") }
+                .buttonStyle(KeyletIconButtonStyle())
+                .disabled(count == 0 || !canEdit)
+                .help(allFavourite ? "Remove from favourites" : "Add to favourites")
+                .accessibilityLabel(allFavourite ? "Remove from favourites" : "Add to favourites")
+                .accessibilityIdentifier("bulk.favourite")
+            Button(action: trash) { Image(systemName: "trash") }
+                .buttonStyle(KeyletIconButtonStyle())
+                .disabled(count == 0 || !canEdit)
+                .help("Move to Trash")
+                .accessibilityLabel("Move to Trash")
+                .accessibilityIdentifier("bulk.trash")
+            Button("Done", action: done)
+                .buttonStyle(KeyletButtonStyle())
+                .fixedSize()
+                .help("Done (Esc)")
+                .accessibilityIdentifier("bulk.done")
+        }
+        .padding(KeyletTokens.Spacing.md)
+        .accessibilityElement(children: .contain)
+    }
+}
+#endif

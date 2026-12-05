@@ -1,6 +1,6 @@
 # ADR 0010 — Account history controls: "Stop saving account history" (round 8 #34, part)
 
-Status: **Proposed** (2026-12-05). Design only, no code. Needs an Opus security review before the sync change. Builds on ADR 0003 §4 (field registers, history), §5 (admin-signed ops) and §6 (compaction); the History view is #35.
+Status: **Accepted** by the owner 2026-12-05 (recommendation B, then C/D; open questions answered as proposed in §6). An Opus security review of the merge change (C/D) is still required before that code ships. Builds on ADR 0003 §4 (field registers, history), §5 (admin-signed ops) and §6 (compaction); the History view is #35.
 
 ## 1. What we are deciding
 Settings gets a switch, "Stop saving account history". People mean two different things by it:

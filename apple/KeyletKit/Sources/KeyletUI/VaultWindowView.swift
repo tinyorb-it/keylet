@@ -18,6 +18,7 @@ public struct VaultWindowView: View {
         }
         .frame(minWidth: 640, minHeight: 520)
         .keyletNeutralControls()
+        .siteIcons(model)
 
     }
 }
@@ -138,7 +139,7 @@ private struct VaultBrowser: View {
                         #endif
                     } else {
                         List(listed, id: \.id, selection: $selection) { item in
-                            VaultRow(item: item)
+                            VaultRow(item: item, selected: selection == item.id)
                         }
                         .listStyle(.sidebar)
                     }
@@ -314,9 +315,23 @@ private struct CodeListRow: View {
 }
 #endif
 
+/// A Logins or Trash row. Selection is the system's sidebar selection; hovering a row that isn't selected shows the
+/// vibrant fill, the same hover the Pocket's rows have.
 private struct VaultRow: View {
     let item: ItemSummary
+    let selected: Bool
+    @State private var hovering = false
+
     var body: some View {
-        ItemRow(item: item).tag(item.id)
+        ItemRow(item: item)
+            .tag(item.id)
+            .onHover { hovering = $0 }
+            #if os(macOS)
+            .listRowBackground(
+                RoundedRectangle(cornerRadius: KeyletTokens.Radii.row, style: .continuous)
+                    .fill(KeyletFill())
+                    .opacity(hovering && !selected ? 1 : 0)
+                    .padding(.horizontal, KeyletTokens.Spacing.xs))
+            #endif
     }
 }

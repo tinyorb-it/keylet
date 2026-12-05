@@ -119,6 +119,7 @@ public struct PocketView: View {
         .background { panelBackground }
         .scaleEffect(presentation.isShown ? 1 : 0.96, anchor: .top)
         .keyletNeutralControls()
+        .siteIcons(model)
         .environment(\.liveCodesVisible, presentation.isVisible)
         .onPreferenceChange(PocketFitKey.self) { fit in presentation.report(fit) }
     }
@@ -764,7 +765,7 @@ private struct ResultRow: View {
                 Text(item.title).keyletType(KeyletTokens.Typography.title).lineLimit(1)
                 if !item.username.isEmpty {
                     Text(item.username).keyletType(KeyletTokens.Typography.body)
-                        .foregroundStyle(KeyletInk2()).lineLimit(1)
+                        .foregroundStyle(KeyletInk2()).lineLimit(1).truncationMode(.middle)
                 }
             }
             Spacer(minLength: 4)

@@ -404,6 +404,10 @@ struct SettingsSheet: View {
                     .keyletSettingPicker()
                 }
 
+                #if os(macOS)
+                siteIconsRow
+                #endif
+
                 passwordRow
 
                 recoveryKitRow
@@ -451,6 +455,19 @@ struct SettingsSheet: View {
         }
         #endif
     }
+
+    #if os(macOS)
+    private var siteIconsRow: some View {
+        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
+            Toggle("Show website icons", isOn: Binding(
+                get: { model.settings.showSiteIcons }, set: { model.setShowSiteIcons($0) }))
+                .accessibilityIdentifier("settings.showSiteIcons")
+            Text("Keylet asks each website for its own icon, straight from that site, and keeps it on this Mac, encrypted. Addresses on your network and IP addresses are never asked.")
+                .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+    #endif
 
     private func autoLockPicker(_ settings: KeyletSettings) -> some View {
         @Bindable var settings = settings

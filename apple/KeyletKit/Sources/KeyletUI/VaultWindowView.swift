@@ -259,6 +259,7 @@ private struct VaultBrowser: View {
         .onChange(of: query) { runSearch() }
         .onChange(of: section) { selection = nil }
         .onChange(of: model.findTick) { searchFocused = true }
+        .onAppear { if ProcessInfo.processInfo.environment["KEYLET_PROFILE_SELECT"] != nil { Task { try? await Task.sleep(for: .seconds(3)); selection = model.items.first?.id } } }
     }
 
     #if os(macOS)

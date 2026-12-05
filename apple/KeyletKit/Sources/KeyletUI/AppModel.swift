@@ -18,6 +18,14 @@ public struct CopyEvent: Equatable, Sendable {
     public let id = UUID()
     public let itemID: String
     public let kind: CopyKind
+    /// False when the copy came from the keyboard, so the "Copied" change is instant (The Silent Keyboard Rule).
+    public let animated: Bool
+
+    public init(itemID: String, kind: CopyKind, animated: Bool = true) {
+        self.itemID = itemID
+        self.kind = kind
+        self.animated = animated
+    }
 }
 
 /// The one thing the editor is asked to do.
@@ -1024,6 +1032,7 @@ public final class AppModel {
             }
             await refresh()
             scheduleSync()
+            Haptics.play(.save)
             return saved
         } catch {
             handle(error)
@@ -1031,9 +1040,9 @@ public final class AppModel {
         }
     }
 
-    public func trash(id: String) async { await mutate { try await $0.trash(id: id) } }
+    public func trash(id: String) async { if await mutate({ try await $0.trash(id: id) }) { Haptics.play(.delete) } }
     public func restore(id: String) async { await mutate { try await $0.restore(id: id) } }
-    public func deleteForever(id: String) async { await mutate { try await $0.deleteForever(id: id) } }
+    public func deleteForever(id: String) async { if await mutate({ try await $0.deleteForever(id: id) }) { Haptics.play(.delete) } }
 
     /// Deletes forever every login currently in the Trash, then refreshes.
     public func emptyTrash() async {
@@ -1044,13 +1053,17 @@ public final class AppModel {
         }
     }
 
-    private func mutate(_ body: (VaultService) async throws -> Void) async {
+    /// Runs one change, refreshes, and reports whether it went through.
+    @discardableResult
+    private func mutate(_ body: (VaultService) async throws -> Void) async -> Bool {
         do {
             try await body(service)
             await refresh()
             scheduleSync()
+            return true
         } catch {
             handle(error)
+            return false
         }
     }
 
@@ -1093,6 +1106,7 @@ public final class AppModel {
     /// - Parameter recordsUsage: false when the caller counts the use itself (the browser bridge does).
     public func copy(_ kind: CopyKind, itemID: String, recordsUsage: Bool = true) async {
         noteActivity()
+        let viaKeyboard = InputOrigin.isKeyboard  // before any await: this is still the event that asked for the copy
         let text: String?
         switch kind {
         case .password: text = await login(id: itemID)?.password
@@ -1103,11 +1117,11 @@ public final class AppModel {
         write(text)
         settings.lastUsedItemID = itemID
         if recordsUsage { usage.record(itemID, at: now()) }
-        let event = CopyEvent(itemID: itemID, kind: kind)
+        let event = CopyEvent(itemID: itemID, kind: kind, animated: !viaKeyboard)
         lastCopy = event
         announce(kind)
         Task { [weak self] in
-            try? await Task.sleep(for: .seconds(1.6))
+            try? await Task.sleep(for: CopyFeedback.visibleFor)
             guard let self, self.lastCopy == event else { return }
             self.lastCopy = nil
         }
@@ -1117,9 +1131,16 @@ public final class AppModel {
     public func copyText(_ text: String) {
         noteActivity()
         write(text)
+        AccessibilityNotification.Announcement("Copied").post()
+    }
+
+    /// Whether `kind` of `itemID` was just copied (the "Copied" state of a row, button or code).
+    func isCopied(_ kind: CopyKind, itemID: String) -> Bool {
+        lastCopy?.itemID == itemID && lastCopy?.kind == kind
     }
 
     private func write(_ text: String) {
+        Haptics.play(.copy)
         copyTick += 1
         let seconds = settings.clipboardClearSeconds
         let delay: TimeInterval? = seconds > 0 ? TimeInterval(seconds) : nil

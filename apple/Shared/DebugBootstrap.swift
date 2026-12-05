@@ -25,6 +25,10 @@ enum DebugBootstrap {
         }
         await seedDevices(model: model, launch: launch)
         await pair(model: model, launch: launch)
+        if launch.showDevices, model.phase == .unlocked {
+            model.devicesPageRequested = true
+            if launch.showAddDevice { model.beginAddDevice() }
+        }
     }
 
     /// `--seed-logins FILE`: adds each `{title, username, password, urls, totp?, favorite?}` from a JSON array, once

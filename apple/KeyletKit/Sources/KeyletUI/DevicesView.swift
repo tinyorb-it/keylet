@@ -165,9 +165,9 @@ struct DevicesView: View {
     /// click into it. The remove step shows in place instead, like the Pocket's other screens.
     @ViewBuilder private var content: some View {
         if let removing {
-            RemoveDeviceSheet(model: model, device: removing, cancel: { self.removing = nil }, done: didRemove)
+            RemoveDeviceSheet(model: model, device: removing, page: page, cancel: { self.removing = nil }, done: didRemove)
         } else if let flow = model.addDevice {
-            AddDeviceFlowView(model: model, flow: flow, close: model.endAddDevice)
+            AddDeviceFlowView(model: model, flow: flow, page: page, close: model.endAddDevice)
         } else {
             list
         }
@@ -256,7 +256,7 @@ struct DevicesView: View {
 
     @ViewBuilder private func row(_ d: DeviceSummary) -> some View {
         let seen = DeviceCopy.lastSeen(d, seen: model.devicesLastSeen[d.id])
-        let base = DeviceRow(device: d, compact: compact, hue: hues[d.id], seen: seen)
+        let base = DeviceRow(device: d, compact: compact || page, hue: hues[d.id], seen: seen)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(DeviceCopy.name(d))
             .accessibilityValue(DeviceCopy.accessibilityValue(d, seen: seen))
@@ -373,6 +373,8 @@ struct AddDeviceStep: View {
 struct RemoveDeviceSheet: View {
     let model: AppModel
     let device: DeviceSummary
+    /// In the vault window's Devices page: the same readable column as the list.
+    var page = false
     let cancel: () -> Void
     let done: () -> Void
 
@@ -440,8 +442,10 @@ struct RemoveDeviceSheet: View {
             #if os(iOS)
             .padding(KeyletTokens.Spacing.xl)
             #else
-            .padding(.horizontal, KeyletTokens.Spacing.lg)
+            .padding(.horizontal, page ? KeyletTokens.Spacing.xl : KeyletTokens.Spacing.lg)
+            .padding(.top, page ? KeyletTokens.Spacing.xl : 0)
             .padding(.bottom, KeyletTokens.Spacing.lg)
+            .frame(maxWidth: page ? 520 : .infinity, alignment: .leading)
             #endif
             .frame(maxWidth: .infinity, alignment: .leading)
         }

@@ -30,6 +30,8 @@ enum AddDeviceCopy {
 struct AddDeviceFlowView: View {
     let model: AppModel
     let flow: AddDeviceModel
+    /// In the vault window's Devices page: the same readable column as the list.
+    var page = false
     let close: () -> Void
 
     @State private var password = ""
@@ -44,8 +46,10 @@ struct AddDeviceFlowView: View {
                     .accessibilityIdentifier("addDevice.title")
                 stepBody
             }
-            .padding(.horizontal, KeyletTokens.Spacing.lg)
+            .padding(.horizontal, page ? KeyletTokens.Spacing.xl : KeyletTokens.Spacing.lg)
+            .padding(.top, page ? KeyletTokens.Spacing.xl : 0)
             .padding(.bottom, KeyletTokens.Spacing.lg)
+            .frame(maxWidth: page ? 520 : .infinity, alignment: .leading)
             .frame(maxWidth: .infinity, alignment: .leading)
             .animation(.easeOut(duration: KeyletTokens.Motion.popDuration), value: flow.step)
         }

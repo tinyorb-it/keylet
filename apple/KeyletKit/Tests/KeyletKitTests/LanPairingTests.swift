@@ -63,4 +63,27 @@ struct LanPairingTests {
         #expect(try await sponsor.devices().contains { $0.name == "Joiner Mac" })
         #expect(sponsoring.state().phase == .done && joining.state().phase == .done)
     }
+
+    /// Manual harness: joins a running Keylet app that shows a code (Add a device). Prints the four pictures,
+    /// then waits for the person at the app to press "They match", type the master password and send.
+    /// `KEYLET_NET_TESTS=1 KEYLET_JOIN_CODE="six words here" [KEYLET_JOIN_SECONDS=120] swift test --filter joinARunningApp`
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYLET_JOIN_CODE"] != nil, "set KEYLET_JOIN_CODE"))
+    func joinARunningApp() async throws {
+        let env = ProcessInfo.processInfo.environment
+        let code = try #require(env["KEYLET_JOIN_CODE"])
+        let seconds = Int(env["KEYLET_JOIN_SECONDS"] ?? "") ?? 120
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let request = try VaultService.makeJoinRequest(
+            kdfClass: .constrained, meta: DeviceMeta(name: "Harness Mac", platform: "macOS", model: "Mac"))
+        let joining = try VaultService.startJoinerPairing(code: code, request: request, platform: "macOS")
+        defer { joining.cancel() }
+        let st = try await waitFor(joining, .confirm)
+        print("HARNESS pictures: \(st.sas.joined(separator: " ")) phase=\(st.phase) error=\(st.error ?? "-")")
+        let artifacts = try await joining.takeArtifacts(waitSeconds: seconds)
+        let joiner = try VaultService(url: dir.appending(path: "h.keyletdb"), kdfClass: .constrained)
+        try await joiner.join(request, welcome: artifacts.welcome, password: "correct horse battery staple", export: artifacts.export)
+        joining.finish()
+        print("HARNESS joined: \(try await joiner.items().count) items, \(try await joiner.devices().count) devices")
+    }
 }

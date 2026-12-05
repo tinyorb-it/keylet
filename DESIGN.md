@@ -290,6 +290,15 @@ Squircle-feel rounded rectangles nested by size: panel 24, card/code well 16, 48
 
 ## Components
 
+### Devices page (Mac)
+The detail column shows it instead of a login when the Devices button, View > Devices and Recovery Kit (⌘4) or Settings asks for it; picking a login or another section, or Esc, closes it.
+- **Column:** at most 520 wide, left-aligned, 20 padding all round, 16 between blocks. Title in Display.
+- **Top to bottom:** the constellation, the summary line ("2 of 3 up to date"), This device, Other devices, a Removed disclosure, Add a device, then the Recovery Kit card.
+- **Row:** 30 avatar with a status badge, name in Title, "platform · status" in Body Soft Ink, then "Last seen 5 minutes ago" for another active device ("Not seen yet" before the first sync; this Mac's own row has none). "Last seen" is the last time this Mac saw the device up to date, kept on this Mac. Removed and lost devices sit under the disclosure, with no actions. This device has no Remove action.
+- **Remove:** the context menu, then the in-place step with the master password; the core also refuses to remove this device.
+- **Add a device:** replaces the list in place with these steps: six words (three a line) and "Waiting for the new device…" · four pictures with They match / They don't match · master password · Done. A wrong password stays on the password step. Any handshake failure ends it with one sentence and Try Again, which makes a new code.
+- **Recovery Kit card:** Fill, radius 16. One sentence says what rotating does ("Making a new Recovery Kit gives you a new set of codes, and the old kit stops working."), one says why there is no "show it again" (Keylet never keeps a copy), and one button opens the existing flow, which asks for the master password first. Without a kit the card warns and the button reads "Set up a Recovery Kit…".
+
 ### Buttons
 - **Shape:** 12px radius at 36px height; 16px radius at 48px ("xl", 15px label, 600). Full width in the hero.
 - **Primary:** Lining Violet fill, white label (paper on dark), faint top highlight, soft drop shadow, a keyboard cap chip (⏎) at the right on a darkened or lightened plate (`rgba(0,0,0,.16)` light / `rgba(255,255,255,.24)` dark). Hover mixes 10% ink into the violet.
@@ -344,7 +353,7 @@ The Mac vault window is the reference look; the Windows/Linux app matches these 
 - **Sidebar, top to bottom:** toolbar (below), segmented section picker (Logins · Codes · Trash) with 12 padding on every side, then the list or its empty state. The picker is pinned: it never moves when the list empties. A read-only banner, when needed, sits above the picker with 12 padding.
 
 ### Toolbar
-System toolbar, icon-only items with a tooltip that carries the shortcut. Sidebar: New Login (`plus`, ⌘N), Password Generator (`dice`, ⌥⌘G), Empty Trash (`trash.slash`, only in Trash with items) and Lock (`lock`, ⌘L). Detail: Edit (`pencil`) and Move to Trash (`trash`); in Trash, Restore (`arrow.uturn.backward`) and Delete Forever (`trash`, confirmation first). Search lives in the sidebar (system search field, prompt "Search"). No custom background material behind the detail toolbar. Disabled (read-only vault) items stay visible.
+System toolbar, icon-only items with a tooltip that carries the shortcut. Sidebar: New Login (`plus`, ⌘N), Devices and Recovery Kit (`laptopcomputer.and.iphone`, ⌘4; toggles the Devices page), Password Generator (`dice`, ⌥⌘G), Empty Trash (`trash.slash`, only in Trash with items) and Lock (`lock`, ⌘L). Detail: Edit (`pencil`) and Move to Trash (`trash`); in Trash, Restore (`arrow.uturn.backward`) and Delete Forever (`trash`, confirmation first). Search lives in the sidebar (system search field, prompt "Search"). No custom background material behind the detail toolbar. Disabled (read-only vault) items stay visible.
 
 ### List row
 | Part | Value |

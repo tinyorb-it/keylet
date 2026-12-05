@@ -105,6 +105,9 @@ public final class AppModel {
     public private(set) var canEdit = true
     /// True when the vault has a Recovery Kit. Assumed true until checked so no warning flashes.
     public private(set) var hasRecovery = true
+    /// "Save account history", the vault-wide setting (ADR 0010 B). Read with the list, so a change synced from
+    /// another device shows up on the next refresh. On until read.
+    public private(set) var accountHistoryOn = true
     /// Set by Settings (macOS shows it in the vault window); the flow itself lives in view state.
     public var recoveryKitRequest: RecoveryKitRequest?
     /// The "Add a device" flow while the Devices screen shows it (the button's action; cleared on lock).
@@ -1058,8 +1061,10 @@ public final class AppModel {
         let session = sessionID
         do {
             let all = try await service.items()
+            let historyOn = try await service.accountHistoryEnabled()
             // A lock during the await already cleared the items; don't refill them on the locked screen.
             guard session == sessionID, phase == .unlocked else { return }
+            accountHistoryOn = historyOn
             let live = all.filter { !$0.trashed }
             items = HeroSelection.displayOrder(live)
             trashedItems = all.filter(\.trashed).sorted { $0.modifiedMs > $1.modifiedMs }
@@ -1248,6 +1253,17 @@ public final class AppModel {
             handle(error)
             return []
         }
+    }
+
+    /// Turns "Save account history" on or off for the whole vault, then refreshes and syncs. False if it did not go
+    /// through (the switch then shows the stored value again).
+    @discardableResult
+    public func setAccountHistory(_ on: Bool) async -> Bool {
+        noteActivity()
+        accountHistoryOn = on
+        let done = await mutate { try await $0.setAccountHistory(on) }
+        if !done, let stored = try? await service.accountHistoryEnabled() { accountHistoryOn = stored }
+        return done
     }
 
     /// Writes an old value back as the current one: an ordinary edit, so the value it replaces becomes history.

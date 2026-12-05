@@ -186,3 +186,21 @@ private struct HistoryHeaderStyle: ButtonStyle {
             .onHover { hovering = $0 }
     }
 }
+
+/// The History card's place when "Save account history" is off and the login has no earlier values (ADR 0010 B).
+struct AccountHistoryOffNote: View {
+    var body: some View {
+        HStack(spacing: KeyletTokens.Spacing.md) {
+            Text("History").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
+            Spacer(minLength: 0)
+            Text("History is off").keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+        }
+        .padding(KeyletTokens.Spacing.md)
+        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+        .background(KeyletFill(strong: false))
+        .clipShape(RoundedRectangle(cornerRadius: KeyletTokens.Radii.card))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("detail.history.off")
+    }
+}
+

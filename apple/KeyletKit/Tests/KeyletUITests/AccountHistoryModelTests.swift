@@ -55,6 +55,27 @@ extension CopyFeedbackTests {
         #expect(after.first { $0.field == .password }?.entries.map(\.value) == ["pw2", "pw1", "pw0"])
     }
 
+    @Test func saveAccountHistorySwitchStopsNewHistory() async throws {
+        let (model, _, dir) = try await unlockedForHistory()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        #expect(model.accountHistoryOn)
+        let id = try #require(await model.save(historyLogin("pw0"), id: nil))
+        _ = await model.save(historyLogin("pw1"), id: id)
+        #expect(await model.setAccountHistory(false))
+        #expect(!model.accountHistoryOn)
+        _ = await model.save(historyLogin("pw2"), id: id)
+        _ = await model.save(historyLogin("pw3"), id: id)
+        // "pw2" was written with history off, so it is not kept; what was there before stays.
+        let pw = await model.itemHistory(id: id).first { $0.field == .password }?.entries.map(\.value)
+        #expect(pw == ["pw1", "pw0"])
+        // A new login made while off has no history at all (the detail shows "History is off").
+        let fresh = try #require(await model.save(historyLogin("a"), id: nil))
+        _ = await model.save(historyLogin("b"), id: fresh)
+        #expect(await model.itemHistory(id: fresh).isEmpty)
+        #expect(await model.setAccountHistory(true))
+        #expect(model.accountHistoryOn)
+    }
+
     @Test func restoringOnAnUnknownItemFails() async throws {
         let (model, _, dir) = try await unlockedForHistory()
         defer { try? FileManager.default.removeItem(at: dir) }

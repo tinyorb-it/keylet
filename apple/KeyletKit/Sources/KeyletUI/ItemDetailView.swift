@@ -44,6 +44,8 @@ struct ItemDetailView: View {
                     if !history.isEmpty {
                         AccountHistoryCard(model: model, itemID: item.id, sections: history,
                                            canRestore: model.canEdit && !item.trashed)
+                    } else if !model.accountHistoryOn {
+                        AccountHistoryOffNote()
                     }
                 }
 

@@ -25,6 +25,7 @@ ssh-key = { version = "=0.7.0", default-features = false, features = ["alloc", "
 
 [dev-dependencies]
 data-encoding = "=2.11.1"
+proptest = "=1.12.0"
 keylet-crypto = { path = "../keylet-crypto", features = ["insecure-test-kdf"] }
 tempfile = "=3.27.0"
 rusqlite = { version = "=0.43.0", features = ["bundled"] }

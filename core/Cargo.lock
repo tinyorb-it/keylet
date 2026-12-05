@@ -1470,6 +1470,7 @@ dependencies = [
  "keylet-store",
  "keylet-sync",
  "p256",
+ "proptest",
  "psl",
  "rusqlite",
  "sha2",

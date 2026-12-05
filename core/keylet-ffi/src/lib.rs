@@ -2115,6 +2115,9 @@ pub fn ext_open(
 }
 
 #[cfg(test)]
+mod items_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

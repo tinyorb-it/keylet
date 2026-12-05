@@ -1271,6 +1271,7 @@ dependencies = [
  "keylet-gen",
  "keylet-import",
  "keylet-otp",
+ "keylet-pair",
  "keylet-store",
  "keylet-vault",
  "libc",

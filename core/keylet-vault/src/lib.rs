@@ -25,8 +25,9 @@ pub use model::{Item, ItemData, ItemKind, Login};
 pub use passkeys::{PasskeyCandidate, PasskeyDirectoryEntry};
 pub use sync_round::{HttpMethod, HttpRequest, HttpResponse, SyncReport, SyncRound};
 pub use vault::{
-    CreatedVault, ImportOutcome, ItemSummary, LockedVault, PasswordChangeReport, Sponsored,
-    UnlockedVault, Vault, device_record, device_record_with_meta,
+    CreatedVault, GENERATOR_HISTORY_CAP, GeneratorEntry, GeneratorKind, HistoryEntry, HistoryField,
+    ImportOutcome, ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault,
+    device_record, device_record_with_meta,
 };
 pub use welcome::{ExportRef, MAX_EXPORT_LEN, PwVerify, Welcome};
 

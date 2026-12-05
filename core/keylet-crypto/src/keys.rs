@@ -29,6 +29,8 @@ pub mod labels {
     pub const DISCOVERY: &[u8] = b"keylet/v1/discovery";
     /// Device-list metadata key.
     pub const META: &[u8] = b"keylet/v1/meta";
+    /// Local-only record key (CRYPTO §5.7).
+    pub const LOCAL: &[u8] = b"keylet/v1/local";
     /// Local unlock key (derived from the Argon2id output, not from VK).
     pub const LUK: &[u8] = b"keylet/v1/luk";
     /// Password-check tag key (ADR 0003 §11), derived from `MKey`.
@@ -109,6 +111,8 @@ derived_key!(/// `DK`: home-network discovery key.
     DiscoveryKey, labels::DISCOVERY);
 derived_key!(/// `MK`: encrypts device-list metadata.
     MetaKey, labels::META);
+derived_key!(/// `LRK`: encrypts local-only records that are never synced (CRYPTO §5.7).
+    Lrk, labels::LOCAL);
 
 /// `MBID`: Keylet Sync mailbox address, the first 16 bytes of the derived key. Not secret.
 #[derive(Debug, Clone, PartialEq, Eq)]

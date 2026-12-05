@@ -87,6 +87,7 @@ where header = magic ‖ version ‖ kind ‖ suite ‖ epoch   (9 bytes)
 | 0x07 | `.keylet` export | EK (§11) | `"keylet/v1/export" ‖ export_id[16]` |
 | 0x08 | attachment chunk | per-attachment key, wrapped like IK | `"keylet/v1/att" ‖ vault_id ‖ item_id ‖ att_id[16] ‖ u32(chunk)` |
 | 0x0A | admin wrap | AWK (§5.1) | `"keylet/v1/admin-wrap" ‖ vault_id ‖ device_id` |
+| 0x0B | local-only record (§5.7) | LRK (§5.7) | `"keylet/v1/local" ‖ vault_id ‖ name` |
 
 Decryption rejects unknown `version`/`suite`/`kind`, and any `epoch` this device doesn't hold a key for.
 
@@ -165,6 +166,15 @@ Not part of the vault and not synced: a per-device cache of each login's site ic
 - **File.** `0x01 ‖ AES-256-GCM(nonce ‖ ciphertext ‖ tag)`, associated data `"keylet/v1/mac/site-icon|" ‖ vault_id ‖ "|" ‖ file name`, plaintext a JSON record (fetched-at, checked-at, full-bleed flag, a PNG the app re-encoded from the download, at most 128 px). A host with no icon is stored as a record without a PNG.
 - **Fetching** (same rule as the Windows app, `icons.rs`): the site's own home page and `/favicon.ico` over HTTPS, public host names only, no cookies, 4 redirects, 512 KB page, 300 KB icon. No favicon service. Refetched after 30 days (the old icon shows meanwhile and is kept if the refresh fails) or when the login's address changes; a miss is retried after 3 days. Turning Settings › Show website icons off deletes the folder.
 - **Not specified in §3/§4.** This derivation and file format are not an Envelope kind and are not in the test vectors; they have had no external review. Same asset class as the ADR 0003 §1 device-key stopgap: a cache of non-secret public images whose only secret is membership.
+
+### 5.7 Local-only records (round 8 #26)
+Data that belongs to this device only: never an item, never an op, never in a snapshot, an export or a backup, so no other device ever receives it. The first user is the generator history (the last 50 generated passwords and passphrases).
+- **Storage.** SQLite table `local_records(name TEXT PRIMARY KEY, record BLOB)` (store schema v5). `name` is a fixed identifier chosen by the code (`generator_history`), not user data. `record` is an Envelope of kind 0x0B.
+- **Key.** `LRK = HKDF(VK, salt = vault_id, info = "keylet/v1/local" ‖ u32(epoch))`, derived like KWK and OLK (§3), one per epoch. The envelope header carries the epoch it was sealed under; opening uses the matching key from the key ring (ADR 0003 §12), so a rotation needs no re-encryption and old records stay readable. A write always seals under the current write key.
+- **Plaintext.** CBOR `[1, [[at_ms, value, kind], …]]` newest first (`kind` 0 password, 1 passphrase), padded with ISO/IEC 7816-4 to a 4 KiB floor (§5.5), so the size does not show how many values there are.
+- **Failure.** A record that does not open or parse reads as empty and the next write replaces it. It is a convenience, not data anyone depends on.
+- **Clearing** deletes the row (`secure_delete` is on, §5.5). Locking drops the keys; nothing is cached in memory.
+- **Not in the test vectors.** Same primitives as every other kind; the context binding is covered by unit tests.
 
 ## 6. Vault state, op-log and sync messages
 

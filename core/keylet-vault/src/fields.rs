@@ -154,6 +154,16 @@ pub(crate) fn item_of(state: &ItemState) -> Option<ItemData> {
     })
 }
 
+/// Builds a transient item from a field list and reads it like a stored one.
+pub(crate) fn item_from_fields(fields: Vec<(u64, Value)>) -> Option<ItemData> {
+    use keylet_sync::{Hlc, Write};
+    let mut st = ItemState::new([0; 16]);
+    for (f, v) in fields {
+        st.put(f, Write::new(Hlc(1), [0; 16], v));
+    }
+    item_of(&st)
+}
+
 /// The collection view of a visible type-64 item.
 pub(crate) fn collection_of(state: &ItemState) -> Option<Collection> {
     (state.visible() && type_of(state) == Some(type_no::COLLECTION))

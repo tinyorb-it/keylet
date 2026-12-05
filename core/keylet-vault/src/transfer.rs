@@ -103,7 +103,7 @@ impl UnlockedVault {
     pub fn import_bundle(&mut self, bundle: ImportBundle) -> Result<ImportOutcome, Error> {
         self.require_edit()?;
         let mut out = ImportOutcome::default();
-        if bundle.items.is_empty() {
+        if bundle.items.is_empty() && bundle.collections.is_empty() {
             return Ok(out);
         }
         let ImportBundle { collections, items } = bundle;
@@ -125,10 +125,29 @@ impl UnlockedVault {
         let mut ids = Vec::with_capacity(logins.len());
         let mut created_collections = Vec::new();
         let mut failed = None;
-        // Resolve the imported collections lazily, so one nobody joins is never created.
+        // Resolve every imported collection once, up front: an empty Bitwarden folder is kept too.
         let mut resolved: Vec<Option<Option<[u8; 16]>>> = vec![None; collections.len()];
-        let mut item_collections: Vec<Vec<[u8; 16]>> = Vec::new();
-        'items: for item in logins {
+        for (i, c) in collections.iter().enumerate() {
+            match self.resolve_import_collection(c, now) {
+                Ok(Some((cid, created))) => {
+                    if created {
+                        out.collections_added += 1;
+                        created_collections.push(cid);
+                    }
+                    resolved[i] = Some(Some(cid));
+                }
+                Ok(None) => {
+                    out.collections_skipped += 1;
+                    resolved[i] = Some(None);
+                }
+                Err(e) => {
+                    failed = Some(e);
+                    break;
+                }
+            }
+        }
+        let logins = if failed.is_some() { Vec::new() } else { logins };
+        for item in logins {
             let mut data = item.data;
             if data.normalize_and_check().is_err() {
                 out.invalid_skipped += 1;
@@ -171,30 +190,9 @@ impl UnlockedVault {
                 .iter()
                 .take(super::collections::MAX_MEMBERSHIPS)
             {
-                let Some(slot) = resolved.get_mut(ci) else {
+                let Some(slot) = resolved.get(ci) else {
                     continue;
                 };
-                if slot.is_none() {
-                    *slot = Some(
-                        match self.resolve_import_collection(&collections[ci], now) {
-                            Ok(Some((cid, created))) => {
-                                if created {
-                                    out.collections_added += 1;
-                                    created_collections.push(cid);
-                                }
-                                Some(cid)
-                            }
-                            Ok(None) => {
-                                out.collections_skipped += 1;
-                                None
-                            }
-                            Err(e) => {
-                                failed = Some(e);
-                                break 'items;
-                            }
-                        },
-                    );
-                }
                 if let Some(Some(cid)) = slot
                     && !joined.contains(cid)
                 {
@@ -212,7 +210,6 @@ impl UnlockedVault {
                 break;
             }
             ids.push(id);
-            item_collections.push(joined);
         }
         let r = self.commit();
         for id in ids.iter().chain(&created_collections) {

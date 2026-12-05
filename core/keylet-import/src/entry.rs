@@ -2,8 +2,78 @@
 
 use crate::{MAX_FIELD, Skipped};
 use data_encoding::BASE64URL_NOPAD;
-use keylet_vault::Login;
+use keylet_vault::{Collection, ItemData, Login};
+use std::collections::HashMap;
 use zeroize::{Zeroize, Zeroizing};
+
+/// The collections a file declares, deduplicated by name, with the index each entry joins.
+#[derive(Default)]
+pub(crate) struct Collections {
+    list: Vec<Collection>,
+    by_name: HashMap<String, usize>,
+}
+
+impl Collections {
+    /// The index of the collection called `name` (created on first use); `None` for a blank
+    /// name. Names longer than 64 characters are cut.
+    pub(crate) fn intern(&mut self, name: &str) -> Option<usize> {
+        let name: String = name
+            .trim()
+            .chars()
+            .take(keylet_vault::MAX_COLLECTION_NAME)
+            .collect();
+        if name.is_empty() {
+            return None;
+        }
+        if let Some(i) = self.by_name.get(&name) {
+            return Some(*i);
+        }
+        let i = self.list.len();
+        self.list.push(Collection::new(&name));
+        self.by_name.insert(name, i);
+        Some(i)
+    }
+
+    pub(crate) fn into_vec(self) -> Vec<Collection> {
+        self.list
+    }
+}
+
+/// Counts an item that failed the vault's checks: over a size limit, or unusable.
+pub(crate) fn reject(e: &keylet_vault::Error, skipped: &mut Skipped) {
+    match e {
+        keylet_vault::Error::InvalidItem(m)
+            if m.contains("too long") || m.contains("too large") =>
+        {
+            skipped.too_large += 1;
+        }
+        _ => skipped.invalid += 1,
+    }
+}
+
+/// Checks `data` against the vault's limits; `None` and a count in `skipped` when it fails.
+pub(crate) fn accept(mut data: ItemData, skipped: &mut Skipped) -> Option<ItemData> {
+    match data.normalize_and_check() {
+        Ok(()) => Some(data),
+        Err(e) => {
+            reject(&e, skipped);
+            None
+        }
+    }
+}
+
+/// Appends the custom fields of an entry to its notes the way every import does.
+pub(crate) fn notes_with_fields(notes: &mut String, fields: &[String]) {
+    if fields.is_empty() {
+        return;
+    }
+    let mut block: Vec<&str> = vec!["Imported fields:"];
+    for f in fields {
+        block.push("\n");
+        block.push(f);
+    }
+    append_block(notes, &block);
+}
 
 /// A login as read from a file, before the shared rules are applied.
 pub(crate) struct Draft {
@@ -107,14 +177,7 @@ impl Draft {
                 append_block(&mut self.notes, &["TOTP (not recognised): ", t]);
             }
         }
-        if !self.fields.is_empty() {
-            let mut block: Vec<&str> = vec!["Imported fields:"];
-            for f in &self.fields {
-                block.push("\n");
-                block.push(f);
-            }
-            append_block(&mut self.notes, &block);
-        }
+        notes_with_fields(&mut self.notes, &self.fields);
         if too_long(&self.notes) {
             skipped.too_large += 1;
             return None;

@@ -455,6 +455,23 @@ impl Identity {
             license: String::new(),
         }
     }
+
+    /// True when no personal detail is filled in (the title and notes do not count).
+    pub fn is_blank(&self) -> bool {
+        self.name.is_empty()
+            && self.address.is_empty()
+            && [
+                &self.email,
+                &self.phone,
+                &self.company,
+                &self.username,
+                &self.national_id,
+                &self.passport,
+                &self.license,
+            ]
+            .iter()
+            .all(|s| s.is_empty())
+    }
 }
 
 /// An SSH key (type 4). The private key is a secret field; the public line is derived from it
@@ -470,6 +487,15 @@ pub struct SshKey {
 }
 
 impl SshKey {
+    /// An empty key record with a title; fill `private_key` (and optionally `public_key`).
+    pub fn new(title: &str) -> Self {
+        Self {
+            common: Common::new(title),
+            private_key: String::new(),
+            public_key: String::new(),
+        }
+    }
+
     /// A key from material the `ssh` module produced.
     pub fn from_material(title: &str, m: ssh::SshKeyMaterial) -> Self {
         let (private, public) = m.into_parts();

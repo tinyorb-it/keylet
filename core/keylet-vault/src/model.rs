@@ -237,6 +237,31 @@ impl ItemData {
         }
     }
 
+    /// The unknown fields, mutable (the importer moves memberships out of them).
+    pub fn extra_mut(&mut self) -> &mut Vec<(u64, Value)> {
+        match self {
+            Self::Login(l) => &mut l.extra,
+            Self::Note(n) => &mut n.common.extra,
+            Self::Card(c) => &mut c.common.extra,
+            Self::Identity(i) => &mut i.common.extra,
+            Self::SshKey(k) => &mut k.common.extra,
+        }
+    }
+
+    /// Every field of the item by id, type (field 0) first: what an archive stores. Contains
+    /// secrets; the values zeroize on drop.
+    pub fn to_fields(&self) -> Vec<(u64, Value)> {
+        crate::fields::writes_for_new_item(self)
+    }
+
+    /// The item an archive's field list describes, or `None` for a type this version does not
+    /// list (collections, unknown types) or a missing type. Lenient like every reader: a
+    /// wrong-typed value reads as empty and a grouped value this version cannot decode is kept
+    /// in `extra`.
+    pub fn from_fields(fields: Vec<(u64, Value)>) -> Option<Self> {
+        crate::fields::item_from_fields(fields)
+    }
+
     /// The note, if this is one.
     pub fn as_note(&self) -> Option<&Note> {
         match self {

@@ -5,7 +5,7 @@ use keylet_import::{
     import_with_password,
 };
 use keylet_passkey::{Caller, CreateRequest};
-use keylet_vault::Login;
+use keylet_vault::{ItemData, Login};
 use p256::ecdsa::{Signature, VerifyingKey, signature::Verifier};
 use p256::pkcs8::DecodePublicKey;
 use serde_json::{Value, json};
@@ -72,16 +72,79 @@ fn bitwarden_json_mapping_and_counts() {
     assert_eq!(
         r.skipped,
         Skipped {
-            notes: 1,
-            cards: 1,
-            identities: 1,
-            ssh_keys: 1,
             other_types: 2,
             empty: 1,
+            invalid: 3,
+            fields_dropped: 2,
             ..Skipped::default()
         }
     );
     assert_eq!(r.logins.len(), 3);
+    assert_eq!(r.items.len(), 5);
+    let names: Vec<&str> = r.collections.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Work", "Work/Sub", "Empty", "Shared"]);
+    assert_eq!(r.login_collections, [vec![0, 3], vec![], vec![]]);
+    assert_eq!(
+        r.item_collections,
+        [vec![1], vec![0], vec![0, 3], vec![], vec![]]
+    );
+    let ItemData::Note(note) = &r.items[0] else {
+        panic!("note first");
+    };
+    assert_eq!(note.common.title, "A note");
+    assert_eq!(
+        note.common.notes,
+        "secret note\n\nImported fields:\nhint: blue"
+    );
+    assert!(note.common.favorite);
+    let ItemData::Card(card) = &r.items[1] else {
+        panic!("card second");
+    };
+    assert_eq!(
+        (
+            card.holder.as_str(),
+            card.brand.as_str(),
+            card.number.as_str()
+        ),
+        ("A. Lice", "Visa", "4111111111111111")
+    );
+    assert_eq!(
+        (card.expiry.month, card.expiry.year),
+        (Some(12), Some(2030))
+    );
+    assert_eq!(card.code, "123");
+    let ItemData::Identity(id) = &r.items[2] else {
+        panic!("identity third");
+    };
+    assert_eq!(id.name.display(), "Alice B Smith");
+    assert_eq!(id.name.title, "Dr");
+    assert_eq!(
+        (
+            id.address.line1.as_str(),
+            id.address.line3.as_str(),
+            id.address.postal_code.as_str()
+        ),
+        ("1 Main St", "", "62701")
+    );
+    assert_eq!(
+        (
+            id.email.as_str(),
+            id.national_id.as_str(),
+            id.passport.as_str(),
+            id.license.as_str()
+        ),
+        ("alice@example.com", "123-45-6789", "X1234567", "D1234567")
+    );
+    let ItemData::SshKey(ssh) = &r.items[3] else {
+        panic!("ssh key fourth");
+    };
+    assert!(ssh.private_key.contains("OPENSSH PRIVATE KEY"));
+    assert!(ssh.public_key.starts_with("ssh-ed25519 "));
+    let ItemData::Card(odd) = &r.items[4] else {
+        panic!("odd-expiry card last");
+    };
+    assert_eq!(odd.expiry, keylet_vault::CardExpiry::default());
+    assert!(!format!("{:?}", r.items).contains("123-45-6789"));
     let a = &r.logins[0];
     assert_eq!(a.title, "Example");
     assert_eq!(a.username, "alice");
@@ -118,7 +181,6 @@ fn bitwarden_csv_mapping_and_counts() {
     assert_eq!(
         r.skipped,
         Skipped {
-            notes: 1,
             cards: 1,
             identities: 1,
             other_types: 1,
@@ -127,6 +189,13 @@ fn bitwarden_csv_mapping_and_counts() {
         }
     );
     assert_eq!(r.logins.len(), 2);
+    assert_eq!(r.items.len(), 1);
+    assert_eq!(r.items[0].title(), "A note");
+    assert_eq!(r.items[0].notes(), "secret\n\nImported fields:\nhint: blue");
+    let names: Vec<&str> = r.collections.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["Work", "Notes"]);
+    assert_eq!(r.login_collections[0], [0]);
+    assert_eq!(r.item_collections, [vec![1]]);
     let a = &r.logins[0];
     assert_eq!(
         (a.title.as_str(), a.username.as_str()),

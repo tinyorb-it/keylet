@@ -5,19 +5,25 @@
 //! AAD `"keylet/v1/export" ‖ export_id`. The plaintext is a canonical CBOR map
 //! `{0: 1, 1: created_ms, 2: [item, …]}` whose items use the ADR 0003 §4 field ids.
 
-use crate::{Format, ImportError, Imported, MAX_ENTRIES, MAX_FIELD, MAX_INPUT, Skipped};
+use crate::entry::accept;
+use crate::{
+    ExportReport, Format, ImportError, Imported, MAX_ENTRIES, MAX_FIELD, MAX_INPUT, Skipped,
+};
 use keylet_cbor::Value;
 use keylet_crypto::{KdfParams, Kind, aad, derive_export_key, open, random_bytes, seal};
 use keylet_passkey::Passkey;
-use keylet_vault::Login;
+use keylet_vault::{Collection, ExportBundle, ItemData, Login, fields as vault_fields};
+use std::collections::HashMap;
 use zeroize::{Zeroize, Zeroizing};
 
 /// The file magic.
 pub(crate) const MAGIC: &[u8; 8] = b"KEYLETX1";
 /// Bytes before the envelope: magic, salt, three parameters, export id.
 const HEADER_LEN: usize = 8 + 16 + 12 + 16;
-/// The payload format version this crate reads and writes.
+/// The logins-only payload version.
 const FORMAT_VERSION: i128 = 1;
+/// The payload version with every item type and collections.
+const FORMAT_VERSION_2: i128 = 2;
 /// Shortest accepted export password, in characters.
 const MIN_PASSWORD_CHARS: usize = 10;
 /// Lowest accepted zxcvbn score for an export password.
@@ -121,13 +127,7 @@ pub(crate) fn export_keylet_with(
     if logins.len() > MAX_ENTRIES {
         return Err(ImportError::TooLarge);
     }
-    let rng = |_| ImportError::Malformed("random source failed");
-    let salt: [u8; 16] = random_bytes().map_err(rng)?;
-    let export_id: [u8; 16] = random_bytes().map_err(rng)?;
-    let ek = derive_export_key(password, &salt, params)
-        .map_err(|_| ImportError::Malformed("key derivation failed"))?;
-
-    let mut root = Value::Map(vec![
+    let root = Value::Map(vec![
         (key(0), Value::Int(FORMAT_VERSION)),
         (key(1), Value::Int(i128::from(now_ms()))),
         (
@@ -135,6 +135,19 @@ pub(crate) fn export_keylet_with(
             Value::Array(logins.iter().map(item_value).collect()),
         ),
     ]);
+    seal_archive(root, password, params)
+}
+
+fn seal_archive(
+    mut root: Value,
+    password: &str,
+    params: KdfParams,
+) -> Result<Zeroizing<Vec<u8>>, ImportError> {
+    let rng = |_| ImportError::Malformed("random source failed");
+    let salt: [u8; 16] = random_bytes().map_err(rng)?;
+    let export_id: [u8; 16] = random_bytes().map_err(rng)?;
+    let ek = derive_export_key(password, &salt, params)
+        .map_err(|_| ImportError::Malformed("key derivation failed"))?;
     let plain = Zeroizing::new(keylet_cbor::encode(&root));
     root.zeroize();
     let sealed = seal(Kind::Export, &ek, 0, &plain, &aad::export(&export_id))
@@ -149,6 +162,97 @@ pub(crate) fn export_keylet_with(
     out.extend_from_slice(&export_id);
     out.extend_from_slice(&sealed);
     Ok(Zeroizing::new(out))
+}
+
+/// Replaces an item map's membership fields with the live ones (`m(c) = true` per collection).
+fn with_memberships(mut v: Value, collections: &[[u8; 16]]) -> Value {
+    if let Value::Map(m) = &mut v {
+        m.retain(|(k, _)| !matches!(k, Value::Int(n) if u64::try_from(*n).is_ok_and(vault_fields::is_membership_field)));
+        for c in collections {
+            m.push((key(vault_fields::membership_field(c)), Value::Bool(true)));
+        }
+    }
+    v
+}
+
+fn bundle_item_value(data: &ItemData, collections: &[[u8; 16]]) -> Value {
+    let v = match data {
+        ItemData::Login(l) => item_value(l),
+        other => Value::Map(
+            other
+                .to_fields()
+                .into_iter()
+                .map(|(k, v)| (key(k), v))
+                .collect(),
+        ),
+    };
+    with_memberships(v, collections)
+}
+
+fn collection_value(id: &[u8; 16], c: &Collection) -> Value {
+    let mut m = vec![
+        (key(F_CREATED), Value::Int(i128::from(c.created_ms))),
+        (key(F_MODIFIED), Value::Int(i128::from(c.modified_ms))),
+        (key(F_TITLE), text(&c.name)),
+        (key(64), text(&c.icon)),
+        (key(65), text(&c.color)),
+    ];
+    if !c.sort_key.is_empty() {
+        m.push((key(66), text(&c.sort_key)));
+    }
+    Value::Map(vec![
+        (key(0), Value::Bytes(id.to_vec())),
+        (key(1), Value::Map(m)),
+    ])
+}
+
+/// Writes every live item of every type, and the collections, as a version-2 `.keylet` archive
+/// under the export `password`, using [`KdfParams::EXPORT`]. Returns the file and what it holds
+/// (a `.keylet` archive leaves nothing out except trashed entries, which it counts).
+///
+/// # Errors
+/// As [`export_keylet`].
+pub fn export_keylet_bundle(
+    bundle: &ExportBundle,
+    password: &str,
+) -> Result<(Zeroizing<Vec<u8>>, ExportReport), ImportError> {
+    export_keylet_bundle_with(bundle, password, KdfParams::EXPORT)
+}
+
+pub(crate) fn export_keylet_bundle_with(
+    bundle: &ExportBundle,
+    password: &str,
+    params: KdfParams,
+) -> Result<(Zeroizing<Vec<u8>>, ExportReport), ImportError> {
+    check_password(password)?;
+    if bundle.items.len() > MAX_ENTRIES {
+        return Err(ImportError::TooLarge);
+    }
+    let mut report = ExportReport {
+        trashed_left_out: bundle.trashed_items + bundle.trashed_collections,
+        collections: u32::try_from(bundle.collections.len()).unwrap_or(u32::MAX),
+        ..ExportReport::default()
+    };
+    let items: Vec<Value> = bundle
+        .items
+        .iter()
+        .map(|it| {
+            report.count(&it.data);
+            bundle_item_value(&it.data, &it.collections)
+        })
+        .collect();
+    let collections: Vec<Value> = bundle
+        .collections
+        .iter()
+        .map(|(id, c)| collection_value(id, c))
+        .collect();
+    let root = Value::Map(vec![
+        (key(0), Value::Int(FORMAT_VERSION_2)),
+        (key(1), Value::Int(i128::from(now_ms()))),
+        (key(2), Value::Array(items)),
+        (key(3), Value::Array(collections)),
+    ]);
+    seal_archive(root, password, params).map(|bytes| (bytes, report))
 }
 
 /// Largest Argon2 memory (KiB) an imported archive may ask for: twice [`KdfParams::EXPORT`].
@@ -205,15 +309,16 @@ fn decode_root(root: &mut Value) -> Result<Imported, ImportError> {
     let Value::Map(entries) = root else {
         return Err(bad);
     };
-    let (mut version, mut items) = (None, None);
+    let (mut version, mut items, mut colls) = (None, None, None);
     for (k, v) in entries.iter_mut() {
         match (&*k, v) {
             (Value::Int(0), Value::Int(n)) => version = Some(*n),
             (Value::Int(2), Value::Array(a)) => items = Some(a),
+            (Value::Int(3), Value::Array(a)) => colls = Some(a),
             _ => {}
         }
     }
-    if version != Some(FORMAT_VERSION) {
+    if version != Some(FORMAT_VERSION) && version != Some(FORMAT_VERSION_2) {
         return Err(ImportError::Malformed("unsupported archive version"));
     }
     let items = items.ok_or(bad)?;
@@ -221,17 +326,126 @@ fn decode_root(root: &mut Value) -> Result<Imported, ImportError> {
         return Err(ImportError::TooLarge);
     }
     let mut skipped = Skipped::default();
-    let mut logins = Vec::with_capacity(items.len());
-    for item in items.iter_mut() {
-        if let Some(l) = decode_item(item, &mut skipped) {
-            logins.push(l);
+    let mut out = Imported::of_logins(Format::KeyletArchive, Vec::new(), Skipped::default());
+    // Membership field of each archived collection -> its index in `out.collections`.
+    let mut by_m: HashMap<u64, usize> = HashMap::new();
+    if version == Some(FORMAT_VERSION_2) {
+        for c in colls.into_iter().flatten() {
+            if let Some((id, coll)) = decode_collection(c) {
+                by_m.insert(vault_fields::membership_field(&id), out.collections.len());
+                out.collections.push(coll);
+            }
         }
     }
-    Ok(Imported {
-        format: Format::KeyletArchive,
-        logins,
-        skipped,
-    })
+    for item in items.iter_mut() {
+        let joins = take_memberships(item, &by_m);
+        match decode_any(item, &mut skipped) {
+            Some(ItemData::Login(l)) => {
+                out.logins.push(l);
+                out.login_collections.push(joins);
+            }
+            Some(other) => {
+                out.items.push(other);
+                out.item_collections.push(joins);
+            }
+            None => {}
+        }
+    }
+    out.skipped = skipped;
+    Ok(out)
+}
+
+/// Moves the memberships that name an archived collection out of an item map and returns those
+/// collections. A membership that names no archived collection (every one in a version-1
+/// file, which has no collection list) stays in the map, so it ends up in the item's unknown
+/// fields: it shows again when the collection is in the vault it is imported into.
+fn take_memberships(item: &mut Value, by_m: &HashMap<u64, usize>) -> Vec<usize> {
+    let Value::Map(entries) = item else {
+        return Vec::new();
+    };
+    let mut joins = Vec::new();
+    entries.retain(|(k, v)| {
+        let Value::Int(n) = k else { return true };
+        let Ok(n) = u64::try_from(*n) else {
+            return true;
+        };
+        if !vault_fields::is_membership_field(n) {
+            return true;
+        }
+        let Some(i) = by_m.get(&n) else {
+            return true;
+        };
+        if *v == Value::Bool(true) && !joins.contains(i) {
+            joins.push(*i);
+        }
+        false
+    });
+    joins
+}
+
+fn decode_collection(c: &mut Value) -> Option<([u8; 16], Collection)> {
+    let Value::Map(entries) = c else { return None };
+    let (mut id, mut fields) = (None, None);
+    for (k, v) in entries.iter_mut() {
+        match (&*k, v) {
+            (Value::Int(0), Value::Bytes(b)) => id = <[u8; 16]>::try_from(b.as_slice()).ok(),
+            (Value::Int(1), Value::Map(m)) => fields = Some(m),
+            _ => {}
+        }
+    }
+    let mut coll = Collection::new("");
+    for (k, v) in fields? {
+        let (Value::Int(k), v) = (&*k, &*v) else {
+            continue;
+        };
+        match (u64::try_from(*k).ok()?, v) {
+            (F_TITLE, Value::Text(s)) => coll.name.clone_from(s),
+            (64, Value::Text(s)) => coll.icon.clone_from(s),
+            (65, Value::Text(s)) => coll.color.clone_from(s),
+            (F_CREATED, Value::Int(n)) => coll.created_ms = i64::try_from(*n).unwrap_or(0),
+            (F_MODIFIED, Value::Int(n)) => coll.modified_ms = i64::try_from(*n).unwrap_or(0),
+            _ => {}
+        }
+    }
+    if coll.name.trim().is_empty() {
+        return None;
+    }
+    Some((id?, coll))
+}
+
+/// One archive item of any type, or `None` (counted in `skipped`).
+fn decode_any(item: &mut Value, skipped: &mut Skipped) -> Option<ItemData> {
+    let ty = match item {
+        Value::Map(entries) => entries.iter().find_map(|(k, v)| match (k, v) {
+            (Value::Int(0), Value::Int(n)) => Some(*n),
+            _ => None,
+        }),
+        _ => None,
+    };
+    match ty {
+        Some(1..=4) => {
+            let Value::Map(entries) = item else {
+                return None;
+            };
+            let mut fields = Vec::with_capacity(entries.len());
+            for (k, v) in entries.iter_mut() {
+                let Some(n) = (match k {
+                    Value::Int(n) => u64::try_from(*n).ok(),
+                    _ => None,
+                }) else {
+                    skipped.other_types += 1;
+                    return None;
+                };
+                fields.push((n, std::mem::replace(v, Value::Null)));
+            }
+            let Some(data) = ItemData::from_fields(fields) else {
+                skipped.other_types += 1;
+                return None;
+            };
+            accept(data, skipped)
+        }
+        _ => decode_item(item, skipped).map(ItemData::Login),
+    }
 }
 
 /// One item into a login, or `None` (counted in `skipped`) for a wrong type, a wrongly typed
@@ -563,7 +777,8 @@ mod tests {
             ])
         };
         assert!(import_keylet(&sealed_payload(&v(1)), PW).is_ok());
-        for bad in [v(2), Value::Null, Value::Map(vec![(key(0), Value::Int(1))])] {
+        assert!(import_keylet(&sealed_payload(&v(2)), PW).is_ok());
+        for bad in [v(3), Value::Null, Value::Map(vec![(key(0), Value::Int(1))])] {
             assert!(matches!(
                 import_keylet(&sealed_payload(&bad), PW),
                 Err(ImportError::Malformed(_))

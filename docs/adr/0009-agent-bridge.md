@@ -1,6 +1,6 @@
 # ADR 0009 — Agent Bridge: let AI agents use credentials without reading them (round 8 #42)
 
-Status: **Proposed** (2026-12-05). Security review 2026-12-05: not approved, owner decision needed (see the end). Needs threat-model review before code.
+Status: **Accepted for v1 with the reduced promise** by the owner 2026-12-06 (see §7). Originally proposed 2026-12-05. Security review 2026-12-05: not approved, owner decision needed (see the end). Needs threat-model review before code.
 
 ## 1. Goal
 Developers and users run AI agents (Claude Code, browser agents, scripts) that must log in to sites, call APIs or use SSH. The agent may **use** a credential but must **never see** its plaintext: not in its context, logs, tool results or files it can read.
@@ -75,3 +75,8 @@ Independent threat-model review of §2–§4 with the v1 tool set of §6 (`list_
 - **Q2.** `list_credentials`: require a `site` argument (proposed), or allow listing the whole vault after a one-time consent?
 
 **Verdict: Not approved** — B1 needs the owner's decision (Q1) and the §1 rewrite; the rest of the text as amended above is acceptable.
+
+## 7. Owner decisions after the security review (2026-12-06)
+- **Build v1 with the honest promise** (review B1): Keylet's tools never return a secret, every use is approved and logged; the app and docs say plainly that an agent which controls the browser or has a shell on the same account could still read what is filled. The review's text fixes (exact origin, top frame, https, no forced fill; grants bound to one bridge connection, device-local; prompt-text rules; rate limits) are part of v1.
+- **`list_credentials`:** the agent may list titles and sites of the whole vault **after a one-time consent per agent connection** (revocable in Settings › Agents); without that consent it must pass `site`. Never usernames unmasked, never secrets.
+- **Next:** the owner wants the stronger guarantee, "the AI never sees any data, all handled by Keylet", pursued through the extension and Keylet itself (isolation rather than promises). Designed separately in ADR 0012 before v2.

@@ -77,3 +77,7 @@ Independent review against CRYPTO.md, ADR 0003 (§2 op decoding, §5 registry, �
 - **Q2.** S3: should a remote lock also disable biometric unlock until the next master-password unlock on the receiving devices? Stronger against a stolen *unlocked* session where the OS user is logged in; costs the owner a password entry on every device after each Lock all. Proposed: no, but defer lock during admin sheets as in S3.
 
 **Verdict (on the text as amended above): Approved with required changes (listed)** — S3 and S5 must be designed and the listed tests written before code merges.
+
+## 7. Review questions answered (2026-12-06, orchestrator default per the reviewer's proposals; owner may override)
+- Q1: a removed device does **not** wipe while locked (it can't check the removal is valid); it wipes at its next unlock.
+- Q2: a remote lock does **not** disable biometric unlock until the next master-password unlock.

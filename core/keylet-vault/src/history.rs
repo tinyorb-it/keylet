@@ -7,11 +7,12 @@
 //!
 //! A child module of `vault` so it can see the engine and the item view.
 
-use super::UnlockedVault;
+use super::{UnlockedVault, engine_ms};
 use crate::Error;
 use crate::fields::id;
 use keylet_cbor::Value;
 use keylet_crypto::DeviceId;
+use keylet_sync::{SETTING_ACCOUNT_HISTORY, SETTINGS_ITEM_ID, SETTINGS_ITEM_TYPE};
 use std::collections::HashMap;
 
 /// A login field that keeps history.
@@ -136,5 +137,38 @@ impl UnlockedVault {
             }
         }
         Ok(out)
+    }
+
+    /// "Save account history", a vault-wide setting synced to every device (ADR 0010 B).
+    /// On unless a device turned it off.
+    pub fn account_history_enabled(&self) -> bool {
+        self.engine.history_policy().is_on()
+    }
+
+    /// Turns "Save account history" on or off for the whole vault. Off: a value written from
+    /// now on, on any device that has this version, is not kept once it is replaced. History
+    /// kept before stays (deleting it is a separate, password-protected step). Devices that
+    /// have not updated keep recording until they do. Any device that can edit may change it;
+    /// setting the current value writes nothing.
+    pub fn set_account_history(&mut self, on: bool) -> Result<(), Error> {
+        self.require_edit()?;
+        if self.account_history_enabled() == on {
+            return Ok(());
+        }
+        self.engine.put(
+            SETTINGS_ITEM_ID,
+            vec![
+                (0, Value::Int(SETTINGS_ITEM_TYPE)),
+                (SETTING_ACCOUNT_HISTORY, Value::Bool(on)),
+            ],
+            engine_ms(),
+        )?;
+        self.commit()?;
+        if self.account_history_enabled() == on {
+            Ok(())
+        } else {
+            // Only a purged settings item (no client offers that) ignores the write.
+            Err(Error::Corrupt)
+        }
     }
 }

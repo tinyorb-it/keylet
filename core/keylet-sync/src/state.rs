@@ -17,6 +17,16 @@ pub const FIELD_TYPE: u64 = 0;
 /// Version tag of the item array encoding.
 pub const ITEM_ENCODING_VERSION: u64 = 2;
 
+/// Id of the hidden vault-settings item (ADR 0010 B). One per vault, the same on every device,
+/// so concurrent first writes land in the same registers.
+pub const SETTINGS_ITEM_ID: ItemId = *b"keylet:settings\0";
+/// Item type (field 0) of the settings item, reserved by ADR 0011. Apps show only types they
+/// know, so clients that predate it never show it; they store and forward it like any item.
+pub const SETTINGS_ITEM_TYPE: i128 = 65;
+/// Settings field "save account history" (`true`/`false`; missing = on). Its id is ≥ 16, so the
+/// register keeps the newest 33 toggles: that timeline is what [`HistoryPolicy`] reads.
+pub const SETTING_ACCOUNT_HISTORY: u64 = 16;
+
 /// A field value. Values are secrets: zeroized on drop and never printed.
 #[derive(Clone, PartialEq, Eq)]
 pub struct SecretValue(Value);
@@ -87,6 +97,56 @@ fn cap_for(field: u64) -> usize {
     }
 }
 
+/// Which replaced writes may stay in history (ADR 0010 B).
+///
+/// Built from the toggle timeline in the settings item: a write may stay as history only if
+/// "save account history" was on at the write's own id `(hlc, device)`, that is, the toggle
+/// with the greatest id below it says on (no toggle = on). The rule looks at nothing but the
+/// write and the timeline, so for a fixed timeline register merge stays commutative,
+/// associative and idempotent, and rebuilding from base and log in any order gives the same
+/// registers. The winner is never filtered, so current values are unaffected. Writes of the
+/// settings item itself and metadata fields are never filtered.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HistoryPolicy {
+    /// `(hlc, device, on)`, newest first. Empty keeps everything.
+    toggles: Vec<(Hlc, DeviceId, bool)>,
+}
+
+impl HistoryPolicy {
+    /// Keeps every replaced write (no toggle known): the behaviour before ADR 0010.
+    pub fn keep_all() -> Self {
+        Self::default()
+    }
+
+    /// The policy the settings item describes. `None`, a purged item or a value that is not a
+    /// bool (a newer client's form) counts as on: unknown never deletes.
+    pub fn from_settings(settings: Option<&ItemState>) -> Self {
+        let toggles = settings
+            .and_then(|s| s.field(SETTING_ACCOUNT_HISTORY))
+            .map(|r| {
+                r.writes()
+                    .iter()
+                    .map(|w| (w.hlc, w.device, *w.value.get() != Value::Bool(false)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self { toggles }
+    }
+
+    /// The current setting: on unless the newest toggle is off.
+    pub fn is_on(&self) -> bool {
+        self.toggles.first().is_none_or(|t| t.2)
+    }
+
+    /// True if `w` may stay in history once replaced.
+    pub fn keeps(&self, w: &Write) -> bool {
+        self.toggles
+            .iter()
+            .find(|(h, d, _)| (*h, *d) < (w.hlc, w.device))
+            .is_none_or(|t| t.2)
+    }
+}
+
 /// The retained writes of one field, winner first, then history newest first.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Register {
@@ -109,13 +169,28 @@ impl Register {
         &self.writes
     }
 
-    fn absorb<'a>(&mut self, incoming: impl IntoIterator<Item = &'a Write>, cap: usize) {
+    /// Top `cap` of the union, where a write other than the winner counts only if `keep`
+    /// allows it (filter first, then cap, so a filtered write never pushes out a kept one).
+    fn absorb<'a>(
+        &mut self,
+        incoming: impl IntoIterator<Item = &'a Write>,
+        cap: usize,
+        keep: impl Fn(&Write) -> bool,
+    ) {
         let mut all = std::mem::take(&mut self.writes);
         all.extend(incoming.into_iter().cloned());
         all.sort_by(|a, b| rank(b, a));
         all.dedup_by(|cur, prev| cur.same_id(prev));
-        all.truncate(cap);
-        self.writes = all;
+        let mut out = Vec::with_capacity(cap.min(all.len()));
+        for w in all {
+            if out.len() == cap {
+                break;
+            }
+            if out.is_empty() || keep(&w) {
+                out.push(w);
+            }
+        }
+        self.writes = out;
     }
 }
 
@@ -162,15 +237,28 @@ impl ItemState {
         self.fields.get(&field)?.winner().map(|w| w.value.get())
     }
 
-    /// Applies one write (merging a one-write delta). Ignored once purged.
+    /// Applies one write (merging a one-write delta), keeping all history. Ignored once
+    /// purged.
     pub fn put(&mut self, field: u64, write: Write) {
+        self.put_with(field, write, &HistoryPolicy::keep_all());
+    }
+
+    /// [`ItemState::put`] under a history policy (ADR 0010 B).
+    pub fn put_with(&mut self, field: u64, write: Write, policy: &HistoryPolicy) {
         if self.purged {
             return;
         }
+        let filtered = self.filtered(field);
         self.fields
             .entry(field)
             .or_default()
-            .absorb([&write], cap_for(field));
+            .absorb([&write], cap_for(field), |w| !filtered || policy.keeps(w));
+    }
+
+    /// Whether `policy` applies to `field` of this item: history fields of items other than
+    /// the settings item.
+    fn filtered(&self, field: u64) -> bool {
+        field >= HISTORY_FIELD_MIN && self.item_id != SETTINGS_ITEM_ID
     }
 
     /// Purge: drops every field and ignores later writes.
@@ -180,7 +268,14 @@ impl ItemState {
     }
 
     /// State merge: commutative, associative, idempotent. `other` must be the same item.
+    /// Keeps all history.
     pub fn merge(&mut self, other: &ItemState) {
+        self.merge_with(other, &HistoryPolicy::keep_all());
+    }
+
+    /// [`ItemState::merge`] under a history policy; for a fixed policy it is still
+    /// commutative, associative and idempotent.
+    pub fn merge_with(&mut self, other: &ItemState, policy: &HistoryPolicy) {
         if other.purged {
             self.purge();
         }
@@ -188,10 +283,11 @@ impl ItemState {
             return;
         }
         for (f, reg) in &other.fields {
+            let filtered = self.filtered(*f);
             self.fields
                 .entry(*f)
                 .or_default()
-                .absorb(&reg.writes, cap_for(*f));
+                .absorb(&reg.writes, cap_for(*f), |w| !filtered || policy.keeps(w));
         }
     }
 
@@ -464,6 +560,174 @@ mod tests {
         let over: Vec<(u64, u8)> = (0..34).rev().map(|h| (h + 1, 1)).collect();
         assert!(ItemState::decode(&item_with(2, false, 16, reg(over))).is_err());
         assert!(ItemState::decode(&bytes[..bytes.len() - 1]).is_err());
+    }
+
+    fn settings_with(toggles: &[(u64, bool)]) -> ItemState {
+        let mut s = ItemState::new(SETTINGS_ITEM_ID);
+        s.put(FIELD_TYPE, w(1, D1, SETTINGS_ITEM_TYPE));
+        for (ms, on) in toggles {
+            s.put(
+                SETTING_ACCOUNT_HISTORY,
+                Write::new(Hlc::from_ms(*ms), D1, Value::Bool(*on)),
+            );
+        }
+        s
+    }
+
+    #[test]
+    fn policy_reads_the_toggle_timeline() {
+        let none = HistoryPolicy::from_settings(None);
+        assert!(none.is_on() && none.keeps(&w(5, D1, 0)));
+        let p = HistoryPolicy::from_settings(Some(&settings_with(&[(10, false), (20, true)])));
+        assert!(p.is_on());
+        assert!(p.keeps(&w(5, D1, 0)), "before any toggle: on");
+        assert!(!p.keeps(&w(15, D1, 0)), "inside the off window");
+        assert!(p.keeps(&w(25, D1, 0)), "after it was turned back on");
+        // Same HLC as the toggle: ordered by device id, like every write.
+        let off = HistoryPolicy::from_settings(Some(&settings_with(&[(10, false)])));
+        assert!(!off.is_on());
+        assert!(!off.keeps(&w(10, D2, 0)));
+        assert!(
+            off.keeps(&w(10, D1, 0)),
+            "the toggle's own id is not below itself"
+        );
+        // A value this version does not know counts as on.
+        let mut odd = settings_with(&[(10, false)]);
+        odd.put(
+            SETTING_ACCOUNT_HISTORY,
+            Write::new(Hlc::from_ms(12), D1, Value::Int(2)),
+        );
+        let p = HistoryPolicy::from_settings(Some(&odd));
+        assert!(p.is_on() && p.keeps(&w(15, D1, 0)));
+    }
+
+    #[test]
+    fn off_keeps_no_new_history_and_leaves_earlier_history() {
+        let off = HistoryPolicy::from_settings(Some(&settings_with(&[(10, false)])));
+        let mut s = item();
+        for ms in [1, 2, 3] {
+            s.put_with(18, w(ms, D1, i128::from(ms)), &off);
+        }
+        // Written while on: all kept, same as before.
+        assert_eq!(s.field(18).unwrap().writes().len(), 3);
+        for ms in [11, 12, 13] {
+            s.put_with(18, w(ms, D1, i128::from(ms)), &off);
+        }
+        let vals: Vec<_> = s
+            .field(18)
+            .unwrap()
+            .writes()
+            .iter()
+            .map(|x| x.value.get().clone())
+            .collect();
+        // Winner 13; 11 and 12 (written while off) are not kept; 3, 2, 1 stay.
+        assert_eq!(
+            vals,
+            vec![Value::Int(13), Value::Int(3), Value::Int(2), Value::Int(1)]
+        );
+        // A late write from before the switch still lands in history; one from inside the
+        // window does not.
+        s.put_with(18, w(4, D2, 4), &off);
+        s.put_with(18, w(9, D2, 9), &off);
+        s.put_with(18, w(12, D2, 99), &off);
+        let vals: Vec<_> = s
+            .field(18)
+            .unwrap()
+            .writes()
+            .iter()
+            .map(|x| x.value.get().clone())
+            .collect();
+        assert_eq!(vals[..3], [Value::Int(13), Value::Int(9), Value::Int(4)]);
+        assert_eq!(vals.len(), 6);
+        // Metadata and the settings item itself are never filtered.
+        let mut st = settings_with(&[(10, false), (11, true), (12, false)]);
+        st.put_with(
+            SETTING_ACCOUNT_HISTORY,
+            Write::new(Hlc::from_ms(13), D1, Value::Bool(true)),
+            &off,
+        );
+        assert_eq!(st.field(SETTING_ACCOUNT_HISTORY).unwrap().writes().len(), 4);
+    }
+
+    #[test]
+    fn restore_with_history_off_writes_the_old_value_and_keeps_nothing_new() {
+        let off = HistoryPolicy::from_settings(Some(&settings_with(&[(10, false)])));
+        let mut s = item();
+        s.put_with(18, w(1, D1, 1), &off);
+        s.put_with(18, w(2, D1, 2), &off);
+        s.put_with(18, w(11, D1, 3), &off);
+        // Restore 1 (an ordinary write of the old value).
+        s.put_with(18, w(12, D1, 1), &off);
+        let r = s.field(18).unwrap();
+        assert_eq!(*r.winner().unwrap().value.get(), Value::Int(1));
+        let hist: Vec<_> = r.history().iter().map(|x| x.value.get().clone()).collect();
+        assert_eq!(
+            hist,
+            vec![Value::Int(2), Value::Int(1)],
+            "3 was written while off"
+        );
+    }
+
+    #[test]
+    fn filter_comes_before_the_cap() {
+        let off = HistoryPolicy::from_settings(Some(&settings_with(&[(100, false)])));
+        let mut s = item();
+        for ms in 1..=5u64 {
+            s.put_with(18, w(ms, D1, 0), &off);
+        }
+        for ms in 101..=200u64 {
+            s.put_with(18, w(ms, D1, 0), &off);
+        }
+        // 100 writes while off push nothing out: the winner plus the five from before.
+        assert_eq!(s.field(18).unwrap().writes().len(), 6);
+    }
+
+    #[test]
+    fn merge_laws_hold_under_a_policy() {
+        let p = HistoryPolicy::from_settings(Some(&settings_with(&[
+            (12, false),
+            (30, true),
+            (40, false),
+        ])));
+        let mk = |seed: u64| {
+            let mut s = item();
+            for i in 0..40u64 {
+                let ms = (seed * 31 + i * 7) % 50 + 1;
+                s.put_with(
+                    16 + (i % 3),
+                    w(ms, if i % 2 == 0 { D1 } else { D2 }, i128::from(i + seed)),
+                    &p,
+                );
+            }
+            s
+        };
+        let (a, b, c) = (mk(1), mk(2), mk(3));
+        let m = |x: &ItemState, y: &ItemState| {
+            let mut z = x.clone();
+            z.merge_with(y, &p);
+            z
+        };
+        assert_eq!(m(&a, &b), m(&b, &a));
+        assert_eq!(m(&m(&a, &b), &c), m(&a, &m(&b, &c)));
+        assert_eq!(m(&a, &a), a);
+        // Merging unfiltered states under the policy equals filtering as you go (no register
+        // reaches the cap here).
+        let raw = |seed: u64| {
+            let mut s = item();
+            for i in 0..40u64 {
+                let ms = (seed * 31 + i * 7) % 50 + 1;
+                s.put(
+                    16 + (i % 3),
+                    w(ms, if i % 2 == 0 { D1 } else { D2 }, i128::from(i + seed)),
+                );
+            }
+            s
+        };
+        let mut all = item();
+        all.merge_with(&raw(1), &p);
+        all.merge_with(&raw(2), &p);
+        all.merge_with(&raw(3), &p);
+        assert_eq!(all, m(&m(&a, &b), &c));
     }
 
     #[test]

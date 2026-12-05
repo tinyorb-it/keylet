@@ -356,6 +356,13 @@ public actor VaultService {
         }
     }
 
+    /// "Save account history": one setting for the whole vault, synced to every device (ADR 0010 B). On by default.
+    public func accountHistoryEnabled() throws -> Bool { try call { try $0.accountHistoryEnabled() } }
+
+    /// Turns "Save account history" on or off for every device. Off: values written from now on are not kept once
+    /// replaced (on devices that have this version); history already kept stays.
+    public func setAccountHistory(_ on: Bool) throws { try call { try $0.setAccountHistory(on: on) } }
+
     // MARK: Generator history (#26)
 
     /// The last 50 generated values this device remembers, newest first. Local: never synced.

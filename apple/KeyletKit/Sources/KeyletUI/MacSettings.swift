@@ -170,8 +170,20 @@ private struct SecuritySettings: View {
                     openVaultWindow()
                 }
             }
-            // ACCOUNT-HISTORY-SETTING (#34/#35): the "Save account history" switch belongs here, as a
-            // SettingsToggleRow just above this comment, once its design lands. Nothing is shown until then.
+            // "Save account history" (#34, ADR 0010 B): one setting for the whole vault, synced to every device.
+            SettingsToggleRow(
+                symbol: "clock.arrow.circlepath", hue: SettingsHue.teal, title: "Save account history",
+                detail: "Keeps earlier usernames, passwords and notes so you can see or restore them.",
+                isOn: accountHistoryBinding, identifier: "settings.accountHistory")
+                .disabled(model.phase != .unlocked || !model.canEdit)
+            if !model.accountHistoryOn {
+                SettingsDrawer {
+                    Text("Values entered from now on aren't kept when they change. History saved before stays, and devices that haven't updated Keylet keep saving until they do.")
+                        .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("settings.accountHistory.note")
+                }
+            }
             SettingsRow(
                 symbol: "calendar.badge.clock", hue: SettingsHue.indigo, title: "Master password every 14 days",
                 detail: "Keylet asks for it now and then, and to change security settings.")
@@ -182,6 +194,12 @@ private struct SecuritySettings: View {
         }
         .onChange(of: model.sessionID) { request = nil }
         .task { await model.refreshQuickUnlock() }
+    }
+
+    private var accountHistoryBinding: Binding<Bool> {
+        Binding(
+            get: { model.accountHistoryOn },
+            set: { on in Task { await model.setAccountHistory(on) } })
     }
 
     private func binding(_ method: QuickUnlockMethod, _ kind: QuickUnlockSection.Request) -> Binding<Bool> {

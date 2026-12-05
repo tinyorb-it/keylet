@@ -32,5 +32,8 @@ pub use persist::{Delta, Restore, SyncState};
 pub use registry::{Anchor, DeviceEntry, Registry};
 pub use ring::{KeyId, KeyRing, MAX_RING};
 pub use snapshot::{SNAPSHOT_SIG_LABEL, SealedExport};
-pub use state::{HISTORY_CAP, ItemState, Register, SecretValue, Write};
+pub use state::{
+    HISTORY_CAP, HistoryPolicy, ItemState, Register, SETTING_ACCOUNT_HISTORY, SETTINGS_ITEM_ID,
+    SETTINGS_ITEM_TYPE, SecretValue, Write,
+};
 pub use vv::VersionVector;

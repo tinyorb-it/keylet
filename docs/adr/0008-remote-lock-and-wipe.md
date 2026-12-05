@@ -37,3 +37,8 @@ Non-goal: erasing data a thief already copied off a device. The guarantee is cry
 
 ## 5. Work
 Core: control-message type + verify, `device_remove.wipe`, wipe executor trait implemented per platform. Apps: "Lock all devices" in menu bar/tray/Pocket; Devices panel multi-select + wipe flow. Tests: property tests for verify/replay; per-platform wipe tests on throwaway vaults.
+
+## 6. Owner decisions (2026-12-05)
+- §2 Authority confirmed: Lock all needs nothing extra on an unlocked device (no biometric, no password).
+- §3 Offline limit accepted: no self-destruct timer; a device never seen again shows "Removed — wipe pending", and the app states the limit in one sentence.
+- Still required before code: the Opus security review of §2–§4.

@@ -35,3 +35,8 @@ Developers and users run AI agents (Claude Code, browser agents, scripts) that m
 
 ## 5. Work
 1. Core: grant model + audit log records (encrypted, local-only). 2. App: approval UI, Settings › Agents. 3. `keylet-agent` MCP server (Rust, stdio). 4. Extension: fill-by-grant message. 5. Docs + a demo with Claude Code. Security review before release.
+
+## 6. Owner decisions (2026-12-05)
+- **v1 tools:** `list_credentials`, `request_access`, `fill_in_browser`, `totp_fill` only. `run_with_secret`, `http_request` and `type_into_app` are deferred (they rely on output scrubbing or OS input permissions); revisit after v1 ships.
+- **Grant scopes:** one use · 15 min · this session (until lock). **No "always" grant** in v1.
+- Still required before code: the threat-model review of §2–§4 with the reduced tool set.

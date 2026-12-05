@@ -1,5 +1,7 @@
 # HANDOFF — Keylet (formerly Tuck; password manager)
 
+**2026-12-05 — Round 8 started** (`docs/plans/2026-12-round8.md`, 42 owner items in 5 waves). Rename Tuck→Keylet everywhere (`b6f0360`; old vaults don't open). Wave 1 merged: extension save/username/RTL fixes, Mac P0 polish, Windows shell fixes; see the plan's §3 Status for what needs a human. ADR 0008 (lock all / wipe) and 0009 (agent bridge) proposed.
+
 **Status (2026-11-21, later):** work continues on `phase-3` (includes the `android` branch through round 5a). This session: `8600960` Mac menu commands (2.3a) + Swift shared-vector checks (1.1), `db5630d` Codes section + Password Generator in the Mac window (2.3b), `573685f` cargo-fuzz for `keylet-import` (1 h, no crashes → **1.5 done**). PLAN 1.3, 1.6, 3.1 ticked (Done checks already met). `main` = `17c8a5c` (not moved this session); `milestone-a` = `ff4bef2`. No remote; never push. Commits on `phase-3` are pre-authorized at each green round. No Apple developer account yet. The owner declined a real Bitwarden-exported test file (Node fixtures suffice).
 
 **2026-11-28 (Phase 7: Windows + Linux, code only, never run):** `9f7350a..b7d1477`.

@@ -153,7 +153,9 @@ private struct VaultBrowser: View {
             .navigationSplitViewColumnWidth(
                 min: SidebarSnap.minWidth, ideal: SidebarSnap.defaultWidth, max: SidebarSnap.maxWidth)
         } detail: {
-            if let id = selection, let item = (model.items + model.trashedItems).first(where: { $0.id == id }) {
+            if model.devicesPageRequested {
+                DevicesView(model: model, page: true)
+            } else if let id = selection, let item = (model.items + model.trashedItems).first(where: { $0.id == id }) {
                 ItemDetailView(model: model, item: item) { selection = nil }
             } else {
                 if section == .trash && model.trashedItems.isEmpty {
@@ -176,6 +178,13 @@ private struct VaultBrowser: View {
             }
             #if os(macOS)
             ToolbarItem(placement: Self.actionPlacement) {
+                Button { model.devicesPageRequested.toggle() } label: {
+                    Label("Devices and Recovery Kit", systemImage: "laptopcomputer.and.iphone")
+                }
+                .help("Devices and Recovery Kit (⌘4)")
+                .accessibilityIdentifier("toolbar.devices")
+            }
+            ToolbarItem(placement: Self.actionPlacement) {
                 Button { model.generatorRequested = true } label: { Label("Password Generator…", systemImage: "dice") }
                     .help("Password Generator (⌥⌘G)")
             }
@@ -197,7 +206,11 @@ private struct VaultBrowser: View {
         .sidebarSnapping()
         // Esc with an item open closes it (back to "Select a login"). A sheet (the editor) takes Esc first, and the
         // search field uses it to clear itself before it gets here.
-        .onExitCommand { if selection != nil { selection = nil } }
+        .onExitCommand {
+            if model.addDeviceRequested { model.endAddDevice() }
+            else if model.devicesPageRequested { model.devicesPageRequested = false }
+            else if selection != nil { selection = nil }
+        }
         .focusedSceneValue(\.selectedVaultItem, selectedItem)
         .focusedSceneValue(\.vaultSection, $section)
         .confirmationDialog("Empty the Trash?", isPresented: $model.emptyTrashRequested) {
@@ -259,7 +272,12 @@ private struct VaultBrowser: View {
         }
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { windowHeight = $0 }
         .onChange(of: query) { runSearch() }
-        .onChange(of: section) { selection = nil }
+        .onChange(of: section) { selection = nil; model.devicesPageRequested = false }
+        .onChange(of: selection) { _, new in if new != nil { model.devicesPageRequested = false } }
+        // Leaving the page closes an Add a device in progress (and its open network).
+        .onChange(of: model.devicesPageRequested) { _, shown in
+            if shown { selection = nil } else { model.endAddDevice() }
+        }
         .onChange(of: model.findTick) { searchFocused = true }
     }
 

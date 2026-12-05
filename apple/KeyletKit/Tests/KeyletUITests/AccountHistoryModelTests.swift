@@ -3,9 +3,8 @@ import Testing
 import KeyletKit
 @testable import KeyletUI
 
-// The History view's model calls (#35) and the generator history hooks (#26). They live in `CopyFeedbackTests`'
-// serialized suite on purpose: the Haptics sink is one global, and a test of mine saving a login while another test
-// listens for haptics would add events to its list.
+// The History view's model calls (#35) and the generator history hooks (#26), next to the other haptics tests in
+// `CopyFeedbackTests`. Each test binds its own task-local `HapticRecorder`, so parallel tests can't mix events.
 extension CopyFeedbackTests {
     private func makeHistoryModel() throws -> (AppModel, InMemoryClipboard, URL) {
         let dir = FileManager.default.temporaryDirectory

@@ -53,8 +53,9 @@ enum Haptics {
         case delete
     }
 
-    /// Tests replace this to see which haptics fire.
-    @MainActor static var sink: ((Kind) -> Void)?
+    /// Tests bind a recorder to their own task (`Haptics.$recorder.withValue`) to see which haptics fire. Task-local,
+    /// so tests running in parallel never see each other's haptics.
+    @TaskLocal static var recorder: HapticRecorder?
 
     #if os(macOS)
     static func pattern(for kind: Kind) -> NSHapticFeedbackManager.FeedbackPattern {
@@ -67,7 +68,7 @@ enum Haptics {
     #endif
 
     @MainActor static func play(_ kind: Kind) {
-        if let sink { sink(kind); return }
+        if let recorder { recorder.played.append(kind); return }
         #if os(macOS)
         NSHapticFeedbackManager.defaultPerformer.perform(pattern(for: kind), performanceTime: .default)
         #endif
@@ -199,4 +200,10 @@ struct CodeCopyButton: View {
         .accessibilityValue(copied ? "Copied" : code.map(spokenCode) ?? "Loading")
         .help("Copy code")
     }
+}
+
+/// Collects the haptics played while it is bound to `Haptics.recorder` (tests).
+@MainActor final class HapticRecorder {
+    var played: [Haptics.Kind] = []
+    init() {}
 }

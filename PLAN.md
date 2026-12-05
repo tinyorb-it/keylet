@@ -17,7 +17,7 @@
 
 ## 1. Name and positioning
 
-**Name: Keylet.** One syllable and a verb, like Blip. "Lock it away." It also gives the app its signature moment: when you save something, the card *keylets* into the pocket (see §7.5).
+**Name: Keylet.** A small key you keep with you. It also gives the app its signature moment: when you save something, the card *slides* into the pocket (see §7.5).
 
 Alternates if Keylet fails the trademark check: **Kept** (calm, elegant) · **Psst** (playful, fits autofill: "psst, here's your password"). The first search found no password manager with any of these names. Phase 0 still needs a real check (USPTO/EUIPO, App Store, Play, Chrome Web Store, domain, GitHub org).
 

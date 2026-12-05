@@ -302,7 +302,6 @@
 .big-sheet .s-row { padding: 10px 12px; }
 .big-sheet .settings .tabs, .big-sheet .pane-head { margin-left: 4px; }
 @media (prefers-reduced-motion: reduce) { .sheet, .sheet-scrim { animation: none; } }
-@media (max-width: 720px) { .win { grid-template-columns: 240px minmax(0, 1fr); } }
 
 /* Kept from the earlier window: forms, settings, modals. */
 .pane-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 14px 16px 6px; }
@@ -360,11 +359,23 @@ select.field-in { appearance: auto; }
    from the Mac at 860 x 580 pt: a 280 pt inset sidebar, 36 pt toolbar capsules, a 520 pt detail
    column centred in its pane. Drawn flat: no glass, no blur; fills and hairlines from tokens.css
    only (DESIGN.md "One Pane", "One Tint"). */
-.win { grid-template-columns: 280px minmax(0, 1fr); background: var(--keylet-paper); }
+.win { grid-template-columns: var(--sb-w, 280px) minmax(0, 1fr); background: transparent; }
 .win.no-side { grid-template-columns: minmax(0, 1fr); }
-@media (max-width: 720px) { .win { grid-template-columns: 248px minmax(0, 1fr); } }
-/* The sidebar is an inset rounded panel, like the Mac's floating sidebar, but opaque. */
-.sidebar { margin: 6px 0 6px 6px; border-radius: 16px; border-right: 0; background: var(--keylet-fill); box-shadow: inset 0 0 0 1px var(--keylet-hairline); overflow: hidden; }
+/* The sidebar runs the full height of the window, edge to edge, like the Mac's (round 8, #30): no
+   margin, no card. Its fill is translucent (tokens.css), so on Windows 11 the Mica backdrop shows
+   through it (#31); elsewhere it is the same tint over paper. */
+.sidebar { position: relative; margin: 0; border-radius: 0; border-right: 1px solid var(--keylet-hairline); background: var(--keylet-fill); box-shadow: none; }
+.detailcol { background: var(--keylet-paper); }
+/* The divider: 9 px to grab, a thin line that shows on hover, focus and while dragging. */
+.sb-resize { position: absolute; top: 0; bottom: 0; right: -5px; width: 9px; z-index: 6; cursor: col-resize; touch-action: none; }
+.sb-resize::after { content: ""; position: absolute; top: 0; bottom: 0; left: 3px; width: 3px; border-radius: 2px; background: var(--keylet-lining); opacity: 0; transition: opacity var(--keylet-dur-color); }
+.sb-resize:hover::after, .sb-resize:focus-visible::after, .win.resizing .sb-resize::after { opacity: .55; }
+.sb-resize:focus-visible { outline: none; }
+.win.resizing { cursor: col-resize; user-select: none; -webkit-user-select: none; }
+/* Kept in place but empty: nothing around it moves when it comes and goes (round 8, #5). */
+.reserved { visibility: hidden; }
+/* Errors float over the foot of the sidebar instead of pushing the list. */
+.sb-notice { position: absolute; left: 8px; right: 8px; bottom: 8px; margin: 0; z-index: 7; background: var(--keylet-paper); box-shadow: inset 0 0 0 1px var(--keylet-hairline), 0 8px 20px -8px rgba(15,16,20,.35); }
 .sidebar > .tb { height: 50px; padding: 0 6px 0 10px; gap: 6px; border-bottom: 0; }
 .detailcol > .tb { height: 50px; border-bottom: 0; padding: 0 8px 0 21px; gap: 8px; }
 .detailcol > .tb.has-caption { padding-right: 146px; }
@@ -440,3 +451,65 @@ select.field-in { appearance: auto; }
   }
   .kit-print ul { padding-left: 16pt; }
 }
+
+
+/* ================================================================ Round 8 (Windows)
+   Mica, the full-height sidebar, and "nothing moves" (#5): every place where something appears,
+   changes or is toggled keeps its size, so the controls around it stay where they are. */
+
+/* Windows 11: the page is transparent so the Mica backdrop shows through the sidebar. Everything
+   that must be solid paints itself (the detail column, sheets, dialogs, the unlock screen). The
+   class is set only when Mica is on and neither high contrast nor "reduce transparency" is. */
+html.material, html.material body { background: transparent; }
+html.material .shell:not(.main-shell) { background: transparent; }
+@media (forced-colors: active) { .sidebar { background: Canvas; border-right-color: CanvasText; } .sb-resize::after { background: Highlight; } }
+@media (prefers-reduced-motion: reduce) { .sb-resize::after { transition: none; } }
+
+/* Placeholders with the real shape. */
+.skel { background: var(--keylet-fill-2); box-shadow: none; }
+.skel-text { min-height: 1.2em; }
+.d-notice { margin: 12px 0 0 !important; }
+.ring-slot { flex: none; width: 26px; height: 26px; display: inline-grid; place-items: center; }
+/* The buttons on a field stay at the top of its row, whatever the text beside them does (a long
+   password wrapping when revealed must not move the show and copy buttons). */
+.d-fields .f-row { align-items: flex-start; }
+.d-fields .f-row > .icon-btn, .d-fields .f-row > .ring-slot, .d-fields .f-row > .f-ic { margin-top: 2px; }
+.d-fields .f-row > .ring-slot { margin-top: 5px; }
+
+/* The generator: the value, its strength line and the switches hold their height. */
+.secret { min-height: calc(3 * 1.5em + 28px); }
+.gen-status { margin: -6px 0 10px; min-height: 1.35em; color: var(--keylet-ink-2); }
+.gen-status.err { color: var(--keylet-danger); font-weight: 500; }
+.gen-label .num { display: inline-block; min-width: 2ch; font-variant-numeric: tabular-nums; }
+.toggles { min-height: 24px; }
+
+/* Settings. */
+.panel { min-height: 380px; }
+.status-slot { position: sticky; bottom: 0; height: 0; z-index: 3; }
+.status-slot > * { position: absolute; left: 20px; right: 20px; bottom: 14px; margin: 0; max-width: 560px; background: var(--keylet-paper); box-shadow: inset 0 0 0 1px var(--keylet-hairline), 0 8px 20px -8px rgba(15,16,20,.35); }
+.status-slot > .toast { padding: 9px 12px; border-radius: var(--keylet-radius-chip); }
+.settings .status-slot .notice { margin: 0; }
+.help-slot { min-height: calc(3 * 1.35em); }
+.check.dim { opacity: .55; }
+select.field-in:disabled { opacity: .55; }
+.browser-row { flex-direction: column; align-items: stretch; gap: 8px; }
+.b-top { display: flex; align-items: center; gap: 12px; }
+.b-ic { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 10px; background: var(--keylet-fill-2); color: var(--keylet-ink); }
+.b-state { flex: none; min-width: 96px; justify-content: center; gap: 4px; }
+.chip.ok { color: var(--keylet-ok); }
+.b-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 34px; padding-left: 48px; }
+.b-actions .secondary.small { width: auto; height: 32px; }
+.b-actions .ghost { height: 32px; }
+.b-hint { flex: 1 1 100%; min-height: 1.35em; }
+.browser-row.busy { opacity: .7; }
+.howto { padding: 4px 4px 0; color: var(--keylet-ink-2); }
+.howto summary { cursor: pointer; font-weight: 600; color: var(--keylet-ink); }
+.howto ol { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
+.howto code { font: 12px var(--keylet-font-secret); padding: 1px 5px; border-radius: 5px; background: var(--keylet-fill); }
+
+/* The unlock screen's error has its place; the Pocket's floats above the footer. */
+.err-slot { min-height: 40px; }
+.err-slot .notice { margin: 0; }
+.body-wait { min-height: 220px; }
+.pk-notice { position: absolute; left: 12px; right: 12px; bottom: 60px; margin: 0; z-index: 3; background: var(--keylet-paper); box-shadow: inset 0 0 0 1px var(--keylet-hairline), 0 8px 20px -8px rgba(15,16,20,.35); }
+.main-shell .dialog .dlg-title { margin: 0; }

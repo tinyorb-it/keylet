@@ -12,10 +12,18 @@
   let symbols = $state(true);
   let digits = $state(true);
   let out = $state("");
+  /** The words of a passphrase (they are shown joined by "-"). Kept apart because a word can hold a "-". */
+  let parts = $state<string[]>([]);
   let strength = $state<Strength | null>(null);
   let copied = $state(false);
   let error = $state("");
   let closeBtn = $state<HTMLButtonElement>();
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+
+  // The generator's own limits (core): a request below them is refused, so ask for at least this
+  // much and keep the part that is needed.
+  const MIN_CHUNK = 8;
+  const MIN_WORDS = 3;
 
   type Seg = { t: string; k: "d" | "s" | "c" };
   const segs = $derived.by(() => {
@@ -29,22 +37,92 @@
     return r;
   });
 
+  /** A brand new value (the New button, the type or a character-set switch). */
   async function regenerate() {
     copied = false;
     error = "";
     try {
-      out = mode === "password" ? await generatePassword({ length, symbols, digits }) : await generatePassphrase({ words });
+      if (mode === "password") out = await generatePassword({ length, symbols, digits });
+      else {
+        parts = (await generatePassphrase({ words, separator: " " })).split(" ");
+        out = parts.join("-");
+      }
       strength = await estimateStrength(out);
     } catch (e) {
       error = friendly(e);
     }
   }
+
+  /** Does `pw` still have what the switches ask for? (Shrinking can cut the only digit or symbol.) */
+  const meetsSwitches = (pw: string) =>
+    /\p{Ll}/u.test(pw) && /\p{Lu}/u.test(pw) && (!digits || /\d/.test(pw)) && (!symbols || /[^\p{L}\p{N}]/u.test(pw));
+
+  /**
+   * The length slider moved to an integer length that differs from the one shown: make the current
+   * value that long (round 8, #24). Shrinking cuts the end, growing adds new random characters at the
+   * end, so dragging the slider changes the password a little at a time instead of replacing it on
+   * every tick. Only when a shrink would drop the last digit or symbol is a new one made.
+   */
+  async function fit() {
+    error = "";
+    try {
+      if (mode === "password") {
+        const have = [...out];
+        if (!out || have.length === length) return;
+        let next: string;
+        if (have.length > length) {
+          next = have.slice(0, length).join("");
+          if (!meetsSwitches(next)) next = await generatePassword({ length, symbols, digits });
+        } else {
+          const need = length - have.length;
+          const extra = await generatePassword({ length: Math.max(need, MIN_CHUNK), symbols, digits });
+          next = out + [...extra].slice(0, need).join("");
+        }
+        out = next;
+      } else {
+        if (!out || parts.length === words) return;
+        if (parts.length > words) parts = parts.slice(0, words);
+        else {
+          const need = words - parts.length;
+          const extra = (await generatePassphrase({ words: Math.max(need, MIN_WORDS), separator: " " })).split(" ");
+          parts = [...parts, ...extra.slice(0, need)];
+        }
+        out = parts.join("-");
+      }
+      copied = false;
+      strength = await estimateStrength(out);
+    } catch (e) {
+      error = friendly(e);
+    }
+  }
+
+  // The slider can move faster than the generator answers: one fit at a time, then once more for
+  // wherever the slider stopped.
+  let fitting = false;
+  let again = false;
+  async function settle() {
+    if (fitting) {
+      again = true;
+      return;
+    }
+    fitting = true;
+    try {
+      do {
+        again = false;
+        await fit();
+      } while (again);
+    } finally {
+      fitting = false;
+    }
+  }
+
   async function copy() {
     // A generated password usually becomes a real one: same protected clipboard as the vault.
     try {
       await copySecret(out);
       copied = true;
-      setTimeout(() => (copied = false), 1600);
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (copied = false), 1600);
     } catch {
       error = "Couldn't copy. Select the password and copy it by hand.";
     }
@@ -60,7 +138,10 @@
       }
     };
     window.addEventListener("keydown", onKey, true);
-    return () => window.removeEventListener("keydown", onKey, true);
+    return () => {
+      clearTimeout(copiedTimer);
+      window.removeEventListener("keydown", onKey, true);
+    };
   });
 </script>
 
@@ -75,19 +156,20 @@
     <button type="button" aria-pressed={mode === "passphrase"} onclick={() => ((mode = "passphrase"), regenerate())}>Passphrase</button>
   </div>
   <p class="secret" aria-live="polite" aria-label="Generated {mode}">{#each segs as s}<span class={s.k}>{s.t}</span>{/each}</p>
-  {#if strength}<p class="muted" style="margin:-6px 0 10px">{strength.label}</p>{/if}
+  <!-- The strength and any error share one line that is always there, so nothing below moves. -->
+  <p class="gen-status" class:err={!!error} role={error ? "alert" : undefined}>{error || strength?.label || " "}</p>
   {#if mode === "password"}
-    <label class="muted" for="g-len">Length {length}</label>
-    <input id="g-len" class="range" type="range" min="8" max="64" bind:value={length} onchange={regenerate} />
+    <label class="muted gen-label" for="g-len">Length <span class="num">{length}</span></label>
+    <input id="g-len" class="range" type="range" min="8" max="64" step="1" bind:value={length} oninput={settle} />
     <div class="toggles">
       <label class="check"><input type="checkbox" bind:checked={digits} onchange={regenerate} />Numbers</label>
       <label class="check"><input type="checkbox" bind:checked={symbols} onchange={regenerate} />Symbols</label>
     </div>
   {:else}
-    <label class="muted" for="g-words">Words {words}</label>
-    <input id="g-words" class="range" type="range" min="3" max="10" bind:value={words} onchange={regenerate} />
+    <label class="muted gen-label" for="g-words">Words <span class="num">{words}</span></label>
+    <input id="g-words" class="range" type="range" min="3" max="10" step="1" bind:value={words} oninput={settle} />
+    <div class="toggles"></div>
   {/if}
-  {#if error}<p class="notice" role="alert" style="margin:0 0 8px">{error}</p>{/if}
   <div class="gen-actions">
     <button class="secondary" onclick={regenerate}><Icon name="refresh" />New</button>
     <button class="primary" onclick={copy}><Icon name={copied ? "check" : "copy"} />{copied ? "Copied" : "Copy"}</button>

@@ -278,6 +278,45 @@ pub async fn nm_install_status(state: State<'_, AppState>) -> ApiResult<Vec<NmBr
     .await
 }
 
+/// One row per supported browser (Settings > Browser).
+#[tauri::command]
+pub async fn browsers(
+    state: State<'_, AppState>,
+) -> ApiResult<Vec<crate::browsers::BrowserRow>> {
+    run(&state, |s| {
+        s.require_unlocked()?;
+        Ok(s.browsers())
+    })
+    .await
+}
+
+/// Registers the helper for one browser and returns the new rows.
+#[tauri::command]
+pub async fn browser_install(
+    state: State<'_, AppState>,
+    id: String,
+) -> ApiResult<Vec<crate::browsers::BrowserRow>> {
+    run(&state, move |s| {
+        s.require_unlocked()?;
+        s.browser_install(&id)
+    })
+    .await
+}
+
+/// Opens the extension's store page, or the browser's extensions page, in that browser.
+#[tauri::command]
+pub async fn browser_open(
+    state: State<'_, AppState>,
+    id: String,
+    target: crate::browsers::Target,
+) -> ApiResult<()> {
+    run(&state, move |s| {
+        s.require_unlocked()?;
+        s.browser_open(&id, target)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn nm_install(state: State<'_, AppState>) -> ApiResult<Vec<NmBrowser>> {
     run(&state, |s| {
@@ -342,6 +381,18 @@ pub async fn hide_pocket(state: State<'_, AppState>) -> ApiResult<()> {
 pub async fn open_main(state: State<'_, AppState>) -> ApiResult<()> {
     state.shell().show_main();
     Ok(())
+}
+
+/// The one-time "Keylet stays in the tray" hint was read: remember it and hide the window.
+#[tauri::command]
+pub async fn tray_hint_done(state: State<'_, AppState>) -> ApiResult<()> {
+    run(&state, |s| s.tray_hint_done()).await
+}
+
+/// True when the main window has a Mica backdrop, so the page lets it show through.
+#[tauri::command]
+pub async fn window_material() -> ApiResult<bool> {
+    Ok(crate::shell::material_active())
 }
 
 // ---------------------------------------------------------------- sync, devices, pairing

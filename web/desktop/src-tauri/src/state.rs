@@ -126,6 +126,8 @@ struct Inner {
     next_import: AtomicU64,
     /// Unix ms of the last command that needed the vault; the idle lock reads it.
     last_activity: AtomicI64,
+    /// Unix ms of the last unlock: the clock of the "Stay unlocked 1/4/8 hours" choices.
+    unlocked_at: AtomicI64,
     nm: Mutex<Option<Vec<NmBrowser>>>,
     sync: Mutex<Option<Arc<Driver>>>,
     pair: Mutex<Option<Arc<pair::Session>>>,
@@ -155,6 +157,7 @@ impl AppState {
             imports: Mutex::new(HashMap::new()),
             next_import: AtomicU64::new(1),
             last_activity: AtomicI64::new(now_ms()),
+            unlocked_at: AtomicI64::new(now_ms()),
             nm: Mutex::new(None),
             sync: Mutex::new(None),
             pair: Mutex::new(None),
@@ -230,6 +233,7 @@ impl AppState {
 
     fn unlocked_event(&self) {
         self.touch();
+        self.0.unlocked_at.store(now_ms(), Ordering::Relaxed);
         self.sync_passkeys_async();
         self.invalidate_sync();
         self.kick_sync();
@@ -1218,6 +1222,31 @@ impl AppState {
 
     // ------------------------------------------------------------ browser manifests
 
+    /// Every supported browser: on this computer or not, helper registered or not, paired or not.
+    pub fn browsers(&self) -> Vec<crate::browsers::BrowserRow> {
+        crate::browsers::rows(
+            crate::browsers::host_path().as_deref(),
+            EXTENSION_ID.trim(),
+            &self.ext_list(),
+        )
+    }
+
+    /// Registers the helper for one browser, then lists them all again.
+    pub fn browser_install(&self, id: &str) -> ApiResult<Vec<crate::browsers::BrowserRow>> {
+        crate::browsers::install(
+            id,
+            crate::browsers::host_path().as_deref(),
+            EXTENSION_ID.trim(),
+        )?;
+        let _ = self.nm_install();
+        Ok(self.browsers())
+    }
+
+    /// Opens the extension's store page, or the browser's extensions page, in that browser.
+    pub fn browser_open(&self, id: &str, target: crate::browsers::Target) -> ApiResult<()> {
+        crate::browsers::open(id, target, EXTENSION_ID.trim())
+    }
+
     /// Writes the native-messaging manifests for the browsers that exist (idempotent).
     pub fn nm_install(&self) -> Vec<NmBrowser> {
         let rows = install_manifests();
@@ -1229,6 +1258,35 @@ impl AppState {
     pub fn nm_status(&self) -> Vec<NmBrowser> {
         let cached = self.0.nm.lock().unwrap_or_else(|e| e.into_inner()).clone();
         cached.unwrap_or_else(|| self.nm_install())
+    }
+
+    // ------------------------------------------------------------ closing to the tray
+
+    /// The person asked to close the full window. The first time, the page shows the "still running
+    /// in the tray" hint and calls [`Self::tray_hint_done`]; after that the window just hides.
+    /// Returns true when it was hidden now.
+    pub fn close_main(&self) -> bool {
+        if self.settings().tray_hint_shown {
+            self.0.shell.hide_main();
+            true
+        } else {
+            self.0
+                .shell
+                .emit("tray-hint", serde_json::Value::Null);
+            false
+        }
+    }
+
+    /// The hint was read: remember that, then hide the window.
+    pub fn tray_hint_done(&self) -> ApiResult<()> {
+        if !self.settings().tray_hint_shown {
+            self.settings_set(&SettingsPatch {
+                tray_hint_shown: Some(true),
+                ..Default::default()
+            })?;
+        }
+        self.0.shell.hide_main();
+        Ok(())
     }
 
     // ------------------------------------------------------------ settings, idle, session
@@ -1250,6 +1308,9 @@ impl AppState {
         if new.open_at_login != old.open_at_login {
             self.0.shell.set_autostart(new.open_at_login);
         }
+        if new.theme != old.theme {
+            self.0.shell.set_theme(new.theme);
+        }
         new.save(&self.0.paths.settings_file)?;
         self.0
             .hub
@@ -1262,21 +1323,41 @@ impl AppState {
         Ok(new)
     }
 
-    /// Called every few seconds: locks once the idle time passes the setting.
+    /// Called every few seconds. Applies "Stay unlocked" (round 8, #9):
+    /// - a fixed choice (1, 4 or 8 hours) locks that long after the unlock and nothing else does;
+    /// - "while I'm using this PC" locks after the idle time with no keyboard, mouse or vault use.
     pub fn idle_tick(&self) {
-        let mins = self.settings().auto_lock_minutes;
-        if mins == 0 || !self.is_unlocked() {
+        self.idle_tick_at(now_ms(), crate::idle::input_idle_ms());
+    }
+
+    /// [`Self::idle_tick`] with the clock and the system's input idle time given (for tests).
+    pub fn idle_tick_at(&self, now: i64, input_idle_ms: Option<i64>) {
+        if !self.is_unlocked() {
             return;
         }
-        let idle_ms = now_ms() - self.0.last_activity.load(Ordering::Relaxed);
-        if idle_ms >= i64::from(mins) * 60_000 {
+        let s = self.settings();
+        let due = if let Some(mins) = s.stay_unlocked.fixed_minutes() {
+            now - self.0.unlocked_at.load(Ordering::Relaxed) >= mins * 60_000
+        } else {
+            if s.auto_lock_minutes == 0 {
+                return;
+            }
+            // Using the PC counts, even if it is not Keylet that is being used.
+            let vault_idle = now - self.0.last_activity.load(Ordering::Relaxed);
+            let idle = input_idle_ms.map_or(vault_idle, |i| i.min(vault_idle));
+            idle >= i64::from(s.auto_lock_minutes) * 60_000
+        };
+        if due {
             let _ = self.lock();
         }
     }
 
-    /// The screen locked or the machine is going to sleep.
+    /// The screen locked (Win+L) or the machine is going to sleep. A fixed "Stay unlocked" choice
+    /// ignores it: that is what the person asked for, and the clock still ends it.
     pub fn session_lock(&self) {
-        if self.settings().lock_on_screen_lock && self.is_unlocked() {
+        let s = self.settings();
+        if s.lock_on_screen_lock && s.stay_unlocked.fixed_minutes().is_none() && self.is_unlocked()
+        {
             let _ = self.lock();
         }
     }
@@ -1325,21 +1406,19 @@ fn ext_server_config() -> std::io::Result<ServerConfig> {
 }
 
 fn install_manifests() -> Vec<NmBrowser> {
-    let host = std::env::current_exe().ok().and_then(|p| {
-        let name = if cfg!(windows) {
-            "keylet-nm.exe"
-        } else {
-            "keylet-nm"
-        };
-        p.parent().map(|d| d.join(name))
-    });
-    let Some(host) = host.filter(|h| h.is_file()) else {
+    let Some(host) = crate::browsers::host_path() else {
         return vec![NmBrowser {
             browser: "All browsers".into(),
             installed: false,
             detail: Some("The keylet-nm helper was not found next to Keylet.".into()),
         }];
     };
+    // Windows: only the browsers that are here get a registry key (round 8, #8).
+    #[cfg(windows)]
+    {
+        crate::browsers::install_detected(&host, EXTENSION_ID.trim())
+    }
+    #[cfg(not(windows))]
     match keylet_platform::nmhost::install(&host, EXTENSION_ID.trim()) {
         Ok(report) => report
             .browsers
@@ -1374,6 +1453,8 @@ mod tests {
         fn show_main(&self) {}
         fn show_pocket(&self) {}
         fn hide_pocket(&self) {}
+        fn hide_main(&self) {}
+        fn set_theme(&self, _t: crate::settings::Theme) {}
         fn main_hwnd(&self) -> Option<isize> {
             None
         }
@@ -1587,15 +1668,67 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        s.idle_tick();
+        s.idle_tick_at(now_ms(), None);
         assert!(s.is_unlocked(), "not idle yet");
         s.0.last_activity
             .store(now_ms() - 61_000, Ordering::Relaxed);
-        s.idle_tick();
+        s.idle_tick_at(now_ms(), None);
         assert!(!s.is_unlocked());
         s.unlock("idle pass".into()).unwrap();
         s.session_lock();
         assert!(!s.is_unlocked());
+    }
+
+    #[test]
+    fn using_the_pc_keeps_the_vault_unlocked_and_fixed_choices_ignore_win_l() {
+        let (_d, s) = state_with(Arc::new(NullShell));
+        s.create_vault("stay pass".into()).unwrap();
+        s.settings_set(&SettingsPatch {
+            auto_lock_minutes: Some(5),
+            ..Default::default()
+        })
+        .unwrap();
+        let t0 = now_ms();
+        // No Keylet use for 6 minutes, but the person typed 10 seconds ago: still using the PC.
+        s.0.last_activity.store(t0 - 360_000, Ordering::Relaxed);
+        s.idle_tick_at(t0, Some(10_000));
+        assert!(s.is_unlocked(), "recent input anywhere keeps it unlocked");
+        // Nothing touched for 6 minutes anywhere: idle.
+        s.idle_tick_at(t0, Some(360_000));
+        assert!(!s.is_unlocked());
+
+        // 4 hours: Win+L and sleep do not lock, the idle minutes do not apply, the clock does.
+        s.unlock("stay pass".into()).unwrap();
+        s.settings_set(&SettingsPatch {
+            stay_unlocked: Some(crate::settings::StayUnlocked::Hours4),
+            ..Default::default()
+        })
+        .unwrap();
+        s.session_lock();
+        assert!(s.is_unlocked());
+        let t1 = now_ms();
+        s.idle_tick_at(t1 + 3 * 3_600_000, Some(3 * 3_600_000));
+        assert!(s.is_unlocked(), "3 hours of a 4 hour choice");
+        s.idle_tick_at(t1 + 4 * 3_600_000 + 1_000, Some(0));
+        assert!(!s.is_unlocked(), "the clock ends it even while typing");
+    }
+
+    #[test]
+    fn closing_the_window_hints_once_then_just_hides() {
+        let rec = Arc::new(Recorder::default());
+        let (_d, s) = state_with(rec.clone());
+        // First close: nothing is hidden yet; the page is asked to show the hint.
+        assert!(!s.close_main());
+        assert!(rec.0.lock().unwrap().iter().any(|e| e == "tray-hint"));
+        assert!(!s.settings().tray_hint_shown);
+        // The hint was read: remembered, and it survives a restart (the settings file).
+        s.tray_hint_done().unwrap();
+        assert!(s.settings().tray_hint_shown);
+        assert!(Settings::load(&s.0.paths.settings_file).tray_hint_shown);
+        // From then on a close just hides.
+        let before = rec.0.lock().unwrap().len();
+        assert!(s.close_main());
+        assert_eq!(rec.0.lock().unwrap().len(), before, "no second hint");
     }
 
     #[test]
@@ -1637,6 +1770,8 @@ mod tests {
         fn show_main(&self) {}
         fn show_pocket(&self) {}
         fn hide_pocket(&self) {}
+        fn hide_main(&self) {}
+        fn set_theme(&self, _t: crate::settings::Theme) {}
         fn main_hwnd(&self) -> Option<isize> {
             None
         }

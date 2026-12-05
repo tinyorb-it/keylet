@@ -11,14 +11,17 @@
 #![deny(unsafe_code)]
 
 pub mod bridge;
+pub mod browsers;
 pub mod clip;
 pub mod commands;
 pub mod dto;
 pub mod error;
 pub mod files;
 pub mod icons;
+pub mod idle;
 pub mod pair;
 pub mod passkeys;
+pub mod placement;
 pub mod plugin;
 pub mod quick;
 pub mod settings;
@@ -51,7 +54,7 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Keylet", true, None::<&str>)?;
     let lock = MenuItem::with_id(app, "lock", "Lock", true, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
-    let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Quit Keylet", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &lock, &sep, &quit])?;
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
     TrayIconBuilder::with_id("keylet")
@@ -71,14 +74,15 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
         })
         .on_tray_icon_event(|tray, event| {
             let app = tray.app_handle();
-            // The positioner needs every tray event to know where the icon is.
-            tauri_plugin_positioner::on_tray_event(app, &event);
             if let TrayIconEvent::Click {
                 button: MouseButton::Left,
                 button_state: MouseButtonState::Up,
+                rect,
                 ..
             } = event
             {
+                // Where the icon is right now: the Pocket opens beside it (shell.rs).
+                shell::remember_tray_rect(&rect);
                 TauriShell(app.clone()).toggle_pocket();
             }
         })
@@ -94,13 +98,22 @@ fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error
             .ok_or("no per-user data folder")?
             .join("vault.keyletdb"),
     };
-    let paths = Paths::new(vault_file, &app.path().app_config_dir()?);
+    // A debug run with --vault-path keeps its settings next to that vault, so tests never change
+    // the real settings of this PC.
+    let (config_dir, cache_dir) = match debug_vault_path(args) {
+        Some(v) => {
+            let base = v.parent().map_or_else(|| PathBuf::from("."), PathBuf::from);
+            (base.join("config"), base.join("cache"))
+        }
+        None => (app.path().app_config_dir()?, app.path().app_cache_dir()?),
+    };
+    let paths = Paths::new(vault_file, &config_dir);
     std::fs::create_dir_all(&paths.dir)?;
     let shell: Arc<dyn Shell> = Arc::new(TauriShell(handle.clone()));
     let state = AppState::new(paths, Arc::clone(&shell));
     app.manage(state.clone());
     app.manage(Arc::new(crate::icons::IconCache::new(
-        app.path().app_cache_dir()?.join("site-icons"),
+        cache_dir.join("site-icons"),
     )));
 
     // Windows starts the app with `--plugin-activate` to serve a passkey request. It stays hidden;
@@ -177,20 +190,25 @@ pub fn run() {
                 })
                 .build(),
         )
-        .plugin(tauri_plugin_positioner::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(move |app| setup(app, &setup_args))
         .on_window_event(|window, event| match (window.label(), event) {
-            // Closing the full window destroys it (its WebView2 processes go too); Keylet stays
-            // in the tray because `ExitRequested` without a code is refused below.
+            // Closing the full window hides it: Keylet keeps running in the tray (Quit Keylet in
+            // the tray menu ends it). The first time the page shows a hint, then hides it.
+            ("main", WindowEvent::CloseRequested { api, .. }) => {
+                api.prevent_close();
+                if let Some(s) = window.app_handle().try_state::<AppState>() {
+                    s.close_main();
+                } else {
+                    TauriShell(window.app_handle().clone()).hide_main();
+                }
+            }
             ("pocket", WindowEvent::CloseRequested { api, .. }) => {
                 api.prevent_close();
                 TauriShell(window.app_handle().clone()).hide_pocket();
             }
             // Blur hides the Pocket.
-            ("pocket", WindowEvent::Focused(false)) => {
-                TauriShell(window.app_handle().clone()).hide_pocket();
-            }
+            ("pocket", WindowEvent::Focused(false)) => shell::pocket_blurred(window.app_handle()),
             _ => {}
         })
         .invoke_handler(tauri::generate_handler![
@@ -230,6 +248,9 @@ pub fn run() {
             commands::ext_remove,
             commands::nm_install_status,
             commands::nm_install,
+            commands::browsers,
+            commands::browser_install,
+            commands::browser_open,
             commands::settings_get,
             commands::settings_set,
             commands::ext_pair_respond,
@@ -238,6 +259,8 @@ pub fn run() {
             commands::passkey_choose_respond,
             commands::hide_pocket,
             commands::open_main,
+            commands::tray_hint_done,
+            commands::window_material,
             commands::sync_status,
             commands::sync_set_server,
             commands::sync_now,

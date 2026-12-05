@@ -1,10 +1,10 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import {
-    ApiError, copyField, getItem, hidePocket, list, lock, onPocketShown, openMain, revealField, search, totpCodes,
+    ApiError, copyField, getItem, hidePocket, list, lock, onPocketShown, openMain, revealField, search, settingsGet, totpCodes,
     type Field, type ItemDetail, type ItemSummary, type TotpCode,
   } from "./api.ts";
-  import { friendly, groupCode, refreshStatus, status } from "./store.ts";
+  import { applyTheme, friendly, groupCode, refreshStatus, status } from "./store.ts";
   import Generator from "./Generator.svelte";
   import Icon from "./Icon.svelte";
   import Mono from "./Mono.svelte";
@@ -22,6 +22,8 @@
   let item = $state<ItemDetail | null>(null);
   let shown = $state<string | null>(null);
   let genOpen = $state(false);
+  /** The first list and the codes have both arrived: until then the list area is empty, not "No logins yet". */
+  let ready = $state(false);
   let searchEl = $state<HTMLInputElement>();
   let seq = 0;
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
@@ -169,11 +171,14 @@
   }
 
   onMount(() => {
+    // The Theme setting (Light / Dark) reaches the Pocket too, not only the OS's.
+    const theme = () => void settingsGet().then((s) => applyTheme(s.theme)).catch(() => {});
+    theme();
     const off = onPocketShown(() => {
+      theme();
       void refreshStatus().then(() => {
         if (unlocked) {
-          void load();
-          void loadCodes();
+          void Promise.all([load(), loadCodes()]).then(() => (ready = true));
           searchEl?.focus();
         }
       });
@@ -187,10 +192,10 @@
       recent = [];
       found = [];
       codes = [];
+      ready = false;
       reset();
     } else {
-      void load();
-      void loadCodes();
+      void Promise.all([load(), loadCodes()]).then(() => (ready = true));
     }
   });
   $effect(() => {
@@ -270,9 +275,10 @@
         </dl>
         {#if item.hasPasskey}<p class="chip-line"><span class="chip">Passkey saved</span></p>{/if}
       {:else}
-        <p class="muted pad">Loading…</p>
+        <!-- Same shape as the header, so the page does not jump when the login arrives. -->
+        <div class="item-head" aria-busy="true" aria-label="Loading"><span class="mono skel" style="--s:44px"></span><div class="item-title"><div class="skel-text">&nbsp;</div></div></div>
       {/if}
-      {#if error}<p class="notice" role="alert">{error}</p>{/if}
+      {#if error}<p class="notice pk-notice" role="alert">{error}</p>{/if}
     </div>
   {:else}
     <div class="search">
@@ -284,6 +290,10 @@
     </div>
 
     <div class="body" id="body">
+      {#if !ready}
+        <!-- The list area keeps its place until the logins and codes are both in. -->
+        <div class="body-wait" aria-busy="true"></div>
+      {:else}
       {#if !searchMode && codes.length}
         <h2 class="section">Codes</h2>
         <div class="codes" role="group" aria-label="Codes">
@@ -323,7 +333,8 @@
           <p class="muted">{searchMode ? "Check the spelling or try part of the name." : "Add logins in the Keylet window, or save them from your browser."}</p>
         </div>
       {/if}
-      {#if error}<p class="notice" role="alert">{error}</p>{/if}
+      {/if}
+      {#if error}<p class="notice pk-notice" role="alert">{error}</p>{/if}
     </div>
 
     <footer class="foot">

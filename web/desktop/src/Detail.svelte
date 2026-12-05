@@ -146,7 +146,6 @@
         {#if host}<p class="muted trunc">{host}</p>{/if}
       </div>
     </header>
-    {#if error}<p class="notice" role="alert">{error}</p>{/if}
     <dl class="fields d-fields">
       {#if item.username}
         <div class="field f-row">
@@ -167,7 +166,7 @@
       {#if item.hasTotp && !trashed}
         <div class="field f-row">
           <div class="f-main"><dt>One-time code</dt><dd class="d-code" class:low={!!code && code.remaining <= 5}>{code ? groupCode(code.code) : "••• •••"}</dd></div>
-          {#if code}<Ring remaining={code.remaining} period={code.period} size={26} />{/if}
+          <span class="ring-slot">{#if code}<Ring remaining={code.remaining} period={code.period} size={26} />{/if}</span>
           <button class="icon-btn" class:done={copied === "totp"} aria-label="Copy code" title="Copy one-time code (Ctrl+Alt+Shift+C)" onclick={() => copy("totp")}><Icon name={copied === "totp" ? "check" : "copy"} size={17} /></button>
         </div>
       {/if}
@@ -190,10 +189,15 @@
         </div>
       {/if}
     </dl>
+    {#if error}<p class="notice d-notice" role="alert">{error}</p>{/if}
     {#if trashed}<p class="muted d-foot">In the Trash · updated {when(item.updatedAt)}</p>{/if}
   {:else if error}
     <p class="notice" role="alert">{error}</p>
   {:else}
-    <p class="muted pad" aria-busy="true">Loading…</p>
+    <!-- Same shape as the header, so the page does not jump when the login arrives. -->
+    <header class="d-head" aria-busy="true" aria-label="Loading">
+      <span class="mono skel" style="--s:56px"></span>
+      <div class="item-title"><div class="d-title skel-text">&nbsp;</div></div>
+    </header>
   {/if}
 </section>

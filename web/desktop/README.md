@@ -60,9 +60,11 @@ The manifest builds with network access for now. TODO: offline cargo and node so
 ```powershell
 cd web/desktop; pnpm run build; cd src-tauri; cargo build    # the debug build embeds dist/
 cd ../test/e2e; npm install; npm test                       # 70 checks, ~4 min; takes focus and moves the mouse (title-bar probe)
+node t5-round8.mjs                                       # 34 checks for round 8: sidebar, resize snap, Esc, generator, settings, layout shift, close to tray, Pocket on both screens (moves the pointer, sends the shortcut)
+node r8-pocket-shot.mjs                                  # Pocket on the real taskbar, light and dark, into test/screens-round8/
 npm run test:browser                                     # 17 checks: the extension in Playwright Chromium, real native messaging (build web/extension first)
 ```
-Not covered: native file dialogs (export/import call the commands directly), the tray menu, a real Windows Hello prompt, Win+L, extension pairing, and the passkey plugin.
+Round 8 checks use their own vault (`%TEMP%keylet-e2eault-r8`, `r8lib.mjs`) and need the taskbar tray to be on the primary screen. Not covered: native file dialogs (export/import call the commands directly), the tray menu, a real Windows Hello prompt, Win+L, extension pairing, and the passkey plugin.
 
 ## Before you test
 - Verify every `// UNVERIFIED:` in `core/keylet-platform/src/win_passkey/` against `webauthnplugin.h` (Windows SDK 10.0.26100 or later): function names, struct layouts, the `IPluginAuthenticator` vtable order, and the GUIDs. Also check the `com3` extension markup marked UNVERIFIED in `packaging/windows/AppxManifest.xml`. Search with `grep -rn "UNVERIFIED" core/keylet-platform/src/win_passkey web/desktop/packaging`.

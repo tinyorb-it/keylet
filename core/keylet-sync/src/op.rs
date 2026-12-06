@@ -1388,12 +1388,7 @@ mod tests {
         let m = mk(([1; 16], 4), None).admin_message().unwrap();
         assert_eq!(m, mk(([1; 16], 4), Some([5; 64])).admin_message().unwrap());
         assert_ne!(m, mk(([1; 16], 5), None).admin_message().unwrap());
-        assert_eq!(
-            *m.iter()
-                .nth(ADMIN_SIG_CONTEXT.len() + 16 + 16 + 8 + 4 + 8)
-                .unwrap(),
-            0x18
-        );
+        assert_eq!(m[ADMIN_SIG_CONTEXT.len() + 16 + 16 + 8 + 4 + 8], 0x18);
         assert!(
             OpBody::DeviceWipe {
                 device_id: [0; 16],

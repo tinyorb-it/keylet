@@ -154,6 +154,9 @@ struct Outgoing {
     pending: BTreeSet<DeviceId>,
 }
 
+/// Per-device `(lowest, highest)` seqs a segment covers.
+type Ranges = BTreeMap<DeviceId, (u64, u64)>;
+
 /// What a planned upload carries, so its confirmation updates the right state.
 enum Flight {
     /// Op records (and our VV) for active peers.
@@ -2914,7 +2917,7 @@ impl Engine {
         olk: &Olk,
         key: KeyId,
         chunk: &[(DeviceId, u64)],
-    ) -> Result<(Vec<u8>, BTreeMap<DeviceId, (u64, u64)>), Error> {
+    ) -> Result<(Vec<u8>, Ranges), Error> {
         let records = chunk
             .iter()
             .filter_map(|k| self.log.get(k).map(|h| h.record.clone()))

@@ -80,6 +80,13 @@ pub struct SyncReport {
     pub records_received: u32,
     pub segments_uploaded: u32,
     pub finished: bool,
+    /// An accepted "Lock all devices" from this device (ADR 0008 §2). Its high-water mark is
+    /// already saved: the platform locks now (or once an admin sheet closes).
+    pub lock_from: Option<[u8; 16]>,
+    /// This device holds a wipe order that counts (ADR 0008 §3): the platform wipes it.
+    pub wipe_ordered: bool,
+    /// Removed devices that reported they wiped themselves.
+    pub wiped_reports: u32,
 }
 
 enum Phase {
@@ -235,6 +242,14 @@ impl SyncRound {
                         .map(|d| u32::try_from(d.segments.len()).unwrap_or(u32::MAX))
                         .fold(0u32, u32::saturating_add);
                     let (rep, acks) = v.mailbox_receive(downs)?;
+                    if rep.lock_from.is_some() {
+                        self.report.lock_from = rep.lock_from;
+                    }
+                    self.report.wiped_reports = self
+                        .report
+                        .wiped_reports
+                        .saturating_add(u32::try_from(rep.wiped.len()).unwrap_or(u32::MAX));
+                    self.report.wipe_ordered = v.wipe_order().is_some();
                     self.report.records_received = self
                         .report
                         .records_received
@@ -475,6 +490,27 @@ impl SyncRound {
     }
 }
 
+/// The POSTs that deliver a removed device's `wiped` report (ADR 0008 §3 step 4) to the server
+/// at `server_url`. The genesis mailbox already exists, so no proof of work is needed; the
+/// answers don't matter. Built from [`crate::UnlockedVault::wiped_report`] before the wipe.
+pub fn wiped_report_requests(
+    server_url: &str,
+    uploads: &[PlannedUpload],
+) -> Result<Vec<HttpRequest>, Error> {
+    let round = SyncRound::new(server_url)?;
+    uploads
+        .iter()
+        .map(|p| {
+            Ok(HttpRequest {
+                method: HttpMethod::Post,
+                url: format!("{}/v1/mb/{}/segments", round.base, p.mbid_hex()),
+                headers: vec![("authorization".into(), p.authorization())],
+                body: encode_upload_body(&p.readers, &p.writer, &p.segment)?,
+            })
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -579,7 +615,8 @@ mod tests {
         assert!(seq.iter().any(|(_, u)| u.ends_with("/v1/pow")));
         let rep = r.report();
         assert!(rep.finished);
-        assert_eq!(rep.segments_uploaded, 1);
+        // The records segment and the one-time v2 hello (ADR 0008 §5).
+        assert_eq!(rep.segments_uploaded, 2);
         assert!(r.next_request(&mut a).unwrap().is_none());
     }
 

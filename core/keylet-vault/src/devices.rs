@@ -169,6 +169,11 @@ pub struct DeviceSummary {
     pub equivocation: bool,
     /// This device holds everything the device acknowledged, or is this device.
     pub up_to_date: bool,
+    /// Where its remote wipe stands (ADR 0008 §3).
+    pub wipe: keylet_sync::WipeStatus,
+    /// It sent us a control segment, so it understands "Lock all devices" (ADR 0008 §2); always
+    /// true for this device.
+    pub receives_lock_all: bool,
 }
 
 #[cfg(test)]

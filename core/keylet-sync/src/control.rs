@@ -281,7 +281,7 @@ impl ControlState {
             let list = codec::items(v)?;
             let set: BTreeSet<DeviceId> = list
                 .iter()
-                .map(|x| codec::array::<16>(x))
+                .map(codec::array::<16>)
                 .collect::<Result<_, _>>()?;
             if set.is_empty() || set.len() != list.len() {
                 return Err(bad());

@@ -225,10 +225,10 @@ fn lock_all_reaches_confirmed_peers_once_and_replays_fail_across_restarts() {
     let now = T0 + MIN;
     rounds(&mut e, &mut s, 2, now);
     // Every device announced v2 to every other one.
-    for i in 0..3 {
-        for j in 0..3 {
+    for (i, x) in e.iter().enumerate() {
+        for (j, id) in IDS.iter().enumerate().take(3) {
             if i != j {
-                assert!(e[i].understands_control(&IDS[j]), "{i} knows {j}");
+                assert!(x.understands_control(id), "{i} knows {j}");
             }
         }
     }
@@ -452,10 +452,10 @@ fn a_late_remove_never_wipes() {
     e[3].remove_and_wipe(&[IDS[0], IDS[1]], &admin(), now + 3)
         .unwrap();
     sync_all(&mut e, now + 4);
-    for i in 0..3 {
-        assert!(e[i].wipe_order().is_none(), "device {i} must not wipe");
-        assert_eq!(e[i].wipe_status(&IDS[0]), WipeStatus::None);
-        assert_eq!(e[i].wipe_status(&IDS[1]), WipeStatus::None);
+    for (i, x) in e.iter().enumerate().take(3) {
+        assert!(x.wipe_order().is_none(), "device {i} must not wipe");
+        assert_eq!(x.wipe_status(&IDS[0]), WipeStatus::None);
+        assert_eq!(x.wipe_status(&IDS[1]), WipeStatus::None);
     }
 }
 
@@ -474,7 +474,7 @@ fn a_wipe_by_a_removed_author_does_not_turn_a_plain_removal_into_a_wipe() {
     // E authors a wipe naming A's remove of C (seq known from its log) without seeing its own removal.
     let remove_seq = e[0].version_vector().get(&IDS[0]) - 1;
     let wipe = forge_wipe(&mut e[3], IDS[2], (IDS[0], remove_seq), now + 4);
-    e[1].receive(&[wipe.clone()], now + 5);
+    e[1].receive(std::slice::from_ref(&wipe), now + 5);
     e[2].receive(&[wipe], now + 5);
     sync_all(&mut e, now + 6);
     assert_eq!(e[1].wipe_status(&IDS[2]), WipeStatus::None);
@@ -506,7 +506,7 @@ fn forge_wipe(e: &mut Engine, target: DeviceId, remove: (DeviceId, u64), now: u6
     let n = e.device_id()[0];
     let olk = keylet_crypto::Olk::derive(e.key_ring().get(&g).unwrap(), &V, g.0);
     let rec = seal_record(&olk, &keys(n), &op).unwrap();
-    e.receive(&[rec.clone()], now);
+    e.receive(std::slice::from_ref(&rec), now);
     rec
 }
 

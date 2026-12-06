@@ -5,7 +5,7 @@
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import {
-    ApiError, changePassword, copySecret, estimateStrength, exportVault, importBegin, importCommit, recoveryKit,
+    ApiError, changePassword, copySecret, estimateStrength, exportVault, importBegin, importCommit, recoveryBegin, recoveryCancel, recoveryCommit,
     type ImportPreview, type ImportResult, type RecoveryKit, type Strength,
   } from "./api.ts";
   import { friendly } from "./store.ts";
@@ -54,9 +54,27 @@
   // ---- recovery kit
   let kit = $state<RecoveryKit | null>(null);
   let kitCopied = $state(false);
+  /** Set once the new key was written to the vault: only then does the old kit stop working. */
+  let kitSaved = $state(false);
   async function showKit(pw: string): Promise<boolean> {
-    kit = await recoveryKit(pw);
+    // A new key, held in memory by the core; the old kit still works until "I've saved it".
+    kit = await recoveryBegin(pw);
     return false;
+  }
+  async function commitKit() {
+    if (busy) return;
+    busy = true;
+    error = "";
+    try {
+      await recoveryCommit();
+      kitSaved = true;
+      kit = null;
+      onchanged();
+      onclose();
+    } catch (err) {
+      error = friendly(err);
+    }
+    busy = false;
   }
   async function copyKit() {
     if (!kit) return;
@@ -67,8 +85,11 @@
       error = "Couldn't copy. Select the key and copy it by hand.";
     }
   }
+  /** Closing without "I've saved it" throws the new key away: the old kit is untouched. */
   function closeKit() {
+    const pending = kit && !kitSaved;
     kit = null;
+    if (pending) void recoveryCancel().catch(() => {});
     onclose();
   }
 
@@ -187,17 +208,18 @@
   </Modal>
 {:else if kind === "kit"}
   {#if !kit}
-    <Reauth title="Recovery Kit" body="Enter your master password to show your Recovery Key." action="Show" {onclose} run={showKit} />
+    <Reauth title="Make a new Recovery Kit" body="Enter your master password to make a new Recovery Key. Your current kit keeps working until you've saved the new one." action="Make new kit" {onclose} run={showKit} />
   {:else}
-    <Modal title="Recovery Kit" onclose={closeKit}>
+    <Modal title="New Recovery Kit" onclose={closeKit}>
       <div class="mform">
-        <p class="muted">Keep this key somewhere safe and offline. With it you can get back in if you forget your master password. Anyone with it can too.</p>
+        <p class="muted">Save this key somewhere safe and offline, then press “I've saved it”. Until you do, your old Recovery Kit still works. After that, it stops working. This key is not stored anywhere else, so it can't be shown again.</p>
         <p class="kit" aria-label="Recovery Key">{kit.key}</p>
         <KitPrint keyText={kit.key} vaultId={kit.vaultId} />
         {#if error}<p class="notice" role="alert">{error}</p>{/if}
         <div class="confirm-actions">
           <button class="secondary" onclick={copyKit}><Icon name={kitCopied ? "check" : "copy"} />{kitCopied ? "Copied" : "Copy"}</button>
-          <button class="primary" onclick={closeKit}>Done</button>
+          <button class="secondary" onclick={closeKit} disabled={busy}>Cancel</button>
+          <button class="primary" onclick={commitKit} disabled={busy}>I've saved it</button>
         </div>
       </div>
     </Modal>

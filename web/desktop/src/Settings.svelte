@@ -341,7 +341,7 @@
           {#snippet trailing()}<button type="button" class="secondary small" aria-label="Change master password…" onclick={() => onaction("change")}>Change…</button>{/snippet}
         </SettingsRow>
         <SettingsRow icon="lifebuoy" hue="green" title="Recovery Kit" detail="Your way back in if you forget your master password.">
-          {#snippet trailing()}<button type="button" class="secondary small" onclick={() => onaction("kit")}>Recovery Kit…</button>{/snippet}
+          {#snippet trailing()}<button type="button" class="secondary small" onclick={() => onaction("kit")}>Make a new Recovery Kit…</button>{/snippet}
         </SettingsRow>
         <SettingsRow icon="history" hue="teal" title="Save account history" detail="Keeps earlier usernames, passwords and notes so you can see or restore them.">
           {#snippet trailing()}

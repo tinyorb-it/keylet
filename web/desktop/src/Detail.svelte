@@ -4,6 +4,7 @@
   import { friendly, groupCode } from "./store.ts";
   import { COPY_FLASH_MS } from "./motion.ts";
   import CodeButton from "./CodeButton.svelte";
+  import HistoryCard from "./HistoryCard.svelte";
   import Icon from "./Icon.svelte";
   import Morph from "./Morph.svelte";
   import Mono from "./Mono.svelte";
@@ -192,6 +193,8 @@
         </div>
       {/if}
     </dl>
+    <!-- Round 8 #35: earlier values. Closed by default, hidden when there are none. -->
+    <HistoryCard {id} {trashed} stamp={item.updatedAt} onrestored={(d) => { item = d; onitem(d); onchanged(); }} />
     <span class="sr-only" role="status" aria-live="polite">{(copied && copied !== "totp") || copiedUrl !== null ? "Copied" : ""}</span>
     {#if error}<p class="notice d-notice" role="alert">{error}</p>{/if}
     {#if trashed}<p class="muted d-foot">In the Trash · updated {when(item.updatedAt)}</p>{/if}

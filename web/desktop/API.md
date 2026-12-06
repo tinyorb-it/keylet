@@ -2,7 +2,7 @@
 
 Invoke names are snake_case; JS args are camelCase (Tauri converts). DTO fields are camelCase JSON (`#[serde(rename_all = "camelCase")]`). Types live in `src/api.ts`.
 Errors reject with `{code, message}`; codes: `locked wrong_password no_vault vault_exists not_found bad_request bad_recovery_key rate_limited unsupported cancelled io internal archive_password_required archive_wrong_password network sync_failed pair_failed device_removed`. Messages hold no secrets.
-**Secrets:** only `reveal_field` returns a password. `copy_field` copies in Rust (history-excluded, auto-clear); `copy_secret(value)` does the same for a value the page holds (a generated password, the Recovery Key). The page never writes the clipboard itself. `create_vault`/`recovery_kit` return the Recovery Key once (shown to the user, never stored in JS). Never log args.
+**Secrets:** only `reveal_field` returns a password. `copy_field` copies in Rust (history-excluded, auto-clear); `copy_secret(value)` does the same for a value the page holds (a generated password, the Recovery Key). The page never writes the clipboard itself. `create_vault`/`recovery_begin` return the Recovery Key once (shown to the user, never stored in JS). Never log args.
 Every command except `vault_status create_vault unlock unlock_quick recover settings_* generate_* estimate_strength copy_secret open_main hide_pocket pending_prompts` fails `locked` while the vault is locked.
 
 ## Vault
@@ -12,7 +12,7 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 - `unlock_quick(method: hello|session|keyring|polkit) -> VaultStatus`; errs `unsupported`, `cancelled` (user dismissed prompt), `wrong_password` (wrap invalid: UI falls back to password).
 - `lock() -> ()`. Emits `vault-locked`.
 - `recover(recoveryKey, newPassword) -> VaultStatus`; errs `bad_recovery_key`.
-- `change_password(current, next)`, `recovery_kit(password) -> RecoveryKit`, `verify_password(password) -> bool` (recent-auth gate; false, not an error, when wrong).
+- `change_password(current, next)`, `verify_password(password) -> bool` (recent-auth gate; false, not an error, when wrong).
 
 ## Items (DTOs never carry a password)
 - `list({trashed?, cursor?, limit?}) -> Page<ItemSummary> {items, next}` newest-updated first, default limit 50.
@@ -55,6 +55,12 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 - `passkey_confirm_respond(id, accept: bool) -> ()` answers a `passkey-confirm` event; `passkey_choose_respond(id, credentialId: string|null) -> ()` answers a `passkey-choose` event (`null` cancels). Unknown or expired ids err `not_found`.
 - `hide_pocket() -> ()`; `open_main() -> ()` shows and focuses `main` (the Pocket uses it for "Set up Keylet").
 
+## History (round 8 #35, #26)
+- `item_history(itemId) -> ItemHistory {enabled, canRestore, rows[]}`: the earlier values of a login, grouped by field by the page. A row is `{key, field, secret, empty, value, atMs, deviceName, thisDevice}`; a secret field's `value` is always `""`. `enabled` is the vault-wide "Save account history" setting; `canRestore` is false on a device that can't write. A trashed login keeps its history.
+- `history_reveal(itemId, key) -> string` and `history_copy(itemId, key)` (Rust copies, auto-clear) take one value by its `key`. An unknown key errs `not_found`.
+- `history_restore(itemId, key) -> ItemDetail` writes the earlier value back as the current one, a normal edit: the value it replaces joins the history.
+- Generator history (local to this device, encrypted in the vault, never synced, 50 at most): `generator_history() -> [{atMs, kind: password|passphrase}]`, `generator_reveal(atMs)`, `generator_copy(atMs)`, `generator_record(value, kind)` (called on a copy or a save, never on a slider tick or a roll; empty is ignored), `generator_clear()`.
+
 ## Events (Rust `emit` to all windows)
 - `vault-locked`, `vault-unlocked` (no payload); on lock the UI drops all item state.
 - `pair-request {name, sas, id}`: also shows the `main` window. The UI answers with `ext_pair_respond`.
@@ -69,7 +75,7 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 - `copy_field(totp)` copies the current code; `reveal_field(totp)` returns the stored secret (for the editor). Other fields are the same in both.
 - `export(path, password)` picks the format from the file extension: `.csv` (default), `.json` (Bitwarden JSON), `.keylet` (encrypted archive; the master password is its password). It never overwrites a file (`bad_request`).
 - `import_begin` reads CSV/JSON files. The preview's `duplicates` is always 0. At commit the core skips any login that is an exact copy of a live one (title, username, password, URLs, one-time code, notes), and passkeys for an account it already holds: `import_commit.duplicates` counts the skipped logins, `skipped` the entries the file held that Keylet does not import. Importing the same file twice adds nothing the second time.
-- `recovery_kit(password)` rotates the Recovery Key and returns the new one (the old kit stops working). Changing the master password, or recovering, turns every quick-unlock method off.
+- Recovery Kit (round 8 #37): `has_recovery() -> bool`; `recovery_begin(password) -> RecoveryKit` makes a new key held in memory only (never stored; a lock drops it) while the old kit keeps working; `recovery_commit()` writes it once the person pressed "I've saved it" (only then does the old kit stop working); `recovery_cancel()` drops it. Changing the master password, or recovering, turns every quick-unlock method off.
 - `quick_methods()` lists only what the OS offers: Windows `hello` + `session`; Linux `keyring` (+ `polkit` when the policy file is installed). It is empty on macOS dev builds. `keyring` and `polkit` share one keyring item, so enabling one disables the other.
 - `nm_install_status()` returns what the last install (at startup or `nm_install`) found; it does not touch disk itself.
 - `ext_list` ids are the extension's public key (pass them back to `ext_remove`); `lastSeen` is always `null` for now.

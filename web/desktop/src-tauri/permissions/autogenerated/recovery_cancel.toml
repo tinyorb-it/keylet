@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recovery-cancel"
+description = "Enables the recovery_cancel command without any pre-configured scope."
+commands.allow = ["recovery_cancel"]
+
+[[permission]]
+identifier = "deny-recovery-cancel"
+description = "Denies the recovery_cancel command without any pre-configured scope."
+commands.deny = ["recovery_cancel"]

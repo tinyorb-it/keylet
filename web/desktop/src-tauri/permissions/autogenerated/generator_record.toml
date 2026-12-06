@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-generator-record"
+description = "Enables the generator_record command without any pre-configured scope."
+commands.allow = ["generator_record"]
+
+[[permission]]
+identifier = "deny-generator-record"
+description = "Denies the generator_record command without any pre-configured scope."
+commands.deny = ["generator_record"]

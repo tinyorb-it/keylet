@@ -41,9 +41,9 @@ await step("unlock", async () => { await unlockWith(PW); check("unlock", true); 
 let key2 = "";
 await step("recovery kit from settings", async () => {
   await settingsTab("Vault");
-  await m.getByRole("button", { name: "Recovery Kit…" }).click();
-  await m.getByLabel("Master password", { exact: true }).fill(PW);
-  await m.getByRole("button", { name: "Show", exact: true }).click();
+  await m.getByRole("button", { name: "Make a new Recovery Kit…" }).click();
+  await m.getByLabel("Master password").fill(PW);
+  await m.getByRole("button", { name: "Make new kit", exact: true }).click();
   key2 = (await m.getByLabel("Recovery Key", { exact: true }).textContent()).trim();
   check("new Recovery Kit shown after re-auth", key2.length > 20);
   check("kit has Print or save as PDF", await m.getByRole("button", { name: "Print or save as PDF" }).isVisible());
@@ -51,7 +51,7 @@ await step("recovery kit from settings", async () => {
   await m.getByRole("button", { name: "Copy", exact: true }).click();
   await sleep(300);
   check("kit copy goes through protected clipboard", ps("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ','").includes("ExcludeClipboardContentFromMonitorProcessing"));
-  await m.getByRole("button", { name: "Done" }).click();
+  await m.getByRole("button", { name: "I've saved it" }).click();
 });
 
 await step("change master password", async () => {

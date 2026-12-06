@@ -114,6 +114,125 @@ impl DeviceInfo {
     }
 }
 
+// ---------------------------------------------------------------- history (round 8 #35, #26)
+/// A login field that keeps history. Lowercase, like `Field`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryField {
+    Title,
+    Username,
+    Password,
+    Urls,
+    Notes,
+    Totp,
+}
+
+impl HistoryField {
+    pub fn from_core(f: core::HistoryFieldRecord) -> Self {
+        match f {
+            core::HistoryFieldRecord::Title => Self::Title,
+            core::HistoryFieldRecord::Username => Self::Username,
+            core::HistoryFieldRecord::Password => Self::Password,
+            core::HistoryFieldRecord::Urls => Self::Urls,
+            core::HistoryFieldRecord::Notes => Self::Notes,
+            core::HistoryFieldRecord::Totp => Self::Totp,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Username => "username",
+            Self::Password => "password",
+            Self::Urls => "urls",
+            Self::Notes => "notes",
+            Self::Totp => "totp",
+        }
+    }
+    /// A secret value stays in Rust until the person asks to see or copy it.
+    pub fn is_secret(self) -> bool {
+        matches!(self, Self::Password | Self::Totp)
+    }
+}
+
+/// One past value of a field. A secret field's `value` is always empty here: `history_reveal` and
+/// `history_copy` read it from the vault by `key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRow {
+    /// Names this value for `history_reveal`, `history_copy` and `history_restore`.
+    pub key: String,
+    pub field: HistoryField,
+    pub secret: bool,
+    /// The field was empty then.
+    pub empty: bool,
+    /// The old value (empty for a secret: ask for it).
+    pub value: String,
+    /// Unix ms.
+    pub at_ms: i64,
+    pub device_name: Option<String>,
+    pub this_device: bool,
+}
+
+impl HistoryRow {
+    /// `field:at_ms:device` is unique per write, and it survives a reload or a sync round (an
+    /// index would shift when a new value arrives).
+    pub fn key_of(e: &core::HistoryEntryRecord) -> String {
+        format!(
+            "{}:{}:{}",
+            HistoryField::from_core(e.field).name(),
+            e.at_ms,
+            e.device_id
+        )
+    }
+    pub fn from_core(e: &core::HistoryEntryRecord) -> Self {
+        let field = HistoryField::from_core(e.field);
+        let secret = field.is_secret();
+        Self {
+            key: Self::key_of(e),
+            field,
+            secret,
+            empty: e.value.is_empty(),
+            value: if secret {
+                String::new()
+            } else {
+                e.value.clone()
+            },
+            at_ms: e.at_ms,
+            device_name: e.device_name.clone(),
+            this_device: e.this_device,
+        }
+    }
+}
+
+/// What the History card in a login's detail shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemHistory {
+    /// The vault-wide "Save account history" setting.
+    pub enabled: bool,
+    /// This device can write, so a value can be restored (false on a read-only device).
+    pub can_restore: bool,
+    /// Grouped by field in reading order, newest first inside a field.
+    pub rows: Vec<HistoryRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GeneratorKind {
+    Password,
+    Passphrase,
+}
+
+/// One remembered generated value. The value stays in Rust: `generator_reveal` and
+/// `generator_copy` read it by `at_ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratorRow {
+    /// Unix ms. Names the value (the core keeps one entry per value, so it is unique).
+    pub at_ms: i64,
+    pub kind: GeneratorKind,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RecoveryKit {

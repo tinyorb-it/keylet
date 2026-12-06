@@ -23,6 +23,7 @@ await build({
 
 cpSync("index.html", "dist/index.html");
 cpSync("src/app.css", "dist/app.css");
+cpSync("src/history.css", "dist/history.css");
 cpSync("../ui/src/tokens.css", "dist/tokens.css");
 cpSync("src/fonts", "dist/fonts", { recursive: true });
 console.log("@keylet/desktop: wrote dist/");

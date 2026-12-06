@@ -4,9 +4,10 @@
 use crate::bridge::{Hub, HubUi, VaultSlot};
 use crate::clip::Clip;
 use crate::dto::{
-    self, DeviceInfo, ExtDevice, Field, ImportPreview, ImportResult, ItemDetail, ItemDraft,
-    ItemSummary, NmBrowser, Page, PassphraseOptions, PasswordOptions, QuickMethodId,
-    QuickMethodInfo, RecoveryKit, Strength, TotpCode, VaultState, VaultStatus,
+    self, DeviceInfo, ExtDevice, Field, GeneratorKind, GeneratorRow, HistoryRow, ImportPreview,
+    ImportResult, ItemDetail, ItemDraft, ItemHistory, ItemSummary, NmBrowser, Page,
+    PassphraseOptions, PasswordOptions, QuickMethodId, QuickMethodInfo, RecoveryKit, Strength,
+    TotpCode, VaultState, VaultStatus,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::files;
@@ -458,16 +459,38 @@ impl AppState {
         Ok(())
     }
 
-    pub fn recovery_kit(&self, password: String) -> ApiResult<RecoveryKit> {
+    /// Whether this vault has a Recovery Key at all (a vault from before recovery existed has none).
+    pub fn has_recovery(&self) -> ApiResult<bool> {
+        Ok(self.handle_or_no_vault()?.has_recovery())
+    }
+
+    /// Step 1 of "Make a new Recovery Kit" (round 8 #37): makes a new key and keeps it in memory
+    /// only. Nothing is written, so the current kit keeps working until `recovery_commit`. The key
+    /// is returned once for the screen and is never stored (CRYPTO §7.1). Needs the master password.
+    pub fn recovery_begin(&self, password: String) -> ApiResult<RecoveryKit> {
         let password = Zeroizing::new(password);
         let v = self.open_vault()?;
-        let kit = v.begin_recovery_rotation(Some((*password).clone()))?;
-        v.commit_recovery_rotation()?;
+        let kit = Zeroizing::new(v.begin_recovery_rotation(Some((*password).clone()))?);
         Ok(RecoveryKit {
-            key: kit,
+            key: (*kit).clone(),
             vault_id: v.vault_id()?,
             created_at: dto::iso8601(dto::now_secs()),
         })
+    }
+
+    /// Step 2, once the person has saved the new key: only now does the old kit stop working.
+    pub fn recovery_commit(&self) -> ApiResult<()> {
+        self.open_vault()?.commit_recovery_rotation()?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    /// Drops the pending key (cancel, close, lock): the current kit is untouched.
+    pub fn recovery_cancel(&self) -> ApiResult<()> {
+        if let Some(v) = self.handle()?.filter(|v| v.is_unlocked()) {
+            v.cancel_recovery_rotation()?;
+        }
+        Ok(())
     }
 
     pub fn verify_password(&self, password: String) -> ApiResult<bool> {
@@ -689,6 +712,143 @@ impl AppState {
     pub fn reveal_field(&self, id: String, field: Field) -> ApiResult<String> {
         let v = self.open_vault()?;
         Ok(Self::field_value(&v, &id, field, true)?.to_string())
+    }
+
+    // ------------------------------------------------------------ account history (#35)
+
+    /// The History card of a login: past values (secrets stay here until asked for), the vault's
+    /// "Save account history" setting, and whether this device may restore a value.
+    pub fn item_history(&self, id: String) -> ApiResult<ItemHistory> {
+        let v = self.open_vault()?;
+        let entries = v.item_history(id)?;
+        Ok(ItemHistory {
+            enabled: v.account_history_enabled()?,
+            can_restore: v.can_edit(),
+            rows: entries.iter().map(HistoryRow::from_core).collect(),
+        })
+    }
+
+    fn history_entry(v: &KeyletVault, id: &str, key: &str) -> ApiResult<core::HistoryEntryRecord> {
+        v.item_history(id.to_owned())?
+            .into_iter()
+            .find(|e| HistoryRow::key_of(e) == key)
+            .ok_or_else(|| ApiError::new("not_found", "That earlier value isn't there anymore."))
+    }
+
+    /// An earlier value in clear, for the eye button.
+    pub fn history_reveal(&self, id: String, key: String) -> ApiResult<String> {
+        let v = self.open_vault()?;
+        let e = Self::history_entry(&v, &id, &key)?;
+        Ok(e.value.clone())
+    }
+
+    /// Copies an earlier value in Rust (history-excluded, auto-cleared).
+    pub fn history_copy(&self, id: String, key: String) -> ApiResult<()> {
+        let v = self.open_vault()?;
+        let e = Self::history_entry(&v, &id, &key)?;
+        let value = Zeroizing::new(e.value.clone());
+        if value.is_empty() {
+            return Err(ApiError::bad_request("That field was empty."));
+        }
+        self.0.hub.copy(&value);
+        Ok(())
+    }
+
+    /// Writes an earlier value back as the current one: an ordinary edit, so the value it
+    /// replaces becomes history in turn (ADR 0003 §4).
+    pub fn history_restore(&self, id: String, key: String) -> ApiResult<ItemDetail> {
+        let v = self.open_vault()?;
+        let e = Self::history_entry(&v, &id, &key)?;
+        let base = v.get(id.clone())?;
+        let mut input = core::LoginInput {
+            title: base.title.clone(),
+            username: base.username.clone(),
+            password: base.password.clone(),
+            urls: base.urls.clone(),
+            notes: base.notes.clone(),
+            totp: base.totp.clone(),
+            favorite: base.favorite,
+        };
+        match e.field {
+            core::HistoryFieldRecord::Title => input.title = e.value.clone(),
+            core::HistoryFieldRecord::Username => input.username = e.value.clone(),
+            core::HistoryFieldRecord::Password => input.password = e.value.clone(),
+            core::HistoryFieldRecord::Urls => {
+                input.urls = e
+                    .value
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
+            core::HistoryFieldRecord::Notes => input.notes = e.value.clone(),
+            core::HistoryFieldRecord::Totp => {
+                input.totp = Some(e.value.clone()).filter(|t| !t.trim().is_empty());
+            }
+        }
+        v.update(id.clone(), input)?;
+        self.passkeys_changed();
+        Ok(ItemDetail::from_record(&v.get(id)?))
+    }
+
+    // ------------------------------------------------------------ generator history (#26)
+
+    /// The values this device remembers, newest first. The values stay in Rust.
+    pub fn generator_history(&self) -> ApiResult<Vec<GeneratorRow>> {
+        Ok(self
+            .open_vault()?
+            .generator_history()?
+            .into_iter()
+            .map(|e| GeneratorRow {
+                at_ms: e.at_ms,
+                kind: match e.kind {
+                    core::GeneratorKindRecord::Password => GeneratorKind::Password,
+                    core::GeneratorKindRecord::Passphrase => GeneratorKind::Passphrase,
+                },
+            })
+            .collect())
+    }
+
+    fn generator_value(v: &KeyletVault, at_ms: i64) -> ApiResult<Zeroizing<String>> {
+        v.generator_history()?
+            .into_iter()
+            .find(|e| e.at_ms == at_ms)
+            .map(|e| Zeroizing::new(e.value.clone()))
+            .ok_or_else(|| ApiError::new("not_found", "That value isn't in the history anymore."))
+    }
+
+    pub fn generator_reveal(&self, at_ms: i64) -> ApiResult<String> {
+        let v = self.open_vault()?;
+        Ok(Self::generator_value(&v, at_ms)?.to_string())
+    }
+
+    pub fn generator_copy(&self, at_ms: i64) -> ApiResult<()> {
+        let v = self.open_vault()?;
+        let value = Self::generator_value(&v, at_ms)?;
+        self.0.hub.copy(&value);
+        Ok(())
+    }
+
+    /// Remembers a value the person copied from the generator or saved from Generate. Never
+    /// called for a slider tick or a new roll. Not synced.
+    pub fn generator_record(&self, value: &str, kind: GeneratorKind) -> ApiResult<()> {
+        if value.is_empty() || value.len() > 4096 {
+            return Ok(());
+        }
+        self.open_vault()?.record_generated(
+            value.to_owned(),
+            match kind {
+                GeneratorKind::Password => core::GeneratorKindRecord::Password,
+                GeneratorKind::Passphrase => core::GeneratorKindRecord::Passphrase,
+            },
+        )?;
+        Ok(())
+    }
+
+    pub fn generator_clear(&self) -> ApiResult<()> {
+        self.open_vault()?.clear_generator_history()?;
+        Ok(())
     }
 
     pub fn totp_codes(&self, ids: Option<Vec<String>>) -> ApiResult<Vec<TotpCode>> {
@@ -1727,9 +1887,33 @@ mod tests {
         s.lock().unwrap();
         assert!(s.unlock("first pass".into()).is_err());
         s.unlock("second pass".into()).unwrap();
-        let again = s.recovery_kit("second pass".into()).unwrap();
+        // A new kit is made in two steps: until it is committed the old one keeps working.
+        assert_eq!(
+            s.recovery_begin("nope".into()).unwrap_err().code,
+            "wrong_password"
+        );
+        let pending = s.recovery_begin("second pass".into()).unwrap();
+        assert_ne!(pending.key, kit.key);
+        s.recovery_cancel().unwrap();
+        assert!(
+            s.recovery_commit().is_err(),
+            "a cancelled kit can't be committed"
+        );
+        let again = s.recovery_begin("second pass".into()).unwrap();
+        s.recovery_commit().unwrap();
         assert_ne!(again.key, kit.key, "a new kit replaces the old one");
+        assert!(s.has_recovery().unwrap());
         s.lock().unwrap();
+        assert_eq!(
+            s.recover(kit.key, "x".into()).unwrap_err().code,
+            "bad_recovery_key",
+            "the old kit stops working at the commit"
+        );
+        assert_eq!(
+            s.recover(pending.key, "x".into()).unwrap_err().code,
+            "bad_recovery_key",
+            "a cancelled key never worked"
+        );
         let st = s.recover(again.key, "third pass".into()).unwrap();
         assert_eq!(st.state, VaultState::Unlocked);
         s.lock().unwrap();
@@ -1737,6 +1921,157 @@ mod tests {
             s.recover("bad".into(), "x".into()).unwrap_err().code,
             "bad_recovery_key"
         );
+    }
+
+    #[test]
+    fn a_pending_kit_is_dropped_by_a_lock_and_never_stored() {
+        let (_d, s) = state_with(Arc::new(NullShell));
+        let kit = s.create_vault("pending pass".into()).unwrap();
+        let pending = s.recovery_begin("pending pass".into()).unwrap();
+        s.lock().unwrap();
+        s.unlock("pending pass".into()).unwrap();
+        assert!(s.recovery_commit().is_err(), "nothing pending after a lock");
+        s.lock().unwrap();
+        // The first kit still opens the vault.
+        assert_eq!(
+            s.recover(pending.key, "x".into()).unwrap_err().code,
+            "bad_recovery_key"
+        );
+        assert!(s.recover(kit.key, "x".into()).is_ok());
+    }
+
+    #[test]
+    fn account_history_lists_reveals_and_restores() {
+        let (_d, s) = state_with(Arc::new(NullShell));
+        s.create_vault("history pass".into()).unwrap();
+        let item = s.add_item(draft("Site", "pw-one")).unwrap();
+        let id = item.summary.id.clone();
+        assert!(s.item_history(id.clone()).unwrap().rows.is_empty());
+        for pw in ["pw-two", "pw-three"] {
+            s.update_item(
+                id.clone(),
+                ItemDraft {
+                    title: "Site".into(),
+                    username: Some(format!("sam-{}", pw.len())),
+                    password: Some(pw.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let h = s.item_history(id.clone()).unwrap();
+        assert!(h.enabled && h.can_restore);
+        let pws: Vec<_> = h
+            .rows
+            .iter()
+            .filter(|r| r.field == dto::HistoryField::Password)
+            .collect();
+        assert_eq!(pws.len(), 2);
+        assert!(
+            pws.iter()
+                .all(|r| r.secret && r.value.is_empty() && !r.empty)
+        );
+        let users: Vec<_> = h
+            .rows
+            .iter()
+            .filter(|r| r.field == dto::HistoryField::Username)
+            .collect();
+        assert_eq!(users.len(), 2);
+        assert!(
+            users
+                .iter()
+                .all(|r| !r.secret && r.value.starts_with("sam"))
+        );
+        assert!(h.rows.iter().all(|r| r.this_device));
+        // The page can only get a secret by asking for one value by its key.
+        let json = serde_json::to_string(&h).unwrap();
+        assert!(!json.contains("pw-one") && !json.contains("pw-two"));
+        let one = pws
+            .iter()
+            .find(|r| s.history_reveal(id.clone(), r.key.clone()).unwrap() == "pw-one")
+            .expect("pw-one is in the history");
+        assert_eq!(
+            s.history_reveal(id.clone(), "password:1:nobody".into())
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        // Restore is an ordinary edit: the value it replaces joins the history.
+        let back = s.history_restore(id.clone(), one.key.clone()).unwrap();
+        assert!(back.has_password);
+        assert_eq!(
+            s.reveal_field(id.clone(), Field::Password).unwrap(),
+            "pw-one"
+        );
+        let after = s.item_history(id.clone()).unwrap();
+        let revealed: Vec<_> = after
+            .rows
+            .iter()
+            .filter(|r| r.field == dto::HistoryField::Password)
+            .map(|r| s.history_reveal(id.clone(), r.key.clone()).unwrap())
+            .collect();
+        assert!(revealed.contains(&"pw-three".to_owned()), "{revealed:?}");
+        // A username restores too, and the rest of the login is kept.
+        let user = after
+            .rows
+            .iter()
+            .find(|r| r.field == dto::HistoryField::Username && r.value == "sam")
+            .expect("the first username");
+        let d = s.history_restore(id.clone(), user.key.clone()).unwrap();
+        assert_eq!(d.username, "sam");
+        assert_eq!(
+            s.reveal_field(id.clone(), Field::Password).unwrap(),
+            "pw-one"
+        );
+        // A trashed login keeps its history.
+        s.trash(id.clone()).unwrap();
+        assert!(!s.item_history(id).unwrap().rows.is_empty());
+        assert_eq!(
+            s.item_history("00000000000000000000000000000000".into())
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+    }
+
+    #[test]
+    fn the_generator_history_keeps_fifty_and_clears() {
+        let (_d, s) = state_with(Arc::new(NullShell));
+        s.create_vault("generator pass".into()).unwrap();
+        assert!(s.generator_history().unwrap().is_empty());
+        s.generator_record("", GeneratorKind::Password).unwrap();
+        assert!(
+            s.generator_history().unwrap().is_empty(),
+            "empty is ignored"
+        );
+        for i in 0..55 {
+            s.generator_record(&format!("value-{i}"), GeneratorKind::Password)
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        s.generator_record("word-word-word", GeneratorKind::Passphrase)
+            .unwrap();
+        let h = s.generator_history().unwrap();
+        assert_eq!(h.len(), 50, "the core keeps the newest 50");
+        assert_eq!(h[0].kind, GeneratorKind::Passphrase);
+        assert_eq!(s.generator_reveal(h[0].at_ms).unwrap(), "word-word-word");
+        assert_eq!(s.generator_reveal(h[1].at_ms).unwrap(), "value-54");
+        assert!(
+            !serde_json::to_string(&h).unwrap().contains("value-54"),
+            "the list never carries a value"
+        );
+        // The same value again moves up instead of showing twice.
+        std::thread::sleep(Duration::from_millis(2));
+        s.generator_record("value-54", GeneratorKind::Password)
+            .unwrap();
+        let h = s.generator_history().unwrap();
+        assert_eq!(h.len(), 50);
+        assert_eq!(s.generator_reveal(h[0].at_ms).unwrap(), "value-54");
+        assert_eq!(s.generator_reveal(1).unwrap_err().code, "not_found");
+        s.generator_clear().unwrap();
+        assert!(s.generator_history().unwrap().is_empty());
+        s.lock().unwrap();
+        assert_eq!(s.generator_history().unwrap_err().code, "locked");
     }
 
     #[test]

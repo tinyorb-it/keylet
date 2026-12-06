@@ -2,9 +2,9 @@
 //! work runs on the blocking pool so Argon2 never stalls the UI thread. Arguments are never logged.
 
 use crate::dto::{
-    DeviceInfo, ExtDevice, Field, ImportPreview, ImportResult, ItemDetail, ItemDraft, ItemSummary,
-    NmBrowser, Page, PassphraseOptions, PasswordOptions, QuickMethodId, QuickMethodInfo,
-    RecoveryKit, Strength, TotpCode, VaultStatus,
+    DeviceInfo, ExtDevice, Field, GeneratorKind, GeneratorRow, ImportPreview, ImportResult,
+    ItemDetail, ItemDraft, ItemHistory, ItemSummary, NmBrowser, Page, PassphraseOptions,
+    PasswordOptions, QuickMethodId, QuickMethodInfo, RecoveryKit, Strength, TotpCode, VaultStatus,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::settings::{Settings, SettingsPatch};
@@ -70,8 +70,27 @@ pub async fn change_password(
 }
 
 #[tauri::command]
-pub async fn recovery_kit(state: State<'_, AppState>, password: String) -> ApiResult<RecoveryKit> {
-    run(&state, move |s| s.recovery_kit(password)).await
+pub async fn has_recovery(state: State<'_, AppState>) -> ApiResult<bool> {
+    run(&state, |s| s.has_recovery()).await
+}
+
+/// Makes a new Recovery Key without storing it; the old kit works until `recovery_commit`.
+#[tauri::command]
+pub async fn recovery_begin(
+    state: State<'_, AppState>,
+    password: String,
+) -> ApiResult<RecoveryKit> {
+    run(&state, move |s| s.recovery_begin(password)).await
+}
+
+#[tauri::command]
+pub async fn recovery_commit(state: State<'_, AppState>) -> ApiResult<()> {
+    run(&state, |s| s.recovery_commit()).await
+}
+
+#[tauri::command]
+pub async fn recovery_cancel(state: State<'_, AppState>) -> ApiResult<()> {
+    run(&state, |s| s.recovery_cancel()).await
 }
 
 #[tauri::command]
@@ -202,6 +221,69 @@ pub async fn reveal_field(
     field: Field,
 ) -> ApiResult<String> {
     run(&state, move |s| s.reveal_field(item_id, field)).await
+}
+
+// ---------------------------------------------------------------- history
+#[tauri::command]
+pub async fn item_history(state: State<'_, AppState>, item_id: String) -> ApiResult<ItemHistory> {
+    run(&state, move |s| s.item_history(item_id)).await
+}
+
+#[tauri::command]
+pub async fn history_reveal(
+    state: State<'_, AppState>,
+    item_id: String,
+    key: String,
+) -> ApiResult<String> {
+    run(&state, move |s| s.history_reveal(item_id, key)).await
+}
+
+#[tauri::command]
+pub async fn history_copy(
+    state: State<'_, AppState>,
+    item_id: String,
+    key: String,
+) -> ApiResult<()> {
+    run(&state, move |s| s.history_copy(item_id, key)).await
+}
+
+#[tauri::command]
+pub async fn history_restore(
+    state: State<'_, AppState>,
+    item_id: String,
+    key: String,
+) -> ApiResult<ItemDetail> {
+    run(&state, move |s| s.history_restore(item_id, key)).await
+}
+
+#[tauri::command]
+pub async fn generator_history(state: State<'_, AppState>) -> ApiResult<Vec<GeneratorRow>> {
+    run(&state, |s| s.generator_history()).await
+}
+
+#[tauri::command]
+pub async fn generator_reveal(state: State<'_, AppState>, at_ms: i64) -> ApiResult<String> {
+    run(&state, move |s| s.generator_reveal(at_ms)).await
+}
+
+#[tauri::command]
+pub async fn generator_copy(state: State<'_, AppState>, at_ms: i64) -> ApiResult<()> {
+    run(&state, move |s| s.generator_copy(at_ms)).await
+}
+
+#[tauri::command]
+pub async fn generator_record(
+    state: State<'_, AppState>,
+    value: String,
+    kind: GeneratorKind,
+) -> ApiResult<()> {
+    let value = zeroize::Zeroizing::new(value);
+    run(&state, move |s| s.generator_record(&value, kind)).await
+}
+
+#[tauri::command]
+pub async fn generator_clear(state: State<'_, AppState>) -> ApiResult<()> {
+    run(&state, |s| s.generator_clear()).await
 }
 
 #[tauri::command]

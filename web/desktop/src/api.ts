@@ -56,6 +56,24 @@ export interface ItemDraft {
   /** Omitted = keep (update) / not a favorite (add). */
   favorite?: boolean;
 }
+/** A login field that keeps history (round 8 #35). */
+export type HistoryField = "title" | "username" | "password" | "urls" | "notes" | "totp";
+/** One earlier value. A secret's `value` is always "": ask `historyReveal` / `historyCopy` by `key`. */
+export interface HistoryRow {
+  key: string; field: HistoryField; secret: boolean; empty: boolean; value: string;
+  /** Unix ms. */ atMs: number; deviceName: string | null; thisDevice: boolean;
+}
+export interface ItemHistory {
+  /** The vault-wide "Save account history" setting. */
+  enabled: boolean;
+  /** This device can write, so a value can be restored. */
+  canRestore: boolean;
+  /** Grouped by field in reading order, newest first inside a field. */
+  rows: HistoryRow[];
+}
+export type GeneratorKind = "password" | "passphrase";
+/** One remembered generated value (round 8 #26). The value itself stays in Rust: `generatorReveal`, `generatorCopy`. */
+export interface GeneratorRow { /** Unix ms; names the value. */ atMs: number; kind: GeneratorKind }
 export interface Page<T> { items: T[]; next: string | null }
 export interface TotpCode { itemId: string; title: string; host: string | null; code: string; remaining: number; period: number }
 export interface PasswordOptions { length?: number; lower?: boolean; upper?: boolean; digits?: boolean; symbols?: boolean; avoidAmbiguous?: boolean }
@@ -129,7 +147,15 @@ export const unlockQuick = (method: QuickMethodId) => call<VaultStatus>("unlock_
 export const lock = () => call<void>("lock");
 export const recover = (recoveryKey: string, newPassword: string) => call<VaultStatus>("recover", { recoveryKey, newPassword });
 export const changePassword = (current: string, next: string) => call<void>("change_password", { current, next });
-export const recoveryKit = (password: string) => call<RecoveryKit>("recovery_kit", { password });
+/** The vault has a Recovery Key (a vault from before recovery existed has none). */
+export const hasRecovery = () => call<boolean>("has_recovery");
+/** "Make a new Recovery Kit", step 1 (needs the master password): a new key, held in memory only and
+ * returned once for the screen. The old kit keeps working until `recoveryCommit`. Never stored. */
+export const recoveryBegin = (password: string) => call<RecoveryKit>("recovery_begin", { password });
+/** Step 2, after the person saved the new key: the old kit stops working. */
+export const recoveryCommit = () => call<void>("recovery_commit");
+/** Drops the pending key (cancel, close): the old kit is untouched. Safe with nothing pending. */
+export const recoveryCancel = () => call<void>("recovery_cancel");
 export const verifyPassword = (password: string) => call<boolean>("verify_password", { password });
 
 // ---------------------------------------------------------------- items (never contain passwords)
@@ -151,6 +177,23 @@ export const emptyTrash = () => call<number>("empty_trash");
 export const copyField = (itemId: string, field: Field) => call<void>("copy_field", { itemId, field });
 /** The only command that returns a password (or other secret field) to JS. Use for an explicit "Show". */
 export const revealField = (itemId: string, field: Field) => call<string>("reveal_field", { itemId, field });
+
+// ---- account history (#35)
+export const itemHistory = (itemId: string) => call<ItemHistory>("item_history", { itemId });
+/** An earlier value in clear, for an explicit "Show". */
+export const historyReveal = (itemId: string, key: string) => call<string>("history_reveal", { itemId, key });
+/** Copies an earlier value in Rust (protected clipboard). */
+export const historyCopy = (itemId: string, key: string) => call<void>("history_copy", { itemId, key });
+/** Writes the earlier value back as the current one: a normal edit, so the value it replaces joins the history. */
+export const historyRestore = (itemId: string, key: string) => call<ItemDetail>("history_restore", { itemId, key });
+// ---- generator history (#26): local to this device, never synced, 50 at most (the core enforces it)
+export const generatorHistory = () => call<GeneratorRow[]>("generator_history");
+export const generatorReveal = (atMs: number) => call<string>("generator_reveal", { atMs });
+export const generatorCopy = (atMs: number) => call<void>("generator_copy", { atMs });
+/** Remembers a value the person copied or saved. Never call it for a slider tick or a new roll. */
+export const generatorRecord = (value: string, kind: GeneratorKind) => call<void>("generator_record", { value, kind });
+export const generatorClear = () => call<void>("generator_clear");
+
 /** Current codes. No ids = every item that has a code. Codes are short-lived, not vault secrets. */
 export const totpCodes = (itemIds?: string[]) => call<TotpCode[]>("totp_codes", { itemIds });
 /** Copies a value the page holds (generated password, Recovery Key) through the protected

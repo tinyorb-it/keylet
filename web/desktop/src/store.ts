@@ -32,6 +32,9 @@ const MESSAGES: Record<string, string> = {
   network: "Couldn't reach the sync server. Check the address and your connection.",
   pair_failed: "Pairing didn't work. Start again with a new code.",
   io: "Couldn't read or write the vault. Check the disk and try again.",
+  password_required: "Enter your master password to continue.",
+  ssh_passphrase_required: "This key is protected. Enter its passphrase.",
+  ssh_wrong_passphrase: "That passphrase doesn't open the key.",
 };
 export function friendly(e: unknown): string {
   // bad_request messages are written for people (the core never puts a secret in one).

@@ -6,7 +6,7 @@
   import { open, save } from "@tauri-apps/plugin-dialog";
   import {
     ApiError, changePassword, copySecret, estimateStrength, exportVault, importBegin, importCommit, recoveryBegin, recoveryCancel, recoveryCommit,
-    type ImportPreview, type ImportResult, type RecoveryKit, type Strength,
+    type ExportReport, type ImportPreview, type ImportResult, type RecoveryKit, type Strength,
   } from "./api.ts";
   import { friendly } from "./store.ts";
   import Icon from "./Icon.svelte";
@@ -102,7 +102,7 @@
   async function pickImport() {
     error = "";
     try {
-      const path = await open({ multiple: false, directory: false, title: "Import logins" });
+      const path = await open({ multiple: false, directory: false, title: "Import" });
       if (typeof path !== "string") return;
       importPath = path;
       importPw = "";
@@ -136,6 +136,7 @@
     e.preventDefault();
     if (importPw && !busy) void readImport();
   }
+  const nothingToImport = (p: ImportPreview) => p.counts.logins + p.counts.notes + p.counts.cards + p.counts.identities + p.counts.sshKeys + p.counts.collections === 0;
   async function commitImport() {
     if (!preview) return;
     busy = true;
@@ -151,11 +152,21 @@
 
   // ---- export
   let exportPath = $state<string | null>(null);
-  let exported = $state<number | null>(null);
+  let exported = $state<ExportReport | null>(null);
+  /** A .keylet file is encrypted; a CSV or JSON file holds everything in plain text. */
+  const plainExport = $derived(!exportPath?.toLowerCase().endsWith(".keylet"));
   async function pickExport() {
     error = "";
     try {
-      const p = await save({ title: "Export logins", defaultPath: "keylet-export.csv" });
+      const p = await save({
+        title: "Export",
+        defaultPath: "keylet-export.csv",
+        filters: [
+          { name: "CSV: logins and secure notes", extensions: ["csv"] },
+          { name: "Bitwarden JSON: every kind of item and collections", extensions: ["json"] },
+          { name: "Keylet encrypted file: everything", extensions: ["keylet"] },
+        ],
+      });
       if (p) exportPath = p;
       else onclose();
     } catch (err) {
@@ -225,21 +236,20 @@
     </Modal>
   {/if}
 {:else if kind === "import"}
-  <Modal title="Import logins" {onclose}>
+  <Modal title="Import" {onclose}>
     <div class="mform">
       {#if result}
-        <p>Added {result.added} {result.added === 1 ? "login" : "logins"}.</p>
-        {#if result.duplicates}<p class="muted">{result.duplicates} {result.duplicates === 1 ? "was" : "were"} already in Keylet, so {result.duplicates === 1 ? "it wasn't" : "they weren't"} added again.</p>{/if}
-        {#if result.skipped}<p class="muted">{result.skipped} {result.skipped === 1 ? "entry" : "entries"} in the file {result.skipped === 1 ? "isn't a login" : "aren't logins"} and {result.skipped === 1 ? "was" : "were"} left out.</p>{/if}
+        <p>{result.summary}</p>
+        {#each result.notes as n}<p class="muted">{n}</p>{/each}
         <div class="confirm-actions"><button class="primary" onclick={onclose}>Done</button></div>
       {:else if preview}
-        <p><strong>{preview.count}</strong> {preview.count === 1 ? "login" : "logins"} found in a {preview.source} file{preview.duplicates ? `, ${preview.duplicates} already in Keylet` : ""}.</p>
+        <p>Found <strong>{preview.summary}</strong> in a {preview.source} file{preview.duplicates ? `, ${preview.duplicates} already in Keylet` : ""}.</p>
         {#each preview.warnings as w}<p class="muted">{w}</p>{/each}
-        <p class="muted">Delete the file after importing. It holds your passwords as plain text.</p>
+        <p class="muted">Delete the file after importing. It holds your secrets as plain text.</p>
         {#if error}<p class="notice" role="alert">{error}</p>{/if}
         <div class="confirm-actions">
           <button class="secondary" onclick={onclose}>Cancel</button>
-          <button class="primary" onclick={commitImport} disabled={busy || preview.count === 0}>Import</button>
+          <button class="primary" onclick={commitImport} disabled={busy || nothingToImport(preview)}>Import</button>
         </div>
       {:else if needPw}
         <form class="mform" onsubmit={submitImportPw}>
@@ -253,7 +263,7 @@
           </div>
         </form>
       {:else}
-        <p class="muted">Choose a file exported from another password manager, such as a CSV from your browser, 1Password or Bitwarden.</p>
+        <p class="muted">Choose a file exported from another password manager, such as a CSV from your browser, 1Password or Bitwarden, or a file Keylet exported.</p>
         {#if error}<p class="notice" role="alert">{error}</p>{/if}
         <div class="confirm-actions">
           <button class="secondary" onclick={onclose}>Cancel</button>
@@ -264,22 +274,23 @@
   </Modal>
 {:else if kind === "export"}
   {#if exported !== null}
-    <Modal title="Export logins" {onclose}>
+    <Modal title="Export" {onclose}>
       <div class="mform">
-        <p>Saved {exported} {exported === 1 ? "login" : "logins"}.</p>
-        <p class="notice">That file holds your passwords as plain text. Keep it safe and delete it when you're done.</p>
+        <p>{exported.summary}</p>
+        {#if exported.leftOut}<p class="muted">{exported.leftOut}</p>{/if}
+        {#if plainExport}<p class="notice">That file holds your secrets as plain text. Keep it safe and delete it when you're done.</p>{/if}
         <div class="confirm-actions"><button class="primary" onclick={onclose}>Done</button></div>
       </div>
     </Modal>
   {:else if exportPath}
-    <Reauth title="Export logins" body="The file will hold your passwords as plain text. Enter your master password to continue." action="Export" {onclose} run={doExport} />
+    <Reauth title="Export" body={plainExport ? "The file will hold your passwords and other secrets as plain text. Enter your master password to continue." : "The file is encrypted with your master password. Enter it to continue."} action="Export" {onclose} run={doExport} />
   {:else if error}
-    <Modal title="Export logins" {onclose}><p class="notice" role="alert">{error}</p></Modal>
+    <Modal title="Export" {onclose}><p class="notice" role="alert">{error}</p></Modal>
   {/if}
 {:else if kind === "confirm-empty"}
   <Modal title="Empty Trash" {onclose}>
     <div class="mform">
-      <p>Every login in the Trash is deleted for good. This can't be undone.</p>
+      <p>Everything in the Trash is deleted for good: items and collections. This can't be undone.</p>
       {#if error}<p class="notice" role="alert">{error}</p>{/if}
       <div class="confirm-actions">
         <button class="secondary" onclick={onclose}>Cancel</button>

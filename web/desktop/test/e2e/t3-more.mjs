@@ -42,7 +42,7 @@ let key2 = "";
 await step("recovery kit from settings", async () => {
   await settingsTab("Vault");
   await m.getByRole("button", { name: "Make a new Recovery Kit…" }).click();
-  await m.getByLabel("Master password").fill(PW);
+  await m.getByLabel("Master password", { exact: true }).fill(PW);
   await m.getByRole("button", { name: "Make new kit", exact: true }).click();
   key2 = (await m.getByLabel("Recovery Key", { exact: true }).textContent()).trim();
   check("new Recovery Kit shown after re-auth", key2.length > 20);
@@ -86,8 +86,10 @@ await step("quick unlock: Windows sign-in", async () => {
 });
 
 await step("export and import", async () => {
-  const n = await invoke("export", { path: EXPORT, password: PW });
+  const rep = await invoke("export", { path: EXPORT, password: PW });
+  const n = rep.count;
   check("export writes CSV", n === 2 && existsSync(EXPORT), `${n} rows`);
+  check("export says what it wrote and left out nothing", /Exported 2 logins/.test(rep.summary) && rep.leftOut === null, JSON.stringify(rep));
   const csv = readFileSync(EXPORT, "utf8");
   check("CSV has the logins", csv.includes("GitHub") && csv.includes("Example Mail"));
   const prev = await invoke("import_begin", { path: EXPORT });

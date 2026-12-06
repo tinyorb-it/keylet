@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-ssh-private-copy"
+description = "Enables the ssh_private_copy command without any pre-configured scope."
+commands.allow = ["ssh_private_copy"]
+
+[[permission]]
+identifier = "deny-ssh-private-copy"
+description = "Denies the ssh_private_copy command without any pre-configured scope."
+commands.deny = ["ssh_private_copy"]

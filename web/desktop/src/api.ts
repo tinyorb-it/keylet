@@ -7,7 +7,11 @@ import { listen, type UnlistenFn } from "@tauri-apps/api/event";
 export type ErrorCode =
   | "locked" | "wrong_password" | "no_vault" | "vault_exists" | "not_found" | "bad_request"
   | "bad_recovery_key" | "rate_limited" | "unsupported" | "cancelled" | "io" | "internal"
-  | "archive_password_required" | "archive_wrong_password" | "network" | "sync_failed" | "pair_failed";
+  | "archive_password_required" | "archive_wrong_password" | "network" | "sync_failed" | "pair_failed"
+  /** `sshPrivateCopy` with no password: Windows Hello isn't available, ask for the master password. */
+  | "password_required"
+  /** `sshKeyImport`: the key is protected, ask for its passphrase / the passphrase was wrong. */
+  | "ssh_passphrase_required" | "ssh_wrong_passphrase";
 
 export class ApiError extends Error {
   constructor(readonly code: ErrorCode, message: string) {
@@ -26,8 +30,13 @@ async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> 
 
 // ---------------------------------------------------------------- DTOs
 export type QuickMethodId = "hello" | "session" | "keyring" | "polkit";
-export type Field = "username" | "password" | "totp" | "url" | "notes";
-export type ItemKind = "login" | "note";
+export type Field = "username" | "password" | "totp" | "url" | "notes"
+  /** A secure note's text. */
+  | "body"
+  /** The secrets of the other kinds. `copyField` and `revealField` are the only ways to reach them. */
+  | "cardnumber" | "cardcode" | "nationalid" | "passport" | "license";
+/** ADR 0011: the five kinds of item. */
+export type ItemKind = "login" | "note" | "card" | "identity" | "sshKey";
 
 export interface VaultStatus {
   state: "none" | "locked" | "unlocked";
@@ -46,9 +55,28 @@ export interface ItemSummary {
   hasTotp: boolean; hasPasskey: boolean; favorite: boolean; /** Unix ms. */ updatedAt: number;
   /** The first website's host ("mail.example.com"), for the site icon. */
   host: string | null;
+  /** Ids of the collections the item is in, in sidebar order. */
+  collections: string[];
+  trashed: boolean;
 }
+/** A card, without its number and code: `hasNumber` / `hasCode` say they exist. */
+export interface CardView {
+  holder: string; brand: string;
+  /** The brand to show: the stored one, or the one the number implies. */
+  brandShown: string;
+  lastFour: string; expiryMonth: number | null; expiryYear: number | null; hasNumber: boolean; hasCode: boolean;
+}
+export interface IdentityView {
+  nameTitle: string; firstName: string; middleName: string; lastName: string;
+  address1: string; address2: string; address3: string; city: string; region: string; postalCode: string; country: string;
+  email: string; phone: string; company: string; username: string;
+  hasNationalId: boolean; hasPassport: boolean; hasLicense: boolean;
+}
+export interface SshView { keyType: string; publicKey: string; fingerprint: string; comment: string }
+/** A login keeps its fields at the top; a secure note's text is `notes`; the other kinds add a view. */
 export interface ItemDetail extends ItemSummary {
   username: string; urls: string[]; notes: string; hasPassword: boolean;
+  card?: CardView; identity?: IdentityView; ssh?: SshView;
 }
 /** Input for add/update. `password`/`totpSecret`: omitted = keep (update) / none (add); "" = clear. */
 export interface ItemDraft {
@@ -56,6 +84,30 @@ export interface ItemDraft {
   /** Omitted = keep (update) / not a favorite (add). */
   favorite?: boolean;
 }
+/** Input for `addOther` / `updateOther`. A text field left out keeps its value on an update; a secret ("number",
+ * "code", "nationalId", "passport", "license") set to "" is cleared. A card's expiry is always taken as sent. */
+export type OtherDraft =
+  | { kind: "note"; title: string; body?: string; favorite?: boolean }
+  | { kind: "card"; title: string; holder?: string; brand?: string; number?: string; expiryMonth?: number | null; expiryYear?: number | null; code?: string; notes?: string; favorite?: boolean }
+  | {
+    kind: "identity"; title: string; nameTitle?: string; firstName?: string; middleName?: string; lastName?: string;
+    address1?: string; address2?: string; address3?: string; city?: string; region?: string; postalCode?: string; country?: string;
+    email?: string; phone?: string; company?: string; username?: string; nationalId?: string; passport?: string; license?: string;
+    notes?: string; favorite?: boolean;
+  }
+  | { kind: "sshKey"; title: string; notes?: string; comment?: string; favorite?: boolean };
+export interface CollectionInfo {
+  /** The collection's item id. */
+  id: string; name: string;
+  /** A key of the fixed Keylet set (see kinds.ts). */
+  icon: string; color: string;
+  /** Live items in it. */
+  itemCount: number; trashed: boolean;
+}
+export interface Counts { all: number; login: number; note: number; card: number; identity: number; sshKey: number; codes: number; trash: number }
+export interface Scopes { counts: Counts; collections: CollectionInfo[] }
+/** The one-time notice about other devices (ADR 0011 section 7). */
+export interface NewTypesNotice { title: string; message: string }
 /** A login field that keeps history (round 8 #35). */
 export type HistoryField = "title" | "username" | "password" | "urls" | "notes" | "totp";
 /** One earlier value. A secret's `value` is always "": ask `historyReveal` / `historyCopy` by `key`. */
@@ -79,9 +131,15 @@ export interface TotpCode { itemId: string; title: string; host: string | null; 
 export interface PasswordOptions { length?: number; lower?: boolean; upper?: boolean; digits?: boolean; symbols?: boolean; avoidAmbiguous?: boolean }
 export interface PassphraseOptions { words?: number; separator?: string; capitalize?: boolean; includeNumber?: boolean }
 export interface Strength { score: 0 | 1 | 2 | 3 | 4; label: string; crackTime: string }
-export interface ImportPreview { importId: string; source: string; count: number; duplicates: number; warnings: string[] }
-/** `skipped`: entries Keylet doesn't import. `duplicates`: logins already in Keylet, exactly. */
-export interface ImportResult { added: number; skipped: number; duplicates: number }
+/** What a file holds, or a transfer moved, by kind. */
+export interface TransferCounts { logins: number; passkeys: number; notes: number; cards: number; identities: number; sshKeys: number; collections: number }
+/** `count`: logins in the file. `counts`: every kind. `summary`: "12 logins, 3 secure notes and 4 collections". */
+export interface ImportPreview { importId: string; source: string; count: number; duplicates: number; warnings: string[]; counts: TransferCounts; summary: string }
+/** `added`: logins; `otherAdded`: notes, cards, identities and SSH keys. `skipped`: entries Keylet doesn't import.
+ * `duplicates`: logins already in Keylet, exactly. `summary`: "Added 12 logins and 3 secure notes."; `notes`: plain sentences. */
+export interface ImportResult { added: number; skipped: number; duplicates: number; otherAdded: number; collectionsAdded: number; summary: string; notes: string[] }
+/** `leftOut`: one sentence for what the format couldn't hold, or null. */
+export interface ExportReport { count: number; summary: string; leftOut: string | null }
 export interface QuickMethodInfo { method: QuickMethodId; label: string; description: string; available: boolean; enabled: boolean }
 /** `pairedAt`, `lastSeen`: Unix ms. */
 export interface ExtDevice { id: string; name: string; pairedAt: number; lastSeen: number | null }
@@ -137,6 +195,8 @@ export interface Settings {
   blockedSites: string[];
   /** The extension opens its list when a login field is focused. */
   showListOnFocus: boolean;
+  /** The one-time "other devices may not show this yet" notice was shown. Set by `newTypesNotice`. */
+  newTypesNoticeShown: boolean;
 }
 
 // ---------------------------------------------------------------- vault
@@ -159,15 +219,45 @@ export const recoveryCancel = () => call<void>("recovery_cancel");
 export const verifyPassword = (password: string) => call<boolean>("verify_password", { password });
 
 // ---------------------------------------------------------------- items (never contain passwords)
-export const list = (opts: { trashed?: boolean; cursor?: string; limit?: number } = {}) => call<Page<ItemSummary>>("list", { ...opts });
-export const search = (query: string, limit?: number) => call<ItemSummary[]>("search", { query, limit });
+/** `kind` and `collection` narrow the list; the Trash (`trashed`) lists every kind. */
+export const list = (opts: { trashed?: boolean; kind?: ItemKind; collection?: string; cursor?: string; limit?: number } = {}) => call<Page<ItemSummary>>("list", { ...opts });
+/** The core searches titles, sites and usernames, and the text of secure notes; never a secret. */
+export const search = (query: string, opts: { kind?: ItemKind; collection?: string; limit?: number } = {}) => call<ItemSummary[]>("search", { query, ...opts });
 export const getItem = (itemId: string) => call<ItemDetail>("get_item", { itemId });
 export const addItem = (draft: ItemDraft) => call<ItemDetail>("add_item", { draft });
 export const updateItem = (itemId: string, draft: ItemDraft) => call<ItemDetail>("update_item", { itemId, draft });
+// ---- the other kinds (ADR 0011)
+export const addOther = (draft: OtherDraft) => call<ItemDetail>("add_other", { draft });
+export const updateOther = (itemId: string, draft: OtherDraft) => call<ItemDetail>("update_other", { itemId, draft });
+/** Makes an ed25519 key in the core. The private key never reaches the page. */
+export const sshKeyGenerate = (title: string, comment?: string) => call<ItemDetail>("ssh_key_generate", { title, comment });
+/** Imports an OpenSSH private key the person pasted or picked. A protected one rejects `ssh_passphrase_required`, then
+ * `ssh_wrong_passphrase` for a wrong passphrase. */
+export const sshKeyImport = (title: string, privateKey: string, passphrase?: string, comment?: string) =>
+  call<ItemDetail>("ssh_key_import", { title, privateKey, passphrase, comment });
+/** "Copy private key": copies in Rust, after a fresh check. With no `password` it asks Windows Hello; when Hello isn't
+ * available it rejects `password_required` (ask for the master password and call again with it). Hello cancelled
+ * rejects `cancelled`. The key is never returned and never shown. */
+export const sshPrivateCopy = (itemId: string, password?: string) => call<void>("ssh_private_copy", { itemId, password });
+// ---- collections
+export const scopes = () => call<Scopes>("scopes");
+export const collectionCreate = (name: string, icon: string, color: string) => call<CollectionInfo>("collection_create", { name, icon, color });
+export const collectionUpdate = (id: string, name: string, icon: string, color: string) => call<CollectionInfo>("collection_update", { id, name, icon, color });
+/** Moves a collection to just after `after`, or to the top when `after` is null. */
+export const collectionMove = (id: string, after: string | null) => call<void>("collection_move", { id, after });
+/** Trashing a collection leaves its items alone. */
+export const collectionTrash = (id: string) => call<void>("collection_trash", { id });
+export const collectionRestore = (id: string) => call<void>("collection_restore", { id });
+export const collectionDeleteForever = (id: string) => call<void>("collection_delete_forever", { id });
+/** "Add to…", the chips and a drop on a collection: adds each item to each collection of `add` and takes it out of each
+ * one of `remove`. Resolves to how many items changed. */
+export const setCollections = (itemIds: string[], add: string[], remove: string[]) => call<number>("set_collections", { itemIds, add, remove });
+/** The one-time notice that other devices may not show the new kinds yet. Null: nothing to say (no other device, or shown). */
+export const newTypesNotice = () => call<NewTypesNotice | null>("new_types_notice");
 export const trash = (itemId: string) => call<void>("trash", { itemId });
-/** Bulk selection: moves each login to the Trash. Resolves to how many moved. */
+/** Bulk selection: moves each item to the Trash. Resolves to how many moved. */
 export const trashMany = (itemIds: string[]) => call<number>("trash_many", { itemIds });
-/** Bulk selection: stars (`on`) or un-stars each login. Resolves to how many were handled. */
+/** Stars (`on`) or un-stars each item, of any kind. Resolves to how many were handled. */
 export const favoriteMany = (itemIds: string[], on: boolean) => call<number>("favorite_many", { itemIds, on });
 export const restore = (itemId: string) => call<void>("restore", { itemId });
 export const deleteForever = (itemId: string) => call<void>("delete_forever", { itemId });
@@ -210,7 +300,8 @@ export const estimateStrength = (password: string) => call<Strength>("estimate_s
 /** `password` opens an encrypted `.keylet` / protected Bitwarden file. A wrong one rejects `archive_wrong_password` (never `wrong_password`). */
 export const importBegin = (path: string, password?: string) => call<ImportPreview>("import_begin", { path, password });
 export const importCommit = (importId: string) => call<ImportResult>("import_commit", { importId });
-export const exportVault = (path: string, password: string) => call<number>("export", { path, password });
+/** The extension of `path` picks the format: .csv (logins and notes), .json (Bitwarden, every kind), .keylet (encrypted). */
+export const exportVault = (path: string, password: string) => call<ExportReport>("export", { path, password });
 
 // ---------------------------------------------------------------- quick unlock
 export const quickMethods = () => call<QuickMethodInfo[]>("quick_methods");

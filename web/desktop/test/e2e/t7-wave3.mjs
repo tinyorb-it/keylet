@@ -296,7 +296,7 @@ await step("bulk selection", async () => {
   const pickRows = async () => { for (const t of pickTitles) await m.locator(".sb-list .row", { hasText: t }).first().locator(".row-pick").click(); await sleep(250); };
   const favs = async () => (await invoke(m, "list", { limit: 200 })).items.filter((i) => pickTitles.includes(i.title)).map((i) => i.favorite);
   await pickRows();
-  const bar = m.getByRole("toolbar", { name: "Selected logins" });
+  const bar = m.getByRole("toolbar", { name: "Selected items" });
   check("#29 Favourite is offered for the checked logins", (await bar.getByRole("button", { name: "Add to favorites" }).isEnabled()));
   await bar.getByRole("button", { name: "Add to favorites" }).click();
   await sleep(900);

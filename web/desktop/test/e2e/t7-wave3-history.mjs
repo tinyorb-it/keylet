@@ -133,7 +133,8 @@ await step("generator history", async () => {
 
 await step("recovery kit", async () => {
   await m.keyboard.press("Control+,");
-  await m.getByRole("tab", { name: "Vault" }).click();
+  // Settings is one page now (round 8, #19): there are no tabs to open.
+  await m.locator(".settings .sx-card").first().waitFor();
   await m.getByRole("button", { name: "Make a new Recovery Kit…" }).click();
   const dlg = m.getByRole("dialog", { name: "Make a new Recovery Kit" });
   await dlg.waitFor();

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-update-other"
+description = "Enables the update_other command without any pre-configured scope."
+commands.allow = ["update_other"]
+
+[[permission]]
+identifier = "deny-update-other"
+description = "Denies the update_other command without any pre-configured scope."
+commands.deny = ["update_other"]

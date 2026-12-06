@@ -242,10 +242,37 @@ pub struct RecoveryKit {
 }
 
 // ---------------------------------------------------------------- items
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+/// The five kinds of item (ADR 0011). On the wire: `login`, `note`, `card`, `identity`, `sshKey`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ItemKind {
     Login,
+    Note,
+    Card,
+    Identity,
+    SshKey,
+}
+
+impl ItemKind {
+    pub fn from_core(k: core::ItemKind) -> Self {
+        match k {
+            core::ItemKind::Login => Self::Login,
+            core::ItemKind::Note => Self::Note,
+            core::ItemKind::Card => Self::Card,
+            core::ItemKind::Identity => Self::Identity,
+            core::ItemKind::SshKey => Self::SshKey,
+        }
+    }
+
+    pub fn to_core(self) -> core::ItemKind {
+        match self {
+            Self::Login => core::ItemKind::Login,
+            Self::Note => core::ItemKind::Note,
+            Self::Card => core::ItemKind::Card,
+            Self::Identity => core::ItemKind::Identity,
+            Self::SshKey => core::ItemKind::SshKey,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -261,6 +288,9 @@ pub struct ItemSummary {
     pub updated_at: i64,
     /// The first website's host, for the site icon (`site_icon`) and the monogram colour.
     pub host: Option<String>,
+    /// The collections the item is in (collection item ids, hex), in sidebar order.
+    pub collections: Vec<String>,
+    pub trashed: bool,
 }
 
 /// The host of a saved website ("https://mail.example.com/x" → "mail.example.com").
@@ -281,9 +311,13 @@ pub fn host_of(url: &str) -> Option<String> {
 }
 
 impl ItemSummary {
-    /// The list row: the user name, or the site when there is none.
+    /// The list row. A login: the user name, or the site when there is none. Any other kind: the
+    /// core's own line ("Visa \u{2022}\u{2022}\u{2022}\u{2022} 4242", an identity's name), never a secret.
     pub fn from_core(s: &core::ItemSummary, has_passkey: bool) -> Self {
-        let subtitle = if s.username.is_empty() {
+        let kind = ItemKind::from_core(s.kind);
+        let subtitle = if kind != ItemKind::Login {
+            s.subtitle.clone()
+        } else if s.username.is_empty() {
             s.primary_host.clone().unwrap_or_default()
         } else {
             s.username.clone()
@@ -292,12 +326,14 @@ impl ItemSummary {
             id: s.id.clone(),
             title: s.title.clone(),
             subtitle,
-            kind: ItemKind::Login,
+            kind,
             has_totp: s.has_totp,
             has_passkey,
             favorite: s.favorite,
             updated_at: s.modified_ms,
             host: s.primary_host.clone(),
+            collections: s.collections.clone(),
+            trashed: s.trashed,
         }
     }
 }
@@ -309,11 +345,25 @@ pub struct ItemDetail {
     pub summary: ItemSummary,
     pub username: String,
     pub urls: Vec<String>,
+    /// A login's notes; a secure note's text; any other kind's notes.
     pub notes: String,
     pub has_password: bool,
+    /// Set for a card, an identity and an SSH key (see `kinds.rs`); none holds a secret.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<crate::kinds::CardView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::kinds::IdentityView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<crate::kinds::SshView>,
 }
 
 impl ItemDetail {
+    /// The same detail, in these collections (a login's own record doesn't carry them).
+    pub fn in_collections(mut self, collections: Vec<String>) -> Self {
+        self.summary.collections = collections;
+        self
+    }
+
     /// Never copies the password: only whether one is set.
     pub fn from_record(r: &core::LoginRecord) -> Self {
         let subtitle = if r.username.is_empty() {
@@ -332,11 +382,16 @@ impl ItemDetail {
                 favorite: r.favorite,
                 updated_at: r.modified_ms,
                 host: r.urls.first().and_then(|u| host_of(u)),
+                collections: Vec::new(),
+                trashed: r.trashed_ms.is_some(),
             },
             username: r.username.clone(),
             urls: r.urls.clone(),
             notes: r.notes.clone(),
             has_password: !r.password.is_empty(),
+            card: None,
+            identity: None,
+            ssh: None,
         }
     }
 }
@@ -418,6 +473,14 @@ pub enum Field {
     Totp,
     Url,
     Notes,
+    /// A secure note's text.
+    Body,
+    /// A card's number and security code, an identity's ID numbers (ADR 0011 section 4: secret).
+    CardNumber,
+    CardCode,
+    NationalId,
+    Passport,
+    License,
 }
 
 // ---------------------------------------------------------------- generators
@@ -490,18 +553,45 @@ impl Strength {
 pub struct ImportPreview {
     pub import_id: String,
     pub source: String,
+    /// Logins in the file.
     pub count: u32,
     pub duplicates: u32,
+    /// Plain sentences for what the file holds that won't be imported.
     pub warnings: Vec<String>,
+    /// What the file holds, by kind.
+    pub counts: crate::transfer::TransferCounts,
+    /// "12 logins, 3 secure notes and 4 collections".
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportResult {
+    /// Logins added.
     pub added: u32,
-    /// Entries in the file that Keylet doesn't import (not logins).
+    /// Entries in the file that Keylet doesn't import.
     pub skipped: u32,
     /// Logins not added because Keylet already holds an exact copy.
     pub duplicates: u32,
+    /// Notes, cards, identities and SSH keys added.
+    pub other_added: u32,
+    pub collections_added: u32,
+    /// "Added 12 logins, 3 secure notes and 4 collections."
+    pub summary: String,
+    /// Duplicates, refused entries and collections that weren't created.
+    pub notes: Vec<String>,
+}
+
+/// What an export wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportReport {
+    /// Items written.
+    pub count: u32,
+    /// "Exported 12 logins (2 with a passkey), 3 secure notes and 4 collections."
+    pub summary: String,
+    /// One sentence for what the format couldn't include, or null.
+    pub left_out: Option<String>,
 }
 
 pub fn format_name(f: core::ImportFormat) -> &'static str {
@@ -514,29 +604,6 @@ pub fn format_name(f: core::ImportFormat) -> &'static str {
         F::AppleCsv => "Apple Passwords (CSV)",
         F::KeyletArchive => "Keylet archive",
     }
-}
-
-/// Plain-language notes for what the file held that Keylet does not import. Counts only.
-pub fn skip_warnings(s: &core::ImportSkipped) -> Vec<String> {
-    let rows = [
-        (s.notes, "secure note"),
-        (s.cards, "payment card"),
-        (s.identities, "identity"),
-        (s.ssh_keys, "SSH key"),
-        (s.other_types, "entry of another type"),
-        (s.empty, "empty entry"),
-        (s.too_large, "oversized entry"),
-        (s.passkeys_unsupported, "passkey Keylet can't use"),
-        (s.invalid, "entry with unusable details"),
-        (s.fields_dropped, "value that could not be read"),
-    ];
-    rows.iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, what)| {
-            let plural = if *n == 1 { "" } else { "s" };
-            format!("{n} {what}{plural} left out.")
-        })
-        .collect()
 }
 
 pub fn skip_total(s: &core::ImportSkipped) -> u32 {
@@ -753,7 +820,7 @@ mod tests {
     }
 
     #[test]
-    fn warnings_and_totals() {
+    fn skipped_entries_add_up() {
         let s = core::ImportSkipped {
             notes: 2,
             cards: 1,
@@ -766,11 +833,18 @@ mod tests {
             invalid: 0,
             fields_dropped: 0,
         };
-        assert_eq!(
-            skip_warnings(&s),
-            vec!["2 secure notes left out.", "1 payment card left out."]
-        );
         assert_eq!(skip_total(&s), 3);
+    }
+
+    #[test]
+    fn kinds_are_camel_case_on_the_wire() {
+        assert_eq!(serde_json::to_string(&ItemKind::SshKey).unwrap(), "\"sshKey\"");
+        assert_eq!(serde_json::from_str::<ItemKind>("\"identity\"").unwrap(), ItemKind::Identity);
+        for k in [ItemKind::Login, ItemKind::Note, ItemKind::Card, ItemKind::Identity, ItemKind::SshKey] {
+            assert_eq!(ItemKind::from_core(k.to_core()), k);
+        }
+        let f: Field = serde_json::from_str("\"cardnumber\"").unwrap();
+        assert_eq!(f, Field::CardNumber);
     }
 
     #[test]

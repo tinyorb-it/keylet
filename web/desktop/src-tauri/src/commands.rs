@@ -2,11 +2,13 @@
 //! work runs on the blocking pool so Argon2 never stalls the UI thread. Arguments are never logged.
 
 use crate::dto::{
-    DeviceInfo, ExtDevice, Field, GeneratorKind, GeneratorRow, ImportPreview, ImportResult,
-    ItemDetail, ItemDraft, ItemHistory, ItemSummary, NmBrowser, Page, PassphraseOptions,
-    PasswordOptions, QuickMethodId, QuickMethodInfo, RecoveryKit, Strength, TotpCode, VaultStatus,
+    DeviceInfo, ExportReport, ExtDevice, Field, GeneratorKind, GeneratorRow, ImportPreview,
+    ImportResult, ItemDetail, ItemDraft, ItemHistory, ItemKind, ItemSummary, NmBrowser, Page,
+    PassphraseOptions, PasswordOptions, QuickMethodId, QuickMethodInfo, RecoveryKit, Strength,
+    TotpCode, VaultStatus,
 };
 use crate::error::{ApiError, ApiResult};
+use crate::kinds::{CollectionInfo, NewTypesNotice, OtherDraft, Scopes};
 use crate::settings::{Settings, SettingsPatch};
 use crate::state::AppState;
 use crate::sync::SyncStatus;
@@ -103,11 +105,13 @@ pub async fn verify_password(state: State<'_, AppState>, password: String) -> Ap
 pub async fn list(
     state: State<'_, AppState>,
     trashed: Option<bool>,
+    kind: Option<ItemKind>,
+    collection: Option<String>,
     cursor: Option<String>,
     limit: Option<u32>,
 ) -> ApiResult<Page<ItemSummary>> {
     run(&state, move |s| {
-        s.list(trashed.unwrap_or(false), cursor, limit)
+        s.list_in(trashed.unwrap_or(false), kind, collection, cursor, limit)
     })
     .await
 }
@@ -116,9 +120,11 @@ pub async fn list(
 pub async fn search(
     state: State<'_, AppState>,
     query: String,
+    kind: Option<ItemKind>,
+    collection: Option<String>,
     limit: Option<u32>,
 ) -> ApiResult<Vec<ItemSummary>> {
-    run(&state, move |s| s.search(query, limit)).await
+    run(&state, move |s| s.search_in(query, kind, collection, limit)).await
 }
 
 #[tauri::command]
@@ -140,18 +146,136 @@ pub async fn update_item(
     run(&state, move |s| s.update_item(item_id, draft)).await
 }
 
+/// A new secure note, card or identity (`{kind: "note"|"card"|"identity", ...}`).
+#[tauri::command]
+pub async fn add_other(state: State<'_, AppState>, draft: OtherDraft) -> ApiResult<ItemDetail> {
+    run(&state, move |s| s.add_other(draft)).await
+}
+
+#[tauri::command]
+pub async fn update_other(
+    state: State<'_, AppState>,
+    item_id: String,
+    draft: OtherDraft,
+) -> ApiResult<ItemDetail> {
+    run(&state, move |s| s.update_other(item_id, draft)).await
+}
+
+/// Makes an ed25519 key in the core.
+#[tauri::command]
+pub async fn ssh_key_generate(
+    state: State<'_, AppState>,
+    title: String,
+    comment: Option<String>,
+) -> ApiResult<ItemDetail> {
+    run(&state, move |s| s.ssh_key_generate(title, comment)).await
+}
+
+/// Imports an OpenSSH private key the person pasted or picked.
+#[tauri::command]
+pub async fn ssh_key_import(
+    state: State<'_, AppState>,
+    title: String,
+    private_key: String,
+    passphrase: Option<String>,
+    comment: Option<String>,
+) -> ApiResult<ItemDetail> {
+    run(&state, move |s| {
+        s.ssh_key_import(title, private_key, passphrase, comment)
+    })
+    .await
+}
+
+/// Copies an SSH private key in Rust after Windows Hello (no `password`) or the master password.
+#[tauri::command]
+pub async fn ssh_private_copy(
+    state: State<'_, AppState>,
+    item_id: String,
+    password: Option<String>,
+) -> ApiResult<()> {
+    run(&state, move |s| s.ssh_private_copy(item_id, password)).await
+}
+
+// ---------------------------------------------------------------- collections
+#[tauri::command]
+pub async fn scopes(state: State<'_, AppState>) -> ApiResult<Scopes> {
+    run(&state, |s| s.scopes()).await
+}
+
+#[tauri::command]
+pub async fn collection_create(
+    state: State<'_, AppState>,
+    name: String,
+    icon: String,
+    color: String,
+) -> ApiResult<CollectionInfo> {
+    run(&state, move |s| s.collection_create(name, icon, color)).await
+}
+
+#[tauri::command]
+pub async fn collection_update(
+    state: State<'_, AppState>,
+    id: String,
+    name: String,
+    icon: String,
+    color: String,
+) -> ApiResult<CollectionInfo> {
+    run(&state, move |s| s.collection_update(id, name, icon, color)).await
+}
+
+#[tauri::command]
+pub async fn collection_move(
+    state: State<'_, AppState>,
+    id: String,
+    after: Option<String>,
+) -> ApiResult<()> {
+    run(&state, move |s| s.collection_move(id, after)).await
+}
+
+#[tauri::command]
+pub async fn collection_trash(state: State<'_, AppState>, id: String) -> ApiResult<()> {
+    run(&state, move |s| s.collection_trash(id)).await
+}
+
+#[tauri::command]
+pub async fn collection_restore(state: State<'_, AppState>, id: String) -> ApiResult<()> {
+    run(&state, move |s| s.collection_restore(id)).await
+}
+
+#[tauri::command]
+pub async fn collection_delete_forever(state: State<'_, AppState>, id: String) -> ApiResult<()> {
+    run(&state, move |s| s.collection_delete_forever(id)).await
+}
+
+/// Adds items to and removes them from collections; returns how many items changed.
+#[tauri::command]
+pub async fn set_collections(
+    state: State<'_, AppState>,
+    item_ids: Vec<String>,
+    add: Vec<String>,
+    remove: Vec<String>,
+) -> ApiResult<u32> {
+    run(&state, move |s| s.set_collections(item_ids, add, remove)).await
+}
+
+/// The one-time "other devices may not show this yet" notice, once, and only with other devices.
+#[tauri::command]
+pub async fn new_types_notice(state: State<'_, AppState>) -> ApiResult<Option<NewTypesNotice>> {
+    run(&state, |s| s.new_types_notice()).await
+}
+
 #[tauri::command]
 pub async fn trash(state: State<'_, AppState>, item_id: String) -> ApiResult<()> {
     run(&state, move |s| s.trash(item_id)).await
 }
 
-/// Bulk selection: moves each login to the Trash. Returns how many moved.
+/// Bulk selection: moves each item to the Trash. Returns how many moved.
 #[tauri::command]
 pub async fn trash_many(state: State<'_, AppState>, item_ids: Vec<String>) -> ApiResult<u32> {
     run(&state, move |s| s.trash_many(item_ids)).await
 }
 
-/// Bulk selection: stars (or un-stars) each login. Returns how many were handled.
+/// Bulk selection: stars (or un-stars) each item. Returns how many were handled.
 #[tauri::command]
 pub async fn favorite_many(
     state: State<'_, AppState>,
@@ -328,7 +452,11 @@ pub async fn import_commit(
 }
 
 #[tauri::command]
-pub async fn export(state: State<'_, AppState>, path: String, password: String) -> ApiResult<u32> {
+pub async fn export(
+    state: State<'_, AppState>,
+    path: String,
+    password: String,
+) -> ApiResult<ExportReport> {
     run(&state, move |s| s.export(path, password)).await
 }
 

@@ -4,19 +4,21 @@
 use crate::bridge::{Hub, HubUi, VaultSlot};
 use crate::clip::Clip;
 use crate::dto::{
-    self, DeviceInfo, ExtDevice, Field, GeneratorKind, GeneratorRow, HistoryRow, ImportPreview,
-    ImportResult, ItemDetail, ItemDraft, ItemHistory, ItemSummary, NmBrowser, Page,
-    PassphraseOptions, PasswordOptions, QuickMethodId, QuickMethodInfo, RecoveryKit, Strength,
-    TotpCode, VaultState, VaultStatus,
+    self, DeviceInfo, ExportReport, ExtDevice, Field, GeneratorKind, GeneratorRow, HistoryRow,
+    ImportPreview, ImportResult, ItemDetail, ItemDraft, ItemHistory, ItemKind, ItemSummary,
+    NmBrowser, Page, PassphraseOptions, PasswordOptions, QuickMethodId, QuickMethodInfo,
+    RecoveryKit, Strength, TotpCode, VaultState, VaultStatus,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::files;
+use crate::kinds::{CollectionInfo, Counts, NewTypesNotice, OtherDraft, Scopes};
 use crate::pair::{self, PairHost};
 use crate::plugin::{PluginRegistry, SystemRegistry};
 use crate::quick;
 use crate::settings::{Settings, SettingsPatch};
 use crate::shell::Shell;
 use crate::sync::{self, Driver, SyncHost, SyncStatus, Transport};
+use crate::transfer::{self, TransferCounts};
 use keylet_ext_host::{BridgeCore, ExtStore, ServerConfig, ServerHandle, UsageStore};
 use keylet_ffi::{
     self as core, DeviceMetaRecord, ExportFormat, KdfClass, KeyletError, KeyletVault, PendingImport,
@@ -89,7 +91,13 @@ struct Ext {
 struct Pending {
     import: Arc<PendingImport>,
     skipped: u32,
+    /// What the file held, by kind, when it was read (the sentence after the commit uses it).
+    counts: TransferCounts,
 }
+
+/// A fresh check of the person (Windows Hello): `Ok(true)` verified, `Ok(false)` cancelled or
+/// failed, `Err` when there is no Hello. Replaced in tests.
+pub type Verifier = Arc<dyn Fn(&str, Option<isize>) -> keylet_platform::Result<bool> + Send + Sync>;
 
 /// Where the app keeps things. `vault_file` is `<dir>/vault.keyletdb` unless `--vault-path` (debug).
 #[derive(Debug, Clone)]
@@ -135,6 +143,8 @@ struct Inner {
     plugin: Mutex<Arc<dyn PluginRegistry>>,
     /// One push of passkey metadata to Windows at a time.
     plugin_sync: Mutex<()>,
+    /// The fresh check before an SSH private key is copied (ADR 0011 section 11).
+    verifier: Mutex<Verifier>,
 }
 
 #[derive(Clone)]
@@ -164,6 +174,9 @@ impl AppState {
             pair: Mutex::new(None),
             plugin: Mutex::new(Arc::new(SystemRegistry)),
             plugin_sync: Mutex::new(()),
+            verifier: Mutex::new(Arc::new(|message, hwnd| {
+                keylet_platform::quick::verify_user(message, hwnd)
+            })),
         }));
         // Logins and passkeys the extension writes sync and reach Windows' passkey list too.
         let weak = Arc::downgrade(&state.0);
@@ -510,13 +523,35 @@ impl AppState {
 
     fn summaries(v: &KeyletVault, rows: &[core::ItemSummary]) -> Vec<ItemSummary> {
         rows.iter()
-            .map(|r| ItemSummary::from_core(r, Self::passkey_flag(v, &r.id)))
+            .map(|r| {
+                let passkey = r.kind == core::ItemKind::Login && Self::passkey_flag(v, &r.id);
+                ItemSummary::from_core(r, passkey)
+            })
             .collect()
     }
 
+    /// Whether `r` belongs in a list narrowed to a kind and/or one collection.
+    fn in_scope(r: &core::ItemSummary, kind: Option<ItemKind>, collection: Option<&str>) -> bool {
+        kind.is_none_or(|k| ItemKind::from_core(r.kind) == k)
+            && collection.is_none_or(|c| r.collections.iter().any(|x| x == c))
+    }
+
+    /// Every kind, newest first.
     pub fn list(
         &self,
         trashed: bool,
+        cursor: Option<String>,
+        limit: Option<u32>,
+    ) -> ApiResult<Page<ItemSummary>> {
+        self.list_in(trashed, None, None, cursor, limit)
+    }
+
+    /// The list of one sidebar entry: a kind (None = All Items) and/or one collection.
+    pub fn list_in(
+        &self,
+        trashed: bool,
+        kind: Option<ItemKind>,
+        collection: Option<String>,
         cursor: Option<String>,
         limit: Option<u32>,
     ) -> ApiResult<Page<ItemSummary>> {
@@ -524,7 +559,7 @@ impl AppState {
         let mut rows: Vec<core::ItemSummary> = v
             .list()?
             .into_iter()
-            .filter(|r| r.kind == core::ItemKind::Login && r.trashed == trashed)
+            .filter(|r| r.trashed == trashed && Self::in_scope(r, kind, collection.as_deref()))
             .collect();
         rows.sort_by(|a, b| {
             b.modified_ms
@@ -546,28 +581,56 @@ impl AppState {
         })
     }
 
+    /// Search over every kind, inside the sidebar entry the person is in. The core decides what
+    /// matches: titles, logins' sites and users, identities' names, card holders, SSH comments
+    /// and secure note bodies, never a secret field (ADR 0011 section 6).
     pub fn search(&self, query: String, limit: Option<u32>) -> ApiResult<Vec<ItemSummary>> {
+        self.search_in(query, None, None, limit)
+    }
+
+    pub fn search_in(
+        &self,
+        query: String,
+        kind: Option<ItemKind>,
+        collection: Option<String>,
+        limit: Option<u32>,
+    ) -> ApiResult<Vec<ItemSummary>> {
         let v = self.open_vault()?;
         let limit = limit.map_or(DEFAULT_PAGE, |l| (l as usize).clamp(1, MAX_PAGE));
         let rows: Vec<_> = v
             .search(query)?
             .into_iter()
-            .filter(|r| r.kind == core::ItemKind::Login && !r.trashed)
+            .filter(|r| !r.trashed && Self::in_scope(r, kind, collection.as_deref()))
             .take(limit)
             .collect();
         Ok(Self::summaries(&v, &rows))
     }
 
+    /// The detail of any kind. A card's number, an identity's ID numbers and an SSH key's private
+    /// half are flags only: `reveal_field` and `copy_field` read them.
+    fn detail_of(v: &KeyletVault, id: &str) -> ApiResult<ItemDetail> {
+        let id = id.to_owned();
+        Ok(match v.item_kind(id.clone())? {
+            core::ItemKind::Login => {
+                ItemDetail::from_record(&v.get(id.clone())?).in_collections(v.item_collections(id)?)
+            }
+            core::ItemKind::Note => ItemDetail::from_note(&v.get_note(id)?),
+            core::ItemKind::Card => ItemDetail::from_card(&v.get_card(id)?),
+            core::ItemKind::Identity => ItemDetail::from_identity(&v.get_identity(id)?),
+            core::ItemKind::SshKey => ItemDetail::from_ssh(&v.get_ssh_key(id)?),
+        })
+    }
+
     pub fn get_item(&self, id: String) -> ApiResult<ItemDetail> {
-        let r = self.open_vault()?.get(id)?;
-        Ok(ItemDetail::from_record(&r))
+        let v = self.open_vault()?;
+        Self::detail_of(&v, &id)
     }
 
     pub fn add_item(&self, draft: ItemDraft) -> ApiResult<ItemDetail> {
         let v = self.open_vault()?;
         let id = v.add(draft.into_input(None))?;
         self.kick_sync();
-        Ok(ItemDetail::from_record(&v.get(id)?))
+        Self::detail_of(&v, &id)
     }
 
     pub fn update_item(&self, id: String, draft: ItemDraft) -> ApiResult<ItemDetail> {
@@ -575,7 +638,255 @@ impl AppState {
         let base = v.get(id.clone())?;
         v.update(id.clone(), draft.into_input(Some(&base)))?;
         self.passkeys_changed();
-        Ok(ItemDetail::from_record(&v.get(id)?))
+        Self::detail_of(&v, &id)
+    }
+
+    /// A new secure note, card, identity or SSH key (the key is made by `ssh_key_generate` or
+    /// `ssh_key_import`; a bare SSH draft is `bad_request`).
+    pub fn add_other(&self, draft: OtherDraft) -> ApiResult<ItemDetail> {
+        let v = self.open_vault()?;
+        let id = match draft {
+            OtherDraft::Note(d) => v.add_note(d.into_input(None))?,
+            OtherDraft::Card(d) => v.add_card(d.into_input(None))?,
+            OtherDraft::Identity(d) => v.add_identity(d.into_input(None))?,
+            OtherDraft::SshKey(_) => {
+                return Err(ApiError::bad_request(
+                    "Generate a key or import one to make an SSH key.",
+                ));
+            }
+        };
+        self.kick_sync();
+        Self::detail_of(&v, &id)
+    }
+
+    /// Saves the edits of a secure note, card, identity or SSH key (its title, notes, star and
+    /// comment: the key never changes). Omitted text fields keep their value.
+    pub fn update_other(&self, id: String, draft: OtherDraft) -> ApiResult<ItemDetail> {
+        let v = self.open_vault()?;
+        match draft {
+            OtherDraft::Note(d) => {
+                let input = d.into_input(Some(&v.get_note(id.clone())?));
+                v.update_note(id.clone(), input)?;
+            }
+            OtherDraft::Card(d) => {
+                let input = d.into_input(Some(&v.get_card(id.clone())?));
+                v.update_card(id.clone(), input)?;
+            }
+            OtherDraft::Identity(d) => {
+                let input = d.into_input(Some(&v.get_identity(id.clone())?));
+                v.update_identity(id.clone(), input)?;
+            }
+            OtherDraft::SshKey(d) => {
+                let base = v.get_ssh_key(id.clone())?;
+                v.update_ssh_key(
+                    id.clone(),
+                    d.title.trim().to_owned(),
+                    d.notes.unwrap_or(base.notes),
+                    d.favorite.unwrap_or(base.favorite),
+                    d.comment,
+                )?;
+            }
+        }
+        self.kick_sync();
+        Self::detail_of(&v, &id)
+    }
+
+    /// Makes an ed25519 key in the core. `comment` is published wherever the public key goes;
+    /// it defaults to the title.
+    pub fn ssh_key_generate(&self, title: String, comment: Option<String>) -> ApiResult<ItemDetail> {
+        let v = self.open_vault()?;
+        let comment = comment.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        let id = v.ssh_key_generate(title.trim().to_owned(), comment)?;
+        self.kick_sync();
+        Self::detail_of(&v, &id)
+    }
+
+    /// Imports an OpenSSH private key the person pasted or picked. A protected key needs its
+    /// passphrase (`ssh_passphrase_required`, `ssh_wrong_passphrase`); neither it nor the key is
+    /// kept anywhere but the vault.
+    pub fn ssh_key_import(
+        &self,
+        title: String,
+        private_key: String,
+        passphrase: Option<String>,
+        comment: Option<String>,
+    ) -> ApiResult<ItemDetail> {
+        let v = self.open_vault()?;
+        let comment = comment.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        let passphrase = passphrase.filter(|p| !p.is_empty());
+        let id = v.ssh_key_import(title.trim().to_owned(), private_key, passphrase, comment)?;
+        self.kick_sync();
+        Self::detail_of(&v, &id)
+    }
+
+    /// Copies an SSH private key in Rust, after a fresh check of the person: Windows Hello, or the
+    /// master password when none is given and Hello isn't available (`password_required`). The key
+    /// never reaches the page, and a refused check reads nothing from the vault (ADR 0011 section 11).
+    pub fn ssh_private_copy(&self, id: String, password: Option<String>) -> ApiResult<()> {
+        let v = self.open_vault()?;
+        if v.item_kind(id.clone())? != core::ItemKind::SshKey {
+            return Err(ApiError::bad_request("That isn't an SSH key."));
+        }
+        let pem = match password.filter(|p| !p.is_empty()) {
+            // The core checks the password with the same throttle as an unlock.
+            Some(p) => Zeroizing::new(v.ssh_key_private(id, p)?),
+            None => {
+                let verify = self
+                    .0
+                    .verifier
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                match verify("Copy this SSH private key", self.0.shell.main_hwnd()) {
+                    // The core can't see this check: nothing else may call the unchecked read.
+                    Ok(true) => Zeroizing::new(v.ssh_key_private_after_local_auth(id)?),
+                    Ok(false) => return Err(ApiError::new("cancelled", "Cancelled.")),
+                    Err(_) => {
+                        return Err(ApiError::new(
+                            "password_required",
+                            "Windows Hello isn't available. Enter your master password.",
+                        ));
+                    }
+                }
+            }
+        };
+        self.0.hub.copy(&pem);
+        Ok(())
+    }
+
+    /// Replaces the fresh-check step (tests).
+    pub fn set_verifier(&self, verifier: Verifier) {
+        *self.0.verifier.lock().unwrap_or_else(|e| e.into_inner()) = verifier;
+    }
+
+    // ------------------------------------------------------------ collections (ADR 0011 section 5)
+
+    /// The sidebar in one answer: counts for every entry and the collections in order.
+    pub fn scopes(&self) -> ApiResult<Scopes> {
+        let v = self.open_vault()?;
+        let mut c = Counts::default();
+        for r in v.list()? {
+            if r.trashed {
+                c.trash += 1;
+                continue;
+            }
+            c.all += 1;
+            match r.kind {
+                core::ItemKind::Login => {
+                    c.login += 1;
+                    c.codes += u32::from(r.has_totp);
+                }
+                core::ItemKind::Note => c.note += 1,
+                core::ItemKind::Card => c.card += 1,
+                core::ItemKind::Identity => c.identity += 1,
+                core::ItemKind::SshKey => c.ssh_key += 1,
+            }
+        }
+        let collections: Vec<CollectionInfo> = v
+            .collections()?
+            .iter()
+            .map(CollectionInfo::from_core)
+            .collect();
+        c.trash += u32::try_from(collections.iter().filter(|x| x.trashed).count()).unwrap_or(0);
+        Ok(Scopes {
+            counts: c,
+            collections,
+        })
+    }
+
+    fn collection_info(v: &KeyletVault, id: &str) -> ApiResult<CollectionInfo> {
+        v.collections()?
+            .iter()
+            .find(|c| c.id == id)
+            .map(CollectionInfo::from_core)
+            .ok_or_else(ApiError::not_found)
+    }
+
+    /// A new collection at the end of the sidebar. `icon` and `color` are keys of the fixed Keylet
+    /// sets ("" = the default).
+    pub fn collection_create(
+        &self,
+        name: String,
+        icon: String,
+        color: String,
+    ) -> ApiResult<CollectionInfo> {
+        let v = self.open_vault()?;
+        let id = v.create_collection(name.trim().to_owned(), icon, color)?;
+        self.kick_sync();
+        Self::collection_info(&v, &id)
+    }
+
+    pub fn collection_update(
+        &self,
+        id: String,
+        name: String,
+        icon: String,
+        color: String,
+    ) -> ApiResult<CollectionInfo> {
+        let v = self.open_vault()?;
+        v.update_collection(id.clone(), name.trim().to_owned(), icon, color)?;
+        self.kick_sync();
+        Self::collection_info(&v, &id)
+    }
+
+    /// Moves a collection to just after `after` (a collection id), or to the top when none.
+    pub fn collection_move(&self, id: String, after: Option<String>) -> ApiResult<()> {
+        self.open_vault()?.move_collection(id, after)?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    /// To the Trash; its items are not touched.
+    pub fn collection_trash(&self, id: String) -> ApiResult<()> {
+        self.open_vault()?.trash_collection(id)?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    pub fn collection_restore(&self, id: String) -> ApiResult<()> {
+        self.open_vault()?.restore_collection(id)?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    pub fn collection_delete_forever(&self, id: String) -> ApiResult<()> {
+        self.open_vault()?.delete_collection_forever(id)?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    /// "Add to…", the chips in a detail and a drop on a collection: adds every item to every
+    /// collection of `add` and removes it from every one of `remove`. Returns how many items changed.
+    pub fn set_collections(
+        &self,
+        item_ids: Vec<String>,
+        add: Vec<String>,
+        remove: Vec<String>,
+    ) -> ApiResult<u32> {
+        let v = self.open_vault()?;
+        let n = v.set_collections(item_ids, add, remove)?;
+        if n > 0 {
+            self.kick_sync();
+        }
+        Ok(n)
+    }
+
+    /// The one-time notice after the first note, card, identity, SSH key or collection is made:
+    /// other devices may not show them yet. `None` once it has been shown, and while this is the
+    /// vault's only device (asked again on the next new kind). Returning it counts as shown.
+    pub fn new_types_notice(&self) -> ApiResult<Option<NewTypesNotice>> {
+        let v = self.open_vault()?;
+        if self.settings().new_types_notice_shown {
+            return Ok(None);
+        }
+        let Some(notice) = NewTypesNotice::make(&v.devices()?) else {
+            return Ok(None);
+        };
+        self.settings_set(&SettingsPatch {
+            new_types_notice_shown: Some(true),
+            ..Default::default()
+        })?;
+        Ok(Some(notice))
     }
 
     pub fn trash(&self, id: String) -> ApiResult<()> {
@@ -599,19 +910,20 @@ impl AppState {
     pub fn empty_trash(&self) -> ApiResult<u32> {
         let v = self.open_vault()?;
         let mut n = 0;
-        for r in v
-            .list()?
-            .into_iter()
-            .filter(|r| r.kind == core::ItemKind::Login && r.trashed)
-        {
+        for r in v.list()?.into_iter().filter(|r| r.trashed) {
             v.delete_forever(r.id)?;
+            n += 1;
+        }
+        // Collections in the Trash go too; their items were never touched.
+        for c in v.collections()?.into_iter().filter(|c| c.trashed_ms.is_some()) {
+            v.delete_collection_forever(c.id)?;
             n += 1;
         }
         self.passkeys_changed();
         Ok(n)
     }
 
-    /// Moves each login to the Trash (bulk selection). Returns how many moved; the first failure
+    /// Moves each item to the Trash (bulk selection). Returns how many moved; the first failure
     /// stops with that error, and the ones before it stay trashed.
     pub fn trash_many(&self, ids: Vec<String>) -> ApiResult<u32> {
         let v = self.open_vault()?;
@@ -627,20 +939,94 @@ impl AppState {
         result.map(|()| n)
     }
 
-    /// Stars (or un-stars) each login (bulk selection). Only the favourite flag changes.
+    /// Writes the favourite flag of one item of any kind, leaving every other field as it is.
+    fn set_favorite(v: &KeyletVault, id: &str, on: bool) -> ApiResult<()> {
+        let id = id.to_owned();
+        match v.item_kind(id.clone())? {
+            core::ItemKind::Login => {
+                let base = v.get(id.clone())?;
+                if base.favorite != on {
+                    let draft = ItemDraft {
+                        title: base.title.clone(),
+                        favorite: Some(on),
+                        ..ItemDraft::default()
+                    };
+                    v.update(id, draft.into_input(Some(&base)))?;
+                }
+            }
+            core::ItemKind::Note => {
+                let b = v.get_note(id.clone())?;
+                if b.favorite != on {
+                    v.update_note(id, core::NoteInput { title: b.title, body: b.body, favorite: on })?;
+                }
+            }
+            core::ItemKind::Card => {
+                let b = v.get_card(id.clone())?;
+                if b.favorite != on {
+                    v.update_card(
+                        id,
+                        core::CardInput {
+                            title: b.title,
+                            holder: b.holder,
+                            brand: b.brand,
+                            number: b.number,
+                            expiry_month: b.expiry_month,
+                            expiry_year: b.expiry_year,
+                            code: b.code,
+                            notes: b.notes,
+                            favorite: on,
+                        },
+                    )?;
+                }
+            }
+            core::ItemKind::Identity => {
+                let b = v.get_identity(id.clone())?;
+                if b.favorite != on {
+                    v.update_identity(
+                        id,
+                        core::IdentityInput {
+                            title: b.title,
+                            name_title: b.name_title,
+                            first_name: b.first_name,
+                            middle_name: b.middle_name,
+                            last_name: b.last_name,
+                            address1: b.address1,
+                            address2: b.address2,
+                            address3: b.address3,
+                            city: b.city,
+                            region: b.region,
+                            postal_code: b.postal_code,
+                            country: b.country,
+                            email: b.email,
+                            phone: b.phone,
+                            company: b.company,
+                            username: b.username,
+                            national_id: b.national_id,
+                            passport: b.passport,
+                            license: b.license,
+                            notes: b.notes,
+                            favorite: on,
+                        },
+                    )?;
+                }
+            }
+            core::ItemKind::SshKey => {
+                let b = v.get_ssh_key(id.clone())?;
+                if b.favorite != on {
+                    v.update_ssh_key(id, b.title, b.notes, on, None)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Stars (or un-stars) each item (bulk selection, and the star in a detail). Only the
+    /// favourite flag changes.
     pub fn favorite_many(&self, ids: Vec<String>, on: bool) -> ApiResult<u32> {
         let v = self.open_vault()?;
         let mut n = 0;
         let result = ids.into_iter().try_for_each(|id| {
-            let base = v.get(id.clone())?;
-            if base.favorite != on {
-                let draft = ItemDraft {
-                    title: base.title.clone(),
-                    favorite: Some(on),
-                    ..ItemDraft::default()
-                };
-                v.update(id, draft.into_input(Some(&base)))?;
-            }
+            Self::set_favorite(&v, &id, on)?;
             n += 1;
             Ok::<(), ApiError>(())
         });
@@ -671,17 +1057,34 @@ impl AppState {
         field: Field,
         reveal: bool,
     ) -> ApiResult<Zeroizing<String>> {
-        let r = v.get(id.to_owned())?;
-        let value = match field {
-            Field::Username => r.username.clone(),
-            Field::Password => r.password.clone(),
-            Field::Url => r.urls.first().cloned().unwrap_or_default(),
-            Field::Notes => r.notes.clone(),
-            Field::Totp if reveal => r.totp.clone().unwrap_or_default(),
-            Field::Totp => v
-                .totp(id.to_owned(), unix_secs())?
-                .map(|c| c.code)
-                .unwrap_or_default(),
+        let wrong = || ApiError::bad_request("That item doesn't have that field.");
+        let id_owned = id.to_owned();
+        let value = match (v.item_kind(id_owned.clone())?, field) {
+            (core::ItemKind::Login, _) => {
+                let r = v.get(id_owned)?;
+                match field {
+                    Field::Username => r.username.clone(),
+                    Field::Password => r.password.clone(),
+                    Field::Url => r.urls.first().cloned().unwrap_or_default(),
+                    Field::Notes => r.notes.clone(),
+                    Field::Totp if reveal => r.totp.clone().unwrap_or_default(),
+                    Field::Totp => v
+                        .totp(id.to_owned(), unix_secs())?
+                        .map(|c| c.code)
+                        .unwrap_or_default(),
+                    _ => return Err(wrong()),
+                }
+            }
+            (core::ItemKind::Note, Field::Body | Field::Notes) => v.get_note(id_owned)?.body,
+            (core::ItemKind::Card, Field::CardNumber) => v.get_card(id_owned)?.number,
+            (core::ItemKind::Card, Field::CardCode) => v.get_card(id_owned)?.code,
+            (core::ItemKind::Card, Field::Notes) => v.get_card(id_owned)?.notes,
+            (core::ItemKind::Identity, Field::NationalId) => v.get_identity(id_owned)?.national_id,
+            (core::ItemKind::Identity, Field::Passport) => v.get_identity(id_owned)?.passport,
+            (core::ItemKind::Identity, Field::License) => v.get_identity(id_owned)?.license,
+            (core::ItemKind::Identity, Field::Notes) => v.get_identity(id_owned)?.notes,
+            (core::ItemKind::SshKey, Field::Notes) => v.get_ssh_key(id_owned)?.notes,
+            _ => return Err(wrong()),
         };
         let value = Zeroizing::new(value);
         if value.is_empty() {
@@ -923,12 +1326,23 @@ impl AppState {
             "import-{}",
             self.0.next_import.fetch_add(1, Ordering::Relaxed)
         );
+        let counts = TransferCounts {
+            logins: pending.login_count(),
+            passkeys: pending.passkey_count(),
+            notes: pending.note_count(),
+            cards: pending.card_count(),
+            identities: pending.identity_count(),
+            ssh_keys: pending.ssh_key_count(),
+            collections: pending.collection_count(),
+        };
         let preview = ImportPreview {
             import_id: id.clone(),
             source: dto::format_name(pending.format()).to_owned(),
-            count: pending.login_count(),
+            count: counts.logins,
             duplicates: 0,
-            warnings: dto::skip_warnings(&skipped),
+            warnings: transfer::skip_notes(&skipped),
+            counts,
+            summary: counts.sentence(),
         };
         let mut g = self.0.imports.lock().unwrap_or_else(|e| e.into_inner());
         for old in g.drain() {
@@ -939,6 +1353,7 @@ impl AppState {
             Pending {
                 import: pending,
                 skipped: dto::skip_total(&skipped),
+                counts,
             },
         );
         Ok(preview)
@@ -955,17 +1370,22 @@ impl AppState {
             .ok_or_else(ApiError::not_found)?;
         let r = v.import_commit(p.import)?;
         self.passkeys_changed();
+        self.kick_sync();
         Ok(ImportResult {
             added: r.added,
             skipped: p.skipped,
             duplicates: r.duplicates_skipped,
+            other_added: r.other_items_added,
+            collections_added: r.collections_added,
+            summary: transfer::added(&r, &p.counts),
+            notes: transfer::added_notes(&r),
         })
     }
 
     /// Re-authenticates with the master password. The format follows the extension:
     /// `.json` Bitwarden JSON, `.keylet` an encrypted archive (the master password is its password),
     /// anything else CSV.
-    pub fn export(&self, path: String, password: String) -> ApiResult<u32> {
+    pub fn export(&self, path: String, password: String) -> ApiResult<ExportReport> {
         let password = Zeroizing::new(password);
         let v = self.open_vault()?;
         let ext = Path::new(&path)
@@ -978,7 +1398,11 @@ impl AppState {
             _ => (ExportFormat::Csv, None),
         };
         let s = v.export_to_file(path, format, (*password).clone(), export_pw)?;
-        Ok(s.logins + s.notes + s.cards + s.identities + s.ssh_keys)
+        Ok(ExportReport {
+            count: s.logins + s.notes + s.cards + s.identities + s.ssh_keys,
+            summary: transfer::exported(&s),
+            left_out: transfer::left_out(&s),
+        })
     }
 
     // ------------------------------------------------------------ quick unlock
@@ -1744,6 +2168,9 @@ fn install_manifests() -> Vec<NmBrowser> {
 }
 
 #[cfg(test)]
+mod items_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::shell::NullShell;
@@ -2088,7 +2515,8 @@ mod tests {
         );
         assert_eq!(
             s.export(out.to_string_lossy().into(), "export pass".into())
-                .unwrap(),
+                .unwrap()
+                .count,
             1
         );
         assert_eq!(
@@ -2435,6 +2863,12 @@ mod tests {
         assert_eq!(titles, ["From A"]);
         assert_eq!(a.devices().unwrap().len(), 2);
         assert_eq!(b.devices().unwrap().len(), 2);
+        // The first new kind made on either PC warns about the other one, once (ADR 0011 section 7).
+        let notice = a.new_types_notice().unwrap().expect("a second device is warned about");
+        assert!(notice.message.contains("may not have updated Keylet"), "{}", notice.message);
+        assert!(a.settings().new_types_notice_shown);
+        assert_eq!(a.new_types_notice().unwrap(), None, "only once");
+        assert!(b.new_types_notice().unwrap().is_some(), "it is kept per PC");
         assert_eq!(sb.pair_phase().unwrap().0, "done");
         assert_eq!(sa.pair_phase().unwrap().0, "done");
         // The joiner's vault opens again with the same keys.

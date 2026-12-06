@@ -36,6 +36,17 @@ impl ApiError {
     }
 }
 
+/// "notes too long" becomes "Notes too long."
+fn sentence(s: &str) -> String {
+    let mut c = s.trim().chars();
+    let mut out: String = c.next().map(|f| f.to_uppercase().collect()).unwrap_or_default();
+    out.push_str(c.as_str());
+    if !out.ends_with(['.', '!', '?']) {
+        out.push('.');
+    }
+    out
+}
+
 impl From<KeyletError> for ApiError {
     fn from(e: KeyletError) -> Self {
         let msg = e.to_string();
@@ -66,14 +77,28 @@ impl From<KeyletError> for ApiError {
             // Another device removed this one and the core erased the vault (ADR 0008 §3).
             KeyletError::DeviceRemoved => Self::new("device_removed", msg),
             KeyletError::Io { .. } => Self::new("io", msg),
+            // The key file needs its passphrase: the page asks for it and tries again.
+            KeyletError::SshPassphraseRequired => Self::new(
+                "ssh_passphrase_required",
+                "That key is protected by a passphrase. Enter it to import the key.",
+            ),
+            KeyletError::SshWrongPassphrase => Self::new(
+                "ssh_wrong_passphrase",
+                "That passphrase doesn't open the key.",
+            ),
+            // The core's fixed words ("notes too long") as a sentence.
+            KeyletError::InvalidItem { message } => Self::bad_request(sentence(&message)),
+            KeyletError::TooManyCollections => {
+                Self::bad_request("A vault holds at most 500 collections.")
+            }
+            KeyletError::TooManyMemberships => {
+                Self::bad_request("An item can be in at most 100 collections.")
+            }
+            KeyletError::WrongItemKind => {
+                Self::bad_request("That doesn't work for this kind of item.")
+            }
             KeyletError::NoPendingRecovery
             | KeyletError::InvalidInput { .. }
-            | KeyletError::InvalidItem { .. }
-            | KeyletError::WrongItemKind
-            | KeyletError::TooManyCollections
-            | KeyletError::TooManyMemberships
-            | KeyletError::SshPassphraseRequired
-            | KeyletError::SshWrongPassphrase
             | KeyletError::PasskeyNotAllowed
             | KeyletError::PasskeyUnsupported
             | KeyletError::PasskeyUserVerificationRequired
@@ -147,6 +172,17 @@ mod tests {
             "archive_password_required"
         );
         assert_eq!(ApiError::from(PlatformError::Cancelled).code, "cancelled");
+        assert_eq!(
+            ApiError::from(KeyletError::SshPassphraseRequired).code,
+            "ssh_passphrase_required"
+        );
+        assert_eq!(
+            ApiError::from(KeyletError::InvalidItem {
+                message: "notes too long".into()
+            })
+            .message,
+            "Notes too long."
+        );
         assert_eq!(
             ApiError::from(PlatformError::Invalidated).code,
             "wrong_password"

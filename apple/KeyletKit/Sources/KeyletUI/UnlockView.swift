@@ -26,6 +26,12 @@ public struct UnlockView: View {
         self.compact = compact
     }
 
+    /// "Locked from Office Mac at 14:02." (ADR 0008 §2).
+    static func remoteLockText(_ notice: RemoteLock) -> String {
+        let who = notice.deviceName.map { "Locked from \($0)" } ?? "Locked from another device"
+        return who + " at " + notice.at.formatted(date: .omitted, time: .shortened) + "."
+    }
+
     public var body: some View {
         if recovering {
             RecoveryView(model: model) { recovering = false; focused = true }
@@ -43,6 +49,14 @@ public struct UnlockView: View {
             Text("Keylet is locked")
                 .keyletType(KeyletTokens.Typography.headline)
                 .accessibilityAddTraits(.isHeader)
+            if let notice = model.remoteLockNotice {
+                Text(Self.remoteLockText(notice))
+                    .keyletType(KeyletTokens.Typography.body)
+                    .foregroundStyle(KeyletInk2())
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("unlock.lockedFrom")
+            }
 
             #if os(macOS)
             if showsPINField {

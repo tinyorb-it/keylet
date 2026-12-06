@@ -40,6 +40,7 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
     private let panel: PocketPanel
     private var hotKey: GlobalHotKey?
     private var lockItem: NSMenuItem?
+    private var lockAllItem: NSMenuItem?
 
     private var fit = PocketFit()
     /// The frame the panel was last told to take. Resizes are judged against this, never against the live frame, which
@@ -163,6 +164,9 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
         let lock = menu.addItem(withTitle: "Lock", action: #selector(lockAction), keyEquivalent: "")
         lock.target = self
         lockItem = lock
+        let lockAll = menu.addItem(withTitle: "Lock All Devices…", action: #selector(lockAllAction), keyEquivalent: "")
+        lockAll.target = self
+        lockAllItem = lockAll
         menu.addItem(.separator())
         menu.addItem(withTitle: "Quit Keylet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         statusItem.menu = menu
@@ -172,10 +176,12 @@ final class PocketController: NSObject, NSWindowDelegate, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         lockItem?.isEnabled = model.phase == .unlocked
+        lockAllItem?.isEnabled = model.phase == .unlocked
     }
 
     @objc private func openVaultWindowAction() { openVaultWindow() }
     @objc private func lockAction() { model.lock() }
+    @objc private func lockAllAction() { LockAllPrompt.run(model: model) }
 
     func openVaultWindow() {
         close(trigger: .keyboard)

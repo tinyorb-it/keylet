@@ -19,6 +19,7 @@ public struct VaultWindowView: View {
                 #else
                 EmptyView()
                 #endif
+            case .removed: RemovedDeviceView(model: model).keyletWindowPaper()
             }
         }
         .frame(minWidth: 640, minHeight: 520)

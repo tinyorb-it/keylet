@@ -32,12 +32,14 @@ pub use kinds::{
 pub use model::{Item, ItemData, ItemKind, Login};
 pub use order::sort_key_between;
 pub use passkeys::{PasskeyCandidate, PasskeyDirectoryEntry};
-pub use sync_round::{HttpMethod, HttpRequest, HttpResponse, SyncReport, SyncRound};
+pub use sync_round::{
+    HttpMethod, HttpRequest, HttpResponse, SyncReport, SyncRound, wiped_report_requests,
+};
 pub use vault::{
     CollectionInfo, CreatedVault, ExportBundle, ExportItem, GENERATOR_HISTORY_CAP, GeneratorEntry,
     GeneratorKind, HistoryEntry, HistoryField, ImportBundle, ImportItem, ImportOutcome,
-    ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault, device_record,
-    device_record_with_meta,
+    ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault,
+    delete_vault_files, device_record, device_record_with_meta, vault_files,
 };
 pub use welcome::{ExportRef, MAX_EXPORT_LEN, PwVerify, Welcome};
 
@@ -125,6 +127,9 @@ pub enum Error {
     #[error("this login already holds a passkey for another account")]
     PasskeyOccupied,
     /// The database failed.
+    #[error("file error: {0}")]
+    Io(String),
+
     #[error("storage error: {0}")]
     Store(#[from] keylet_store::Error),
 }

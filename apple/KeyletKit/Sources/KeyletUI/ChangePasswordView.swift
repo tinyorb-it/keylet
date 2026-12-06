@@ -68,6 +68,7 @@ struct ChangePasswordView: View {
         }
         .background(KeyletTokens.Colors.paper)
         .task { model.clearError(); focused = .old }
+        .adminSheet(model)
         .onChange(of: model.sessionID) { clear(); close() }
         .onDisappear { clear() }
     }

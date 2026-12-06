@@ -11,6 +11,9 @@ public actor VaultService {
     public let url: URL
     private let kdfClass: KdfClass
     private let deviceKeys: any DeviceKeyStore
+    /// Deletes this device's files outside the database when a remote wipe runs (ADR 0008 §3).
+    /// The app adds its extension pairing files with `addFiles`.
+    public nonisolated let wipeExecutor: LocalWipeExecutor
     private var vault: KeyletVault?
     /// Bumped whenever the vault is locked, unlocked, joined or created, so a sync round that
     /// awaited the network can tell the vault it started with is gone.
@@ -33,7 +36,16 @@ public actor VaultService {
         }
         self.url = resolved
         self.kdfClass = kdfClass
-        self.deviceKeys = deviceKeys ?? FileDeviceKeyStore(directory: resolved.deletingLastPathComponent())
+        let keyStore = deviceKeys ?? FileDeviceKeyStore(directory: resolved.deletingLastPathComponent())
+        self.deviceKeys = keyStore
+        wipeExecutor = LocalWipeExecutor(deviceKeys: keyStore, directory: resolved.deletingLastPathComponent())
+    }
+
+    /// Every vault handle gets the wipe executor before its first unlock: the core wipes at
+    /// unlock when it holds an order for this device.
+    private func adopt(_ v: KeyletVault) -> KeyletVault {
+        try? v.setWipeExecutor(executor: wipeExecutor)
+        return v
     }
 
     // MARK: Lifecycle
@@ -72,7 +84,7 @@ public actor VaultService {
                 try? deviceKeys.delete(vaultID: id)
                 throw error
             }
-            vault = created
+            vault = adopt(created)
             generation += 1
             guard let kit = created.takeRecoveryKit() else {
                 throw VaultError.internalFailure("missing recovery kit")
@@ -104,7 +116,11 @@ public actor VaultService {
                 guard vault.isUnlocked() else { throw VaultError.locked }
                 try session.handleResponse(response: response)
             }
-            return SyncReport(try session.report())
+            let report = SyncReport(try session.report())
+            // The core locked or wiped the vault itself (ADR 0008): anything that awaited is stale.
+            if report.lockedFrom != nil || report.lockedSelf || report.wipedSelf { generation += 1 }
+            if report.wipedSelf { await postWipedReport(server: server, transport: transport) }
+            return report
         } catch {
             if error is CancellationError { throw error }
             if case .internalFailure(let m) = VaultError(error) { throw VaultError.syncFailed(m) }
@@ -175,9 +191,9 @@ public actor VaultService {
             }
             do {
                 generation += 1
-                vault = try KeyletVault.join(
+                vault = adopt(try KeyletVault.join(
                     path: url.path, welcome: welcome, password: password, class: kdfClass,
-                    deviceKeys: request.deviceKeys, export: export)
+                    deviceKeys: request.deviceKeys, export: export))
             } catch {
                 try? deviceKeys.delete(vaultID: id)
                 throw error
@@ -236,7 +252,7 @@ public actor VaultService {
     }
 
     private func openVault() throws -> KeyletVault {
-        let v = try KeyletVault.open(path: url.path)
+        let v = adopt(try KeyletVault.open(path: url.path))
         vault = v
         return v
     }
@@ -254,7 +270,7 @@ public actor VaultService {
     public func unlock(password: String) throws {
         guard vaultExists else { throw VaultError.noVault }
         do {
-            let v = try vault ?? KeyletVault.open(path: url.path)
+            let v = try vault ?? openVault()
             try v.unlock(password: password, deviceKeys: try keys(for: v))
             vault = v
             generation += 1
@@ -265,7 +281,7 @@ public actor VaultService {
     public func unlock(secret: Data) throws {
         guard vaultExists else { throw VaultError.noVault }
         do {
-            let v = try vault ?? KeyletVault.open(path: url.path)
+            let v = try vault ?? openVault()
             try v.unlockWithSecret(secret: secret, deviceKeys: try keys(for: v))
             vault = v
             generation += 1
@@ -310,6 +326,50 @@ public actor VaultService {
     /// password. Removing this device throws `VaultError.invalidInput`.
     public func removeDevice(id: Data, password: String, lost: Bool) throws {
         try call { try $0.removeDevice(password: password, deviceId: id, lost: lost) }
+    }
+
+    // MARK: Lock all and remote wipe (ADR 0008)
+
+    /// Queues "Lock all devices" for every other device; the next sync round sends it. With
+    /// `includeSelf` this vault locks when that round ends. At most one per 30 s
+    /// (`tooManyAttempts`). No password.
+    @discardableResult
+    public func lockAllDevices(includeSelf: Bool) throws -> LockAllReport {
+        try call { try $0.lockAllDevices(includeSelf: includeSelf) }
+    }
+
+    /// The last remote lock this device obeyed, once. Works while locked.
+    public func takeRemoteLock() -> RemoteLock? {
+        vault?.takeRemoteLock().map(RemoteLock.init)
+    }
+
+    /// An admin sheet (remove, wipe, password change) opened or closed. While one is open a remote
+    /// lock waits; closing it applies a waiting lock and returns it.
+    public func setAdminSheetOpen(_ open: Bool) -> RemoteLock? {
+        guard let vault else { return nil }
+        guard let rec = try? vault.setAdminSheetOpen(open: open) else { return nil }
+        generation += 1
+        return RemoteLock(rec)
+    }
+
+    /// Removes the devices `ids`, orders each to wipe itself and rotates the vault key, in one
+    /// transaction. Needs the master password. This device can't be among them.
+    public func wipeDevices(ids: [Data], password: String) throws {
+        try call { try $0.wipeDevices(deviceIds: ids, masterPassword: password) }
+    }
+
+    /// True once this device wiped itself: the app shows "This device was removed from the vault".
+    public var isWiped: Bool { vault?.isWiped() ?? false }
+
+    /// Runs the wipe again after its platform half failed (or now, if an order is waiting).
+    public func wipeThisDevice() throws {
+        try call { try $0.wipeThisDevice() }
+    }
+
+    /// Posts the signed `wiped` report once, best effort: the answers don't matter.
+    public func postWipedReport(server: URL, transport: any HTTPTransport = URLSessionTransport()) async {
+        guard let vault, let requests = try? vault.takeWipedReport(serverUrl: server.absoluteString) else { return }
+        for request in requests { _ = try? await transport.send(request) }
     }
 
     // MARK: Items
@@ -606,12 +666,47 @@ public struct SyncReport: Equatable, Sendable {
     public let recordsReceived: UInt32
     public let segmentsUploaded: UInt32
     public let finished: Bool
+    /// Another device asked this one to lock, and it did (or will once the admin sheet closes).
+    public let lockedFrom: RemoteLock?
+    /// The round ended and the vault locked itself, as "Lock this device too" asked.
+    public let lockedSelf: Bool
+    /// This device holds a wipe order.
+    public let wipeOrdered: Bool
+    /// This device wiped itself in this round.
+    public let wipedSelf: Bool
+    /// Removed devices that reported they wiped themselves in this round.
+    public let wipedReports: UInt32
 
     init(_ r: SyncReportRecord) {
         segmentsDownloaded = UInt32(truncatingIfNeeded: r.segmentsDownloaded)
         recordsReceived = UInt32(truncatingIfNeeded: r.recordsReceived)
         segmentsUploaded = UInt32(truncatingIfNeeded: r.segmentsUploaded)
         finished = r.finished
+        lockedFrom = r.lockedFrom.map(RemoteLock.init)
+        lockedSelf = r.lockedSelf
+        wipeOrdered = r.wipeOrdered
+        wipedSelf = r.wipedSelf
+        wipedReports = r.wipedReports
+    }
+}
+
+/// A remote lock this device obeyed: which device asked, and when (this device's clock).
+public struct RemoteLock: Equatable, Sendable {
+    public let deviceID: Data
+    /// The sender's name as this device knew it.
+    public let deviceName: String?
+    public let at: Date
+
+    public init(deviceID: Data, deviceName: String?, at: Date) {
+        self.deviceID = deviceID
+        self.deviceName = deviceName
+        self.at = at
+    }
+
+    init(_ r: RemoteLockRecord) {
+        self.init(
+            deviceID: r.deviceId, deviceName: r.deviceName,
+            at: Date(timeIntervalSince1970: TimeInterval(r.atMs) / 1000))
     }
 }
 

@@ -127,6 +127,7 @@ fn sample_state() -> SyncState {
         pw_marker: None,
         mailboxes: Default::default(),
         mailbox_server: None,
+        control: Default::default(),
     }
 }
 

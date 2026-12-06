@@ -298,7 +298,8 @@ fn a_dropped_segment_is_sent_again() {
     let mut s = Server::default();
     put(&mut e[0], 1, "x", T0 + 20);
     round(&mut e[0], &mut s, T0 + 100);
-    assert_eq!(s.total(), 1);
+    // The records, and the one-time v2 announcement (ADR 0008 §2).
+    assert_eq!(s.total(), 2);
     s.drop_all();
     let before = s.posts;
     round(&mut e[0], &mut s, T0 + 110);

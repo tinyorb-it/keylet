@@ -50,6 +50,10 @@ pub use collections::{CollectionInfo, ExportBundle, ExportItem, ImportBundle, Im
 mod history;
 pub use history::{HistoryEntry, HistoryField};
 
+#[path = "remote.rs"]
+mod remote;
+pub use remote::{delete_vault_files, vault_files};
+
 #[path = "generator.rs"]
 mod generator;
 pub use generator::{GENERATOR_HISTORY_CAP, GeneratorEntry, GeneratorKind};
@@ -1746,6 +1750,8 @@ impl UnlockedVault {
                     equivocation: flags.is_some_and(|f| f.equivocation),
                     up_to_date: *id == me
                         || self.engine.ack_of(id).is_some_and(|a| a.dominates(vv)),
+                    wipe: self.engine.wipe_status(id),
+                    receives_lock_all: *id == me || self.engine.understands_control(id),
                 }
             })
             .collect();

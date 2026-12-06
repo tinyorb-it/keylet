@@ -20,6 +20,10 @@ pub const MAX_READERS: usize = 255;
 pub const POW_BITS: u32 = 20;
 
 const SEG_VERSION: u64 = 1;
+/// Control segments (ADR 0008 §2): key 7 lists control messages, the record list is empty.
+const SEG_VERSION_CONTROL: u64 = 2;
+/// Most control messages one segment carries.
+pub const MAX_CONTROLS: usize = 64;
 /// Segments pad to at least 1 KiB (CRYPTO §14 Q6).
 const PAD_FLOOR: usize = 1024;
 const SIG_LABEL: &[u8] = b"keylet/v1/mb-seg-sig";
@@ -49,6 +53,10 @@ pub struct OpenedSegment {
     pub vv: VersionVector,
     /// The records.
     pub records: Vec<Vec<u8>>,
+    /// Control messages (v2 segments only; empty in v1).
+    pub controls: Vec<Vec<u8>>,
+    /// A v2 (control) segment.
+    pub v2: bool,
     message: Vec<u8>,
     sig: [u8; ED25519_SIG_LEN],
 }
@@ -90,7 +98,51 @@ pub fn seal_segment(
     seg: &Segment,
     sign: impl FnOnce(&[u8]) -> [u8; ED25519_SIG_LEN],
 ) -> Result<Vec<u8>, Error> {
-    let plain = keylet_cbor::encode(&plain_value(vault_id, key, seg));
+    seal_plain(olk, vault_id, key, &plain_value(vault_id, key, seg), sign)
+}
+
+/// Seals a v2 control segment (ADR 0008 §2): `{0: v=2, 1..5 as v1, 6: [] , 7: [control]}`.
+/// Its own segment, so a reader that predates v2 drops only it. An empty control list is a
+/// capability announcement: the writer understands v2.
+pub fn seal_control_segment(
+    olk: &Olk,
+    vault_id: &VaultId,
+    key: KeyId,
+    writer: DeviceId,
+    vv: &VersionVector,
+    controls: &[Vec<u8>],
+    sign: impl FnOnce(&[u8]) -> [u8; ED25519_SIG_LEN],
+) -> Result<Vec<u8>, Error> {
+    if controls.len() > MAX_CONTROLS {
+        return Err(Error::Malformed("controls"));
+    }
+    let Value::Map(mut m) = plain_value(
+        vault_id,
+        key,
+        &Segment {
+            writer,
+            vv: vv.clone(),
+            records: Vec::new(),
+        },
+    ) else {
+        return Err(Error::Malformed("segment"));
+    };
+    m[0].1 = codec::int_value(SEG_VERSION_CONTROL);
+    m.push((
+        Value::Int(7),
+        Value::Array(controls.iter().cloned().map(Value::Bytes).collect()),
+    ));
+    seal_plain(olk, vault_id, key, &Value::Map(m), sign)
+}
+
+fn seal_plain(
+    olk: &Olk,
+    vault_id: &VaultId,
+    key: KeyId,
+    value: &Value,
+    sign: impl FnOnce(&[u8]) -> [u8; ED25519_SIG_LEN],
+) -> Result<Vec<u8>, Error> {
+    let plain = keylet_cbor::encode(value);
     let mut signed = Zeroizing::new(plain.clone());
     signed.extend_from_slice(&sign(&sig_message(&plain)));
     let padded = padding::pad(&signed, PAD_FLOOR);
@@ -136,8 +188,11 @@ pub fn open_segment(
     if keylet_cbor::encode(&v) != plain {
         return Err(Error::Malformed("segment"));
     }
-    let f = codec::exact_map(&v, 7)?;
-    if codec::int(f[0])? != SEG_VERSION
+    let n = codec::pairs(&v)?.len();
+    let f = codec::exact_map(&v, if n == 8 { 8 } else { 7 })?;
+    let version = codec::int(f[0])?;
+    let v2 = version == SEG_VERSION_CONTROL && f.len() == 8;
+    if !(v2 || version == SEG_VERSION && f.len() == 7)
         || codec::array::<16>(f[1])? != *vault_id
         || codec::int(f[2])? != u64::from(key.0)
         || codec::array::<32>(f[3])? != key.1
@@ -150,10 +205,27 @@ pub fn open_segment(
         .iter()
         .map(|r| codec::bytes(r).map(<[u8]>::to_vec))
         .collect::<Result<Vec<_>, _>>()?;
+    let controls = match f.get(7) {
+        Some(c) => {
+            if !records.is_empty() {
+                return Err(Error::Malformed("control segment"));
+            }
+            let list = codec::items(c)?;
+            if list.len() > MAX_CONTROLS {
+                return Err(Error::Malformed("controls"));
+            }
+            list.iter()
+                .map(|r| codec::bytes(r).map(<[u8]>::to_vec))
+                .collect::<Result<Vec<_>, _>>()?
+        }
+        None => Vec::new(),
+    };
     Ok(OpenedSegment {
         writer,
         vv,
         records,
+        controls,
+        v2,
         message: sig_message(plain),
         sig,
     })

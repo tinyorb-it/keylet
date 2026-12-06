@@ -4,6 +4,7 @@
 use crate::engine::DeviceFlags;
 use crate::{
     Error, Hlc, codec,
+    control::ControlState,
     mailbox::{self, MailboxState},
     registry::Anchor,
     ring::{KeyId, KeyRing},
@@ -38,6 +39,8 @@ pub struct SyncState {
     /// SHA-256 of the normalized URL of the server the mailbox cursors belong to (inside key 6);
     /// `None` when unknown.
     pub mailbox_server: Option<[u8; 32]>,
+    /// Control-message and wipe state (key 7; absent when empty, ADR 0008).
+    pub control: ControlState,
 }
 
 impl SyncState {
@@ -83,17 +86,20 @@ impl SyncState {
                 mailbox::state_to_value(&self.mailboxes, self.mailbox_server.as_ref()),
             ));
         }
+        if !self.control.is_empty() {
+            map.push((Value::Int(7), self.control.to_value()));
+        }
         let mut v = Value::Map(map);
         let out = keylet_cbor::encode(&v);
         v.zeroize();
         out
     }
 
-    /// Strict decode: keys 0..=3 required, 4 (ring), 5 (password-change marker) and 6 (mailbox state, never empty) optional, canonical, 16-byte device ids, non-zero flag
+    /// Strict decode: keys 0..=3 required, 4 (ring), 5 (password-change marker), 6 (mailbox state, never empty) and 7 (control state, never empty) optional, canonical, 16-byte device ids, non-zero flag
     /// values using only bits 0 and 1.
     pub fn decode(bytes: &[u8], vault_id: &VaultId) -> Result<Self, Error> {
         let v = Zeroizing::new(keylet_cbor::decode(bytes)?);
-        let mut f: Vec<Option<&Value>> = vec![None; 7];
+        let mut f: Vec<Option<&Value>> = vec![None; 8];
         for (k, val) in codec::pairs(&v)? {
             let i = usize::try_from(codec::int(k)?).map_err(|_| Error::Malformed("map keys"))?;
             *f.get_mut(i).ok_or(Error::Malformed("map keys"))? = Some(val);
@@ -136,6 +142,10 @@ impl SyncState {
         if f[6].is_some() && mailboxes.is_empty() && mailbox_server.is_none() {
             return Err(Error::Malformed("mailbox state"));
         }
+        let control = f[7]
+            .map(ControlState::from_value)
+            .transpose()?
+            .unwrap_or_default();
         let out = Self {
             vv,
             clock,
@@ -145,6 +155,7 @@ impl SyncState {
             pw_marker,
             mailboxes,
             mailbox_server,
+            control,
         };
         if out.encode() != bytes {
             return Err(Error::Malformed("sync state"));

@@ -17,14 +17,16 @@ static GLOBAL: big_alloc::BigAlloc = big_alloc::BigAlloc;
 
 mod items;
 mod pairing;
+mod remote;
+pub use remote::{DeviceWipeRecord, LockAllReport, RemoteLockRecord, WipeExecutor};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
 use keylet_vault::keylet_sync::DeviceRecord;
 use keylet_vault::{
-    DeviceKeys, DeviceMeta, DeviceStatus, DeviceSummary, HttpMethod, HttpRequest, HttpResponse,
-    ItemData, LockedVault, Login, SyncRound, UnlockedVault, Vault, Welcome,
+    DeviceKeys, DeviceMeta, DeviceStatus, DeviceSummary, HttpMethod, HttpResponse, ItemData,
+    LockedVault, Login, SyncRound, UnlockedVault, Vault, Welcome,
 };
 use zeroize::Zeroizing;
 
@@ -149,6 +151,10 @@ pub enum KeyletError {
     /// A file-system or database problem.
     #[error("storage error: {message}")]
     Io { message: String },
+    /// This device was removed from the vault and has wiped itself (ADR 0008): show "This
+    /// device was removed from the vault".
+    #[error("this device was removed from the vault")]
+    DeviceRemoved,
     /// Anything else (including an internal lock failure).
     #[error("internal error: {message}")]
     Internal { message: String },
@@ -205,6 +211,7 @@ impl From<keylet_vault::Error> for KeyletError {
             E::Store(e) => Self::Io {
                 message: e.to_string(),
             },
+            E::Io(message) => Self::Io { message },
             E::Crypto(e) => Self::Internal {
                 message: e.to_string(),
             },
@@ -265,6 +272,12 @@ fn parse_id(id: &str) -> Result<[u8; 16], KeyletError> {
         *b = u8::from_str_radix(&id[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
     }
     Ok(out)
+}
+
+fn parse_device_id(id: Vec<u8>) -> Result<[u8; 16], KeyletError> {
+    id.try_into().map_err(|_| KeyletError::InvalidInput {
+        message: "malformed device id".into(),
+    })
 }
 
 fn hex_id(id: &[u8; 16]) -> String {
@@ -396,6 +409,10 @@ pub struct DeviceSummaryRecord {
     pub clock_drift: bool,
     pub equivocation: bool,
     pub up_to_date: bool,
+    /// Its remote wipe (ADR 0008 §3).
+    pub wipe: DeviceWipeRecord,
+    /// It can receive "Lock all devices"; false shows "can't receive Lock all yet".
+    pub receives_lock_all: bool,
 }
 
 impl From<DeviceSummary> for DeviceSummaryRecord {
@@ -413,6 +430,8 @@ impl From<DeviceSummary> for DeviceSummaryRecord {
             clock_drift: d.clock_drift,
             equivocation: d.equivocation,
             up_to_date: d.up_to_date,
+            wipe: d.wipe.into(),
+            receives_lock_all: d.receives_lock_all,
         }
     }
 }
@@ -785,6 +804,18 @@ pub struct SyncReportRecord {
     pub records_received: u32,
     pub segments_uploaded: u32,
     pub finished: bool,
+    /// Another device asked this one to lock and it did (or will, once the admin sheet
+    /// closes): lock the UI and show "Locked from <device>" at the next unlock.
+    pub locked_from: Option<RemoteLockRecord>,
+    /// The round ended and this vault locked itself, as `lock_all_devices(include_self)` asked.
+    pub locked_self: bool,
+    /// This device holds a wipe order (it wiped if `wiped_self`).
+    pub wipe_ordered: bool,
+    /// This device wiped itself in this round: show "This device was removed from the vault",
+    /// then post `take_wiped_report`.
+    pub wiped_self: bool,
+    /// Removed devices that reported they wiped themselves in this round.
+    pub wiped_reports: u32,
 }
 
 /// What a sponsor hands the joiner over the pairing channel.
@@ -954,6 +985,12 @@ pub fn rate_entropy(bits: f64) -> EntropyRating {
 enum State {
     Locked(LockedVault),
     Unlocked(Box<UnlockedVault>),
+    /// This device was removed and wiped itself (ADR 0008): every key is gone, the database
+    /// deleted. Nothing opens again.
+    Wiped {
+        vault_id: [u8; 16],
+        path: std::path::PathBuf,
+    },
     /// Only visible inside a transition; never observable after a call returns.
     Transitioning,
 }
@@ -965,9 +1002,20 @@ pub struct KeyletVault {
     /// The kit text from `create`, held until `take_recovery_kit` hands it out
     /// once. Zeroized on drop.
     pending_kit: Mutex<Option<Zeroizing<String>>>,
+    /// Remote lock and wipe state (ADR 0008).
+    remote: Mutex<remote::RemoteState>,
 }
 
 impl KeyletVault {
+    /// After an unlock: a device holding a wipe order wipes now (ADR 0008 §3) and the unlock
+    /// reports `DeviceRemoved`; a wiped device stays wiped.
+    fn after_unlock(&self, g: &mut State) -> Result<(), KeyletError> {
+        if matches!(g, State::Wiped { .. }) || self.wipe_if_ordered(g)? {
+            return Err(KeyletError::DeviceRemoved);
+        }
+        Ok(())
+    }
+
     fn guard(&self) -> Result<MutexGuard<'_, State>, KeyletError> {
         self.state
             .lock()
@@ -1036,6 +1084,7 @@ impl KeyletVault {
         Ok(Arc::new(Self {
             state: Mutex::new(State::Unlocked(Box::new(c.vault))),
             pending_kit: Mutex::new(Some(c.recovery_kit)),
+            remote: Mutex::default(),
         }))
     }
 
@@ -1053,6 +1102,7 @@ impl KeyletVault {
         Ok(Arc::new(Self {
             state: Mutex::new(State::Locked(v)),
             pending_kit: Mutex::new(None),
+            remote: Mutex::default(),
         }))
     }
 
@@ -1064,7 +1114,7 @@ impl KeyletVault {
             let u = l.unlock(&password, keys)?;
             *g = State::Unlocked(Box::new(u));
         }
-        Ok(())
+        self.after_unlock(&mut g)
     }
 
     /// This device's unlock secret (32 bytes), for the platform to wrap under a biometric-bound
@@ -1098,7 +1148,7 @@ impl KeyletVault {
             let u = l.unlock_with_luk(keylet_vault::Luk::from_bytes(*bytes), keys)?;
             *g = State::Unlocked(Box::new(u));
         }
-        Ok(())
+        self.after_unlock(&mut g)
     }
 
     /// Forgot the master password: unlock with the Recovery Kit text and set `new_password` for
@@ -1117,7 +1167,7 @@ impl KeyletVault {
             State::Locked(l) => {
                 let u = l.recover(&kit_text, &new_password, keys)?;
                 *g = State::Unlocked(Box::new(u));
-                Ok(())
+                self.after_unlock(&mut g)
             }
             _ => Err(KeyletError::InvalidInput {
                 message: "vault is not locked".into(),
@@ -1131,6 +1181,7 @@ impl KeyletVault {
         match &*self.guard()? {
             State::Locked(l) => Ok(hex_id(&l.vault_id()?)),
             State::Unlocked(u) => Ok(hex_id(&u.vault_id())),
+            State::Wiped { vault_id, .. } => Ok(hex_id(vault_id)),
             State::Transitioning => Err(internal("vault state unavailable")),
         }
     }
@@ -1510,6 +1561,7 @@ impl KeyletVault {
         Ok(Arc::new(Self {
             state: Mutex::new(State::Unlocked(Box::new(v))),
             pending_kit: Mutex::new(None),
+            remote: Mutex::default(),
         }))
     }
 
@@ -1547,8 +1599,21 @@ impl KeyletVault {
         Ok(Arc::new(SyncSession {
             vault: self,
             round: Mutex::new(round),
+            outcome: Mutex::default(),
         }))
     }
+}
+
+/// What a round did beyond moving records (ADR 0008).
+#[derive(Default)]
+struct Outcome {
+    /// No more requests: the vault locked or wiped mid-round, or the round ended.
+    ended: bool,
+    /// `finish` ran.
+    finished: bool,
+    locked_from: Option<RemoteLockRecord>,
+    locked_self: bool,
+    wiped_self: bool,
 }
 
 /// One sync round. The platform performs each request `next_request` returns and feeds the
@@ -1557,6 +1622,7 @@ impl KeyletVault {
 pub struct SyncSession {
     vault: Arc<KeyletVault>,
     round: Mutex<SyncRound>,
+    outcome: Mutex<Outcome>,
 }
 
 impl SyncSession {
@@ -1564,6 +1630,53 @@ impl SyncSession {
         self.round
             .lock()
             .map_err(|_| internal("sync state unavailable"))
+    }
+
+    fn outcome(&self) -> Result<MutexGuard<'_, Outcome>, KeyletError> {
+        self.outcome
+            .lock()
+            .map_err(|_| internal("sync state unavailable"))
+    }
+
+    /// After a step: wipe if this device holds a wipe order, obey an accepted LockAll.
+    fn after_step(&self, rep: &keylet_vault::SyncReport) -> Result<(), KeyletError> {
+        if rep.wipe_ordered && !self.outcome()?.wiped_self {
+            let wiped = {
+                let mut g = self.vault.guard()?;
+                self.vault.wipe_if_ordered(&mut g)?
+            };
+            if wiped {
+                let mut o = self.outcome()?;
+                o.wiped_self = true;
+                o.ended = true;
+                return Ok(());
+            }
+        }
+        if let Some(sender) = rep.lock_from
+            && self.outcome()?.locked_from.is_none()
+        {
+            let locked = self.vault.obey_remote_lock(sender)?;
+            let rec = {
+                let r = self.vault.remote()?;
+                r.notice.clone().or_else(|| r.deferred.clone())
+            };
+            let mut o = self.outcome()?;
+            o.locked_from = rec;
+            o.ended |= locked;
+        }
+        Ok(())
+    }
+
+    /// The round is over: lock if `lock_all_devices(include_self)` asked for it.
+    fn finish(&self) -> Result<(), KeyletError> {
+        let mut o = self.outcome()?;
+        o.ended = true;
+        if !std::mem::replace(&mut o.finished, true) {
+            drop(o);
+            let locked = self.vault.lock_if_asked()?;
+            self.outcome()?.locked_self = locked;
+        }
+        Ok(())
     }
 }
 
@@ -1575,11 +1688,28 @@ fn to_headers(h: Vec<(String, String)>) -> Vec<HttpHeader> {
 
 #[uniffi::export]
 impl SyncSession {
-    /// The next request to perform, or `None` when the round is over.
+    /// The next request to perform, or `None` when the round is over (including when another
+    /// device's "Lock all" just locked this vault, or this device wiped itself: see `report`).
     pub fn next_request(&self) -> Result<Option<HttpRequestRecord>, KeyletError> {
+        if self.outcome()?.ended {
+            self.finish()?;
+            return Ok(None);
+        }
         let mut round = self.round()?;
-        let q: Option<HttpRequest> = self.vault.with_unlocked(|v| round.next_request(v))?;
-        Ok(q.map(|q| HttpRequestRecord {
+        let q = match self.vault.with_unlocked(|v| round.next_request(v)) {
+            Ok(Some(q)) => q,
+            Ok(None) => {
+                drop(round);
+                self.finish()?;
+                return Ok(None);
+            }
+            Err(e) => {
+                drop(round);
+                self.finish()?;
+                return Err(e);
+            }
+        };
+        Ok(Some(HttpRequestRecord {
             method: match q.method {
                 HttpMethod::Get => "GET",
                 HttpMethod::Post => "POST",
@@ -1604,17 +1734,34 @@ impl SyncSession {
                 .collect(),
             body: response.body,
         };
-        self.vault.with_unlocked(|v| round.handle_response(v, r))
+        let res = self.vault.with_unlocked(|v| round.handle_response(v, r));
+        let rep = round.report();
+        drop(round);
+        if let Err(e) = res {
+            self.after_step(&rep)?;
+            self.finish()?;
+            return Err(e);
+        }
+        self.after_step(&rep)
     }
 
     /// What the round has done so far.
     pub fn report(&self) -> SyncReportRecord {
         let r = self.round().map(|r| r.report()).unwrap_or_default();
+        let (locked_from, locked_self, wiped_self) = self
+            .outcome()
+            .map(|o| (o.locked_from.clone(), o.locked_self, o.wiped_self))
+            .unwrap_or_default();
         SyncReportRecord {
             segments_downloaded: r.segments_downloaded,
             records_received: r.records_received,
             segments_uploaded: r.segments_uploaded,
             finished: r.finished,
+            locked_from,
+            locked_self,
+            wipe_ordered: r.wipe_ordered,
+            wiped_self,
+            wiped_reports: r.wiped_reports,
         }
     }
 }
@@ -2116,6 +2263,9 @@ pub fn ext_open(
 
 #[cfg(test)]
 mod items_tests;
+
+#[cfg(test)]
+mod remote_tests;
 
 #[cfg(test)]
 mod tests {

@@ -63,6 +63,8 @@ impl From<KeyletError> for ApiError {
             // A migrating vault needs the password once; the UI falls back to the password field.
             KeyletError::PasswordRequired => Self::new("wrong_password", msg),
             KeyletError::ReadOnly => Self::unsupported(msg),
+            // Another device removed this one and the core erased the vault (ADR 0008 §3).
+            KeyletError::DeviceRemoved => Self::new("device_removed", msg),
             KeyletError::Io { .. } => Self::new("io", msg),
             KeyletError::NoPendingRecovery
             | KeyletError::InvalidInput { .. }

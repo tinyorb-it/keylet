@@ -54,6 +54,16 @@ public enum DeviceStatus: Equatable, Sendable {
     case active, removed, lost
 }
 
+/// Where a removed device's remote wipe stands (ADR 0008 §3).
+public enum DeviceWipeStatus: Equatable, Sendable {
+    /// No wipe was ordered.
+    case none
+    /// "Removed — wipe pending": ordered, no report yet.
+    case pending(since: Date)
+    /// "Device reported wiped on <date>". A report, not proof.
+    case reported(at: Date)
+}
+
 /// One row of the device list.
 public struct DeviceSummary: Equatable, Sendable, Identifiable {
     /// The 16-byte device id.
@@ -70,11 +80,16 @@ public struct DeviceSummary: Equatable, Sendable, Identifiable {
     public let equivocation: Bool
     /// This device holds everything the other device has acknowledged.
     public let upToDate: Bool
+    /// Its remote wipe, if one was ordered.
+    public let wipe: DeviceWipeStatus
+    /// It can receive "Lock all devices"; false shows "Can't receive Lock all yet".
+    public let receivesLockAll: Bool
 
     /// For building values directly, e.g. in tests.
     public init(id: Data, isThisDevice: Bool = false, status: DeviceStatus = .active, trusted: Bool = true,
                 name: String? = nil, platform: String? = nil, model: String? = nil,
-                clockDrift: Bool = false, equivocation: Bool = false, upToDate: Bool = false) {
+                clockDrift: Bool = false, equivocation: Bool = false, upToDate: Bool = false,
+                wipe: DeviceWipeStatus = .none, receivesLockAll: Bool = true) {
         self.id = id
         self.isThisDevice = isThisDevice
         self.status = status
@@ -85,6 +100,8 @@ public struct DeviceSummary: Equatable, Sendable, Identifiable {
         self.clockDrift = clockDrift
         self.equivocation = equivocation
         self.upToDate = upToDate
+        self.wipe = wipe
+        self.receivesLockAll = receivesLockAll
     }
 
     init(_ r: DeviceSummaryRecord) {
@@ -102,5 +119,11 @@ public struct DeviceSummary: Equatable, Sendable, Identifiable {
         clockDrift = r.clockDrift
         equivocation = r.equivocation
         upToDate = r.upToDate
+        wipe = switch r.wipe {
+        case .none: .none
+        case .pending(let ms): .pending(since: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
+        case .reported(let ms): .reported(at: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
+        }
+        receivesLockAll = r.receivesLockAll
     }
 }

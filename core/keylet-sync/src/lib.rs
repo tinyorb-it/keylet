@@ -5,6 +5,7 @@
 #![forbid(unsafe_code)]
 
 mod codec;
+pub mod control;
 pub mod engine;
 pub mod error;
 pub mod hlc;
@@ -17,9 +18,11 @@ pub mod snapshot;
 pub mod state;
 pub mod vv;
 
+pub use control::{Control, ControlState, SignedControl, WipedReport};
 pub use engine::{
-    Candidate, ChangeKey, DeviceFlags, Download, Engine, Export, KeyActions, KeyView, MailboxRef,
-    PendingPasswordChange, PlannedUpload, ReceiveReport,
+    Candidate, ChangeKey, DeviceFlags, Download, Engine, Export, KeyActions, KeyView,
+    LOCK_ALL_INTERVAL_MS, LOCK_ALL_WINDOW_MS, LockAllQueued, MailboxRef, PendingPasswordChange,
+    PlannedUpload, ReceiveReport, WIPE_DELIVERY_MS, WipeOrder, WipeStatus,
 };
 pub use error::Error;
 pub use hlc::{Clock, DRIFT_LIMIT_MS, Hlc};

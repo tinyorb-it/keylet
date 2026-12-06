@@ -46,6 +46,7 @@ private struct GeneralSettings: View {
                 SettingsActionButton(title: "Lock", identifier: "settings.lockNow") { model.lock() }
                     .disabled(model.phase != .unlocked)
             }
+            if model.phase == .unlocked { LockAllRow(model: model) }
             VStack(spacing: 0) {
                 SettingsToggleRow(
                     symbol: "power", hue: SettingsHue.teal, title: "Open at login", detail: loginDetail,
@@ -90,6 +91,41 @@ private struct GeneralSettings: View {
                 }
                 loginStatus = SMAppService.mainApp.status
             })
+    }
+}
+
+// MARK: - Lock all devices (ADR 0008 §2)
+
+/// "Lock all devices": every other device locks when it next syncs. "Lock this device too" starts on. No password;
+/// the core allows one every 30 seconds and says how long to wait.
+struct LockAllRow: View {
+    let model: AppModel
+    @State private var lockSelf = true
+    @State private var sending = false
+
+    var body: some View {
+        VStack(spacing: 0) {
+            SettingsRow(
+                symbol: "lock.rectangle.stack", hue: SettingsHue.indigo, title: "Lock all devices",
+                detail: model.lockAllMessage
+            ) {
+                SettingsActionButton(title: "Lock All", identifier: "settings.lockAll") {
+                    sending = true
+                    let lockSelf = lockSelf
+                    Task {
+                        await model.lockAllDevices(includeSelf: lockSelf)
+                        sending = false
+                    }
+                }
+                .disabled(sending || model.phase != .unlocked)
+            }
+            SettingsDrawer {
+                Toggle("Lock this device too", isOn: $lockSelf)
+                    .toggleStyle(.checkbox)
+                    .keyletType(KeyletTokens.Typography.body)
+                    .accessibilityIdentifier("settings.lockAll.self")
+            }
+        }
     }
 }
 

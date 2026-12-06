@@ -51,6 +51,8 @@ pub enum OpKind {
     VkRotate,
     /// 0x16 VK grant.
     VkGrant,
+    /// 0x18 wipe order for a removed device (ADR 0008 §3).
+    DeviceWipe,
     /// Reserved or unknown: verified, kept, forwarded, no state effect.
     Other(u8),
 }
@@ -67,6 +69,7 @@ impl OpKind {
             Self::PasswordChange => 0x13,
             Self::VkRotate => 0x14,
             Self::VkGrant => 0x16,
+            Self::DeviceWipe => 0x18,
             Self::Other(c) => c,
         }
     }
@@ -82,6 +85,7 @@ impl OpKind {
             0x13 => Self::PasswordChange,
             0x14 => Self::VkRotate,
             0x16 => Self::VkGrant,
+            0x18 => Self::DeviceWipe,
             o => Self::Other(o),
         }
     }
@@ -211,6 +215,16 @@ pub enum OpBody {
         /// Admin signature (body key 1); `None` if absent.
         admin_sig: Option<[u8; ED25519_SIG_LEN]>,
     },
+    /// Orders a removed device to erase its local vault (ADR 0008 §3). Authored next to the
+    /// `device_remove` it names; counts only if that remove is an in-remove.
+    DeviceWipe {
+        /// The device to wipe.
+        device_id: DeviceId,
+        /// `(author, seq)` of the `device_remove` that removed it.
+        remove: (DeviceId, u64),
+        /// Admin signature (body key 2); `None` if absent.
+        admin_sig: Option<[u8; ED25519_SIG_LEN]>,
+    },
     /// Unknown kind with its raw body bytes.
     Other {
         /// Wire kind code.
@@ -232,13 +246,17 @@ impl OpBody {
             Self::PasswordChange { .. } => OpKind::PasswordChange,
             Self::VkRotate { .. } => OpKind::VkRotate,
             Self::VkGrant { .. } => OpKind::VkGrant,
+            Self::DeviceWipe { .. } => OpKind::DeviceWipe,
             Self::Other { kind, .. } => OpKind::Other(*kind),
         }
     }
 
-    /// True for add/remove/lost.
+    /// True for add/remove/lost/wipe.
     pub fn is_device_op(&self) -> bool {
-        matches!(self, Self::DeviceAdd { .. } | Self::DeviceRemove { .. })
+        matches!(
+            self,
+            Self::DeviceAdd { .. } | Self::DeviceRemove { .. } | Self::DeviceWipe { .. }
+        )
     }
 
     /// True for vk_rotate/vk_grant.
@@ -357,6 +375,26 @@ impl OpBody {
                 )];
                 if let Some(sig) = admin_sig {
                     m.push((Value::Int(1), Value::Bytes(sig.to_vec())));
+                }
+                Value::Map(m)
+            }
+            Self::DeviceWipe {
+                device_id,
+                remove,
+                admin_sig,
+            } => {
+                let mut m = vec![
+                    (Value::Int(0), Value::Bytes(device_id.to_vec())),
+                    (
+                        Value::Int(1),
+                        Value::Array(vec![
+                            Value::Bytes(remove.0.to_vec()),
+                            codec::int_value(remove.1),
+                        ]),
+                    ),
+                ];
+                if let Some(sig) = admin_sig {
+                    m.push((Value::Int(2), Value::Bytes(sig.to_vec())));
                 }
                 Value::Map(m)
             }
@@ -503,6 +541,22 @@ impl OpBody {
                     admin_sig: f.get(1).map(|x| codec::array(x)).transpose()?,
                 })
             }
+            OpKind::DeviceWipe => {
+                let n = if codec::pairs(&v)?.len() == 3 { 3 } else { 2 };
+                let f = codec::exact_map(&v, n)?;
+                let [a, s] = codec::items(f[1])? else {
+                    return Err(Error::Malformed("wipe remove"));
+                };
+                let seq = codec::int(s)?;
+                if seq == 0 {
+                    return Err(Error::Malformed("wipe remove"));
+                }
+                Ok(Self::DeviceWipe {
+                    device_id: codec::array(f[0])?,
+                    remove: (codec::array(a)?, seq),
+                    admin_sig: f.get(2).map(|x| codec::array(x)).transpose()?,
+                })
+            }
             OpKind::Other(_) => Err(Error::Malformed("op kind")),
         }
     }
@@ -553,6 +607,13 @@ impl Op {
             },
             OpBody::PasswordChange { deliveries, .. } => OpBody::PasswordChange {
                 deliveries: deliveries.clone(),
+                admin_sig: None,
+            },
+            OpBody::DeviceWipe {
+                device_id, remove, ..
+            } => OpBody::DeviceWipe {
+                device_id: *device_id,
+                remove: *remove,
                 admin_sig: None,
             },
             _ => return None,
@@ -898,6 +959,16 @@ mod tests {
                 device_id: [3; 16],
                 keys: vec![(0, [1; 32]), (1, [0; 32]), (1, [9; 32])],
                 delivery: vec![7, 7],
+            },
+            OpBody::DeviceWipe {
+                device_id: [9; 16],
+                remove: ([1; 16], 5),
+                admin_sig: None,
+            },
+            OpBody::DeviceWipe {
+                device_id: [9; 16],
+                remove: ([1; 16], 5),
+                admin_sig: Some([3; 64]),
             },
         ];
         for body in bodies {
@@ -1260,6 +1331,72 @@ mod tests {
         };
         assert!(dec(&enc(many(1024))).is_ok());
         assert!(dec(&enc(many(1025))).is_err());
+    }
+
+    #[test]
+    fn device_wipe_codec_is_strict_and_admin_signable() {
+        let wipe = |extra: Option<Value>, remove: Value| {
+            let mut m = vec![
+                (Value::Int(0), Value::Bytes(vec![9; 16])),
+                (Value::Int(1), remove),
+            ];
+            if let Some(x) = extra {
+                m.push((Value::Int(2), x));
+            }
+            keylet_cbor::encode(&Value::Map(m))
+        };
+        let good_remove = || Value::Array(vec![Value::Bytes(vec![1; 16]), Value::Int(4)]);
+        assert!(OpBody::decode(OpKind::DeviceWipe, &wipe(None, good_remove())).is_ok());
+        assert!(
+            OpBody::decode(
+                OpKind::DeviceWipe,
+                &wipe(Some(Value::Bytes(vec![1; 64])), good_remove())
+            )
+            .is_ok()
+        );
+        // seq 0, a short author, a wrong-length signature, a 3-entry remove: all rejected.
+        for bad in [
+            wipe(
+                None,
+                Value::Array(vec![Value::Bytes(vec![1; 16]), Value::Int(0)]),
+            ),
+            wipe(
+                None,
+                Value::Array(vec![Value::Bytes(vec![1; 15]), Value::Int(4)]),
+            ),
+            wipe(Some(Value::Bytes(vec![1; 63])), good_remove()),
+            wipe(
+                None,
+                Value::Array(vec![
+                    Value::Bytes(vec![1; 16]),
+                    Value::Int(4),
+                    Value::Int(4),
+                ]),
+            ),
+        ] {
+            assert!(OpBody::decode(OpKind::DeviceWipe, &bad).is_err());
+        }
+        // The admin message binds the named remove but not the signature.
+        let mk = |remove, sig| Op {
+            body: OpBody::DeviceWipe {
+                device_id: [9; 16],
+                remove,
+                admin_sig: sig,
+            },
+            ..put_op(3)
+        };
+        let m = mk(([1; 16], 4), None).admin_message().unwrap();
+        assert_eq!(m, mk(([1; 16], 4), Some([5; 64])).admin_message().unwrap());
+        assert_ne!(m, mk(([1; 16], 5), None).admin_message().unwrap());
+        assert_eq!(m[ADMIN_SIG_CONTEXT.len() + 16 + 16 + 8 + 4 + 8], 0x18);
+        assert!(
+            OpBody::DeviceWipe {
+                device_id: [0; 16],
+                remove: ([0; 16], 1),
+                admin_sig: None
+            }
+            .is_device_op()
+        );
     }
 
     #[test]

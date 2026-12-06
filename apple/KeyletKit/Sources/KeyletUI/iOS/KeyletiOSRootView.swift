@@ -19,6 +19,7 @@ public struct KeyletiOSRootView: View {
             case .noVault: OnboardingView(model: model)
             case .locked: UnlockView(model: model)
             case .unlocked: IOSVaultTabs(model: model).id(model.sessionID)
+            case .removed: RemovedDeviceView(model: model)
             }
         }
         .background(KeyletTokens.Colors.paper)

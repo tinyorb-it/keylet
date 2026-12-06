@@ -112,6 +112,8 @@ public struct PocketView: View {
             case .unlocked:
                 PocketMain(model: model)
                     .id(model.sessionID)
+            case .removed:
+                RemovedDeviceView(model: model, compact: true)
             }
         }
         .frame(width: KeyletTokens.Layout.panelWidth)

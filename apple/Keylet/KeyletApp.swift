@@ -54,6 +54,7 @@ extension KeyletAppContext {
         }
         #endif
         model.extensionBridge = bridge
+        service.wipeExecutor.addFiles(bridge.pairingFiles)
         model.onPhaseChange = { phase in bridge.lockChanged(locked: phase != .unlocked) }
         bridge.start()
     }
@@ -70,7 +71,10 @@ final class KeyletAppDelegate: NSObject, NSApplicationDelegate {
         }
         #endif
         let context = KeyletAppContext.shared
-        context.pocket = PocketController(model: context.model)
+        let pocket = PocketController(model: context.model)
+        context.pocket = pocket
+        // A remote lock closes the Pocket (ADR 0008 §2); the vault window shows the lock screen on its own.
+        context.model.onRemoteLock = { [weak pocket] in pocket?.close(trigger: .keyboard) }
         // SwiftUI skips the vault window's `.presented` launch behaviour when state restoration comes back empty
         // (e.g. -ApplePersistenceIgnoreState). A reopen event to this process brings it, as a Dock click would.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { Self.presentVaultWindowIfMissing() }
@@ -194,6 +198,8 @@ struct KeyletCommands: Commands {
         CommandMenu("Vault") {
             Button("Lock Keylet") { model.lock() }
                 .keyboardShortcut("l")
+                .disabled(model.phase != .unlocked)
+            Button("Lock All Devices…") { LockAllPrompt.run(model: model) }
                 .disabled(model.phase != .unlocked)
             Button("Sync Now") { Task { await model.syncNow() } }
                 .keyboardShortcut("s", modifiers: [.command, .shift])

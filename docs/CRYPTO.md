@@ -175,6 +175,11 @@ Data that belongs to this device only: never an item, never an op, never in a sn
 - **Failure.** A record that does not open or parse reads as empty and the next write replaces it. It is a convenience, not data anyone depends on.
 - **Clearing** deletes the row (`secure_delete` is on, §5.5). Locking drops the keys; nothing is cached in memory.
 - **Not in the test vectors.** Same primitives as every other kind; the context binding is covered by unit tests.
+- **Agent Bridge records (ADR 0009).** Two more names, same envelope and key:
+  - `agents`: CBOR `[1, [[id, label, client, created_ms, may_list_all, paused], …]]`, padded to a 4 KiB floor. `id` is the random 32-hex agent id written into the MCP config, a label rather than a credential.
+  - `agent_audit`: CBOR `[1, [[at_ms, agent_id, agent_label, action, item_id, item_title, origin, detail], …]]`, newest first, padded to a 32 KiB floor. It is kept for at least 90 days (entries older than 400 days or beyond 5 000 go). It never holds a secret or a username. Origins of fills are what the extension read from the tab, not what the agent said.
+  - **Grants are never stored.** They live in the app's memory, bound to one `keylet-agent` connection, and end on lock.
+  - **Failure.** A record that doesn't open reads as empty, as above. For `agents` that means agents must be connected again.
 ### 5.8 Website icon cache (Windows, round 8 #28)
 The Windows app keeps the same kind of per-device cache as §5.6 under `<vault folder>/cache/site-icons/`. Same design, different cipher (the Windows app already links XChaCha20-Poly1305; no new primitive is introduced):
 - **Keys.** HKDF-SHA256 over `KeyletVault::unlock_secret()` (32 bytes), `salt = vault_id`, `info = "keylet/v1/desktop/site-icons/content"` and `"…/name"`. Held only while unlocked: the `vault-locked` event drops them and everything decrypted.

@@ -7,7 +7,6 @@
 use super::{UnlockedVault, now_ms};
 use crate::Error;
 use keylet_cbor::Value;
-use keylet_crypto::{Kind, Lrk, aad, open, padding, peek_header, seal};
 use zeroize::Zeroizing;
 
 /// Values kept.
@@ -101,40 +100,17 @@ fn decode(bytes: &[u8]) -> Option<Vec<GeneratorEntry>> {
 }
 
 impl UnlockedVault {
-    fn local_aad(&self) -> Vec<u8> {
-        aad::local_record(&self.meta.vault_id, RECORD_NAME.as_bytes())
-    }
-
-    /// Opens a local record with whichever key of its epoch the ring holds. `None` when it
-    /// cannot be opened (a key we never had, tampering, a record from another vault).
-    fn open_local(&self, blob: &[u8]) -> Option<Zeroizing<Vec<u8>>> {
-        let (_, epoch) = peek_header(blob).ok()?;
-        let ctx = self.local_aad();
-        self.engine.key_ring().at_epoch(epoch).find_map(|(_, vk)| {
-            let k = Lrk::derive(vk, &self.meta.vault_id, epoch);
-            open(Kind::LocalRecord, &k, epoch, blob, &ctx).ok()
-        })
-    }
-
     fn read_generator(&self) -> Result<Vec<GeneratorEntry>, Error> {
-        let Some(blob) = self.store.local_record(RECORD_NAME)? else {
-            return Ok(Vec::new());
-        };
         // A record that does not open or parse reads as empty: it is a convenience, not data
         // anyone depends on, and the next write replaces it.
-        let entries = self
-            .open_local(&blob)
-            .and_then(|pt| padding::unpad(&pt, RECORD_FLOOR).ok().and_then(decode));
-        Ok(entries.unwrap_or_default())
+        Ok(self
+            .local_record(RECORD_NAME, RECORD_FLOOR)?
+            .and_then(|pt| decode(&pt))
+            .unwrap_or_default())
     }
 
     fn write_generator(&self, entries: &[GeneratorEntry]) -> Result<(), Error> {
-        let (epoch, _) = self.engine.write_key();
-        let k = Lrk::derive(self.engine.write_vk(), &self.meta.vault_id, epoch);
-        let padded = padding::pad(&encode(entries), RECORD_FLOOR);
-        let blob = seal(Kind::LocalRecord, &k, epoch, &padded, &self.local_aad())?;
-        self.store.put_local_record(RECORD_NAME, &blob)?;
-        Ok(())
+        self.put_local_record(RECORD_NAME, &encode(entries), RECORD_FLOOR)
     }
 
     /// The generated values this device remembers, newest first, at most
@@ -166,7 +142,7 @@ impl UnlockedVault {
 
     /// Forgets every remembered value.
     pub fn clear_generator_history(&mut self) -> Result<(), Error> {
-        self.store.delete_local_record(RECORD_NAME)?;
+        self.remove_local_record(RECORD_NAME)?;
         Ok(())
     }
 }

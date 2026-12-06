@@ -12,6 +12,7 @@ import { sameSite } from "./site.ts";
 import { DEFAULT_PREFS, pagePrefs, parsePrefs } from "./prefs.ts";
 import type { Prefs } from "./prefs.ts";
 import { createStepUsers } from "./userstep.ts";
+import { createAgentBg, inspectPage, judge } from "./agent-bg.ts";
 import type {
   ActiveTabMatches, AnyRequest, CopyField, ListItem, MatchItem, Phase, Response, SaveInfo, StateChanged, ToContent,
   UiState, ItemInfo, TotpInfo,
@@ -246,6 +247,9 @@ async function onFrame(frame: { t: "m"; d: string }): Promise<void> {
       return;
     } else if (o.ev === "fill") {
       if (typeof o.item_id === "string" && typeof o.origin === "string") void onFillEvent(o.item_id, o.origin);
+      return;
+    } else if (o.ev === "agent") {
+      agentBg.onEvent(o);
       return;
     }
     broadcast();
@@ -605,6 +609,28 @@ async function onFillEvent(itemId: string, origin: string): Promise<void> {
     /* nothing to fill into */
   }
 }
+
+// ---------------------------------------------------------------- Agent Bridge fills (ADR 0009, agent-bg.ts)
+const agentBg = createAgentBg({
+  request: (op, args) => sendRequest(op, args, REQ_TIMEOUT),
+  async tabsOn(origin) {
+    const tabs = await chrome.tabs.query({ active: true });
+    const win = await chrome.windows.getLastFocused().catch(() => null);
+    return tabs
+      .filter((t) => typeof t.id === "number" && !t.incognito && originOf(t.url) === origin)
+      .sort((a, b) => Number(b.windowId === win?.id) - Number(a.windowId === win?.id))
+      .map((t) => t.id!);
+  },
+  async inspect(tabId, origin, kind) {
+    const [r] = await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, func: inspectPage, args: [kind] });
+    if (!r || !r.result || typeof r.documentId !== "string") return null;
+    return { ...judge(origin, r.result), documentId: r.documentId };
+  },
+  async deliver(tabId, documentId, msg) {
+    const r = (await chrome.tabs.sendMessage(tabId, msg, { documentId })) as { ok?: boolean } | undefined;
+    return r?.ok === true;
+  },
+});
 
 // ---------------------------------------------------------------- tokens
 interface MenuToken {

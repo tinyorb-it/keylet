@@ -80,3 +80,37 @@ Independent threat-model review of §2–§4 with the v1 tool set of §6 (`list_
 - **Build v1 with the honest promise** (review B1): Keylet's tools never return a secret, every use is approved and logged; the app and docs say plainly that an agent which controls the browser or has a shell on the same account could still read what is filled. The review's text fixes (exact origin, top frame, https, no forced fill; grants bound to one bridge connection, device-local; prompt-text rules; rate limits) are part of v1.
 - **`list_credentials`:** the agent may list titles and sites of the whole vault **after a one-time consent per agent connection** (revocable in Settings › Agents); without that consent it must pass `site`. Never usernames unmasked, never secrets.
 - **Next:** the owner wants the stronger guarantee, "the AI never sees any data, all handled by Keylet", pursued through the extension and Keylet itself (isolation rather than promises). Designed separately in ADR 0012 before v2.
+
+## 8. Build notes (v1, 2026-12-06)
+**Promise (in the app and docs):** "Keylet's tools never give an agent a password, but an agent that controls your browser or has a shell on your account can still read a password Keylet fills."
+
+**Pieces:**
+- `core/keylet-agent-host` is the sans-IO broker. It holds grants, prompts, rate limits, the audit log and `list` consent, and is shared by every platform. The Mac drives it through `AgentBroker` (keylet-ffi).
+- `core/keylet-agent` is the stdio MCP server. It speaks the legacy `initialize` handshake and the 2026-07-28 per-request era. It has the four tools and talks to the app over `ag.sock`, framed u32 big-endian plus JSON.
+- On the Mac, `ag.sock` sits next to `kx.sock` in the container, with the same-user check. The peer's audit token (`LOCAL_PEERTOKEN`) is also checked against the designated requirement of the `keylet-agent` embedded in the app. With ad-hoc signing that requirement is its cdhash. DEBUG builds without the helper fall back to the uid check only, marked unverified.
+
+**Fill path (security review of ADR 0012: S4, S5, S1):**
+1. The broker emits `Fill`.
+2. The app picks the extension connection whose latest `active_site` is exactly the granted origin. Strict mode asks for Touch ID first.
+3. The app routes the call to that connection and sends `{"ev":"agent","call":"fill",…}`.
+4. The extension's background finds the active tab on that origin and inspects its top document:
+   - https only.
+   - For every form holding the fields, and for every submit button's `formaction`/`formmethod`/`formtarget`: no `get` or `dialog` method, target `_self` only, an https action on the same site.
+5. Only then does the extension send `agent_fill`. The app releases the secret only to the routed connection, and only the granted fields: the TOTP code needs its own `totp_fill` call and a grant that covers it.
+6. The extension delivers to that `documentId`; content.js re-checks the origin. The extension then reports `agent_result`.
+
+The owner's own fill paths (popup, ⇧⌘L, menu bar) are unchanged, and no agent path reaches them.
+
+**Limits:**
+- 3 pending prompts per connection.
+- 10 prompts per agent per hour; past that the agent pauses until the owner resumes it.
+- 3 fills per agent, per origin, per kind every 10 minutes, counted when the secret is released.
+- Prompts time out after 60 s in the UI (75 s in the broker). A call times out after 90 s.
+
+**Deviations from the text above:**
+- `list_credentials` shows masked usernames (`m•••@g•••.com`) rather than none.
+- A one-use grant also expires after 15 min.
+- Strict mode gates agent fills only.
+- The extension's form check compares registrable domains with its own small suffix list, not the app's PSL.
+- Windows and Linux have the broker, `keylet-agent` and the strict-mode host frame, but no app-side server or UI yet.
+

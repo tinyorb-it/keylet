@@ -4,8 +4,31 @@ import Dispatch
 import Foundation
 import os
 
-/// The Unix-socket transport for `ExtensionBridgeCore` (ADR 0006 §1): u32 big-endian length, then JSON.
-/// One reader thread per connection (a handful at most: one per browser profile).
+/// Who is on the other end of an accepted socket. Always the same user; `codeVerified` when the peer's code
+/// signature also passed the server's check (the Agent Bridge's `keylet-agent`, ADR 0009).
+public struct SocketPeer: Sendable, Equatable {
+    public var pid: pid_t?
+    public var codeVerified: Bool
+    public init(pid: pid_t?, codeVerified: Bool) {
+        self.pid = pid
+        self.codeVerified = codeVerified
+    }
+}
+
+/// What a socket server hands its connections to.
+protocol SocketEndpoint: Sendable {
+    /// A new connection. Nil refuses it (the server closes the socket).
+    func open(_ sink: any ExtensionConnection, peer: SocketPeer) async -> Int?
+    func receive(_ id: Int, frame: Data) async
+    func disconnect(_ id: Int) async
+}
+
+extension ExtensionBridgeCore: SocketEndpoint {
+    func open(_ sink: any ExtensionConnection, peer: SocketPeer) async -> Int? { connect(sink) }
+}
+
+/// The Unix-socket transport for `ExtensionBridgeCore` (ADR 0006 §1) and the Agent Bridge (ADR 0009): u32
+/// big-endian length, then JSON. One reader thread per connection (a handful at most).
 final class ExtensionSocketServer: @unchecked Sendable {
     static let maxInboundFrame = 64 * 1024
     static let maxConnections = 32
@@ -18,17 +41,31 @@ final class ExtensionSocketServer: @unchecked Sendable {
         case socket(String)
     }
 
-    private let core: ExtensionBridgeCore
+    private let endpoint: any SocketEndpoint
     private let path: String
+    /// Decides on a same-user peer (its descriptor): nil refuses it.
+    private let admit: @Sendable (Int32) -> SocketPeer?
     private let log = Logger(subsystem: "app.keylet.Keylet", category: "extension")
     private let lock = NSLock()
     private var listenFD: Int32 = -1
     private var source: DispatchSourceRead?
     private var live: [ObjectIdentifier: SocketConnection] = [:]
 
-    init(core: ExtensionBridgeCore, path: String) {
-        self.core = core
+    convenience init(core: ExtensionBridgeCore, path: String) {
+        self.init(endpoint: core, path: path, admit: { SocketPeer(pid: Self.peerPID($0), codeVerified: false) })
+    }
+
+    init(endpoint: any SocketEndpoint, path: String, admit: @escaping @Sendable (Int32) -> SocketPeer?) {
+        self.endpoint = endpoint
         self.path = path
+        self.admit = admit
+    }
+
+    /// The peer's process id (`LOCAL_PEERPID`).
+    static func peerPID(_ fd: Int32) -> pid_t? {
+        var pid: pid_t = 0
+        var len = socklen_t(MemoryLayout<pid_t>.size)
+        return getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) == 0 ? pid : nil
     }
 
     func start() throws {
@@ -90,7 +127,7 @@ final class ExtensionSocketServer: @unchecked Sendable {
             var uid: uid_t = 0
             var gid: gid_t = 0
             guard getpeereid(fd, &uid, &gid) == 0, uid == geteuid(),
-                lock.withLock({ live.count }) < Self.maxConnections
+                lock.withLock({ live.count }) < Self.maxConnections, let peer = admit(fd)
             else {
                 close(fd)
                 continue
@@ -101,18 +138,22 @@ final class ExtensionSocketServer: @unchecked Sendable {
             setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &on, socklen_t(MemoryLayout<Int32>.size))
             var timeout = timeval(tv_sec: 5, tv_usec: 0)
             setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
-            serve(SocketConnection(fd: fd))
+            serve(SocketConnection(fd: fd), peer: peer)
         }
     }
 
-    private func serve(_ conn: SocketConnection) {
+    private func serve(_ conn: SocketConnection, peer: SocketPeer) {
         lock.withLock { live[ObjectIdentifier(conn)] = conn }
         let (frames, continuation) = AsyncStream.makeStream(of: Data.self)
-        let core = core
+        let endpoint = endpoint
         Task {
-            let id = await core.connect(conn)
-            for await frame in frames { await core.receive(id, frame: frame) }
-            await core.disconnect(id)
+            guard let id = await endpoint.open(conn, peer: peer) else {
+                conn.close()
+                for await _ in frames {}
+                return
+            }
+            for await frame in frames { await endpoint.receive(id, frame: frame) }
+            await endpoint.disconnect(id)
             conn.close()
         }
         let thread = Thread { [weak self] in

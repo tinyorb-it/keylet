@@ -13,6 +13,20 @@ public protocol ExtensionHost: Sendable {
 
 public enum ExtensionCopyField: String, Sendable { case username, password, totp }
 
+/// What the Agent Bridge (ADR 0009) answers to the extension's `agent_fill`: the granted fields only, or a
+/// refusal code. Owner-initiated fills never come through here (S1).
+public enum AgentRelease: Sendable {
+    case secret(username: String, password: String, totp: String)
+    case refused(String)
+}
+
+/// The Agent Bridge's side of the extension channel. The bridge core forwards `agent_fill` and `agent_result`
+/// with the connection they came on; the handler checks that it routed that call to that connection.
+public protocol ExtensionAgentHandler: Sendable {
+    func release(conn: Int, callID: String, origin: String, tabID: Int64) async -> AgentRelease
+    func result(conn: Int, callID: String, filled: Bool, reason: String) async
+}
+
 /// The site a browser last reported through `active_site` (ADR 0006 §8).
 struct ActiveSite: Equatable, Sendable {
     var origin: ExtensionOrigin?
@@ -63,6 +77,10 @@ public actor ExtensionBridgeCore {
         var owesUnlocked = false
         /// What `active_site` last said (§8).
         var site: ActiveSite?
+        /// The native-messaging host reported that its browser runs under automation (ADR 0009 strict mode).
+        var automation = false
+        /// Any frame arrived; the host's frame counts only as the very first one.
+        var gotFrame = false
     }
 
     private let service: VaultService
@@ -81,6 +99,8 @@ public actor ExtensionBridgeCore {
     private var lastPrune = Date.distantPast
     /// What the owner asked the extension to do on pages (blocked sites, inline list). Set by the app.
     private var preferences = ExtensionPreferences.default
+    /// The Agent Bridge, when it runs (ADR 0009).
+    private var agent: (any ExtensionAgentHandler)?
 
     init(
         service: VaultService, store: ExtensionStore, host: any ExtensionHost, appVersion: String,
@@ -198,15 +218,50 @@ public actor ExtensionBridgeCore {
         return true
     }
 
+    // MARK: Agent Bridge (ADR 0009)
+
+    public func setAgentHandler(_ handler: (any ExtensionAgentHandler)?) { agent = handler }
+
+    /// Whether the browser behind `connection` runs under automation (strict mode).
+    public func isAutomated(_ connection: Int) -> Bool { conns[connection]?.automation ?? false }
+
+    /// The confirmed session whose latest `active_site` is exactly `origin`: the most recently reported one,
+    /// focused first. Nil when no browser is on that origin.
+    public func agentTarget(origin: String) -> (connection: Int, automated: Bool)? {
+        var best: (id: Int, site: ActiveSite)?
+        for (id, c) in conns {
+            guard case .session(_, true) = c.stage, let s = c.site, s.origin?.string == origin else { continue }
+            if let b = best, (b.site.focused ? 1 : 0, b.site.reportedAt, b.id) >= (s.focused ? 1 : 0, s.reportedAt, id) {
+                continue
+            }
+            best = (id, s)
+        }
+        guard let best else { return nil }
+        return (best.id, conns[best.id]?.automation ?? false)
+    }
+
+    /// Sends an agent fill to one browser (sealed `{"ev":"agent","call":"fill",...}`). The extension finds the
+    /// tab on `origin`, checks the form, then asks for the secret with `agent_fill`. False when the session is gone.
+    public func sendAgentFill(connection: Int, callID: String, origin: String, kind: String) -> Bool {
+        guard case .session(_, true) = conns[connection]?.stage, !locked else { return false }
+        sendSealed(connection, ["ev": "agent", "call": "fill", "call_id": callID, "origin": origin, "kind": kind])
+        return true
+    }
+
     // MARK: Frames
 
     /// One frame from connection `id`. Frames of one connection must be delivered in order, one at a time.
     public func receive(_ id: Int, frame: Data) async {
         guard let conn = conns[id] else { return }
+        conns[id]?.gotFrame = true
         guard let obj = (try? JSONSerialization.jsonObject(with: frame)) as? [String: Any],
             let t = obj["t"] as? String
         else { return drop(id) }
         switch (conn.stage, t) {
+        // The native-messaging host's own report, before anything from the browser (the host drops a `host`
+        // message coming from the extension, so a second one is a fault).
+        case (.fresh, "host") where !conn.gotFrame && obj["v"] as? Int == 1:
+            conns[id]?.automation = obj["automation"] as? Bool == true
         case (.fresh, "pair1"): await pair(id, obj)
         case (.fresh, "open"): open(id, obj)
         case (.session(let s, _), "m"): await sealedFrame(id, session: s, obj)
@@ -348,6 +403,8 @@ public actor ExtensionBridgeCore {
             return out
         } catch let e as RequestError {
             return fail(id, e.rawValue)
+        } catch let e as AgentRefusal {
+            return fail(id, e.code)
         } catch let e as VaultError {
             switch e {
             case .locked: return fail(id, "locked")
@@ -369,6 +426,9 @@ public actor ExtensionBridgeCore {
     private enum RequestError: String, Error {
         case locked, not_found, no_match, bad_request, denied, busy
     }
+
+    /// The broker's refusal code for `agent_fill` (letters, digits and `_` only).
+    private struct AgentRefusal: Error { let code: String }
 
     private func isLocked() async -> Bool {
         if locked { return true }
@@ -520,6 +580,27 @@ public actor ExtensionBridgeCore {
             let title = Self.cleanTitle(req["title"] as? String)
             conns[conn]?.site = ActiveSite(
                 origin: origin, focused: req["focused"] as? Bool ?? false, title: title, reportedAt: now())
+            return [:]
+
+        // The Agent Bridge (ADR 0009, S4): the secret for one routed agent call, only the granted fields. The
+        // broker checks that this call went to this connection and that `origin` is the granted one.
+        case "agent_fill":
+            guard let agent else { throw RequestError.bad_request }
+            let callID = try str(req, "call_id")
+            let origin = try str(req, "origin")
+            guard let tab = req["tab_id"] as? Int else { throw RequestError.bad_request }
+            switch await agent.release(conn: conn, callID: callID, origin: origin, tabID: Int64(tab)) {
+            case .secret(let username, let password, let totp):
+                return ["username": username, "password": password, "totp": totp]
+            case .refused(let code):
+                throw AgentRefusal(code: code)
+            }
+
+        case "agent_result":
+            guard let agent else { throw RequestError.bad_request }
+            let callID = try str(req, "call_id")
+            guard let filled = req["filled"] as? Bool else { throw RequestError.bad_request }
+            await agent.result(conn: conn, callID: callID, filled: filled, reason: req["reason"] as? String ?? "")
             return [:]
 
         case "passkey_candidates":

@@ -98,6 +98,10 @@ public final class AppModel {
     }
     /// Called on every phase change (the browser bridge follows lock and unlock through it).
     @ObservationIgnored public var onPhaseChange: ((Phase) -> Void)?
+    /// Settings › Agents, when the Agent Bridge runs (ADR 0009). Set once at launch.
+    #if os(macOS)
+    @ObservationIgnored public var agents: AgentsModel?
+    #endif
     /// The browser extension channel (macOS app); Settings › Browser lists its paired browsers.
     @ObservationIgnored public var extensionBridge: ExtensionBridge? {
         didSet { pushExtensionPreferences() }

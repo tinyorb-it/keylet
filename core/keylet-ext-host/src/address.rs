@@ -55,10 +55,58 @@ pub fn default_name(namespace: Option<&str>) -> io::Result<SocketName> {
     default_name_impl(ns)
 }
 
+/// Where the app listens for `keylet-agent` (ADR 0009): `ag.sock` next to `kx.sock`, or the
+/// named pipe `keylet-ag-<SID>`. On macOS it is the Mac app's container, where its Swift server
+/// listens (`~/Library/Containers/app.keylet.Keylet/Data/Library/Application Support/ag.sock`).
+pub fn agent_name(namespace: Option<&str>) -> io::Result<SocketName> {
+    let ns = namespace.filter(|n| namespace_ok(n));
+    agent_name_impl(ns)
+}
+
+#[cfg(target_os = "macos")]
+fn agent_name_impl(ns: Option<&str>) -> io::Result<SocketName> {
+    let file = ns.map_or_else(|| "ag.sock".to_owned(), |n| format!("{n}-ag.sock"));
+    let home = std::env::var_os("HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no HOME"))?;
+    // A sandboxed helper may already have the container as its home.
+    let container = std::path::Path::new("Library/Containers/app.keylet.Keylet/Data");
+    let data = if home.ends_with(container) {
+        home
+    } else {
+        home.join(container)
+    };
+    Ok(SocketName::File(
+        data.join("Library").join("Application Support").join(file),
+    ))
+}
+
+#[cfg(all(unix, not(target_os = "macos")))]
+fn agent_name_impl(ns: Option<&str>) -> io::Result<SocketName> {
+    let file = ns.map_or_else(|| "ag.sock".to_owned(), |n| format!("{n}-ag.sock"));
+    Ok(SocketName::File(runtime_dir()?.join(file)))
+}
+
+#[cfg(windows)]
+fn agent_name_impl(ns: Option<&str>) -> io::Result<SocketName> {
+    let sid = sid::current_user_sid()?;
+    Ok(SocketName::Pipe(match ns {
+        Some(n) => format!("keylet-ag-{n}-{sid}"),
+        None => format!("keylet-ag-{sid}"),
+    }))
+}
+
 #[cfg(unix)]
 fn default_name_impl(ns: Option<&str>) -> io::Result<SocketName> {
-    use std::ffi::OsString;
     let file = ns.map_or_else(|| "kx.sock".to_owned(), |n| format!("{n}-kx.sock"));
+    Ok(SocketName::File(runtime_dir()?.join(file)))
+}
+
+/// `$XDG_RUNTIME_DIR/keylet`, else `~/.local/state/keylet`.
+#[cfg(unix)]
+fn runtime_dir() -> io::Result<PathBuf> {
+    use std::ffi::OsString;
     let abs = |v: Option<OsString>| v.map(PathBuf::from).filter(|p| p.is_absolute());
     let dir = match abs(std::env::var_os("XDG_RUNTIME_DIR")).filter(|p| !p.as_os_str().is_empty()) {
         Some(run) => run.join("keylet"),
@@ -69,7 +117,7 @@ fn default_name_impl(ns: Option<&str>) -> io::Result<SocketName> {
             home.join(".local").join("state").join("keylet")
         }
     };
-    Ok(SocketName::File(dir.join(file)))
+    Ok(dir)
 }
 
 #[cfg(windows)]
@@ -183,6 +231,18 @@ mod tests {
         assert_eq!(
             default_name(None).unwrap(),
             SocketName::File("/home/u/.local/state/keylet/kx.sock".into())
+        );
+        #[cfg(target_os = "macos")]
+        assert_eq!(
+            agent_name(None).unwrap(),
+            SocketName::File(
+                "/home/u/Library/Containers/app.keylet.Keylet/Data/Library/Application Support/ag.sock".into()
+            )
+        );
+        #[cfg(not(target_os = "macos"))]
+        assert_eq!(
+            agent_name(Some("t1")).unwrap(),
+            SocketName::File("/home/u/.local/state/keylet/t1-ag.sock".into())
         );
     }
 }

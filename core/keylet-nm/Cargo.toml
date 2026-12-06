@@ -9,6 +9,7 @@ description = "Native-messaging host: relays the browser extension (stdio) to th
 
 [dependencies]
 keylet-ext-host = { path = "../keylet-ext-host" }
+keylet-agent-host = { path = "../keylet-agent-host" }
 interprocess = "=2.4.3"
 serde_json = "=1.0.154"
 

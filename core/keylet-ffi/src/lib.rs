@@ -15,9 +15,15 @@ mod big_alloc;
 #[global_allocator]
 static GLOBAL: big_alloc::BigAlloc = big_alloc::BigAlloc;
 
+mod agent;
 mod items;
 mod pairing;
 mod remote;
+pub use agent::{
+    AgentAccessPrompt, AgentAuditRecord, AgentBroker, AgentClient, AgentConnectionInfo,
+    AgentConsentPrompt, AgentDecision, AgentEffect, AgentFillKind, AgentFillOrder, AgentFillSecret,
+    AgentGrantInfo, AgentInfo, AgentPeer, AgentReleaseResult, AgentScope,
+};
 pub use remote::{DeviceWipeRecord, LockAllReport, RemoteLockRecord, WipeExecutor};
 
 use std::path::Path;

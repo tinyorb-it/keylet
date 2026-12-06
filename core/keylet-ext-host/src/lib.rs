@@ -19,7 +19,7 @@ pub mod store;
 pub mod usage;
 pub mod vault;
 
-pub use address::{SocketName, default_name};
+pub use address::{SocketName, agent_name, default_name};
 pub use core::{BridgeCore, BrowserSite, ConnId, ConnSink, format_sas};
 pub use origin::ExtensionOrigin;
 pub use ranking::{SiteRow, SiteSections};

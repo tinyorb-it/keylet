@@ -1234,6 +1234,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "keylet-agent"
+version = "0.0.0"
+dependencies = [
+ "interprocess",
+ "keylet-crypto",
+ "keylet-ext-host",
+ "keylet-ffi",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "keylet-agent-host"
 version = "0.0.0"
 dependencies = [

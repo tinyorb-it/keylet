@@ -18,6 +18,7 @@ members = [
     "keylet-ext-host",
     "keylet-nm",
     "keylet-agent-host",
+    "keylet-agent",
     "keylet-platform",
 ]
 

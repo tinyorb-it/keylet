@@ -86,11 +86,11 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
                 }
             }
             "lock_all" => {
-                if let Some(s) = app.try_state::<AppState>() {
-                    if s.is_unlocked() {
-                        TauriShell(app.clone()).show_main();
-                        s.hub().ask_lock_all();
-                    }
+                if let Some(s) = app.try_state::<AppState>()
+                    && s.is_unlocked()
+                {
+                    TauriShell(app.clone()).show_main();
+                    s.hub().ask_lock_all();
                 }
             }
             "quit" => app.exit(0),

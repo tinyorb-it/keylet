@@ -330,13 +330,16 @@ fn plant(d: &Device) -> Vec<PathBuf> {
         d.app
             .quick_enable(QuickMethodId::Session, PW.into())
             .unwrap();
+        files.push(
+            keylet_platform::quick::blob_path(&dir, keylet_platform::quick::Method::Session, id)
+                .unwrap(),
+        );
     }
-    files.extend([
-        keylet_platform::devkeys::file_path(&dir, id).unwrap(),
-        keylet_platform::quick::blob_path(&dir, keylet_platform::quick::Method::Session, id)
-            .unwrap(),
-        dir.join(format!(".keylet-pw-boot-{id}.json")),
-    ]);
+    files.push(keylet_platform::devkeys::file_path(&dir, id).unwrap());
+    // Written only where the OS reports a boot time (see `boot.rs`).
+    if cfg!(any(windows, target_os = "linux")) {
+        files.push(dir.join(format!(".keylet-pw-boot-{id}.json")));
+    }
     files
 }
 

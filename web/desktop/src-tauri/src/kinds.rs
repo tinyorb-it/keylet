@@ -83,6 +83,7 @@ fn subtitle_of_identity(i: &core::IdentityRecord) -> String {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn summary(
     id: &str,
     title: &str,
@@ -239,6 +240,7 @@ impl ItemDetail {
 /// sent as "" is cleared. The two card expiry fields are always taken as sent (null = unknown).
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
+#[allow(clippy::large_enum_variant)] // deserialized once per save; boxing buys nothing
 pub enum OtherDraft {
     Note(NoteDraft),
     Card(CardDraft),

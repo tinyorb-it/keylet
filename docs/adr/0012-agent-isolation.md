@@ -273,3 +273,9 @@ Independent review of this ADR (body, owner answers, amendments) with `0012-spik
 - **RQ3. What a trip-wire hit does.** Recommended: end the connection's browser session and require Touch ID / Hello to turn browser tools back on (one bit per approval). Alternative: pause only that tab and ask the user, which is friendlier on a buggy site but lets the agent keep probing on other tabs of the same session.
 
 **Verdict: Approved with required changes.** B1 and S1–S10 are fixed in the text above and must land in Phase 2a as written; the build may start once the owner answers RQ1–RQ3. Each release still needs its own security review (§11).
+
+## Owner answers to the review (2026-12-06)
+- RQ1: usernames are masked best-effort and are **not** part of the promise.
+- RQ2: add the optional `declarativeNetRequestWithHostAccess` permission so the per-site question is asked before the page loads.
+- RQ3: when a page shows a password, **end the agent's browser session** everywhere; turning it back on needs Touch ID / Windows Hello.
+With these, the review's required changes are settled and Phase 1 → 2a may be built.

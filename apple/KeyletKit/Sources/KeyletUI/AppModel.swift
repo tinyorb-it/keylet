@@ -64,7 +64,9 @@ public enum SyncStatus: Equatable, Sendable {
 /// Holds no passwords. Anything decrypted is cleared on `lock()`.
 @MainActor @Observable
 public final class AppModel {
-    public enum Phase: Equatable, Sendable { case starting, noVault, locked, unlocked }
+    /// `removed`: another device removed this one and it erased its copy (ADR 0008 §3); the app shows
+    /// "This device was removed from the vault" until the person moves on to setting up again.
+    public enum Phase: Equatable, Sendable { case starting, noVault, locked, unlocked, removed }
 
     public private(set) var phase: Phase = .starting {
         didSet { if phase != oldValue { onPhaseChange?(phase) } }
@@ -196,6 +198,17 @@ public final class AppModel {
     @ObservationIgnored private var syncDebounceTask: Task<Void, Never>?
 
     public private(set) var syncStatus: SyncStatus = .off
+
+    // MARK: Remote lock state (ADR 0008)
+
+    /// "Locked from <device>": another device locked this one. Shown on the unlock screen until the next unlock.
+    public private(set) var remoteLockNotice: RemoteLock?
+    /// What the last "Lock all devices" did, in one sentence for the line under the button.
+    public private(set) var lockAllMessage: String?
+    /// Called when another device locks this one, before the lock (the Mac closes the Pocket).
+    @ObservationIgnored public var onRemoteLock: (() -> Void)?
+    /// The clipboard write a remote lock clears if it is still there.
+    @ObservationIgnored private var lastClipboardToken: Int?
 
     // MARK: Quick unlock state (macOS only in effect; plain values so @Observable tracks them)
 
@@ -692,6 +705,122 @@ public final class AppModel {
         return false
     }
 
+    /// Removes the devices `ids`, orders each to erase its copy and rotates the vault key, in one transaction
+    /// (ADR 0008 §3). Same back-off rules as `removeDevice`; on success the order goes out promptly.
+    public func wipeDevices(ids: [Data], password: String) async -> Bool {
+        guard !isWorking, !ids.isEmpty else { return false }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await service.wipeDevices(ids: ids, password: password)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            await refreshDevices()
+            scheduleSync()
+            return true
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        return false
+    }
+
+    /// Locks every other device (ADR 0008 §2): queues the request, sends it in a sync round now, then locks this
+    /// device too when `includeSelf` ("Lock this device too", on by default). No password. At most once per 30 s.
+    /// The outcome is in `lockAllMessage`.
+    public func lockAllDevices(includeSelf: Bool) async {
+        guard phase == .unlocked else { return }
+        lockAllMessage = nil
+        let queued: LockAllReport
+        do {
+            // The app locks itself after the round rather than asking the core to: a round already running when
+            // this was queued may end before it sends the request.
+            queued = try await service.lockAllDevices(includeSelf: false)
+        } catch VaultError.tooManyAttempts(let ms) {
+            let s = max(1, (ms + 999) / 1000)
+            lockAllMessage = "You just locked all devices. Try again in \(s) \(s == 1 ? "second" : "seconds")."
+            return
+        } catch VaultError.readOnly {
+            lockAllMessage = "This device can't lock the others: it isn't an active device of this vault."
+            return
+        } catch {
+            handle(error)
+            return
+        }
+        var sent = false
+        if syncServer != nil {
+            // Let a round already running finish, so this one is sure to carry the request.
+            var spins = 0
+            while isSyncing, let running = activeSync, spins < 100 {
+                _ = await running.result
+                await Task.yield()
+                spins += 1
+            }
+            await syncNow()
+            if case .synced = syncStatus { sent = true }
+        }
+        lockAllMessage = Self.lockAllSummary(queued, sent: sent, syncOn: syncServer != nil)
+        if includeSelf, phase == .unlocked { lock() }
+    }
+
+    /// The line under "Lock all devices".
+    nonisolated static func lockAllSummary(_ r: LockAllReport, sent: Bool, syncOn: Bool) -> String {
+        let total = r.recipients + r.unconfirmed
+        guard total > 0 else { return "There are no other devices to lock." }
+        guard syncOn else { return "Turn on sync to lock your other devices." }
+        var text = sent
+            ? "Lock sent. Your other devices lock the next time they sync, within a minute when they're online."
+            : "Lock queued. It goes out with the next sync."
+        if r.unconfirmed > 0 {
+            text += r.unconfirmed == 1
+                ? " 1 device can't receive it yet."
+                : " \(r.unconfirmed) devices can't receive it yet."
+        }
+        return text
+    }
+
+    /// Another device locked this one: clear a copied secret, close the Pocket, lock, and keep the notice for the
+    /// unlock screen. The browser bridge follows the phase change and ends its sessions.
+    private func obeyRemoteLock(_ notice: RemoteLock) async {
+        _ = await service.takeRemoteLock()
+        if let token = lastClipboardToken { clipboard.clearIfUnchanged(since: token) }
+        lastClipboardToken = nil
+        onRemoteLock?()
+        lock()
+        remoteLockNotice = notice
+    }
+
+    /// An admin sheet (remove, wipe, change password) opened or closed. While one is open a remote lock waits
+    /// (ADR 0008 review S3), so a thief's lock loop can't interrupt the owner removing their device; closing it
+    /// applies a waiting lock.
+    public func adminSheetChanged(open: Bool) async {
+        guard let waiting = await service.setAdminSheetOpen(open), !open else { return }
+        await obeyRemoteLock(waiting)
+    }
+
+    /// This device erased its copy of the vault (ADR 0008 §3): drop every value, show the removed screen and send
+    /// the signed report. `retry` runs the platform half again after it failed during unlock.
+    private func enterRemoved(retry: Bool = false) async {
+        lock()
+        await pendingLock?.value
+        if retry { try? await service.wipeThisDevice() }
+        remoteLockNotice = nil
+        phase = .removed
+        if let server = syncServer { await service.postWipedReport(server: server, transport: syncTransport) }
+    }
+
+    /// The removed screen's button: on to setting Keylet up again (a new vault, or joining the old one).
+    public func acknowledgeRemoval() {
+        guard phase == .removed else { return }
+        phase = .noVault
+    }
+
     /// Added under the wrong-password message on the unlock screen when sync is on.
     public static let syncedUnlockHint = "If you changed it on another device, this one still opens with the old password until it syncs."
 
@@ -720,8 +849,19 @@ public final class AppModel {
             let base = VaultError.wrongPassword.errorDescription ?? ""
             errorMessage = syncServer == nil ? base : base + " " + Self.syncedUnlockHint
         } catch {
+            if await removedDuringUnlock(error) { return }
             if !noteThrottle(error) { errorMessage = message(for: error) }
         }
+    }
+
+    /// The unlock found a wipe order for this device and the core erased the vault (or the vault was already
+    /// erased). True if so; the removed screen is up.
+    private func removedDuringUnlock(_ error: any Error) async -> Bool {
+        let removed = (error as? VaultError) == .deviceRemoved
+        let wiped = await service.isWiped
+        guard removed || wiped else { return false }
+        await enterRemoved(retry: !removed)
+        return true
     }
 
     /// Seconds left before another unlock attempt is allowed.
@@ -780,6 +920,8 @@ public final class AppModel {
 
     private func enterUnlocked() async {
         canEdit = await service.canEdit
+        remoteLockNotice = nil
+        lockAllMessage = nil
         phase = .unlocked
         #if os(macOS)
         openSiteIcons()
@@ -874,6 +1016,7 @@ public final class AppModel {
             await refreshQuickUnlock()
             errorMessage = "Your master password changed. Enter it once to turn quick unlock back on."
         } catch {
+            if await removedDuringUnlock(error) { return }
             if !noteThrottle(error) { errorMessage = message(for: error) }
         }
     }
@@ -984,6 +1127,18 @@ public final class AppModel {
         guard phase == .unlocked else { syncStatus = .idle; return }
         switch result {
         case .success(let report):
+            if report.wipedSelf {
+                await enterRemoved()
+                return
+            }
+            if let notice = report.lockedFrom, !(await service.isUnlocked) {
+                await obeyRemoteLock(notice)
+                return
+            }
+            if report.lockedSelf {
+                lock()
+                return
+            }
             if report.recordsReceived > 0 || report.segmentsDownloaded > 0 { await refresh() }
             await refreshDevices()
             syncStatus = .synced(now())
@@ -1315,6 +1470,7 @@ public final class AppModel {
         let seconds = settings.clipboardClearSeconds
         let delay: TimeInterval? = seconds > 0 ? TimeInterval(seconds) : nil
         let token = clipboard.copyConcealed(text, expiresIn: delay)
+        lastClipboardToken = token
         guard let delay, !clipboard.expiresNatively else { return }
         let clipboard = clipboard
         Task {

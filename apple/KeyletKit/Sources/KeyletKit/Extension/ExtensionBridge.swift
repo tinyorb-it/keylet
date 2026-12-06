@@ -6,6 +6,8 @@ import os
 public final class ExtensionBridge: Sendable {
     public let core: ExtensionBridgeCore
     private let socketPath: String
+    /// The pairing files a remote wipe deletes (ADR 0008 §3): the paired list and the app's static key.
+    public let pairingFiles: [URL]
     #if os(macOS)
     private let server: ExtensionSocketServer
     #endif
@@ -26,9 +28,10 @@ public final class ExtensionBridge: Sendable {
         let dir = try directory ?? FileManager.default.url(
             for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let store = ExtensionStore(directory: dir, prefix: prefix)
+        pairingFiles = [store.pairedURL, store.keyURL]
         core = ExtensionBridgeCore(
-            service: service, store: ExtensionStore(directory: dir, prefix: prefix), host: host, appVersion: appVersion,
-            usage: usage)
+            service: service, store: store, host: host, appVersion: appVersion, usage: usage)
         socketPath = dir.appending(path: "\(prefix)kx.sock").path
         #if os(macOS)
         server = ExtensionSocketServer(core: core, path: socketPath)

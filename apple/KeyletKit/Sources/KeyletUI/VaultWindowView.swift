@@ -14,6 +14,7 @@ public struct VaultWindowView: View {
             case .noVault: OnboardingView(model: model).keyletWindowPaper()
             case .locked: UnlockView(model: model).keyletWindowPaper()
             case .unlocked: VaultBrowser(model: model).id(model.sessionID)
+            case .removed: RemovedDeviceView(model: model).keyletWindowPaper()
             }
         }
         .frame(minWidth: 640, minHeight: 520)

@@ -58,6 +58,13 @@ public struct QuickUnlockStore: Sendable {
         directory.appending(path: ".keylet-quick-pin-\(vaultID).tries", directoryHint: .notDirectory)
     }
 
+    /// Every file this store keeps for `vaultID` (blobs and the PIN counter), present or not. A remote
+    /// wipe deletes them all (ADR 0008 §3). Empty for a malformed id.
+    public func files(vaultID: String) -> [URL] {
+        guard (try? DeviceKeys.validate(vaultID: vaultID)) != nil else { return [] }
+        return QuickUnlockMethod.allCases.map { blobURL($0, vaultID) } + [triesURL(vaultID)]
+    }
+
     public func isEnabled(_ m: QuickUnlockMethod, vaultID: String) -> Bool {
         guard (try? DeviceKeys.validate(vaultID: vaultID)) != nil else { return false }
         return FileManager.default.fileExists(atPath: blobURL(m, vaultID).path)

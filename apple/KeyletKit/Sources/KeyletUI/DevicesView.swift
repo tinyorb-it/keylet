@@ -14,6 +14,31 @@ enum DeviceCopy {
     ]
     static let readOnlyNote = "This device can't make changes, so it can't remove other devices."
     static let removeBody = "It stops getting your new changes. What's already on it stays there, so if it was lost or stolen, change your most important passwords."
+    static let wipedConfirmation = "Removed. Each device erases its copy the next time it's unlocked online."
+    /// The offline limit, in one sentence (ADR 0008 §1, review: "the next time it is unlocked online").
+    static let wipeBody = "They stop getting your changes now, and each one erases its vault, keys and quick unlock the next time it is unlocked online. A device that is never unlocked online again keeps what it already had, protected by your master password."
+    static let wipeWord = "wipe"
+    static let cantReceiveLockAll = "Can't receive Lock all yet"
+
+    /// The wipe sheet's title.
+    static func wipeTitle(_ devices: [DeviceSummary]) -> String {
+        devices.count == 1 ? "Remove and wipe \(name(devices[0]))?" : "Remove and wipe \(devices.count) devices?"
+    }
+
+    /// What to type to confirm: the device's name or "wipe" for one device, "wipe" for several.
+    static func wipePrompt(_ devices: [DeviceSummary]) -> String {
+        devices.count == 1
+            ? "Type \u{201C}\(name(devices[0]))\u{201D} or \u{201C}\(wipeWord)\u{201D} to confirm"
+            : "Type \u{201C}\(wipeWord)\u{201D} to confirm"
+    }
+
+    /// True when `typed` confirms the wipe: "wipe", or the one device's name (case and outer spaces ignored).
+    static func wipeConfirmed(_ typed: String, devices: [DeviceSummary]) -> Bool {
+        let t = typed.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !t.isEmpty, !devices.isEmpty else { return false }
+        if t == wipeWord { return true }
+        return devices.count == 1 && t == name(devices[0]).trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+    }
 
     /// "2 of 3 up to date" across active devices (this one counts as up to date), or "Only this device".
     static func summary(_ devices: [DeviceSummary]) -> String {
@@ -43,11 +68,19 @@ enum DeviceCopy {
     }
 
     static func status(_ d: DeviceSummary) -> String {
-        switch d.status {
-        case .removed: "Removed"
-        case .lost: "Lost"
-        case .active: d.isThisDevice ? "This device" : (d.upToDate ? "Up to date" : "Waiting to sync")
+        switch (d.status, d.wipe) {
+        case (_, .pending): "Removed \u{2014} wipe pending"
+        case (_, .reported(let at)): "Device reported wiped on \(at.formatted(date: .abbreviated, time: .omitted))"
+        case (.removed, _): "Removed"
+        case (.lost, _): "Lost"
+        case (.active, _): d.isThisDevice ? "This device" : (d.upToDate ? "Up to date" : "Waiting to sync")
         }
+    }
+
+    /// Plain notes under a row (not warnings). "Can't receive Lock all yet" only with sync on: without it no device
+    /// can, and saying so on every row would be noise.
+    static func notes(_ d: DeviceSummary, syncOn: Bool) -> [String] {
+        syncOn && d.status == .active && !d.isThisDevice && !d.receivesLockAll ? [cantReceiveLockAll] : []
     }
 
     static func warnings(_ d: DeviceSummary) -> [String] {
@@ -58,8 +91,9 @@ enum DeviceCopy {
         return out
     }
 
-    static func accessibilityValue(_ d: DeviceSummary, seen: String? = nil) -> String {
-        ([platform(d), status(d)] + [seen].compactMap { $0 } + warnings(d)).joined(separator: ", ")
+    static func accessibilityValue(_ d: DeviceSummary, seen: String? = nil, syncOn: Bool = false) -> String {
+        ([platform(d), status(d)] + [seen].compactMap { $0 } + notes(d, syncOn: syncOn) + warnings(d))
+            .joined(separator: ", ")
     }
 
     /// "Last seen 5 minutes ago" for another active device. `seen` is the last time this device saw it up to date.
@@ -85,6 +119,10 @@ struct DevicesView: View {
     @State private var showRemoved = false
     @State private var removing: DeviceSummary?
     @State private var confirmation: String?
+    /// Multi-select for "Remove and wipe…".
+    @State private var selecting = false
+    @State private var selected: Set<Data> = []
+    @State private var wiping: WipeRequest?
 
     private var thisDevice: DeviceSummary? { model.devices.first(where: \.isThisDevice) }
     private var others: [DeviceSummary] { model.devices.filter { !$0.isThisDevice && $0.status == .active } }
@@ -94,11 +132,14 @@ struct DevicesView: View {
     var body: some View {
         content
             .task { await model.refreshDevices() }
-            .onChange(of: model.sessionID) { removing = nil; confirmation = nil }
+            .onChange(of: model.sessionID) { removing = nil; confirmation = nil; wiping = nil; endSelecting() }
             .onDisappear { confirmation = nil; model.endAddDevice() }
             #if os(iOS)
             .sheet(item: $removing) { device in
                 RemoveDeviceSheet(model: model, device: device, cancel: { removing = nil }, done: didRemove)
+            }
+            .sheet(item: $wiping) { request in
+                WipeDevicesSheet(model: model, devices: request.devices, cancel: { wiping = nil }, done: didWipe)
             }
             .sheet(isPresented: Binding(get: { model.addDeviceRequested }, set: { if !$0 { model.endAddDevice() } })) {
                 AddDeviceStep(done: model.endAddDevice)
@@ -114,6 +155,53 @@ struct DevicesView: View {
     private func startRemoving(_ d: DeviceSummary) {
         confirmation = nil
         removing = d
+    }
+
+    private func didWipe() {
+        wiping = nil
+        endSelecting()
+        confirmation = DeviceCopy.wipedConfirmation
+    }
+
+    private func startWiping(_ devices: [DeviceSummary]) {
+        guard !devices.isEmpty else { return }
+        confirmation = nil
+        wiping = WipeRequest(devices: devices)
+    }
+
+    private func endSelecting() {
+        selecting = false
+        selected = []
+    }
+
+    private func toggle(_ d: DeviceSummary) {
+        if selected.contains(d.id) { selected.remove(d.id) } else { selected.insert(d.id) }
+    }
+
+    private var selectedDevices: [DeviceSummary] { others.filter { selected.contains($0.id) } }
+
+    /// "Select" over the other devices, then "Remove and Wipe… (n)".
+    @ViewBuilder private var selectionBar: some View {
+        if model.canEdit, !others.isEmpty {
+            HStack(spacing: KeyletTokens.Spacing.sm) {
+                if selecting {
+                    Button("Cancel") { endSelecting() }
+                        .buttonStyle(KeyletButtonStyle()).fixedSize()
+                        .accessibilityIdentifier("devices.select.cancel")
+                    Button(role: .destructive) { startWiping(selectedDevices) } label: {
+                        Text(selected.isEmpty ? "Remove and Wipe\u{2026}" : "Remove and Wipe (\(selected.count))\u{2026}")
+                    }
+                    .buttonStyle(KeyletButtonStyle()).fixedSize()
+                    .disabled(selected.isEmpty)
+                    .accessibilityIdentifier("devices.wipe")
+                } else {
+                    Button("Select\u{2026}") { confirmation = nil; selecting = true }
+                        .buttonStyle(KeyletButtonStyle()).fixedSize()
+                        .accessibilityHint("Choose devices to remove and wipe")
+                        .accessibilityIdentifier("devices.select")
+                }
+            }
+        }
     }
 
     private func canRemove(_ d: DeviceSummary) -> Bool {
@@ -138,7 +226,10 @@ struct DevicesView: View {
                 if let thisDevice { row(thisDevice) }
             } header: { sectionHeader("This device") }
             if !others.isEmpty {
-                Section { ForEach(others) { row($0) } } header: { sectionHeader("Other devices") }
+                Section {
+                    ForEach(others) { row($0) }
+                    selectionBar
+                } header: { sectionHeader("Other devices") }
             }
             if !removed.isEmpty {
                 Section {
@@ -164,7 +255,9 @@ struct DevicesView: View {
     /// The Pocket is a panel that closes when another window takes focus, so a real sheet would vanish on the first
     /// click into it. The remove step shows in place instead, like the Pocket's other screens.
     @ViewBuilder private var content: some View {
-        if let removing {
+        if let wiping {
+            WipeDevicesSheet(model: model, devices: wiping.devices, page: page, cancel: { self.wiping = nil }, done: didWipe)
+        } else if let removing {
             RemoveDeviceSheet(model: model, device: removing, page: page, cancel: { self.removing = nil }, done: didRemove)
         } else if let flow = model.addDevice {
             AddDeviceFlowView(model: model, flow: flow, page: page, close: model.endAddDevice)
@@ -187,7 +280,10 @@ struct DevicesView: View {
                 confirmationLine
                 if let thisDevice { section("This device") { row(thisDevice) } }
                 if !others.isEmpty {
-                    section("Other devices") { ForEach(others) { row($0) } }
+                    section("Other devices") {
+                        ForEach(others) { row($0) }
+                        selectionBar.padding(.top, KeyletTokens.Spacing.xs)
+                    }
                 }
                 if !removed.isEmpty {
                     DisclosureGroup("Removed (\(removed.count))", isExpanded: $showRemoved) {
@@ -256,10 +352,33 @@ struct DevicesView: View {
 
     @ViewBuilder private func row(_ d: DeviceSummary) -> some View {
         let seen = DeviceCopy.lastSeen(d, seen: model.devicesLastSeen[d.id])
-        let base = DeviceRow(device: d, compact: compact || page, hue: hues[d.id], seen: seen)
+        let syncOn = model.syncServer != nil
+        let base = DeviceRow(device: d, compact: compact || page, hue: hues[d.id], seen: seen, syncOn: syncOn)
+        if selecting, canRemove(d) {
+            Button { toggle(d) } label: {
+                HStack(spacing: KeyletTokens.Spacing.sm) {
+                    Image(systemName: selected.contains(d.id) ? "checkmark.circle.fill" : "circle")
+                        .font(.system(size: 18))
+                        .foregroundStyle(selected.contains(d.id) ? AnyShapeStyle(KeyletTokens.Colors.lining) : AnyShapeStyle(KeyletInk2()))
+                        .accessibilityHidden(true)
+                    base
+                }
+            }
+            .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(DeviceCopy.name(d))
-            .accessibilityValue(DeviceCopy.accessibilityValue(d, seen: seen))
+            .accessibilityValue(DeviceCopy.accessibilityValue(d, seen: seen, syncOn: syncOn))
+            .accessibilityAddTraits(selected.contains(d.id) ? [.isButton, .isSelected] : .isButton)
+        } else {
+            plainRow(d, base: base, seen: seen)
+        }
+    }
+
+    @ViewBuilder private func plainRow(_ d: DeviceSummary, base: DeviceRow, seen: String?) -> some View {
+        let base = base
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(DeviceCopy.name(d))
+            .accessibilityValue(DeviceCopy.accessibilityValue(d, seen: seen, syncOn: model.syncServer != nil))
             #if os(macOS)
             // A bare element has no AppKit role there: VoiceOver and the audit see a nameless type, and the value drops.
             .accessibilityAddTraits(.isStaticText)
@@ -270,15 +389,22 @@ struct DevicesView: View {
             // No destructive role on the swipe button: List then animates the row out as deleted, and since the row
             // stays until the sheet confirms, UICollectionView traps on the item count. Red tint looks the same.
             base
-                .contextMenu { Button("Remove…", role: .destructive) { startRemoving(d) } }
+                .contextMenu {
+                    Button("Remove…", role: .destructive) { startRemoving(d) }
+                    Button("Remove and Wipe…", role: .destructive) { startWiping([d]) }
+                }
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     Button("Remove…") { startRemoving(d) }.tint(.red)
                 }
             #else
             // No swipe on the Mac: the explicit action is the one; the context menu is mouse-only.
             base
-                .contextMenu { Button("Remove…", role: .destructive) { startRemoving(d) } }
+                .contextMenu {
+                    Button("Remove…", role: .destructive) { startRemoving(d) }
+                    Button("Remove and Wipe…", role: .destructive) { startWiping([d]) }
+                }
                 .accessibilityAction(named: "Remove…") { startRemoving(d) }
+                .accessibilityAction(named: "Remove and Wipe…") { startWiping([d]) }
             #endif
         } else {
             base
@@ -292,6 +418,7 @@ private struct DeviceRow: View {
     let compact: Bool
     let hue: Int?
     var seen: String?
+    var syncOn = false
 
     private var warnings: [String] { DeviceCopy.warnings(device) }
 
@@ -304,6 +431,9 @@ private struct DeviceRow: View {
                     .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                 if let seen {
                     Text(seen).keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                }
+                ForEach(DeviceCopy.notes(device, syncOn: syncOn), id: \.self) { n in
+                    Text(n).keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                 }
                 ForEach(warnings, id: \.self) { w in
                     Text(w).keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletTokens.Colors.warn)
@@ -450,6 +580,7 @@ struct RemoveDeviceSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
         }
         .task { model.clearError(); focused = true }
+        .adminSheet(model)
         .onChange(of: model.sessionID) { password = ""; cancel() }
         .onDisappear { password = "" }
         #if os(iOS)
@@ -469,5 +600,146 @@ struct RemoveDeviceSheet: View {
                 focused = true
             }
         }
+    }
+}
+
+/// The devices picked for "Remove and wipe…".
+struct WipeRequest: Identifiable {
+    let id = UUID()
+    let devices: [DeviceSummary]
+}
+
+/// "Remove and wipe <name>?": the offline limit in one sentence, the devices, typing the name or "wipe", the master
+/// password, then one transaction that removes them, orders each to erase itself and rotates the vault key
+/// (ADR 0008 §3). A sheet on iOS; on the Mac it replaces the list inside the Pocket.
+struct WipeDevicesSheet: View {
+    let model: AppModel
+    let devices: [DeviceSummary]
+    var page = false
+    let cancel: () -> Void
+    let done: () -> Void
+
+    @State private var typed = ""
+    @State private var password = ""
+    @FocusState private var focus: Field?
+    private enum Field { case confirm, password }
+
+    private var confirmed: Bool { DeviceCopy.wipeConfirmed(typed, devices: devices) }
+    private var canSubmit: Bool { confirmed && !password.isEmpty && !model.isWorking }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
+                Text(DeviceCopy.wipeTitle(devices))
+                    .keyletType(KeyletTokens.Typography.headline)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityIdentifier("wipeDevices.title")
+                if devices.count > 1 {
+                    VStack(alignment: .leading, spacing: 2) {
+                        ForEach(devices) { d in
+                            Text("\u{2022} \(DeviceCopy.name(d))").keyletType(KeyletTokens.Typography.body)
+                        }
+                    }
+                }
+                Text(DeviceCopy.wipeBody)
+                    .keyletType(KeyletTokens.Typography.body)
+                    .foregroundStyle(KeyletInk2())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("wipeDevices.offlineLimit")
+
+                Text(DeviceCopy.wipePrompt(devices))
+                    .keyletType(KeyletTokens.Typography.label)
+                    .foregroundStyle(KeyletInk2())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityHidden(true)
+                TextField(DeviceCopy.wipePrompt(devices), text: $typed)
+                    .textFieldStyle(.plain)
+                    .keyletType(KeyletTokens.Typography.input)
+                    .focused($focus, equals: .confirm)
+                    .keyletField(focused: focus == .confirm)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .disabled(model.isWorking)
+                    .accessibilityLabel(DeviceCopy.wipePrompt(devices))
+                    .accessibilityIdentifier("wipeDevices.confirm")
+                    .onSubmit { focus = .password }
+
+                SecureField("Master password", text: $password)
+                    .textFieldStyle(.plain)
+                    .keyletType(KeyletTokens.Typography.input)
+                    .focused($focus, equals: .password)
+                    .keyletField(focused: focus == .password)
+                    .disabled(model.isWorking)
+                    .accessibilityLabel("Master password")
+                    .accessibilityIdentifier("wipeDevices.password")
+                    .onSubmit { if canSubmit { submit() } }
+                LockoutAware(model: model) { state in
+                    LockoutNotice(state: state, error: model.errorMessage)
+                }
+
+                LockoutAware(model: model) { state in
+                    AdaptiveButtonRow {
+                        Button("Cancel", action: cancel).buttonStyle(KeyletButtonStyle()).fixedSize()
+                    } trailing: {
+                        Button(role: .destructive, action: submit) {
+                            if model.isWorking {
+                                HStack(spacing: KeyletTokens.Spacing.sm) {
+                                    ProgressView().controlSize(.small)
+                                    Text("Removing\u{2026}")
+                                }
+                            } else if case .waiting(let seconds) = state {
+                                Text("Try again in \(seconds) s")
+                            } else {
+                                Text("Remove and Wipe")
+                            }
+                        }
+                        .keyletPrimaryButton()
+                        .disabled(!canSubmit || state.isWaiting)
+                        .accessibilityIdentifier("wipeDevices.submit")
+                    }
+                }
+            }
+            #if os(iOS)
+            .padding(KeyletTokens.Spacing.xl)
+            #else
+            .padding(.horizontal, page ? KeyletTokens.Spacing.xl : KeyletTokens.Spacing.lg)
+            .padding(.top, page ? KeyletTokens.Spacing.xl : 0)
+            .padding(.bottom, KeyletTokens.Spacing.lg)
+            .frame(maxWidth: page ? 520 : .infinity, alignment: .leading)
+            #endif
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task { model.clearError(); focus = .confirm }
+        .adminSheet(model)
+        .onChange(of: model.sessionID) { password = ""; typed = ""; cancel() }
+        .onDisappear { password = "" }
+        #if os(iOS)
+        .background(KeyletTokens.Colors.paper)
+        .presentationDetents([.large])
+        #endif
+    }
+
+    private func submit() {
+        guard canSubmit, model.remainingLockout() == 0 else { return }
+        let (pw, ids) = (password, devices.map(\.id))
+        Task {
+            if await model.wipeDevices(ids: ids, password: pw) {
+                password = ""
+                done()
+            } else {
+                focus = .password
+            }
+        }
+    }
+}
+
+extension View {
+    /// Marks an admin sheet (remove, wipe, change password) as open while shown: a remote lock waits for it to close
+    /// (ADR 0008 review S3).
+    func adminSheet(_ model: AppModel) -> some View {
+        onAppear { Task { await model.adminSheetChanged(open: true) } }
+            .onDisappear { Task { await model.adminSheetChanged(open: false) } }
     }
 }

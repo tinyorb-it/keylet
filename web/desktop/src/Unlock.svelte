@@ -75,6 +75,10 @@
   <section class="center">
     <div class="hero-icon"><Icon name="lock" /></div>
     <h1>Keylet is locked</h1>
+    {#if $status?.quickNeedsPassword}
+      <!-- "Password after restart" (ADR 0005 section 8): quick unlock is on but waits for the password once. -->
+      <p class="muted restart-note">The PC restarted. Type your master password once, then quick unlock works again.</p>
+    {/if}
     <form class="form" onsubmit={(e) => (e.preventDefault(), submit())}>
       <label for="mp">Master password</label>
       <input id="mp" class="field-in" type="password" bind:this={input} bind:value={pw} autocomplete="current-password" aria-invalid={!!error} />

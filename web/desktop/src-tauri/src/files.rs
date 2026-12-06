@@ -65,9 +65,42 @@ pub fn set_enabled_quick(dir: &Path, vault_id: &str, methods: &[QuickMethodId]) 
     Ok(())
 }
 
+fn pw_boot_path(dir: &Path, vault_id: &str) -> ApiResult<PathBuf> {
+    checked(vault_id)?;
+    Ok(dir.join(format!(".keylet-pw-boot-{vault_id}.json")))
+}
+
+/// The boot time (Unix ms) at which the master password was last typed correctly on this computer,
+/// or `None` (never recorded, unreadable). Not a secret: it says when Windows started.
+pub fn password_boot(dir: &Path, vault_id: &str) -> Option<i64> {
+    let bytes = std::fs::read(pw_boot_path(dir, vault_id).ok()?).ok()?;
+    serde_json::from_slice::<serde_json::Value>(&bytes)
+        .ok()?
+        .get("bootMs")?
+        .as_i64()
+}
+
+pub fn set_password_boot(dir: &Path, vault_id: &str, boot_ms: i64) -> ApiResult<()> {
+    let json = serde_json::to_vec(&serde_json::json!({ "bootMs": boot_ms }))
+        .map_err(|e| ApiError::internal(e.to_string()))?;
+    write_atomic(&pw_boot_path(dir, vault_id)?, &json)?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_password_boot_time_round_trips_and_a_bad_id_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(password_boot(dir.path(), ID), None);
+        set_password_boot(dir.path(), ID, 1_700_000_000_123).unwrap();
+        assert_eq!(password_boot(dir.path(), ID), Some(1_700_000_000_123));
+        std::fs::write(dir.path().join(format!(".keylet-pw-boot-{ID}.json")), b"junk").unwrap();
+        assert_eq!(password_boot(dir.path(), ID), None);
+        assert!(set_password_boot(dir.path(), "../x", 1).is_err());
+    }
 
     const ID: &str = "00112233445566778899aabbccddeeff";
 

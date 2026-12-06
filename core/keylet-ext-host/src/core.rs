@@ -3,6 +3,7 @@
 //! Port of `ExtensionBridgeCore.swift`; the JSON on the wire is the same.
 
 use crate::origin::{ExtensionOrigin, is_http_url};
+use crate::prefs::ExtensionPreferences;
 use crate::ranking::{self, SiteSections};
 use crate::store::{ExtStore, PairedBrowser, b64_decode, b64_encode};
 use crate::usage::UsageStore;
@@ -83,6 +84,8 @@ struct State {
     /// Mirrors the app's lock state, set by the app on every change. Starts locked.
     locked: bool,
     last_prune_ms: i64,
+    /// Settings > Autofill, answered by the `prefs` op (section 9), also while locked.
+    prefs: ExtensionPreferences,
 }
 
 struct Inner<V, U> {
@@ -252,6 +255,7 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
                     pairing_pending: false,
                     locked: true,
                     last_prune_ms: i64::MIN / 2,
+                    prefs: ExtensionPreferences::default(),
                 }),
             }),
         }
@@ -370,6 +374,37 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
                 c.owes_unlocked = true;
             }
         }
+    }
+
+    /// The app changed Settings > Autofill. Confirmed sessions get `{"ev":"prefs"}` and ask again.
+    pub fn set_preferences(&self, new: ExtensionPreferences) {
+        let ids: Vec<ConnId> = {
+            let mut st = self.inner.st();
+            if st.prefs == new {
+                return;
+            }
+            st.prefs = new;
+            st.conns
+                .iter()
+                .filter(|(_, c)| {
+                    matches!(
+                        c.stage,
+                        Stage::Session {
+                            confirmed: true,
+                            ..
+                        }
+                    )
+                })
+                .map(|(id, _)| *id)
+                .collect()
+        };
+        for id in ids {
+            self.send_sealed(id, &json!({"ev": "prefs"}));
+        }
+    }
+
+    pub fn preferences(&self) -> ExtensionPreferences {
+        self.inner.st().prefs.clone()
     }
 
     fn drop_conn(&self, id: ConnId) {
@@ -699,6 +734,14 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
             return json!({
                 "id": id, "ok": true, "locked": self.is_locked(),
                 "app_version": self.inner.app_version,
+            });
+        }
+        // Preferences aren't secrets and the extension must honour them while the vault is locked (no icon
+        // on a blocked site), so this op works locked, like `status`.
+        if op == "prefs" {
+            let p = self.preferences();
+            return json!({
+                "id": id, "ok": true, "blocked": p.blocked_sites, "show_list": p.show_list_on_focus,
             });
         }
         if op == "unlock" {

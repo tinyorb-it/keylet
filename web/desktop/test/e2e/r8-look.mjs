@@ -9,7 +9,7 @@ await sleep(1500);
 for (const theme of ["light", "dark"]) {
   await main.evaluate((t) => (document.documentElement.dataset.theme = t), theme);
   await sleep(300);
-  await main.getByRole("button", { name: /Google/ }).first().click();
+  await main.getByRole("button", { name: /^Google/ }).first().click();
   await sleep(400);
   await main.screenshot({ path: join(SHOTS, `look-${theme}-main.png`) });
 }

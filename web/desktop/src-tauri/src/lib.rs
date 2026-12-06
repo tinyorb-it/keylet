@@ -10,6 +10,7 @@
 //! - `quick`, `clip`, `files`: thin glue to `keylet-platform`.
 #![deny(unsafe_code)]
 
+pub mod boot;
 pub mod bridge;
 pub mod browsers;
 pub mod clip;
@@ -254,6 +255,12 @@ pub fn run() {
             commands::browser_open,
             commands::settings_get,
             commands::settings_set,
+            commands::blocked_site_add,
+            commands::blocked_site_remove,
+            commands::account_history_get,
+            commands::account_history_set,
+            commands::trash_many,
+            commands::favorite_many,
             commands::ext_pair_respond,
             commands::pending_prompts,
             commands::passkey_confirm_respond,

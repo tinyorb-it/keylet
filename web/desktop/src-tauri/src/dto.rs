@@ -40,6 +40,9 @@ pub struct VaultStatus {
     pub state: VaultState,
     pub vault_id: Option<String>,
     pub quick: Vec<QuickMethodId>,
+    /// Quick unlock is turned on but waits for the master password: the computer restarted and
+    /// "Require master password after restart" is on (ADR 0005 section 8). `quick` is empty then.
+    pub quick_needs_password: bool,
     /// Linux with no keyring: the device keys are in a private file (Settings warns).
     pub keyring_warning: bool,
 }

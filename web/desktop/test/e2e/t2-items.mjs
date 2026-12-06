@@ -178,21 +178,21 @@ await step("generator", async () => {
   check("Esc closes generator", !(await g.isVisible()));
 });
 
-await step("settings tabs", async () => {
+await step("settings cards", async () => {
   await m.keyboard.press("Control+Comma");
   await sleep(500);
-  for (const t of ["Unlock", "Browser", "General", "Vault"]) {
-    await m.getByRole("tab", { name: t }).click().catch(async () => m.getByRole("button", { name: t, exact: true }).click());
-    await sleep(400);
-    await shot(m, `settings-${t.toLowerCase()}`);
+  for (const [i, y] of [0, 600, 99999].entries()) {
+    await m.locator(".sx-scroll").evaluate((e, y) => (e.scrollTop = y), y);
+    await sleep(300);
+    await shot(m, `settings-${i}`);
   }
-  check("settings tabs render", true);
+  check("settings cards render", (await m.locator(".sx-card").count()) === 6);
 });
 
 await step("devices", async () => {
   await m.keyboard.press("Escape");
   await sleep(300);
-  check("Esc closes the Settings sheet", !(await m.getByRole("tab", { name: "Unlock" }).isVisible()));
+  check("Esc closes the Settings sheet", !(await m.locator(".settings").isVisible().catch(() => false)));
   await m.getByRole("button", { name: "Devices" }).click();
   await sleep(600);
   const t = await m.locator("body").innerText();

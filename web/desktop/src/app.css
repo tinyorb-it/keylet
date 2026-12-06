@@ -300,7 +300,7 @@
 .big-sheet .field-in { height: 36px; border-radius: 10px; padding: 0 12px; font-size: 13.5px; }
 .big-sheet .field-in.area { height: auto; }
 .big-sheet .s-row { padding: 10px 12px; }
-.big-sheet .settings .tabs, .big-sheet .pane-head { margin-left: 4px; }
+.big-sheet .pane-head { margin-left: 4px; }
 @media (prefers-reduced-motion: reduce) { .sheet, .sheet-scrim { animation: none; } }
 
 /* Kept from the earlier window: forms, settings, modals. */
@@ -323,15 +323,9 @@ select.field-in { appearance: auto; }
 .e-pw-meta { display: flex; align-items: center; gap: 10px; }
 .e-pw-meta .meter { width: 120px; }
 .e-clear { padding: 0; font: inherit !important; text-transform: none !important; letter-spacing: 0 !important; color: var(--keylet-ink) !important; }
-.settings .tabs { margin: 4px 20px 12px; max-width: 460px; }
 .seg button.on[role="tab"], .seg [role="tab"][aria-selected="true"] { background: var(--keylet-segment-on); color: var(--keylet-ink); box-shadow: 0 1px 2px rgba(15,16,20,.12); }
-.panel { padding: 0 20px 24px; display: flex; flex-direction: column; gap: 10px; max-width: 560px; }
-.panel:focus-visible { outline-offset: 4px; }
-.s-group { display: flex; flex-direction: column; gap: 8px; }
-.s-group > label:not(.check), .s-short > label { font: var(--keylet-type-label-weight) 10.5px / 1.2 var(--keylet-font-ui); letter-spacing: var(--keylet-type-label-tracking); text-transform: uppercase; color: var(--keylet-ink-2); margin-top: 6px; }
 .s-h { margin: 10px 0 0; font: var(--keylet-type-title-weight) var(--keylet-type-title-size) / 1.2 var(--keylet-font-ui); }
 .s-row { display: flex; align-items: center; gap: 12px; padding: 10px 14px; border-radius: var(--keylet-radius-card); background: var(--keylet-fill); box-shadow: inset 0 0 0 1px var(--keylet-hairline); }
-.v-actions { align-items: flex-start; }
 .switch { position: relative; flex: none; width: 40px; height: 24px; display: inline-block; }
 .switch input { position: absolute; inset: 0; opacity: 0; margin: 0; width: 100%; height: 100%; cursor: pointer; }
 .sw-track { position: absolute; inset: 0; border-radius: 12px; background: var(--keylet-fill-2); box-shadow: inset 0 0 0 1px var(--keylet-hairline); transition: background var(--keylet-dur-color); pointer-events: none; }
@@ -483,28 +477,12 @@ html.material .shell:not(.main-shell) { background: transparent; }
 .toggles { min-height: 24px; }
 
 /* Settings. */
-.panel { min-height: 380px; }
 .status-slot { position: sticky; bottom: 0; height: 0; z-index: 3; }
 .status-slot > * { position: absolute; left: 20px; right: 20px; bottom: 14px; margin: 0; max-width: 560px; background: var(--keylet-paper); box-shadow: inset 0 0 0 1px var(--keylet-hairline), 0 8px 20px -8px rgba(15,16,20,.35); }
 .status-slot > .toast { padding: 9px 12px; border-radius: var(--keylet-radius-chip); }
 .settings .status-slot .notice { margin: 0; }
-.help-slot { min-height: calc(3 * 1.35em); }
-.check.dim { opacity: .55; }
 select.field-in:disabled { opacity: .55; }
-.browser-row { flex-direction: column; align-items: stretch; gap: 8px; }
-.b-top { display: flex; align-items: center; gap: 12px; }
-.b-ic { flex: none; width: 36px; height: 36px; display: grid; place-items: center; border-radius: 10px; background: var(--keylet-fill-2); color: var(--keylet-ink); }
-.b-state { flex: none; min-width: 96px; justify-content: center; gap: 4px; }
 .chip.ok { color: var(--keylet-ok); }
-.b-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-height: 34px; padding-left: 48px; }
-.b-actions .secondary.small { width: auto; height: 32px; }
-.b-actions .ghost { height: 32px; }
-.b-hint { flex: 1 1 100%; min-height: 1.35em; }
-.browser-row.busy { opacity: .7; }
-.howto { padding: 4px 4px 0; color: var(--keylet-ink-2); }
-.howto summary { cursor: pointer; font-weight: 600; color: var(--keylet-ink); }
-.howto ol { margin: 8px 0 0; padding-left: 20px; display: flex; flex-direction: column; gap: 4px; }
-.howto code { font: 12px var(--keylet-font-secret); padding: 1px 5px; border-radius: 5px; background: var(--keylet-fill); }
 
 /* The unlock screen's error has its place; the Pocket's floats above the footer. */
 .err-slot { min-height: 40px; }
@@ -669,3 +647,128 @@ html[data-input="key"] .sb-head::before { transition: none; }
 /* ---- Pocket: rows 46 with a 30 tile, 58 footer with 32 buttons (DESIGN.md "Layout", "Footer") */
 .rows > .row { min-height: var(--keylet-layout-row-height); }
 .foot { height: var(--keylet-layout-footer-height); }
+
+
+/* ================================================================ Round 8, wave 3
+   Settings (#19, #34) and bulk selection (#29), to DESIGN.md "Settings (Mac reference)": grouped cards,
+   a 28 icon tile per row, short help only where it earns its place, drawings for the choices you can
+   see. Everything here is silent under Reduce Motion and when the last input was a key press. */
+
+/* ---- the Settings sheet: a fixed frame, the page scrolls inside it, so nothing resizes while you work */
+.settings-sheet { width: min(560px, 100%); height: min(760px, calc(100vh - 64px)); min-height: 0; overflow: hidden; display: flex; flex-direction: column; }
+.settings { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.big-sheet.settings-sheet .pane-head { flex: none; margin-left: 0; padding: 16px 56px 10px 28px; }
+/* The edges feather out, so content scrolling under the title doesn't end in a hard cut. */
+.sx-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 12px 16px 24px; display: flex; flex-direction: column; gap: 20px; -webkit-mask-image: linear-gradient(to bottom, transparent, #000 12px, #000 calc(100% - 20px), transparent); mask-image: linear-gradient(to bottom, transparent, #000 12px, #000 calc(100% - 20px), transparent); }
+
+/* ---- a card: a title over one block, rows split by a hairline that starts at the text */
+.sx-card { display: flex; flex-direction: column; gap: 8px; flex: none; }
+.sx-h { margin: 0; padding: 0 12px; font: var(--keylet-type-title-weight) var(--keylet-type-title-size) / var(--keylet-type-title-leading) var(--keylet-font-ui); color: var(--keylet-ink-2); }
+.sx-block { container-type: inline-size; border-radius: var(--keylet-radius-card); background: var(--keylet-fill); }
+.sx-item { position: relative; }
+.sx-item + .sx-item::before { content: ""; position: absolute; top: 0; left: 52px; right: 0; height: 1px; background: var(--keylet-hairline); }
+.sx-row { display: flex; align-items: center; gap: 12px; min-height: 48px; padding: 10px 12px; }
+.sx-tile { flex: none; width: 28px; height: 28px; display: grid; place-items: center; border-radius: calc(28px * var(--keylet-mono-radius-ratio, 0.3)); background: var(--hue); color: var(--keylet-mono-text); box-shadow: inset 0 0 0 1px rgba(255,255,255,.14); }
+.sx-text { flex: 1 1 0; min-width: 0; }
+.sx-ttl { margin: 0; font: var(--keylet-type-title-weight) var(--keylet-type-title-size) / var(--keylet-type-title-leading) var(--keylet-font-ui); color: var(--keylet-ink); }
+.sx-help { margin: 1px 0 0; font: var(--keylet-type-body-weight) var(--keylet-type-body-size) / var(--keylet-type-body-leading) var(--keylet-font-ui); color: var(--keylet-ink-2); }
+.sx-help.warn { color: var(--keylet-warn); }
+.sx-trail { flex: none; display: flex; align-items: center; gap: 8px; max-width: 100%; }
+.sx-trail .secondary.small, .sx-add .secondary.small, .bulk-bar .secondary.small { width: auto; height: 30px; flex: none; }
+.sx-trail .secondary.small { white-space: nowrap; }
+.sx-drawer { padding: 0 12px 12px 52px; display: flex; flex-direction: column; gap: 8px; animation: sx-in 140ms var(--keylet-ease-out); }
+@keyframes sx-in { from { opacity: 0; } to { opacity: 1; } }
+/* A wide control (a segmented choice, a field) drops under the text when the card is narrow, in line with it. */
+@container (max-width: 499px) {
+  .sx-row.wide { flex-wrap: wrap; }
+  .sx-row.wide .sx-text { flex: 1 1 calc(100% - 40px); }
+  .sx-row.wide .sx-trail { flex: 1 1 calc(100% - 40px); margin-left: 40px; }
+}
+.sx-chev .ic { transition: transform 180ms var(--keylet-ease-out); }
+.sx-chev.open .ic { transform: rotate(90deg); }
+.sx-short { display: flex; align-items: center; gap: 8px; }
+.sx-short .field-in { width: 168px; }
+.sx-select.field-in { width: auto; max-width: 100%; height: 32px; padding: 0 8px; }
+.sx-note { margin: 0; color: var(--keylet-ink-2); }
+
+/* Segmented choice (Clear clipboard, Auto-lock, Appearance). */
+.s-seg { display: inline-flex; max-width: 100%; gap: 2px; padding: 2px; border-radius: var(--keylet-radius-button); background: var(--keylet-fill-2); }
+.s-seg button { height: 28px; padding: 0 10px; border-radius: 9px; font: 600 13px / 1 var(--keylet-font-ui); color: var(--keylet-ink-2); white-space: nowrap; transition: background var(--keylet-dur-color), color var(--keylet-dur-color); }
+.s-seg button[aria-checked="true"] { background: var(--keylet-segment-on); color: var(--keylet-ink); box-shadow: 0 1px 2px rgba(15,16,20,.12), inset 0 0 0 1px var(--keylet-hairline); }
+@media (hover: hover) and (pointer: fine) { .s-seg button[aria-checked="false"]:not(:disabled):hover { color: var(--keylet-ink); } }
+
+/* Auto-lock: an idle stretch from now to a lock, to the scale of the choices. */
+.sx-track { display: flex; align-items: center; gap: 8px; color: var(--keylet-ink-2); }
+.sx-track .ic:last-child { color: var(--keylet-ink); }
+.sx-rail { position: relative; flex: 1; height: 6px; border-radius: 3px; background: var(--keylet-fill-2); overflow: hidden; }
+.sx-fill { position: absolute; inset: 0; border-radius: 3px; background: var(--keylet-lining); transform: scaleX(var(--f, 0)); transform-origin: left center; transition: transform 200ms var(--keylet-ease-out); }
+
+/* Default password manager: numbered steps. Only a step Keylet can see is finished gets the check. */
+.sx-steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 12px; }
+.sx-steps > li { display: flex; align-items: flex-start; gap: 8px; }
+.sx-steps > li > div { min-width: 0; flex: 1; }
+.sx-n { flex: none; width: 18px; height: 18px; margin-top: 1px; border-radius: 50%; display: grid; place-items: center; font: 600 11px / 1 var(--keylet-font-ui); color: var(--keylet-ink-2); box-shadow: inset 0 0 0 1.5px var(--keylet-ink-2); }
+.sx-n.done { background: var(--keylet-ok); color: var(--keylet-paper); box-shadow: none; }
+.sx-addrs { list-style: none; margin: 8px 0 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.sx-addrs > li { display: flex; align-items: center; gap: 8px; }
+.sx-addrs .sx-ttl { flex: none; width: 52px; }
+.sx-addr { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font: 12px var(--keylet-font-secret); color: var(--keylet-ink-2); }
+.sx-add { display: flex; gap: 8px; }
+.sx-add .field-in { flex: 1; min-width: 0; }
+.sx-blocked { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.sx-blocked > li { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 30px; }
+.sx-actions { display: flex; flex-wrap: wrap; gap: 4px 8px; }
+.sx-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 4px; color: var(--keylet-ink-2); }
+.sx-list code { font: 12px var(--keylet-font-secret); padding: 1px 5px; border-radius: 5px; background: var(--keylet-fill); }
+
+/* Website icons: two sample rows, as selectable cards (a 2 Lining Violet ring and a check when chosen). */
+.sx-previews { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.sx-prev { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 8px; border-radius: var(--keylet-radius-button); background: var(--keylet-paper); box-shadow: inset 0 0 0 1px var(--keylet-hairline); text-align: left; transition: box-shadow var(--keylet-dur-color); }
+.sx-prev.on { box-shadow: inset 0 0 0 2px var(--keylet-lining); }
+.sx-samples { display: flex; flex-direction: column; gap: 2px; }
+.sx-sample { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.sx-sample .mono { border-radius: calc(24px * var(--keylet-mono-radius-ratio, 0.3)); font-size: 11px; }
+.sx-sample .mono.site { color: var(--hue); }
+.sx-s-text { display: flex; flex-direction: column; min-width: 0; }
+.sx-s-name { font: 600 11.5px / 1.25 var(--keylet-font-ui); color: var(--keylet-ink); }
+.sx-s-sub { font: 10.5px / 1.25 var(--keylet-font-ui); color: var(--keylet-ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sx-prev-name { display: flex; align-items: center; justify-content: center; gap: 4px; font: var(--keylet-type-title-weight) var(--keylet-type-title-size) / 1.2 var(--keylet-font-ui); color: var(--keylet-ink-2); }
+.sx-prev.on .sx-prev-name { color: var(--keylet-ink); }
+
+.restart-note { max-width: 300px; }
+@media (forced-colors: active) {
+  .sx-block { background: Canvas; box-shadow: inset 0 0 0 1px CanvasText; }
+  .sx-item + .sx-item::before { background: CanvasText; }
+  .sx-tile { background: ButtonFace; color: ButtonText; box-shadow: inset 0 0 0 1px ButtonText; }
+  .sx-prev.on { box-shadow: inset 0 0 0 2px Highlight; }
+  .s-seg button[aria-checked="true"] { background: Highlight; color: HighlightText; }
+}
+
+/* ---- bulk selection (#29): the icon is the row's checkbox. Hover or focus shows the empty circle; in
+   checkbox mode every row shows one. Same size as the icon, so nothing moves. */
+.row-pick { position: relative; flex: none; display: grid; width: 28px; height: 28px; margin-left: 8px; border-radius: calc(28px * var(--keylet-mono-radius-ratio, 0.3)); }
+.row-pick > * { grid-area: 1 / 1; transition: opacity var(--keylet-dur-copy) var(--keylet-ease-out), transform var(--keylet-dur-copy) var(--keylet-ease-out), filter var(--keylet-dur-copy) var(--keylet-ease-out); }
+.pick-box { display: grid; place-items: center; border-radius: inherit; background: var(--keylet-fill-2); opacity: 0; transform: scale(.8); filter: blur(2px); pointer-events: none; }
+.pick-ring { width: 18px; height: 18px; border-radius: 50%; box-shadow: inset 0 0 0 1.5px var(--keylet-ink-2); }
+.pick-dot { width: 19px; height: 19px; border-radius: 50%; display: grid; place-items: center; background: var(--keylet-lining); color: var(--keylet-lining-on); }
+.row.picking .pick-mono, .row-pick:focus-visible .pick-mono { opacity: 0; transform: scale(.8); filter: blur(2px); }
+.row.picking .pick-box, .row-pick:focus-visible .pick-box, .row.checked .pick-box { opacity: 1; transform: none; filter: none; }
+@media (hover: hover) and (pointer: fine) {
+  .row-pick:hover .pick-mono { opacity: 0; transform: scale(.8); filter: blur(2px); }
+  .row-pick:hover .pick-box { opacity: 1; transform: none; filter: none; }
+}
+.sb-list .row.has-pick .row-main { padding-left: 12px; }
+.sb-list .row.checked { background: var(--keylet-fill-2); }
+.row-pick:focus-visible { outline-offset: 1px; }
+.bulk-bar { flex: none; display: flex; align-items: center; gap: 4px; padding: 8px 10px 8px 14px; border-top: 1px solid var(--keylet-hairline); }
+.bulk-count { flex: 1; min-width: 0; font: var(--keylet-type-title-weight) var(--keylet-type-title-size) / 1.2 var(--keylet-font-ui); font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bulk-bar .icon-btn { flex: none; }
+.sb-notice.above-bar { bottom: 62px; }
+@media (forced-colors: active) { .pick-dot { background: Highlight; color: HighlightText; } .sb-list .row.checked { outline: 1px solid CanvasText; } }
+
+html[data-input="key"] .row-pick > *, html[data-input="key"] .sx-fill, html[data-input="key"] .sx-chev .ic, html[data-input="key"] .s-seg button { transition: none !important; }
+html[data-input="key"] .sx-drawer { animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  .row-pick > *, .sx-fill, .sx-chev .ic, .s-seg button, .sx-prev { transition: none !important; }
+  .sx-drawer { animation: none; }
+}

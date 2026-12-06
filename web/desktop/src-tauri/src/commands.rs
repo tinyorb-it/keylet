@@ -126,6 +126,22 @@ pub async fn trash(state: State<'_, AppState>, item_id: String) -> ApiResult<()>
     run(&state, move |s| s.trash(item_id)).await
 }
 
+/// Bulk selection: moves each login to the Trash. Returns how many moved.
+#[tauri::command]
+pub async fn trash_many(state: State<'_, AppState>, item_ids: Vec<String>) -> ApiResult<u32> {
+    run(&state, move |s| s.trash_many(item_ids)).await
+}
+
+/// Bulk selection: stars (or un-stars) each login. Returns how many were handled.
+#[tauri::command]
+pub async fn favorite_many(
+    state: State<'_, AppState>,
+    item_ids: Vec<String>,
+    on: bool,
+) -> ApiResult<u32> {
+    run(&state, move |s| s.favorite_many(item_ids, on)).await
+}
+
 #[tauri::command]
 pub async fn restore(state: State<'_, AppState>, item_id: String) -> ApiResult<()> {
     run(&state, move |s| s.restore(item_id)).await
@@ -383,6 +399,27 @@ pub async fn settings_set(
         icons.purge();
     }
     Ok(out)
+}
+
+#[tauri::command]
+pub async fn blocked_site_add(state: State<'_, AppState>, input: String) -> ApiResult<Settings> {
+    run(&state, move |s| s.blocked_site_add(&input)).await
+}
+
+#[tauri::command]
+pub async fn blocked_site_remove(state: State<'_, AppState>, site: String) -> ApiResult<Settings> {
+    run(&state, move |s| s.blocked_site_remove(&site)).await
+}
+
+/// "Save account history" (ADR 0010 B): on or off for the whole vault.
+#[tauri::command]
+pub async fn account_history_get(state: State<'_, AppState>) -> ApiResult<bool> {
+    run(&state, |s| s.account_history()).await
+}
+
+#[tauri::command]
+pub async fn account_history_set(state: State<'_, AppState>, on: bool) -> ApiResult<bool> {
+    run(&state, move |s| s.set_account_history(on)).await
 }
 
 // ---------------------------------------------------------------- windows

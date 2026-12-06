@@ -412,6 +412,23 @@ Read from `apple/KeyletKit/Sources/KeyletUI/SettingsComponents.swift` and `MacSe
 - **Drawers:** a row can open a drawer under it for steps or a list (Default password manager, Blocked websites, Keylet Sync), lined up with the row's text. The chevron turns 90° over 180 ms; under Reduce Motion nothing animates.
 - **Honesty rule:** a row never claims to change what Keylet can't change. The browser's own password saving is shown as steps with the address to copy, not as a switch.
 
+## Settings and bulk selection (Windows)
+
+Built in round 8 wave 3 from the Mac reference above, in `web/desktop/src/Settings.svelte`, `SettingsCard.svelte`, `SettingsRow.svelte`, `Segmented.svelte` and `bulk.ts`.
+
+- **Frame:** Settings is a sheet 560 wide with a fixed height (760, or the window less 64): the title stays and the page scrolls under it, its edges feathered 12 and 20, so nothing resizes while you work. The same numbers as the Mac for card (radius 16, Fill), row (48 tall, 12 / 10 padding), tile (28, 30% radius, a white icon of 14 on one of the eight monogram hues) and hairline (starts at the text, 52 in). The section title is Title style in Soft Ink, 12 in.
+- **Narrow:** the card is a container. Under 500 wide a control that is wide (a segmented choice, a field) drops under the text, in line with it, instead of squeezing it.
+- **Sections:** General (Lock now, Open at login, Clear clipboard, Pocket shortcut) · Security (Windows Hello, Windows sign-in, Password after restart, Stay unlocked, Auto-lock and Lock with Windows while "While I'm using this PC", Master password, Recovery Kit, Save account history) · Autofill & browsers (Default password manager, Open the list on focus, Blocked websites, Passkeys in Windows, one row per browser, connected browsers, Load the extension by hand) · Devices (Manage opens the Devices sheet) · Appearance (Website icons, Theme) · Advanced (Keylet Sync opens Devices, Import, Export). Not on Windows: "Master password every 14 days" (the rule isn't built here, and a row never claims what Keylet doesn't do), and the Mac's Touch ID, PIN and "Unlock with my Mac".
+- **Controls:** a switch for on or off, a segmented radio group for short choices (Clear clipboard: Never, 10 s, 30 s, 1 min, 90 s, 2 min; Auto-lock: Never, 1, 5, 15, 30 min, 1 hr; Theme), a menu for Stay unlocked, secondary buttons for actions. No filled Lining Violet button on the page. The accessible name of every control is its visible title, so a screen reader and a voice command say the same word as the screen.
+- **Previews:** Auto-lock draws a track from an open to a closed lock, the fill growing over 200 ms with the choice (a transform, not a width); "Never" leaves it empty. Website icons is two sample cards (Letters, Site icons) with a 2 Lining Violet ring and a check on the chosen one.
+- **Drawers:** Default password manager (three numbered steps: only "Connect your browser" can show a check, because Keylet can't see the others; addresses to copy, with the copy morph), Blocked websites (a field, a Block button, the list with a remove button each, one line saying it includes subdomains), a browser's other actions, Load by hand. The chevron turns 90 degrees over 180 ms.
+- **Honest copy:** the browser's own password saving is steps, not a switch. "Other apps can't use Keylet to fill passwords yet." The history switch says, when off, that history already saved stays and devices that haven't updated keep saving (ADR 0010).
+
+Bulk selection (Logins only):
+- **The icon is the checkbox.** Its own button, 28 in the same place, so nothing moves. Hover or focus crossfades the monogram into an empty circle (150 ms, scale .8, 2 blur); in the mode every row shows one. Checked is a Lining Violet disc of 19 with a check, and the row takes Fill 2. The keyboard has no extra tab stops: Space on a focused row checks it, Shift+Space a range.
+- **Gestures:** click an icon to start, Shift-click for a range from the last click, Ctrl+A for all listed, Esc or Done to leave. A search, a sync or a section change drops checked rows that are no longer listed.
+- **The bar** sits at the foot of the sidebar while the mode is on: "N selected" (tabular figures, "None selected" when empty), Favorite (a star that fills when every checked login is already a favorite, and then takes the star away), Move to Trash, Done. Export of a subset isn't in the core, so it isn't offered. Trash and Codes have no checkbox.
+
 ## Do's and Don'ts
 
 ### Do:

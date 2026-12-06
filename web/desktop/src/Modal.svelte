@@ -1,8 +1,11 @@
 <script lang="ts">
   import { onMount, type Snippet } from "svelte";
   import Icon from "./Icon.svelte";
+  import { holdAdminSheet } from "./store.ts";
 
-  let { title, onclose, children, wide = false }: { title: string; onclose: () => void; children: Snippet; wide?: boolean } = $props();
+  /** `admin`: the sheet asks for the master password for a device removal or a password change; a remote lock waits while
+   * it is open (ADR 0008, review S3). */
+  let { title, onclose, children, wide = false, admin = false }: { title: string; onclose: () => void; children: Snippet; wide?: boolean; admin?: boolean } = $props();
   let box = $state<HTMLDivElement>();
   let opener: Element | null = null;
   const uid = `m${Math.random().toString(36).slice(2, 8)}`;
@@ -24,9 +27,11 @@
   }
   onMount(() => {
     opener = document.activeElement;
+    const release = admin ? holdAdminSheet() : null;
     const f = box?.querySelector<HTMLElement>("input:not([type=checkbox]), textarea, select") ?? box?.querySelector<HTMLElement>(FOCUSABLE);
     f?.focus();
     return () => {
+      release?.();
       if (opener instanceof HTMLElement) opener.focus();
     };
   });

@@ -226,6 +226,10 @@ pub trait SyncHost: Send + Sync {
     fn publish(&self, status: &SyncStatus);
     /// Called after a round received records, so the UI can reload its lists.
     fn changed(&self);
+    /// Called after every round that ran, with its report when it finished. The core may have
+    /// locked this device (another device's "Lock all") or erased it (a remote wipe) in the round
+    /// (ADR 0008); the app then shows it.
+    fn round_ended(&self, _report: Option<&SyncReportRecord>) {}
 }
 
 enum Msg {
@@ -359,7 +363,19 @@ impl Driver {
         if received {
             self.host.changed();
         }
+        self.host.round_ended(match &result {
+            Ok(Some(r)) => Some(r),
+            _ => None,
+        });
         self.status()
+    }
+
+    /// Sends requests the core handed out outside a round (the signed `wiped` report). Answers
+    /// don't matter and nothing is logged.
+    pub fn send_all(&self, requests: &[HttpRequestRecord]) {
+        for q in requests {
+            let _ = self.transport.send(q);
+        }
     }
 }
 

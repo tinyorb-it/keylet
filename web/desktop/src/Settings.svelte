@@ -20,7 +20,7 @@
   import SettingsCard from "./SettingsCard.svelte";
   import SettingsRow from "./SettingsRow.svelte";
 
-  let { onaction, ondevices }: { onaction: (k: "change" | "kit" | "import" | "export") => void; ondevices: () => void } = $props();
+  let { onaction, ondevices }: { onaction: (k: "change" | "kit" | "import" | "export" | "lock-all") => void; ondevices: () => void } = $props();
 
   let s = $state<Settings | null>(null);
   /** "Save account history": null until the vault has answered. */
@@ -463,6 +463,9 @@
       <SettingsCard title="Devices">
         <SettingsRow icon="devices" hue="green" title="Your devices" detail="{deviceCount > 0 ? `${deviceCount} ${deviceCount === 1 ? 'device' : 'devices'}. ` : ''}Add one, or remove a lost one.">
           {#snippet trailing()}<button type="button" class="secondary small" onclick={ondevices}>Manage</button>{/snippet}
+        </SettingsRow>
+        <SettingsRow icon="lock-all" hue="orange" title="Lock all devices" detail="Locks Keylet on every device that syncs with this vault.">
+          {#snippet trailing()}<button type="button" class="secondary small" onclick={() => onaction("lock-all")}>Lock all…</button>{/snippet}
         </SettingsRow>
       </SettingsCard>
 

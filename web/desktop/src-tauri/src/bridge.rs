@@ -7,13 +7,24 @@ use keylet_ext_host as host;
 use keylet_ext_host::{BridgeError, BridgeUi, BridgeVault, CopyField, VaultResult};
 use keylet_ffi::{self as core, KeyletError, KeyletVault};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 use zeroize::Zeroizing;
 
 /// How long a pairing dialog waits for the owner.
 pub const PAIR_TIMEOUT: Duration = Duration::from_secs(90);
+
+/// The event the tray's "Lock all devices…" sends to the main window.
+pub const LOCK_ALL_EVENT: &str = "lock-all-request";
+/// A main window that loads within this long of the tray choice still shows the question.
+const LOCK_ALL_REPLAY_MS: i64 = 5000;
+
+fn unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
 
 /// The one vault handle, shared by the commands and the bridge. `None` until a vault exists.
 #[derive(Default)]
@@ -46,6 +57,11 @@ impl VaultSlot {
 
     pub fn set(&self, v: Arc<KeyletVault>) {
         *self.vault.write().unwrap_or_else(|e| e.into_inner()) = Some(v);
+    }
+
+    /// Forgets the vault handle (this device was removed and erased; a new vault comes next).
+    pub fn clear(&self) {
+        *self.vault.write().unwrap_or_else(|e| e.into_inner()) = None;
     }
 
     fn with<T>(&self, f: impl FnOnce(&KeyletVault) -> Result<T, KeyletError>) -> VaultResult<T> {
@@ -308,6 +324,9 @@ pub struct Hub {
     /// created on demand, so a page that loads after the event was sent asks for these.
     prompts: Mutex<Vec<(String, &'static str, serde_json::Value)>>,
     next_id: AtomicU64,
+    /// When the tray's "Lock all devices…" was last chosen (Unix ms, 0 = never): a main window that
+    /// is still loading asks for it once through `pending_prompts`.
+    lock_all_at: AtomicI64,
 }
 
 impl Hub {
@@ -321,7 +340,15 @@ impl Hub {
             pk_choose: Mutex::new(HashMap::new()),
             prompts: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(1),
+            lock_all_at: AtomicI64::new(0),
         }
+    }
+
+    /// The tray's "Lock all devices…": tells the main window to ask. A window that is not loaded
+    /// yet finds it in `pending_prompts` for the next few seconds.
+    pub fn ask_lock_all(&self) {
+        self.lock_all_at.store(unix_ms(), Ordering::Relaxed);
+        self.shell.emit(LOCK_ALL_EVENT, serde_json::Value::Null);
     }
 
     /// Records a prompt, then sends it to the windows that are already loaded.
@@ -342,12 +369,18 @@ impl Hub {
 
     /// Prompts still waiting, oldest first, as `{event, payload}`; for a page that just loaded.
     pub fn pending_prompts(&self) -> Vec<serde_json::Value> {
-        self.prompts
+        let mut out: Vec<serde_json::Value> = self
+            .prompts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .map(|(_, event, payload)| serde_json::json!({ "event": event, "payload": payload }))
-            .collect()
+            .collect();
+        let at = self.lock_all_at.swap(0, Ordering::Relaxed);
+        if at != 0 && unix_ms() - at < LOCK_ALL_REPLAY_MS {
+            out.push(serde_json::json!({ "event": LOCK_ALL_EVENT, "payload": null }));
+        }
+        out
     }
 
     /// The owner's answer to a `pair-request`. `false` when nothing is waiting under `id`.
@@ -459,6 +492,11 @@ impl Hub {
     pub fn copy(&self, value: &str) {
         let secs = self.clear_secs.load(Ordering::Relaxed);
         let _ = self.clip.copy(value, secs);
+    }
+
+    /// Clears the clipboard if it still holds the last value Keylet copied (a remote lock does).
+    pub fn clear_clipboard(&self) {
+        self.clip.clear();
     }
 }
 

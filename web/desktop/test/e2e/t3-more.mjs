@@ -123,7 +123,7 @@ await step("pocket", async () => {
 });
 
 await step("devices: add a device", async () => {
-  await m.getByRole("button", { name: "Devices" }).click();
+  await m.getByRole("button", { name: "Devices", exact: true }).click();
   await m.getByRole("button", { name: "Add a device" }).click();
   await sleep(1500);
   const t = await m.locator("body").innerText();

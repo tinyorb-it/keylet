@@ -10,6 +10,8 @@ export type ErrorCode =
   | "archive_password_required" | "archive_wrong_password" | "network" | "sync_failed" | "pair_failed"
   /** `sshPrivateCopy` with no password: Windows Hello isn't available, ask for the master password. */
   | "password_required"
+  /** Another device removed this one and it erased its copy (ADR 0008): show the removed screen. */
+  | "device_removed"
   /** `sshKeyImport`: the key is protected, ask for its passphrase / the passphrase was wrong. */
   | "ssh_passphrase_required" | "ssh_wrong_passphrase";
 
@@ -38,8 +40,16 @@ export type Field = "username" | "password" | "totp" | "url" | "notes"
 /** ADR 0011: the five kinds of item. */
 export type ItemKind = "login" | "note" | "card" | "identity" | "sshKey";
 
+/** "Locked from <device> at <time>" (ADR 0008): another device locked this one. */
+export interface RemoteLockNotice {
+  /** The sender's name as this device knew it; null if it had none. */
+  deviceName: string | null;
+  /** Unix ms, this device's clock. */
+  atMs: number;
+}
 export interface VaultStatus {
-  state: "none" | "locked" | "unlocked";
+  /** `removed`: another device removed this one and it erased its copy (ADR 0008 section 3). */
+  state: "none" | "locked" | "unlocked" | "removed";
   vaultId: string | null;
   /** Quick-unlock methods that are enabled for this vault (shown as buttons on the unlock screen). */
   quick: QuickMethodId[];
@@ -48,6 +58,8 @@ export interface VaultStatus {
   quickNeedsPassword: boolean;
   /** Linux with no keyring: device keys are in a private file (Settings shows a warning). */
   keyringWarning: boolean;
+  /** Another device locked this one (state `locked`); null once unlocked. */
+  remoteLock: RemoteLockNotice | null;
 }
 export interface RecoveryKit { key: string; vaultId: string; createdAt: string }
 export interface ItemSummary {
@@ -165,11 +177,26 @@ export interface SyncStatus {
   recordsReceived: number; segmentsUploaded: number;
 }
 export type DeviceState = "active" | "removed" | "lost";
+/** A removed device's remote wipe (ADR 0008 section 3); times are Unix ms. `reported` is a report, not proof. */
+export type WipeInfo = { state: "none" } | { state: "pending"; sinceMs: number } | { state: "reported"; atMs: number };
 export interface DeviceInfo {
   /** 16-byte device id, hex. */
   id: string; thisDevice: boolean; status: DeviceState; trusted: boolean;
   name: string | null; platform: string | null; model: string | null;
   clockDrift: boolean; equivocation: boolean; upToDate: boolean;
+  wipe: WipeInfo;
+  /** False shows "Can't receive Lock all yet" (an older version, or not confirmed yet). */
+  receivesLockAll: boolean;
+}
+/** What "Lock all devices" did. */
+export interface LockAllOutcome {
+  /** One sentence for the line under the button. */
+  message: string;
+  /** This device locked too. */
+  lockedSelf: boolean;
+  recipients: number; unconfirmed: number;
+  /** A sync round carried the request out. */
+  sent: boolean;
 }
 export interface PairProgress {
   role: "sponsor" | "joiner"; phase: "waiting" | "confirm" | "done" | "failed";
@@ -327,6 +354,17 @@ export const syncNow = () => call<SyncStatus>("sync_now");
 export const devices = () => call<DeviceInfo[]>("devices");
 /** Re-authenticates with the master password in the core (`wrong_password`). `lost` marks the device lost. */
 export const deviceRemove = (id: string, password: string, lost: boolean) => call<void>("device_remove", { id, password, lost });
+/** "Remove and wipe": removes the devices, orders each to erase itself and rotates the vault key, in one transaction
+ * (ADR 0008 section 3). Needs the master password (`wrong_password`). This device can't be among `ids` (`bad_request`). */
+export const deviceWipe = (ids: string[], password: string) => call<void>("device_wipe", { ids, password });
+/** "Lock all devices" (ADR 0008 section 2): no password; at most one per 30 seconds (the message says so). With `includeSelf`
+ * this device locks when the round that carries the request ends. */
+export const lockAllDevices = (includeSelf: boolean) => call<LockAllOutcome>("lock_all_devices", { includeSelf });
+/** A sheet that asks for the master password (remove, wipe, change password) opened or closed: a remote lock waits while one
+ * is open. Use `holdAdminSheet` in store.ts, which counts overlapping sheets. */
+export const adminSheet = (open: boolean) => call<void>("admin_sheet", { open });
+/** The removed screen's button: on to setting Keylet up again (state becomes `none`). */
+export const removalAck = () => call<void>("removal_ack");
 /** Sponsor: returns the 6-word code to show. Progress arrives as `pair-progress` events. */
 export const pairStart = () => call<string>("pair_start");
 /** Joiner (no vault yet): looks for the sponsor showing `code`. */
@@ -373,6 +411,10 @@ export const onPasskeyConfirm = (fn: (r: PasskeyConfirm) => void): Promise<Unlis
 export const onPasskeyChoose = (fn: (r: PasskeyChoose) => void): Promise<UnlistenFn> => listen<PasskeyChoose>("passkey-choose", (e) => fn(e.payload));
 export const onVaultLocked = (fn: () => void): Promise<UnlistenFn> => listen("vault-locked", () => fn());
 export const onVaultUnlocked = (fn: () => void): Promise<UnlistenFn> => listen("vault-unlocked", () => fn());
+/** This device was removed from the vault and erased itself (ADR 0008). */
+export const onVaultRemoved = (fn: () => void): Promise<UnlistenFn> => listen("vault-removed", () => fn());
+/** The tray's "Lock all devices…" was chosen: ask the question. */
+export const onLockAllRequest = (fn: () => void): Promise<UnlistenFn> => listen("lock-all-request", () => fn());
 export const onPairRequest = (fn: (r: PairRequest) => void): Promise<UnlistenFn> => listen<PairRequest>("pair-request", (e) => fn(e.payload));
 export const onSyncStatus = (fn: (s: SyncStatus) => void): Promise<UnlistenFn> => listen<SyncStatus>("sync-status", (e) => fn(e.payload));
 /** A sync round brought in changes: reload the lists. */

@@ -1,11 +1,11 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import {
-    extPairRespond, onPairRequest, onPasskeyChoose, onPasskeyConfirm, onTrayHint, onVaultLocked, onVaultUnlocked, passkeyChooseRespond, passkeyConfirmRespond,
+    extPairRespond, onLockAllRequest, onPairRequest, onPasskeyChoose, onPasskeyConfirm, onTrayHint, onVaultLocked, onVaultRemoved, onVaultUnlocked, passkeyChooseRespond, passkeyConfirmRespond,
     pendingPrompts, trayHintDone, windowMaterial, type PairRequest, type PasskeyChoose, type PasskeyConfirm,
   } from "./api.ts";
   import Icon from "./Icon.svelte";
-  import { pairRequest, passkeyChoose, passkeyConfirm, refreshStatus, status } from "./store.ts";
+  import { lockAllAsk, pairRequest, passkeyChoose, passkeyConfirm, refreshStatus, status } from "./store.ts";
   import Main from "./Main.svelte";
   import Pocket from "./Pocket.svelte";
 
@@ -51,8 +51,11 @@
     window.addEventListener("hashchange", onHash);
     void refreshStatus();
     const offs = [
-      onVaultLocked(() => void refreshStatus()),
+      onVaultLocked(() => { lockAllAsk.set(false); void refreshStatus(); }),
       onVaultUnlocked(() => void refreshStatus()),
+      onVaultRemoved(() => void refreshStatus()),
+      // The tray's "Lock all devices…": the main window asks the question (the Pocket has no such dialog).
+      onLockAllRequest(() => { if (route === "main") lockAllAsk.set(true); }),
       onPairRequest((r) => pairRequest.set(r)),
       onPasskeyConfirm((r) => passkeyConfirm.set(r)),
       onPasskeyChoose((r) => passkeyChoose.set(r)),
@@ -66,6 +69,7 @@
           if (event === "pair-request") pairRequest.set(payload as PairRequest);
           else if (event === "passkey-confirm") passkeyConfirm.set(payload as PasskeyConfirm);
           else if (event === "passkey-choose") passkeyChoose.set(payload as PasskeyChoose);
+          else if (event === "lock-all-request" && route === "main") lockAllAsk.set(true);
         }
       })
       .catch(() => {});

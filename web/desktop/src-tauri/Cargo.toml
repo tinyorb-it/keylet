@@ -56,6 +56,9 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring", "
 window-vibrancy = "=0.8.1"
 winreg = "=0.56.0"
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
+# The Windows Hello key credential, deleted when this device is removed (ADR 0008). Same version and
+# features as keylet-platform, so the lock file gains no new package.
+windows = { version = "=0.62.2", features = ["Foundation", "Security_Credentials"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

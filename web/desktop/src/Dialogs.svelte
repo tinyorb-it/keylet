@@ -1,14 +1,15 @@
 <script module lang="ts">
-  export type Kind = "change" | "kit" | "import" | "export" | "confirm-empty";
+  export type Kind = "change" | "kit" | "import" | "export" | "confirm-empty" | "lock-all";
 </script>
 
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import {
-    ApiError, changePassword, copySecret, estimateStrength, exportVault, importBegin, importCommit, recoveryBegin, recoveryCancel, recoveryCommit,
+    ApiError, changePassword, copySecret, estimateStrength, exportVault, importBegin, importCommit, lockAllDevices, recoveryBegin, recoveryCancel, recoveryCommit,
     type ExportReport, type ImportPreview, type ImportResult, type RecoveryKit, type Strength,
   } from "./api.ts";
   import { friendly } from "./store.ts";
+  import { LOCK_ALL_BODY } from "./devices.ts";
   import Icon from "./Icon.svelte";
   import KitPrint from "./KitPrint.svelte";
   import Modal from "./Modal.svelte";
@@ -17,6 +18,25 @@
   let { kind, onclose, onchanged, onempty }: {
     kind: Kind; onclose: () => void; onchanged: () => void; onempty: () => Promise<void>;
   } = $props();
+
+  // ---- lock all devices (ADR 0008 section 2): no password; "Lock this device too" is on unless turned off.
+  let includeSelf = $state(true);
+  let lockMessage = $state("");
+  async function doLockAll(e: Event) {
+    e.preventDefault();
+    if (busy) return;
+    busy = true;
+    error = "";
+    try {
+      const r = await lockAllDevices(includeSelf);
+      lockMessage = r.message;
+      // This device locks when the round that carries the request ends: the window changes by itself.
+      busy = false;
+    } catch (err) {
+      error = friendly(err);
+      busy = false;
+    }
+  }
 
   // ---- change master password
   let cur = $state("");
@@ -194,8 +214,27 @@
   }
 </script>
 
-{#if kind === "change"}
-  <Modal title="Change master password" {onclose}>
+{#if kind === "lock-all"}
+  <Modal title="Lock all your devices?" {onclose}>
+    {#if lockMessage}
+      <div class="mform">
+        <p role="status">{lockMessage}</p>
+        <div class="confirm-actions"><button class="primary" onclick={onclose}>Done</button></div>
+      </div>
+    {:else}
+      <form class="mform" onsubmit={doLockAll}>
+        <p class="muted">{LOCK_ALL_BODY}</p>
+        <label class="check"><input type="checkbox" bind:checked={includeSelf} />Lock this device too</label>
+        {#if error}<p class="notice" role="alert">{error}</p>{/if}
+        <div class="confirm-actions">
+          <button class="secondary" type="button" onclick={onclose}>Cancel</button>
+          <button class="primary" type="submit" disabled={busy}>Lock all devices</button>
+        </div>
+      </form>
+    {/if}
+  </Modal>
+{:else if kind === "change"}
+  <Modal title="Change master password" {onclose} admin>
     {#if done}
       <p>Your master password is changed. Other unlock methods on this computer were turned off, so turn them on again in Settings.</p>
       <div class="confirm-actions"><button class="primary" onclick={onclose}>Done</button></div>

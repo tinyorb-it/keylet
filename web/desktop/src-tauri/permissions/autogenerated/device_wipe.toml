@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-device-wipe"
+description = "Enables the device_wipe command without any pre-configured scope."
+commands.allow = ["device_wipe"]
+
+[[permission]]
+identifier = "deny-device-wipe"
+description = "Denies the device_wipe command without any pre-configured scope."
+commands.deny = ["device_wipe"]

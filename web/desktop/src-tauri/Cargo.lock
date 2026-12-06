@@ -2878,6 +2878,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "keylet-agent-host"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "keylet-cbor",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "keylet-cbor"
 version = "0.0.0"
 dependencies = [
@@ -2973,6 +2983,7 @@ dependencies = [
 name = "keylet-ffi"
 version = "0.0.0"
 dependencies = [
+ "keylet-agent-host",
  "keylet-crypto",
  "keylet-ext",
  "keylet-gen",

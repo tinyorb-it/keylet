@@ -17,8 +17,15 @@ sha2 = "=0.11.1"
 zeroize = { version = "=1.9.1", features = ["derive"] }
 thiserror = "=2.0.21"
 psl = "=2.1.258"
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "zeroize", "fast"] }
+# OpenSSH key parsing and encoding (ADR 0011 §4). Default features off: no RSA/DSA/NIST arithmetic,
+# no ed25519 feature (it needs curve25519-dalek 5.1, we are pinned to 5.0.0 by keylet-pair; the
+# public key comes from ed25519-dalek instead); the format parsers and bcrypt-pbkdf/AES for passphrase-protected files.
+ssh-key = { version = "=0.7.0", default-features = false, features = ["alloc", "ecdsa", "encryption", "sha2"] }
 
 [dev-dependencies]
+data-encoding = "=2.11.1"
+proptest = "=1.12.0"
 keylet-crypto = { path = "../keylet-crypto", features = ["insecure-test-kdf"] }
 tempfile = "=3.27.0"
 rusqlite = { version = "=0.43.0", features = ["bundled"] }

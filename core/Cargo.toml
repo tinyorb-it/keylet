@@ -36,6 +36,15 @@ opt-level = 3
 opt-level = 3
 [profile.test.package.blake2]
 opt-level = 3
+# bcrypt-pbkdf (OpenSSH key passphrases, ADR 0011) is as slow unoptimised as Argon2.
+[profile.dev.package.bcrypt-pbkdf]
+opt-level = 3
+[profile.dev.package.blowfish]
+opt-level = 3
+[profile.test.package.bcrypt-pbkdf]
+opt-level = 3
+[profile.test.package.blowfish]
+opt-level = 3
 # Signatures and ristretto255 run in every sync/pairing property test; keep them fast in debug.
 [profile.dev.package.curve25519-dalek]
 opt-level = 3

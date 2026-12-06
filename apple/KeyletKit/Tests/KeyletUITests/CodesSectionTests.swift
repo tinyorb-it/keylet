@@ -5,8 +5,8 @@ import KeyletKit
 @MainActor
 @Suite struct CodesSectionTests {
     private func item(_ id: String, totp: Bool, trashed: Bool = false) -> ItemSummary {
-        ItemSummary(id: id, title: id, username: "", primaryHost: nil, hasTotp: totp,
-                    favorite: false, modifiedMs: 0, trashed: trashed)
+        ItemSummary(id: id, kind: .login, title: id, subtitle: "", username: "", primaryHost: nil,
+                    hasTotp: totp, favorite: false, modifiedMs: 0, trashed: trashed, collections: [])
     }
 
     @Test func listsOnlyLiveLoginsWithACode() {

@@ -232,6 +232,12 @@ impl ItemState {
         self.fields.iter().map(|(k, v)| (*k, v))
     }
 
+    /// The registers whose ids are `min` or more, in field order (for ADR 0011's membership
+    /// range, which sits at the top of the id space).
+    pub fn fields_from(&self, min: u64) -> impl Iterator<Item = (u64, &Register)> {
+        self.fields.range(min..).map(|(k, v)| (*k, v))
+    }
+
     /// Current (winning) value of `field`, `None` if never written; a cleared field is `Null`.
     pub fn value(&self, field: u64) -> Option<&Value> {
         self.fields.get(&field)?.winner().map(|w| w.value.get())

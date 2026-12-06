@@ -20,9 +20,12 @@ mod export;
 mod protected;
 mod time;
 
-pub use archive::{export_keylet, import_keylet};
-pub use export::{export_bitwarden_json, export_csv};
-use keylet_vault::Login;
+pub use archive::{export_keylet, export_keylet_bundle, import_keylet};
+pub use export::{
+    BitwardenExport, CsvExport, export_bitwarden_json, export_bitwarden_json_bundle, export_csv,
+    export_csv_bundle,
+};
+use keylet_vault::{Collection, ImportBundle, ImportItem, ItemData, Login};
 
 /// The largest accepted input, in bytes (64 MiB).
 pub const MAX_INPUT: usize = 64 * 1024 * 1024;
@@ -54,14 +57,21 @@ pub enum Format {
 /// How many entries were not imported, by reason.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct Skipped {
-    /// Secure notes.
+    /// Secure notes the format cannot carry (none for the formats that hold them).
     pub notes: u32,
-    /// Payment cards.
+    /// Payment cards the format cannot carry (Bitwarden CSV).
     pub cards: u32,
-    /// Identities.
+    /// Identities the format cannot carry (Bitwarden CSV).
     pub identities: u32,
-    /// SSH keys.
+    /// SSH keys the format cannot carry (Bitwarden CSV).
     pub ssh_keys: u32,
+    /// Entries whose type-specific data is unusable: a card number that is not 8 to 19 digits,
+    /// an SSH key that is not an OpenSSH private key, is passphrase-protected, has a public key
+    /// that does not belong to it, or is of an unsupported type or size.
+    pub invalid: u32,
+    /// Single values dropped from entries that were kept: a card expiry that is not a month
+    /// 1 to 12 and a four-digit year.
+    pub fields_dropped: u32,
     /// Unknown item types and entries with wrong field types.
     pub other_types: u32,
     /// Entries with nothing in them.
@@ -79,8 +89,115 @@ pub struct Imported {
     pub format: Format,
     /// The imported logins (their `Debug` output is redacted).
     pub logins: Vec<Login>,
+    /// The imported secure notes, cards, identities and SSH keys.
+    pub items: Vec<ItemData>,
+    /// Folders and collections of the file, by index (Bitwarden folders and organisation
+    /// collections both become Keylet collections; "A/B" names stay flat).
+    pub collections: Vec<Collection>,
+    /// For each login in `logins`: the indexes into `collections` it joins.
+    pub login_collections: Vec<Vec<usize>>,
+    /// For each entry of `items`: the indexes into `collections` it joins.
+    pub item_collections: Vec<Vec<usize>>,
     /// What was left out.
     pub skipped: Skipped,
+}
+
+impl Imported {
+    /// A result with logins only and no collections.
+    pub(crate) fn of_logins(format: Format, logins: Vec<Login>, skipped: Skipped) -> Self {
+        let n = logins.len();
+        Self {
+            format,
+            logins,
+            items: Vec::new(),
+            collections: Vec::new(),
+            login_collections: vec![Vec::new(); n],
+            item_collections: Vec::new(),
+            skipped,
+        }
+    }
+
+    /// Every imported entry, logins first, with its collections, for
+    /// [`keylet_vault::UnlockedVault::import_bundle`].
+    #[must_use]
+    pub fn into_bundle(self) -> ImportBundle {
+        let mut items = Vec::with_capacity(self.logins.len() + self.items.len());
+        for (l, c) in self.logins.into_iter().zip(self.login_collections) {
+            items.push(ImportItem {
+                data: ItemData::Login(l),
+                collections: c,
+            });
+        }
+        for (d, c) in self.items.into_iter().zip(self.item_collections) {
+            items.push(ImportItem {
+                data: d,
+                collections: c,
+            });
+        }
+        ImportBundle {
+            collections: self.collections,
+            items,
+        }
+    }
+
+    /// How many entries of every kind this holds.
+    #[must_use]
+    pub fn entry_count(&self) -> usize {
+        self.logins.len() + self.items.len()
+    }
+}
+
+/// What an export wrote and what it left out. Every export path fills it in, so a caller can
+/// always say "N items were not exported" (ADR 0011 §7).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ExportReport {
+    /// Logins written.
+    pub logins: u32,
+    /// Secure notes written.
+    pub notes: u32,
+    /// Cards written.
+    pub cards: u32,
+    /// Identities written.
+    pub identities: u32,
+    /// SSH keys written.
+    pub ssh_keys: u32,
+    /// Collections written (as folders in Bitwarden JSON).
+    pub collections: u32,
+    /// Passkeys written.
+    pub passkeys: u32,
+    /// Passkeys the format cannot carry.
+    pub passkeys_left_out: u32,
+    /// Items of a kind the format cannot hold (Bitwarden CSV: cards, identities, SSH keys).
+    pub items_left_out: u32,
+    /// Collection memberships the format cannot hold: Bitwarden has one folder per item, so an
+    /// item in several collections keeps the first by sidebar order.
+    pub memberships_left_out: u32,
+    /// Items carrying fields this version does not know, which no plain-text format writes.
+    pub unknown_fields_left_out: u32,
+    /// Trashed items (and collections) not exported.
+    pub trashed_left_out: u32,
+}
+
+impl ExportReport {
+    /// Counts one written item.
+    pub(crate) fn count(&mut self, d: &ItemData) {
+        match d {
+            ItemData::Login(l) => {
+                self.logins += 1;
+                self.passkeys += u32::from(l.passkey.is_some());
+            }
+            ItemData::Note(_) => self.notes += 1,
+            ItemData::Card(_) => self.cards += 1,
+            ItemData::Identity(_) => self.identities += 1,
+            ItemData::SshKey(_) => self.ssh_keys += 1,
+        }
+    }
+
+    /// Every item written, of any kind.
+    #[must_use]
+    pub fn items_written(&self) -> u32 {
+        self.logins + self.notes + self.cards + self.identities + self.ssh_keys
+    }
 }
 
 /// Why an import failed as a whole. Never carries file content.
@@ -165,19 +282,14 @@ pub fn import(bytes: &[u8]) -> Result<Imported, ImportError> {
         if format == Format::BitwardenJsonProtected {
             return Err(ImportError::PasswordRequired);
         }
-        let logins = bitwarden::parse(&value, &mut skipped)?;
-        Ok(Imported {
-            format,
-            logins,
-            skipped,
-        })
+        let mut imported = bitwarden::parse(&value, &mut skipped)?;
+        imported.format = format;
+        imported.skipped = skipped;
+        Ok(imported)
     } else {
-        let (format, logins) = csv_formats::parse(text, &mut skipped)?;
-        Ok(Imported {
-            format,
-            logins,
-            skipped,
-        })
+        let mut imported = csv_formats::parse(text, &mut skipped)?;
+        imported.skipped = skipped;
+        Ok(imported)
     }
 }
 
@@ -201,12 +313,10 @@ pub fn import_with_password(bytes: &[u8], password: &str) -> Result<Imported, Im
             if bitwarden::detect(&inner) != Ok(Format::BitwardenJson) {
                 return Err(ImportError::Malformed("unexpected inner format"));
             }
-            let logins = bitwarden::parse(&inner, &mut skipped)?;
-            return Ok(Imported {
-                format: Format::BitwardenJsonProtected,
-                logins,
-                skipped,
-            });
+            let mut imported = bitwarden::parse(&inner, &mut skipped)?;
+            imported.format = Format::BitwardenJsonProtected;
+            imported.skipped = skipped;
+            return Ok(imported);
         }
     }
     import(bytes)

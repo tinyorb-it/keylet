@@ -10,6 +10,19 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
     case notFound
     case corrupt
     case invalidInput(String)
+    /// An item is over a limit or breaks a rule of its kind (a card number that is not 8 to 19
+    /// digits, an SSH key that does not parse, a note over 64 KiB). The text is fixed by the core.
+    case invalidItem(String)
+    /// The call is for another kind of item.
+    case wrongItemKind
+    /// The vault already holds the most collections it allows (500).
+    case tooManyCollections
+    /// An item is already in the most collections it may be in (100).
+    case tooManyMemberships
+    /// The SSH key file is protected by a passphrase.
+    case sshPassphraseRequired
+    /// The passphrase does not open the SSH key.
+    case sshWrongPassphrase
     case storage(String)
     case internalFailure(String)
     /// There is no vault file at the expected location.
@@ -63,6 +76,12 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
         case .notFound: "That item couldn't be found. It may have been deleted."
         case .corrupt: "This vault's data looks damaged and can't be read."
         case .invalidInput(let message): message.isEmpty ? "Something you entered isn't valid." : "Something you entered isn't valid: \(message)."
+        case .invalidItem(let message): message.isEmpty ? "That item isn't valid." : "That item isn't valid: \(message)."
+        case .wrongItemKind: "That item is of another kind."
+        case .tooManyCollections: "A vault can hold up to 500 collections."
+        case .tooManyMemberships: "An item can be in up to 100 collections."
+        case .sshPassphraseRequired: "This SSH key is protected by a passphrase. Enter it to import the key."
+        case .sshWrongPassphrase: "That passphrase doesn't open this SSH key."
         case .storage: "Keylet couldn't read or write the vault file."
         case .internalFailure: "Something went wrong inside Keylet. Please try again."
         case .noVault: "There's no vault on this device yet."
@@ -111,6 +130,12 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
             case .NotFound: self = .notFound
             case .Corrupt: self = .corrupt
             case .InvalidInput(let message): self = .invalidInput(message)
+            case .InvalidItem(let message): self = .invalidItem(message)
+            case .WrongItemKind: self = .wrongItemKind
+            case .TooManyCollections: self = .tooManyCollections
+            case .TooManyMemberships: self = .tooManyMemberships
+            case .SshPassphraseRequired: self = .sshPassphraseRequired
+            case .SshWrongPassphrase: self = .sshWrongPassphrase
             case .Io(let message): self = .storage(message)
             case .Internal(let message): self = .internalFailure(message)
             case .WrongRecoveryKey: self = .wrongRecoveryKey

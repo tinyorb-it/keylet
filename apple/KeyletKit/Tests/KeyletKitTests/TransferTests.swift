@@ -109,21 +109,23 @@ import Testing
     }
 
     @Test func skipNotesPluralisation() {
-        let none = ImportSkipped(notes: 0, cards: 0, identities: 0, sshKeys: 0, otherTypes: 0, empty: 0, tooLarge: 0, passkeysUnsupported: 0)
+        let none = ImportSkipped(notes: 0, cards: 0, identities: 0, sshKeys: 0, otherTypes: 0, empty: 0, tooLarge: 0, passkeysUnsupported: 0, invalid: 0, fieldsDropped: 0)
         #expect(ImportSkipNotes.lines(none).isEmpty)
         var s = none
-        s.notes = 3; s.cards = 1; s.sshKeys = 2; s.otherTypes = 4; s.empty = 5; s.tooLarge = 1; s.passkeysUnsupported = 1
+        s.notes = 3; s.cards = 1; s.sshKeys = 2; s.otherTypes = 4; s.empty = 5; s.tooLarge = 1; s.passkeysUnsupported = 1; s.invalid = 2; s.fieldsDropped = 1
         let lines = ImportSkipNotes.lines(s)
-        #expect(lines.contains("3 secure notes weren't imported. Keylet can't hold notes yet."))
-        #expect(lines.contains("1 card wasn't imported. Keylet can't hold cards yet."))
-        #expect(lines.contains("2 SSH keys weren't imported. Keylet can't hold SSH keys yet."))
-        #expect(lines.contains("4 other items of a kind Keylet can't hold yet weren't imported."))
+        #expect(lines.contains("3 secure notes weren't imported. Keylet can't import notes from this kind of file."))
+        #expect(lines.contains("1 card wasn't imported. Keylet can't import cards from this kind of file."))
+        #expect(lines.contains("2 SSH keys weren't imported. Keylet can't import SSH keys from this kind of file."))
+        #expect(lines.contains("4 other items of a kind Keylet doesn't know weren't imported."))
         #expect(lines.contains("5 empty entries were skipped."))
         #expect(lines.contains("1 entry was too large to import."))
         #expect(lines.contains("1 passkey couldn't be imported because its key wasn't usable. Its login was still imported."))
+        #expect(lines.contains("2 items weren't imported because their details weren't usable (for example a card number or an SSH key)."))
+        #expect(lines.contains("1 value, such as a card expiry date, couldn't be read and was left empty."))
         var one = none
         one.empty = 1; one.identities = 1
         #expect(ImportSkipNotes.lines(one).contains("1 empty entry was skipped."))
-        #expect(ImportSkipNotes.lines(one).contains("1 identity wasn't imported. Keylet can't hold identities yet."))
+        #expect(ImportSkipNotes.lines(one).contains("1 identity wasn't imported. Keylet can't import identities from this kind of file."))
     }
 }

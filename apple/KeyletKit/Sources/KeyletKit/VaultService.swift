@@ -314,8 +314,12 @@ public actor VaultService {
 
     // MARK: Items
 
-    public func items() throws -> [ItemSummary] { try call { try $0.list() } }
-    public func search(_ query: String) throws -> [ItemSummary] { try call { try $0.search(query: query) } }
+    /// Logins only until the apps learn to show notes, cards, identities and SSH keys (ADR 0011,
+    /// app phase): the core already lists them, and `item(id:)` of one would fail with `wrongItemKind`.
+    public func items() throws -> [ItemSummary] { try call { try $0.list().filter { $0.kind == .login } } }
+    public func search(_ query: String) throws -> [ItemSummary] {
+        try call { try $0.search(query: query).filter { $0.kind == .login } }
+    }
     /// One-pass candidates for the menu bar's site section (summaries, URLs, passkey flag; no passwords).
     public func siteCandidates(host: String, label: String) throws -> [SiteCandidateRecord] {
         try call { try $0.siteCandidates(host: host, label: label) }

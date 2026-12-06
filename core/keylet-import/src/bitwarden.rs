@@ -1,11 +1,14 @@
 //! Bitwarden unencrypted JSON export.
 
-use crate::entry::{Draft, b64_decode};
+use crate::entry::{Collections, Draft, accept, b64_decode, notes_with_fields};
 use crate::time::parse_rfc3339;
-use crate::{Format, ImportError, MAX_ENTRIES, MAX_FIELD, Skipped};
+use crate::{Format, ImportError, Imported, MAX_ENTRIES, MAX_FIELD, Skipped};
 use keylet_passkey::{Algorithm, Passkey};
-use keylet_vault::Login;
+use keylet_vault::{
+    Card, CardExpiry, Identity, ItemData, Login, Note, SshKey, normalize_card_number,
+};
 use serde_json::{Map, Value};
+use std::collections::HashMap;
 
 /// An entry with a wrongly typed known field.
 struct Bad;
@@ -176,30 +179,257 @@ fn login_item(o: &Obj, skipped: &mut Skipped) -> Result<Option<Login>, Bad> {
     Ok(d.finish(skipped))
 }
 
-pub(crate) fn parse(v: &Value, skipped: &mut Skipped) -> Result<Vec<Login>, ImportError> {
+/// The fields every Bitwarden item type shares.
+struct Base {
+    title: String,
+    notes: String,
+    favorite: bool,
+    created_ms: i64,
+    modified_ms: i64,
+    trashed_ms: Option<i64>,
+    fields: Vec<String>,
+}
+
+fn base(o: &Obj) -> Result<Base, Bad> {
+    let favorite = match o.get("favorite") {
+        None | Some(Value::Null) => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => return Err(Bad),
+    };
+    let mut fields = Vec::new();
+    for f in opt_array(o, "fields")? {
+        let f = as_obj(f)?;
+        let kind = match f.get("type") {
+            None | Some(Value::Null) => 0,
+            Some(v) => v.as_i64().ok_or(Bad)?,
+        };
+        let (name, value) = (str_or_empty(f, "name")?, str_or_empty(f, "value")?);
+        if kind != 3 && !(name.is_empty() && value.is_empty()) {
+            let mut line = name;
+            line.push_str(": ");
+            line.push_str(&value);
+            fields.push(line);
+        }
+    }
+    Ok(Base {
+        title: str_or_empty(o, "name")?,
+        notes: str_or_empty(o, "notes")?,
+        favorite,
+        created_ms: date(o, "creationDate")?.unwrap_or(0),
+        modified_ms: date(o, "revisionDate")?.unwrap_or(0),
+        trashed_ms: date(o, "deletedDate")?,
+        fields,
+    })
+}
+
+impl Base {
+    /// Fills the shared fields of a non-login item; the custom fields join the notes.
+    fn apply(mut self, c: &mut keylet_vault::Common, fallback_title: &str) {
+        notes_with_fields(&mut self.notes, &self.fields);
+        if self.title.is_empty() {
+            fallback_title.clone_into(&mut self.title);
+        }
+        c.title = std::mem::take(&mut self.title);
+        c.notes = std::mem::take(&mut self.notes);
+        c.favorite = self.favorite;
+        c.created_ms = self.created_ms;
+        c.modified_ms = self.modified_ms;
+        c.trashed_ms = self.trashed_ms;
+    }
+}
+
+fn sub<'a>(o: &'a Obj, k: &str) -> Result<Option<&'a Obj>, Bad> {
+    match o.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => as_obj(v).map(Some),
+    }
+}
+
+fn note_item(o: &Obj) -> Result<Note, Bad> {
+    let b = base(o)?;
+    let mut n = Note::new("", "");
+    b.apply(&mut n.common, "Imported note");
+    Ok(n)
+}
+
+/// A month 1 to 12 or a four-digit year in Bitwarden's string form; `None` when empty or
+/// unusable (the second field of the pair says whether a non-empty value was dropped).
+fn number<T: std::str::FromStr + PartialOrd>(s: &str, lo: T, hi: T) -> (Option<T>, bool) {
+    let s = s.trim();
+    if s.is_empty() {
+        return (None, false);
+    }
+    match s.parse::<T>() {
+        Ok(n) if n >= lo && n <= hi => (Some(n), false),
+        _ => (None, true),
+    }
+}
+
+fn card_item(o: &Obj, skipped: &mut Skipped) -> Result<Card, Bad> {
+    let b = base(o)?;
+    let mut c = Card::new("");
+    b.apply(&mut c.common, "Imported card");
+    if let Some(k) = sub(o, "card")? {
+        c.holder = str_or_empty(k, "cardholderName")?;
+        c.brand = str_or_empty(k, "brand")?;
+        c.number = normalize_card_number(&str_or_empty(k, "number")?);
+        c.code = str_or_empty(k, "code")?;
+        let (month, m_bad) = number::<u8>(&str_or_empty(k, "expMonth")?, 1, 12);
+        let (year, y_bad) = number::<u16>(&str_or_empty(k, "expYear")?, 1000, 9999);
+        c.expiry = CardExpiry { month, year };
+        skipped.fields_dropped += u32::from(m_bad) + u32::from(y_bad);
+    }
+    Ok(c)
+}
+
+fn identity_item(o: &Obj) -> Result<Identity, Bad> {
+    let b = base(o)?;
+    let mut i = Identity::new("");
+    b.apply(&mut i.common, "Imported identity");
+    if let Some(k) = sub(o, "identity")? {
+        let s = |n: &str| str_or_empty(k, n);
+        i.name.title = s("title")?;
+        i.name.first = s("firstName")?;
+        i.name.middle = s("middleName")?;
+        i.name.last = s("lastName")?;
+        i.address.line1 = s("address1")?;
+        i.address.line2 = s("address2")?;
+        i.address.line3 = s("address3")?;
+        i.address.city = s("city")?;
+        i.address.region = s("state")?;
+        i.address.postal_code = s("postalCode")?;
+        i.address.country = s("country")?;
+        i.email = s("email")?;
+        i.phone = s("phone")?;
+        i.company = s("company")?;
+        i.username = s("username")?;
+        i.national_id = s("ssn")?;
+        i.passport = s("passportNumber")?;
+        i.license = s("licenseNumber")?;
+    }
+    Ok(i)
+}
+
+fn ssh_item(o: &Obj) -> Result<SshKey, Bad> {
+    let b = base(o)?;
+    let mut k = SshKey::new("");
+    b.apply(&mut k.common, "Imported SSH key");
+    if let Some(s) = sub(o, "sshKey")? {
+        k.private_key = str_or_empty(s, "privateKey")?;
+        k.public_key = str_or_empty(s, "publicKey")?;
+    }
+    Ok(k)
+}
+
+fn is_blank(d: &ItemData) -> bool {
+    match d {
+        ItemData::Note(n) => n.common.notes.is_empty() && n.common.title == "Imported note",
+        ItemData::Card(c) => {
+            c.holder.is_empty()
+                && c.number.is_empty()
+                && c.code.is_empty()
+                && c.expiry == CardExpiry::default()
+                && c.common.notes.is_empty()
+                && c.common.title == "Imported card"
+        }
+        ItemData::Identity(i) => {
+            i.is_blank() && i.common.notes.is_empty() && i.common.title == "Imported identity"
+        }
+        _ => false,
+    }
+}
+
+/// Maps the ids of `folders[]` and `collections[]` to indexes in `out`.
+fn declared(v: &Value, key: &str, out: &mut Collections, ids: &mut HashMap<String, usize>) {
+    let Some(list) = v.get(key).and_then(Value::as_array) else {
+        return;
+    };
+    for f in list {
+        let Some(o) = f.as_object() else { continue };
+        let (Some(id), Some(name)) = (
+            o.get("id").and_then(Value::as_str),
+            o.get("name").and_then(Value::as_str),
+        ) else {
+            continue;
+        };
+        if let Some(i) = out.intern(name) {
+            ids.insert(id.to_owned(), i);
+        }
+    }
+}
+
+/// The collections an item joins: its folder and its organisation collections.
+fn memberships(o: &Obj, ids: &HashMap<String, usize>) -> Vec<usize> {
+    let mut m: Vec<usize> = Vec::new();
+    let folder = o.get("folderId").and_then(Value::as_str);
+    let listed = o
+        .get("collectionIds")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str);
+    for id in folder.into_iter().chain(listed) {
+        if let Some(i) = ids.get(id)
+            && !m.contains(i)
+        {
+            m.push(*i);
+        }
+    }
+    m
+}
+
+pub(crate) fn parse(v: &Value, skipped: &mut Skipped) -> Result<Imported, ImportError> {
     let items = items(v).ok_or(ImportError::Unrecognized)?;
     if items.len() > MAX_ENTRIES {
         return Err(ImportError::TooLarge);
     }
-    let mut logins = Vec::new();
+    let mut collections = Collections::default();
+    let mut ids = HashMap::new();
+    declared(v, "folders", &mut collections, &mut ids);
+    declared(v, "collections", &mut collections, &mut ids);
+    let mut out = Imported::of_logins(Format::BitwardenJson, Vec::new(), Skipped::default());
     for item in items {
         let Some(o) = item.as_object() else {
             skipped.other_types += 1;
             continue;
         };
-        match o.get("type").and_then(Value::as_i64) {
+        let joins = memberships(o, &ids);
+        let kind = o.get("type").and_then(Value::as_i64);
+        let data = match kind {
             Some(1) => match login_item(o, skipped) {
-                Ok(l) => logins.extend(l),
-                Err(Bad) => skipped.other_types += 1,
+                Ok(l) => {
+                    if let Some(l) = l {
+                        out.logins.push(l);
+                        out.login_collections.push(joins);
+                    }
+                    continue;
+                }
+                Err(Bad) => {
+                    skipped.other_types += 1;
+                    continue;
+                }
             },
-            Some(2) => skipped.notes += 1,
-            Some(3) => skipped.cards += 1,
-            Some(4) => skipped.identities += 1,
-            Some(5) => skipped.ssh_keys += 1,
-            _ => skipped.other_types += 1,
+            Some(2) => note_item(o).map(ItemData::Note),
+            Some(3) => card_item(o, skipped).map(ItemData::Card),
+            Some(4) => identity_item(o).map(ItemData::Identity),
+            Some(5) => ssh_item(o).map(ItemData::SshKey),
+            _ => Err(Bad),
+        };
+        let Ok(data) = data else {
+            skipped.other_types += 1;
+            continue;
+        };
+        if is_blank(&data) {
+            skipped.empty += 1;
+            continue;
+        }
+        if let Some(d) = accept(data, skipped) {
+            out.items.push(d);
+            out.item_collections.push(joins);
         }
     }
-    Ok(logins)
+    out.collections = collections.into_vec();
+    Ok(out)
 }
 
 #[cfg(test)]

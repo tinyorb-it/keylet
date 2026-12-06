@@ -1,10 +1,10 @@
 //! CSV exports: Bitwarden, Chrome/Edge/Brave, Firefox and Apple Passwords. Columns are located
 //! by header name, never by position.
 
-use crate::entry::{Draft, host_of};
-use crate::{Format, ImportError, MAX_ENTRIES, Skipped};
+use crate::entry::{Collections, Draft, accept, host_of, notes_with_fields};
+use crate::{Format, ImportError, Imported, MAX_ENTRIES, Skipped};
 use csv::StringRecord;
-use keylet_vault::Login;
+use keylet_vault::{ItemData, Note};
 use std::collections::HashMap;
 
 type Columns = HashMap<String, usize>;
@@ -88,19 +88,54 @@ fn push_url(d: &mut Draft, url: &str) {
 /// The result of reading one Bitwarden CSV row.
 enum Row {
     Login(Box<Draft>),
+    Note(Box<Note>),
     Skip,
+}
+
+fn is_true(s: &str) -> bool {
+    let s = s.trim();
+    s == "1" || s.eq_ignore_ascii_case("true")
 }
 
 fn bitwarden_row(rec: &StringRecord, cols: &Columns, skipped: &mut Skipped) -> Row {
     match col(rec, cols, "type").trim().to_lowercase().as_str() {
         "login" => {}
-        "note" => skipped.notes += 1,
-        "card" => skipped.cards += 1,
-        "identity" => skipped.identities += 1,
-        _ => skipped.other_types += 1,
-    }
-    if !col(rec, cols, "type").trim().eq_ignore_ascii_case("login") {
-        return Row::Skip;
+        "note" => {
+            let mut notes = col(rec, cols, "notes").to_owned();
+            let fields: Vec<String> = col(rec, cols, "fields")
+                .lines()
+                .filter(|l| !l.trim().is_empty())
+                .map(str::to_owned)
+                .collect();
+            notes_with_fields(&mut notes, &fields);
+            let mut title = col(rec, cols, "name").to_owned();
+            if title.is_empty() && notes.is_empty() {
+                skipped.empty += 1;
+                return Row::Skip;
+            }
+            if title.is_empty() {
+                "Imported note".clone_into(&mut title);
+            }
+            let mut n = Note::new(&title, &notes);
+            n.common.favorite = is_true(col(rec, cols, "favorite"));
+            return Row::Note(Box::new(n));
+        }
+        "card" => {
+            skipped.cards += 1;
+            return Row::Skip;
+        }
+        "identity" => {
+            skipped.identities += 1;
+            return Row::Skip;
+        }
+        "ssh_key" | "sshkey" | "ssh key" => {
+            skipped.ssh_keys += 1;
+            return Row::Skip;
+        }
+        _ => {
+            skipped.other_types += 1;
+            return Row::Skip;
+        }
     }
     let mut d = Draft::new(
         col(rec, cols, "name").to_owned(),
@@ -109,8 +144,7 @@ fn bitwarden_row(rec: &StringRecord, cols: &Columns, skipped: &mut Skipped) -> R
     );
     d.notes = col(rec, cols, "notes").to_owned();
     d.totp = Some(col(rec, cols, "login_totp").to_owned());
-    let fav = col(rec, cols, "favorite").trim();
-    d.favorite = fav == "1" || fav.eq_ignore_ascii_case("true");
+    d.favorite = is_true(col(rec, cols, "favorite"));
     // Several URIs are comma-separated (Bitwarden), or one per line when one of them contains
     // a comma (our export). In a multi-line field, a line is split on commas only when every
     // piece is a full `scheme://` URL, so `https://x.test/a,b` stays whole.
@@ -162,13 +196,11 @@ fn simple_row(format: Format, rec: &StringRecord, cols: &Columns) -> Draft {
     d
 }
 
-pub(crate) fn parse(
-    text: &str,
-    skipped: &mut Skipped,
-) -> Result<(Format, Vec<Login>), ImportError> {
+pub(crate) fn parse(text: &str, skipped: &mut Skipped) -> Result<Imported, ImportError> {
     let mut rdr = reader(text);
     let (format, cols) = read_header(&mut rdr)?;
-    let mut logins = Vec::new();
+    let mut out = Imported::of_logins(format, Vec::new(), Skipped::default());
+    let mut collections = Collections::default();
     let mut count = 0usize;
     for rec in rdr.records() {
         let rec = rec.map_err(|_| ImportError::Malformed("invalid CSV"))?;
@@ -176,15 +208,28 @@ pub(crate) fn parse(
         if count > MAX_ENTRIES {
             return Err(ImportError::TooLarge);
         }
+        let mut joins = Vec::new();
         let draft = if format == Format::BitwardenCsv {
+            joins.extend(collections.intern(col(&rec, &cols, "folder")));
             match bitwarden_row(&rec, &cols, skipped) {
                 Row::Login(d) => *d,
+                Row::Note(n) => {
+                    if let Some(d) = accept(ItemData::Note(*n), skipped) {
+                        out.items.push(d);
+                        out.item_collections.push(joins);
+                    }
+                    continue;
+                }
                 Row::Skip => continue,
             }
         } else {
             simple_row(format, &rec, &cols)
         };
-        logins.extend(draft.finish(skipped));
+        if let Some(l) = draft.finish(skipped) {
+            out.logins.push(l);
+            out.login_collections.push(joins);
+        }
     }
-    Ok((format, logins))
+    out.collections = collections.into_vec();
+    Ok(out)
 }

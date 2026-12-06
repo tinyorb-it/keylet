@@ -96,13 +96,24 @@ impl BridgeVault for VaultSlot {
     }
 
     fn list(&self) -> VaultResult<Vec<host::ItemSummary>> {
-        self.with(|v| v.list().map(|l| l.into_iter().map(summary).collect()))
+        self.with(|v| {
+            v.list().map(|l| {
+                l.into_iter()
+                    .filter(|s| s.kind == core::ItemKind::Login)
+                    .map(summary)
+                    .collect()
+            })
+        })
     }
 
     fn search(&self, query: &str) -> VaultResult<Vec<host::ItemSummary>> {
         self.with(|v| {
-            v.search(query.to_owned())
-                .map(|l| l.into_iter().map(summary).collect())
+            v.search(query.to_owned()).map(|l| {
+                l.into_iter()
+                    .filter(|s| s.kind == core::ItemKind::Login)
+                    .map(summary)
+                    .collect()
+            })
         })
     }
 

@@ -3,6 +3,8 @@
 
 #![allow(dead_code)]
 
+pub mod mbserver;
+
 use keylet_crypto::{AdminKey, DeviceId, ItemId};
 use keylet_sync::{Anchor, Delta, Engine, ItemState, Restore, SyncState};
 use std::collections::BTreeMap;

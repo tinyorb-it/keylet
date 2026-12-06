@@ -47,6 +47,12 @@ pub enum Error {
     /// The op's record would exceed [`crate::MAX_RECORD`]; nothing was authored.
     #[error("the change is too large to sync")]
     RecordTooLarge,
+    /// Too soon after the last request of this kind; try again after `retry_after_ms`.
+    #[error("try again in {retry_after_ms} ms")]
+    RateLimited {
+        /// How long to wait.
+        retry_after_ms: u64,
+    },
     /// The export does not contain this device's own `device_add`.
     #[error("the export does not add this device")]
     NotAdded,

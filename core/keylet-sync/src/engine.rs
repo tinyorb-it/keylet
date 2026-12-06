@@ -5,9 +5,11 @@
 
 use crate::{
     Error,
-    hlc::{Clock, Hlc},
+    control::{Control, ControlState, SignedControl, WipedReport},
+    hlc::{Clock, DRIFT_LIMIT_MS, Hlc},
     mailbox::{
-        HeldSegment, MAX_READERS, MAX_SEGMENT, MailboxState, Segment, open_segment, seal_segment,
+        HeldSegment, MAX_CONTROLS, MAX_READERS, MAX_SEGMENT, MailboxState, Segment, open_segment,
+        seal_control_segment, seal_segment,
     },
     op::{
         DeviceRecord, MAX_DELIVERIES, MAX_RECORD, Op, OpBody, OpenError, OpenedRecord,
@@ -88,6 +90,81 @@ pub struct ReceiveReport {
     pub registry_changed: bool,
     /// Item state was rebuilt from base and valid ops (a retraction or reinstatement).
     pub items_rebuilt: bool,
+    /// An accepted `LockAll` (ADR 0008 §2): the sender of the newest one. The caller saves,
+    /// then locks.
+    pub lock_from: Option<DeviceId>,
+    /// Removed devices whose `wiped` report was accepted.
+    pub wiped: Vec<DeviceId>,
+}
+
+/// A wipe order that counts (ADR 0008 §3): an admin-signed `device_wipe` by an in-author naming
+/// an admin-signed in-remove of the same device.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct WipeOrder {
+    /// The device to wipe.
+    pub target: DeviceId,
+    /// `(author, seq)` of the remove it names.
+    pub remove: (DeviceId, u64),
+    /// `(author, seq)` of the `device_wipe`.
+    pub wipe: (DeviceId, u64),
+    /// HLC of the `device_wipe`.
+    pub hlc: Hlc,
+}
+
+/// Where a removed device's wipe stands, in this device's view.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum WipeStatus {
+    /// No wipe order counts for it.
+    None,
+    /// Ordered, no report yet; `since_ms` is the order's HLC wall time.
+    Pending {
+        /// When the first counting order was authored.
+        since_ms: u64,
+    },
+    /// The device reported that it wiped itself (it could forge this if its DSK leaked).
+    Reported {
+        /// When it reported.
+        at_ms: u64,
+    },
+}
+
+/// What [`Engine::lock_all`] queued.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct LockAllQueued {
+    /// Active peers confirmed to understand `LockAll`.
+    pub recipients: usize,
+    /// Active peers not confirmed yet (they get it with this device's v2 announcement if they
+    /// are new enough; an older version ignores it).
+    pub unconfirmed: usize,
+}
+
+/// A sender may send one `LockAll` per this many ms; a receiver accepts one per sender per this.
+pub const LOCK_ALL_INTERVAL_MS: u64 = 30_000;
+/// A `LockAll` older than the receiver's last unlock by more than this is stale.
+pub const LOCK_ALL_WINDOW_MS: u64 = 10 * 60 * 1000;
+/// A queued `LockAll` not uploaded within this long is dropped.
+const OUTBOX_TTL_MS: u64 = 10 * 60 * 1000;
+/// A wipe-pending device is addressed for this long after the order (the server's segment TTL).
+pub const WIPE_DELIVERY_MS: u64 = 90 * 24 * 60 * 60 * 1000;
+
+/// A control message waiting for upload, with the peers it hasn't reached yet.
+struct Outgoing {
+    wire: Vec<u8>,
+    hlc: Hlc,
+    pending: BTreeSet<DeviceId>,
+}
+
+/// What a planned upload carries, so its confirmation updates the right state.
+enum Flight {
+    /// Op records (and our VV) for active peers.
+    Records,
+    /// A v2 segment: the announcement to `hello`, and outbox entries (by HLC) to readers.
+    Control {
+        hello: Vec<DeviceId>,
+        controls: Vec<(Hlc, Vec<DeviceId>)>,
+    },
+    /// Device ops for a wipe-pending device.
+    Wipe { target: DeviceId },
 }
 
 /// One vault key as the log describes it (ADR 0003 §12).
@@ -210,6 +287,17 @@ pub struct Engine {
     next_ticket: u64,
     /// Behave like a build from before ADR 0010 B (tests only).
     legacy_history: bool,
+    /// Control-message and wipe state (sync state key 7).
+    control: ControlState,
+    /// `LockAll` messages to upload. In memory only.
+    outbox: Vec<Outgoing>,
+    /// When this engine was unlocked (ms); a `LockAll` from well before is stale.
+    unlocked_at_ms: u64,
+    /// When this device last queued a `LockAll`. In memory only.
+    last_lock_sent_ms: Option<u64>,
+    /// Behave like a build from before ADR 0008 (tests only): 0x18 is an unknown kind and v2
+    /// segments don't decode.
+    legacy_wipe: bool,
 }
 
 /// An upload handed to the platform that has no server id yet.
@@ -218,6 +306,7 @@ struct InFlight {
     readers: Vec<DeviceId>,
     ranges: BTreeMap<DeviceId, (u64, u64)>,
     vv: VersionVector,
+    what: Flight,
 }
 
 /// One mailbox to read (ADR 0003 §14): where it is, how to authenticate and where we left off.
@@ -425,6 +514,11 @@ impl Engine {
             uploads: BTreeMap::new(),
             next_ticket: 0,
             legacy_history: false,
+            control: ControlState::default(),
+            outbox: Vec::new(),
+            unlocked_at_ms: 0,
+            last_lock_sent_ms: None,
+            legacy_wipe: false,
         }
     }
 
@@ -491,6 +585,7 @@ impl Engine {
             admin_pk,
         };
         let mut e = Self::blank(vault_id, device_id, anchor, keys, vk, epoch)?;
+        e.unlocked_at_ms = now_ms;
         let record = DeviceRecord {
             device_id,
             dpk,
@@ -544,6 +639,7 @@ impl Engine {
         }
         e.items = e.base.clone();
         e.dirty_base = e.base.keys().copied().collect();
+        e.unlocked_at_ms = now_ms;
         e.receive_inner(&export.records, now_ms, true);
         let mine = e.keys.dpk();
         let id = e
@@ -578,6 +674,8 @@ impl Engine {
         e.pw_marker = r.state.pw_marker;
         e.mailboxes = r.state.mailboxes;
         e.mailbox_server = r.state.mailbox_server;
+        e.control = r.state.control;
+        e.unlocked_at_ms = now_ms;
         for it in r.base {
             if e.base.insert(*it.item_id(), it).is_some() {
                 return Err(Error::Malformed("base"));
@@ -747,6 +845,7 @@ impl Engine {
             let sig = Some(admin.sign(&msg));
             if let OpBody::DeviceAdd { admin_sig, .. }
             | OpBody::DeviceRemove { admin_sig, .. }
+            | OpBody::DeviceWipe { admin_sig, .. }
             | OpBody::PasswordChange { admin_sig, .. } = &mut op.body
             {
                 *admin_sig = sig;
@@ -873,6 +972,390 @@ impl Engine {
             Some(admin),
             now_ms,
         )
+    }
+
+    // ---- remote wipe and lock all (ADR 0008) ---------------------------------------------
+
+    /// Removes each of `ids` and orders it to wipe (ADR 0008 §3): per device a `device_remove`
+    /// and a `device_wipe` naming it, both admin-signed, then one rotation. The removes and
+    /// wipes are sealed under the genesis key, which every member holds, so a target that is
+    /// behind on keys can still open them. Every id must be a known device other than this one
+    /// with no `cut` yet, without duplicates; otherwise nothing is authored. Returns every
+    /// record, in order.
+    pub fn remove_and_wipe(
+        &mut self,
+        ids: &[DeviceId],
+        admin: &AdminKey,
+        now_ms: u64,
+    ) -> Result<Vec<Vec<u8>>, Error> {
+        self.require_active()?;
+        self.check_admin(admin)?;
+        if ids.is_empty() || ids.len() > MAX_DELIVERIES {
+            return Err(Error::Malformed("wipe list"));
+        }
+        let mut seen = BTreeSet::new();
+        for id in ids {
+            if *id == self.id {
+                return Err(Error::SelfRemoval);
+            }
+            if !seen.insert(*id) {
+                return Err(Error::Malformed("duplicate device"));
+            }
+            if !self.registry.is_known(id) || self.registry.cut(id).is_some() {
+                return Err(Error::UnknownDevice);
+            }
+        }
+        let g = self.genesis_key();
+        let mut out = Vec::with_capacity(ids.len() * 2 + 1);
+        for id in ids {
+            let cutoff = self.vv.get(id);
+            out.push(self.author_with(
+                OpBody::DeviceRemove {
+                    device_id: *id,
+                    cutoff,
+                    lost: false,
+                    admin_sig: None,
+                },
+                g,
+                Some(admin),
+                now_ms,
+            )?);
+            let remove = (self.id, self.vv.get(&self.id));
+            out.push(self.author_with(
+                OpBody::DeviceWipe {
+                    device_id: *id,
+                    remove,
+                    admin_sig: None,
+                },
+                g,
+                Some(admin),
+                now_ms,
+            )?);
+        }
+        out.push(self.rotate(now_ms)?);
+        Ok(out)
+    }
+
+    /// Every wipe order that counts in `registry`, over `ops` (device ops with the DPK each
+    /// was verified against).
+    fn wipe_orders_in(
+        anchor: &Anchor,
+        registry: &Registry,
+        ops: &[(&Op, &[u8; ED25519_PK_LEN])],
+    ) -> Vec<WipeOrder> {
+        let Some(apk) = anchor.admin_pk.as_ref() else {
+            return Vec::new();
+        };
+        let signed = |op: &Op, sig: &Option<[u8; 64]>| matches!((sig, op.admin_message()), (Some(sig), Some(msg)) if verify_admin(apk, &msg, sig));
+        let removes: BTreeMap<(DeviceId, u64), (&Op, &[u8; ED25519_PK_LEN])> = ops
+            .iter()
+            .filter(|(o, _)| matches!(o.body, OpBody::DeviceRemove { .. }))
+            .map(|(o, d)| ((o.device_id, o.seq), (*o, *d)))
+            .collect();
+        let mut out = Vec::new();
+        for (w, wdpk) in ops {
+            let OpBody::DeviceWipe {
+                device_id,
+                remove,
+                admin_sig,
+            } = &w.body
+            else {
+                continue;
+            };
+            // The wipe's own author must be in too: a removed device that knows the password
+            // must not be able to turn the owner's plain removal of another device into a wipe.
+            if !signed(w, admin_sig) || !registry.accepts_strict(&w.device_id, wdpk, w.seq) {
+                continue;
+            }
+            let Some((r, rdpk)) = removes.get(remove) else {
+                continue;
+            };
+            let OpBody::DeviceRemove {
+                device_id: target,
+                admin_sig: rsig,
+                ..
+            } = &r.body
+            else {
+                continue;
+            };
+            if target != device_id
+                || !signed(r, rsig)
+                || !registry.accepts_strict(&r.device_id, rdpk, r.seq)
+            {
+                continue;
+            }
+            out.push(WipeOrder {
+                target: *device_id,
+                remove: *remove,
+                wipe: (w.device_id, w.seq),
+                hlc: w.hlc,
+            });
+        }
+        out
+    }
+
+    /// Device ops in the log with the DPK each was verified against.
+    fn device_ops(&self) -> Vec<(&Op, &[u8; ED25519_PK_LEN])> {
+        self.log
+            .values()
+            .filter_map(|h| h.op.as_ref().map(|o| (o, &h.dpk)))
+            .filter(|(o, _)| o.body.is_device_op())
+            .collect()
+    }
+
+    /// Every wipe order that counts in this device's registry (from the log).
+    pub fn wipe_orders(&self) -> Vec<WipeOrder> {
+        if self.legacy_wipe {
+            return Vec::new();
+        }
+        Self::wipe_orders_in(&self.anchor, &self.registry, &self.device_ops())
+    }
+
+    /// Where the wipe of `id` stands in this device's view.
+    pub fn wipe_status(&self, id: &DeviceId) -> WipeStatus {
+        if let Some(w) = self.control.wiped.get(id) {
+            return WipeStatus::Reported { at_ms: w.at_ms };
+        }
+        self.wipe_orders()
+            .iter()
+            .filter(|o| o.target == *id)
+            .map(|o| o.hlc.ms())
+            .min()
+            .map_or(WipeStatus::None, |since_ms| WipeStatus::Pending {
+                since_ms,
+            })
+    }
+
+    /// The wipe order for this device, if one counts (ADR 0008 §3). Device ops still waiting
+    /// behind a gap in their author's seqs count too, once their signature verifies: a removed
+    /// device is sent device ops only, never the item records between them. Their registry is
+    /// the same order-free function over a superset of the log's device ops.
+    pub fn wipe_order(&self) -> Option<WipeOrder> {
+        if self.legacy_wipe {
+            return None;
+        }
+        let mut extra: Vec<(Op, [u8; ED25519_PK_LEN])> = Vec::new();
+        let mut used = vec![false; self.pending.len()];
+        loop {
+            let mut ops = self.device_ops();
+            ops.extend(extra.iter().map(|(o, d)| (o, d)));
+            let reg = Registry::replay(&self.anchor, &ops);
+            let mut found = Vec::new();
+            for (i, c) in self.pending.iter().enumerate() {
+                if used[i] {
+                    continue;
+                }
+                let Some(dpk) = reg.dpk(&c.device_id) else {
+                    continue;
+                };
+                used[i] = true;
+                if !c.verify(&dpk) {
+                    continue;
+                }
+                if let Ok(op) = self.decode(c)
+                    && op.body.is_device_op()
+                {
+                    found.push((op, dpk));
+                }
+            }
+            if found.is_empty() {
+                return Self::wipe_orders_in(&self.anchor, &reg, &ops)
+                    .into_iter()
+                    .filter(|o| o.target == self.id)
+                    .min_by_key(|o| (o.hlc, o.wipe));
+            }
+            extra.extend(found);
+        }
+    }
+
+    /// Queues a `LockAll` for every other active device (ADR 0008 §2); the next mailbox plan
+    /// uploads it. No master password: any active device may ask. One per 30 s.
+    pub fn lock_all(&mut self, now_ms: u64) -> Result<LockAllQueued, Error> {
+        self.require_active()?;
+        if let Some(last) = self.last_lock_sent_ms {
+            let next = last.saturating_add(LOCK_ALL_INTERVAL_MS);
+            if now_ms < next {
+                return Err(Error::RateLimited {
+                    retry_after_ms: next - now_ms,
+                });
+            }
+        }
+        let hlc = self.clock.tick(now_ms);
+        let msg = Control::LockAll {
+            vault_id: self.vault_id,
+            sender: self.id,
+            hlc,
+            nonce: keylet_crypto::random_bytes::<16>()?,
+        };
+        let wire = msg.seal(|m| self.sign(m));
+        let peers: BTreeSet<DeviceId> = self
+            .registry
+            .active()
+            .into_iter()
+            .filter(|d| *d != self.id)
+            .collect();
+        let recipients = peers
+            .iter()
+            .filter(|d| self.control.v2_peers.contains(*d))
+            .count();
+        let unconfirmed = peers.len() - recipients;
+        if !peers.is_empty() {
+            self.outbox.push(Outgoing {
+                wire,
+                hlc,
+                pending: peers,
+            });
+        }
+        self.last_lock_sent_ms = Some(now_ms);
+        Ok(LockAllQueued {
+            recipients,
+            unconfirmed,
+        })
+    }
+
+    /// True if `id` is confirmed to read control segments (it sent us one).
+    pub fn understands_control(&self, id: &DeviceId) -> bool {
+        self.control.v2_peers.contains(id)
+    }
+
+    /// The persisted control and wipe state.
+    pub fn control_state(&self) -> &ControlState {
+        &self.control
+    }
+
+    /// Sets the time this engine was unlocked (restore sets it already).
+    pub fn set_unlocked_at(&mut self, now_ms: u64) {
+        self.unlocked_at_ms = now_ms;
+    }
+
+    /// Builds the signed `wiped` report for `order` (ADR 0008 §3 step 4), as uploads to the
+    /// genesis mailbox addressed to every device this one still counts as active. Call it
+    /// before the device keys are deleted; the uploads are self-contained.
+    pub fn wiped_uploads(
+        &mut self,
+        order: &WipeOrder,
+        now_ms: u64,
+    ) -> Result<Vec<PlannedUpload>, Error> {
+        let hlc = self.clock.tick(now_ms);
+        let msg = Control::Wiped {
+            vault_id: self.vault_id,
+            device_id: self.id,
+            hlc,
+            remove: order.remove,
+        };
+        let wire = msg.seal(|m| self.sign(m));
+        let g = self.genesis_key();
+        let (olk, mbid, mbt) = self.mailbox_creds(&g).ok_or(Error::Malformed("key"))?;
+        // Our own registry says we are removed; whoever is still active there gets the report.
+        let readers: Vec<DeviceId> = self
+            .registry
+            .active()
+            .into_iter()
+            .filter(|d| *d != self.id)
+            .collect();
+        let mut out = Vec::new();
+        for group in readers.chunks(MAX_READERS) {
+            let seg = seal_control_segment(
+                &olk,
+                &self.vault_id,
+                g,
+                self.id,
+                &self.vv,
+                std::slice::from_ref(&wire),
+                |m| self.sign(m),
+            )?;
+            out.push(PlannedUpload {
+                ticket: 0,
+                key: g,
+                mbid: mbid.0,
+                token: Zeroizing::new(*mbt.as_bytes()),
+                writer: mailbox_reader_id(&mbt, &self.id),
+                readers: group.iter().map(|d| mailbox_reader_id(&mbt, d)).collect(),
+                segment: seg,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Checks one control message from a v2 segment and applies it (ADR 0008 §2, §3).
+    fn take_control(&mut self, bytes: &[u8], now_ms: u64, rep: &mut ReceiveReport) {
+        let Ok(sc) = SignedControl::decode(bytes) else {
+            return;
+        };
+        if sc.msg.vault_id() != &self.vault_id || sc.msg.signer() == self.id {
+            return;
+        }
+        match sc.msg {
+            Control::LockAll { sender, hlc, .. } => {
+                if !self.registry.is_active(&sender) {
+                    return;
+                }
+                let Some(dpk) = self.registry.dpk(&sender) else {
+                    return;
+                };
+                if !sc.verify(&dpk) {
+                    return;
+                }
+                if let Some(h) = self.control.lock_hwm.get(&sender)
+                    && (hlc <= *h || hlc.ms() < h.ms().saturating_add(LOCK_ALL_INTERVAL_MS))
+                {
+                    return;
+                }
+                if hlc.ms().saturating_add(LOCK_ALL_WINDOW_MS) < self.unlocked_at_ms
+                    || hlc.ms() > now_ms.saturating_add(DRIFT_LIMIT_MS)
+                {
+                    return;
+                }
+                self.control.lock_hwm.insert(sender, hlc);
+                rep.lock_from = Some(sender);
+            }
+            Control::Wiped {
+                device_id,
+                hlc,
+                remove,
+                ..
+            } => {
+                if self.control.wiped.contains_key(&device_id)
+                    || !self
+                        .wipe_orders()
+                        .iter()
+                        .any(|o| o.target == device_id && o.remove == remove)
+                {
+                    return;
+                }
+                let Some(dpk) = self.registry.dpk(&device_id) else {
+                    return;
+                };
+                if !sc.verify(&dpk) {
+                    return;
+                }
+                self.control.wiped.insert(
+                    device_id,
+                    WipedReport {
+                        at_ms: hlc.ms().min(now_ms),
+                        remove,
+                    },
+                );
+                rep.wiped.push(device_id);
+            }
+        }
+    }
+
+    /// Strict-decodes a verified record's op, as this build understands it.
+    fn decode(&self, c: &OpenedRecord) -> Result<Op, Error> {
+        let mut op = c.decode_op(&self.vault_id)?;
+        if self.legacy_wipe && matches!(op.body, OpBody::DeviceWipe { .. }) {
+            let raw = op.body.encode().to_vec();
+            op.body = OpBody::Other { kind: 0x18, raw };
+        }
+        Ok(op)
+    }
+
+    /// Test hook: from now on behave like a build from before ADR 0008, which keeps `device_wipe`
+    /// as an unknown kind and can't decode v2 (control) segments. Call it on a fresh engine.
+    #[doc(hidden)]
+    pub fn emulate_pre_wipe(&mut self) {
+        self.legacy_wipe = true;
     }
 
     // ---- password change (ADR 0003 §13) -------------------------------------------------
@@ -1549,7 +2032,7 @@ impl Engine {
                 rep.invalid += 1;
                 return Step::Done;
             }
-            let op = c.decode_op(&self.vault_id).ok();
+            let op = self.decode(&c).ok();
             self.accept(c, op, dpk, now_ms, true, rep);
             return Step::Accepted;
         }
@@ -1559,7 +2042,7 @@ impl Engine {
         if s != cur.saturating_add(1) {
             // A key op stuck behind a gap still delivers its keys (ADR 0003 §12).
             if c.verify(&dpk)
-                && let Ok(op) = c.decode_op(&self.vault_id)
+                && let Ok(op) = self.decode(&c)
                 && let Some(ko) = self.key_op(&op)
             {
                 let view = self.key_view();
@@ -1571,7 +2054,7 @@ impl Engine {
             rep.invalid += 1;
             return Step::Done;
         }
-        let op = c.decode_op(&self.vault_id).ok();
+        let op = self.decode(&c).ok();
         self.accept(c, op, dpk, now_ms, false, rep);
         Step::Accepted
     }
@@ -1876,6 +2359,7 @@ impl Engine {
             pw_marker: self.pw_marker,
             mailboxes: self.mailboxes.clone(),
             mailbox_server: self.mailbox_server,
+            control: self.control.clone(),
         }
     }
 
@@ -2008,6 +2492,7 @@ impl Engine {
         let mut records: Vec<Vec<u8>> = Vec::new();
         let mut opened = Vec::new();
         let mut seen = Vec::new();
+        let legacy = self.legacy_wipe;
         for d in downloads {
             let Some((olk, _, _)) = self.mailbox_creds(&d.key) else {
                 continue;
@@ -2019,6 +2504,10 @@ impl Engine {
             let mut top = 0;
             for (id, bytes) in &d.segments {
                 if let Ok(seg) = open_segment(&olk, &self.vault_id, d.key, bytes) {
+                    // A build from before ADR 0008 can't decode a v2 segment.
+                    if legacy && seg.v2 {
+                        continue;
+                    }
                     top = top.max(*id);
                     records.extend(seg.records.iter().cloned());
                     opened.push(seg);
@@ -2028,13 +2517,23 @@ impl Engine {
                 seen.push((d.key, top));
             }
         }
-        let rep = self.receive(&records, now_ms);
+        let mut rep = self.receive(&records, now_ms);
         for seg in opened {
             let Some(dpk) = self.registry.dpk(&seg.writer) else {
                 continue;
             };
-            if self.registry.is_active(&seg.writer) && seg.verify(&dpk) {
+            if !seg.verify(&dpk) {
+                continue;
+            }
+            if self.registry.is_active(&seg.writer) {
                 self.record_ack(seg.writer, &seg.vv);
+                if seg.v2 {
+                    self.control.v2_peers.insert(seg.writer);
+                }
+            }
+            // Control messages are signed one by one; the segment only had to be authentic.
+            for c in &seg.controls {
+                self.take_control(c, now_ms, &mut rep);
             }
         }
         (rep, seen)
@@ -2053,6 +2552,9 @@ impl Engine {
         }
         self.mailboxes.retain(|_, m| *m != MailboxState::default());
         self.uploads.clear();
+        // Announcements and wipe deliveries went to the old server.
+        self.control.hello_sent.clear();
+        self.control.wipe_sent.clear();
         self.mailbox_server = Some(server);
     }
 
@@ -2179,6 +2681,22 @@ impl Engine {
         let genesis = self.genesis_key();
         let proofs = self.key_proofs(genesis.0);
         let ring_ids: Vec<KeyId> = self.ring.ids().copied().collect();
+        // T(P): the newest key P is confirmed to hold (ADR 0003 §14).
+        let target_of = |p: &DeviceId| -> KeyId {
+            let ack = self.acks.get(p);
+            ring_ids
+                .iter()
+                .rev()
+                .find(|k| {
+                    proofs.get(p).is_some_and(|v| {
+                        v.iter().any(|(pk, author, seq)| {
+                            pk == *k && (*seq == 0 || ack.is_some_and(|vv| vv.get(author) >= *seq))
+                        })
+                    })
+                })
+                .copied()
+                .unwrap_or(genesis)
+        };
         let peers: Vec<DeviceId> = self
             .registry
             .active()
@@ -2188,33 +2706,60 @@ impl Engine {
         type Needs = BTreeSet<(DeviceId, u64)>;
         let mut boxes: BTreeMap<KeyId, Vec<(DeviceId, Needs)>> = BTreeMap::new();
         for p in peers {
-            let ack = self.acks.get(&p);
-            let t = ring_ids
-                .iter()
-                .rev()
-                .find(|k| {
-                    proofs.get(&p).is_some_and(|v| {
-                        v.iter().any(|(pk, author, seq)| {
-                            pk == *k && (*seq == 0 || ack.is_some_and(|vv| vv.get(author) >= *seq))
-                        })
-                    })
-                })
-                .copied()
-                .unwrap_or(genesis);
+            let t = target_of(&p);
             let needs = self.mailbox_needs(&p, &t);
             boxes.entry(t).or_default().push((p, needs));
+        }
+        // Wipe-pending devices (ADR 0008 §3): device ops only, at a key they hold.
+        let now_ms = self.clock.last().ms();
+        let mut wipe_boxes: Vec<(KeyId, DeviceId, Needs)> = Vec::new();
+        let mut targets: BTreeMap<DeviceId, u64> = BTreeMap::new();
+        // `wipe_orders` is empty for a build from before ADR 0008.
+        for o in self.wipe_orders() {
+            let since = targets.entry(o.target).or_insert(o.hlc.ms());
+            *since = (*since).min(o.hlc.ms());
+        }
+        for (w, since) in targets {
+            if w == self.id
+                || self.control.wiped.contains_key(&w)
+                || now_ms > since.saturating_add(WIPE_DELIVERY_MS)
+            {
+                continue;
+            }
+            let t = target_of(&w);
+            let ack = self.acks.get(&w);
+            let sent = self.control.wipe_sent.get(&w);
+            let floor = |d: &DeviceId| {
+                ack.map_or(0, |v| v.get(d))
+                    .max(sent.map_or(0, |v| v.get(d)))
+            };
+            let needs: Needs = self
+                .log
+                .iter()
+                .filter(|((d, s), h)| {
+                    *d != w
+                        && *s > floor(d)
+                        && h.op
+                            .as_ref()
+                            .is_some_and(|o| o.body.is_device_op() && o.epoch <= t.0)
+                })
+                .map(|(k, _)| *k)
+                .collect();
+            if !needs.is_empty() {
+                wipe_boxes.push((t, w, needs));
+            }
         }
         let mut out = Vec::new();
         let mut inflight = Vec::new();
         let mut ticket = self.next_ticket;
-        for (m, entries) in boxes {
+        for (m, entries) in &boxes {
             let announce =
-                self.mailboxes.get(&m).and_then(|s| s.announced.as_ref()) != Some(&self.vv);
+                self.mailboxes.get(m).and_then(|s| s.announced.as_ref()) != Some(&self.vv);
             let readers: Vec<_> = entries
-                .into_iter()
+                .iter()
                 .filter(|(_, n)| announce || !n.is_empty())
                 .collect();
-            let Some((olk, mbid, mbt)) = self.mailbox_creds(&m) else {
+            let Some((olk, mbid, mbt)) = self.mailbox_creds(m) else {
                 continue;
             };
             for group in readers.chunks(MAX_READERS) {
@@ -2224,35 +2769,21 @@ impl Engine {
                     .map(|(d, _)| mailbox_reader_id(&mbt, d))
                     .collect();
                 for chunk in self.split_for_segments(&need) {
-                    let records = chunk
-                        .iter()
-                        .filter_map(|k| self.log.get(k).map(|h| h.record.clone()))
-                        .collect();
-                    let seg = Segment {
-                        writer: self.id,
-                        vv: self.vv.clone(),
-                        records,
-                    };
-                    let wire = seal_segment(&olk, &self.vault_id, m, &seg, |msg| self.sign(msg))?;
-                    let mut ranges: BTreeMap<DeviceId, (u64, u64)> = BTreeMap::new();
-                    for (d, s) in &chunk {
-                        let r = ranges.entry(*d).or_insert((*s, *s));
-                        r.0 = r.0.min(*s);
-                        r.1 = r.1.max(*s);
-                    }
+                    let (wire, ranges) = self.records_segment(&olk, *m, &chunk)?;
                     ticket += 1;
                     inflight.push((
                         ticket,
                         InFlight {
-                            key: m,
+                            key: *m,
                             readers: group.iter().map(|(d, _)| *d).collect(),
                             ranges,
                             vv: self.vv.clone(),
+                            what: Flight::Records,
                         },
                     ));
                     out.push(PlannedUpload {
                         ticket,
-                        key: m,
+                        key: *m,
                         mbid: mbid.0,
                         token: Zeroizing::new(*mbt.as_bytes()),
                         writer: mailbox_reader_id(&mbt, &self.id),
@@ -2262,24 +2793,184 @@ impl Engine {
                 }
             }
         }
+        // Control segments (ADR 0008 §2): the v2 announcement to peers that haven't had it,
+        // and queued LockAlls to peers confirmed to read them (or getting the announcement).
+        self.outbox
+            .retain(|o| !o.pending.is_empty() && o.hlc.ms().saturating_add(OUTBOX_TTL_MS) > now_ms);
+        for (m, entries) in boxes.iter().filter(|_| !self.legacy_wipe) {
+            let hello: BTreeSet<DeviceId> = entries
+                .iter()
+                .map(|(d, _)| *d)
+                .filter(|d| !self.control.hello_sent.contains(d))
+                .collect();
+            let mut readers = hello.clone();
+            let mut controls: Vec<(Hlc, Vec<u8>, BTreeSet<DeviceId>)> = Vec::new();
+            for o in self.outbox.iter().take(MAX_CONTROLS) {
+                let to: BTreeSet<DeviceId> = entries
+                    .iter()
+                    .map(|(d, _)| *d)
+                    .filter(|d| {
+                        o.pending.contains(d)
+                            && (self.control.v2_peers.contains(d) || hello.contains(d))
+                    })
+                    .collect();
+                if !to.is_empty() {
+                    readers.extend(to.iter().copied());
+                    controls.push((o.hlc, o.wire.clone(), to));
+                }
+            }
+            if readers.is_empty() {
+                continue;
+            }
+            let Some((olk, mbid, mbt)) = self.mailbox_creds(m) else {
+                continue;
+            };
+            let wires: Vec<Vec<u8>> = controls.iter().map(|(_, w, _)| w.clone()).collect();
+            let readers: Vec<DeviceId> = readers.into_iter().collect();
+            for group in readers.chunks(MAX_READERS) {
+                let seg = seal_control_segment(
+                    &olk,
+                    &self.vault_id,
+                    *m,
+                    self.id,
+                    &self.vv,
+                    &wires,
+                    |msg| self.sign(msg),
+                )?;
+                ticket += 1;
+                inflight.push((
+                    ticket,
+                    InFlight {
+                        key: *m,
+                        readers: group.to_vec(),
+                        ranges: BTreeMap::new(),
+                        vv: self.vv.clone(),
+                        what: Flight::Control {
+                            hello: group
+                                .iter()
+                                .filter(|d| hello.contains(*d))
+                                .copied()
+                                .collect(),
+                            controls: controls
+                                .iter()
+                                .map(|(h, _, to)| {
+                                    (
+                                        *h,
+                                        group.iter().filter(|d| to.contains(*d)).copied().collect(),
+                                    )
+                                })
+                                .collect(),
+                        },
+                    },
+                ));
+                out.push(PlannedUpload {
+                    ticket,
+                    key: *m,
+                    mbid: mbid.0,
+                    token: Zeroizing::new(*mbt.as_bytes()),
+                    writer: mailbox_reader_id(&mbt, &self.id),
+                    readers: group.iter().map(|d| mailbox_reader_id(&mbt, d)).collect(),
+                    segment: seg,
+                });
+            }
+        }
+        for (m, w, needs) in wipe_boxes {
+            let Some((olk, mbid, mbt)) = self.mailbox_creds(&m) else {
+                continue;
+            };
+            for chunk in self.split_for_segments(&needs) {
+                let (wire, ranges) = self.records_segment(&olk, m, &chunk)?;
+                ticket += 1;
+                inflight.push((
+                    ticket,
+                    InFlight {
+                        key: m,
+                        readers: vec![w],
+                        ranges,
+                        vv: self.vv.clone(),
+                        what: Flight::Wipe { target: w },
+                    },
+                ));
+                out.push(PlannedUpload {
+                    ticket,
+                    key: m,
+                    mbid: mbid.0,
+                    token: Zeroizing::new(*mbt.as_bytes()),
+                    writer: mailbox_reader_id(&mbt, &self.id),
+                    readers: vec![mailbox_reader_id(&mbt, &w)],
+                    segment: wire,
+                });
+            }
+        }
         self.next_ticket = ticket;
         self.uploads.extend(inflight);
         Ok(out)
     }
 
+    /// Seals a v1 segment with the log records `chunk` names; returns it with the per-device
+    /// seq ranges it covers.
+    fn records_segment(
+        &self,
+        olk: &Olk,
+        key: KeyId,
+        chunk: &[(DeviceId, u64)],
+    ) -> Result<(Vec<u8>, BTreeMap<DeviceId, (u64, u64)>), Error> {
+        let records = chunk
+            .iter()
+            .filter_map(|k| self.log.get(k).map(|h| h.record.clone()))
+            .collect();
+        let seg = Segment {
+            writer: self.id,
+            vv: self.vv.clone(),
+            records,
+        };
+        let wire = seal_segment(olk, &self.vault_id, key, &seg, |msg| self.sign(msg))?;
+        let mut ranges: BTreeMap<DeviceId, (u64, u64)> = BTreeMap::new();
+        for (d, s) in chunk {
+            let r = ranges.entry(*d).or_insert((*s, *s));
+            r.0 = r.0.min(*s);
+            r.1 = r.1.max(*s);
+        }
+        Ok((wire, ranges))
+    }
+
     /// The server stored the planned upload `ticket` as segment `id`: remember it as held and
-    /// the VV it carried as announced. An unknown ticket does nothing.
+    /// the VV it carried as announced (or what a control or wipe upload delivered). An unknown
+    /// ticket does nothing.
     pub fn mailbox_uploaded(&mut self, ticket: u64, id: u64) {
         let Some(up) = self.uploads.remove(&ticket) else {
             return;
         };
-        let m = self.mailboxes.entry(up.key).or_default();
-        m.held.push(HeldSegment {
-            id,
-            readers: up.readers,
-            ranges: up.ranges,
-        });
-        m.announced = Some(up.vv);
+        match up.what {
+            Flight::Records => {
+                let m = self.mailboxes.entry(up.key).or_default();
+                m.held.push(HeldSegment {
+                    id,
+                    readers: up.readers,
+                    ranges: up.ranges,
+                });
+                m.announced = Some(up.vv);
+            }
+            Flight::Control { hello, controls } => {
+                self.control.hello_sent.extend(hello);
+                for (h, to) in controls {
+                    if let Some(o) = self.outbox.iter_mut().find(|o| o.hlc == h) {
+                        for d in &to {
+                            o.pending.remove(d);
+                        }
+                    }
+                }
+                self.outbox.retain(|o| !o.pending.is_empty());
+            }
+            Flight::Wipe { target } => {
+                let sent = self.control.wipe_sent.entry(target).or_default();
+                for (d, (_, hi)) in up.ranges {
+                    if sent.get(&d) < hi {
+                        sent.set(d, hi);
+                    }
+                }
+            }
+        }
     }
 }
 

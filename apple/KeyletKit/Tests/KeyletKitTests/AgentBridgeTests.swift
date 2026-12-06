@@ -1,4 +1,5 @@
 import Foundation
+import Security
 import Testing
 @testable import KeyletKit
 
@@ -75,6 +76,41 @@ func eventually(_ condition: () async -> Bool) async -> Bool {
         let own = try #require(BrowserAutomation.arguments(pid: getpid()))
         #expect(own.count == CommandLine.arguments.count)
         #expect(!BrowserAutomation.isAutomated(own))
+    }
+
+    // MARK: ag.sock peer check
+
+    @Test func peerCodeCheckAcceptsOnlyTheRequiredCode() async throws {
+        // The peer here is this test process; its own designated requirement stands in for the helper's.
+        var me: SecCode?
+        #expect(SecCodeCopySelf([], &me) == errSecSuccess)
+        var staticMe: SecStaticCode?
+        #expect(SecCodeCopyStaticCode(try #require(me), [], &staticMe) == errSecSuccess)
+        var mine: SecRequirement?
+        #expect(SecCodeCopyDesignatedRequirement(try #require(staticMe), [], &mine) == errSecSuccess)
+        var other: SecRequirement?
+        #expect(SecRequirementCreateWithString("identifier \"app.keylet.not-this\"" as CFString, [], &other) == errSecSuccess)
+
+        let rig = try await Rig()
+        let dir = URL(fileURLWithPath: "/tmp/ag-\(UUID().uuidString.prefix(8))")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        for (req, admitted) in [(mine, true), (other, false)] {
+            let path = dir.appending(path: "ag-\(admitted).sock").path
+            let server = ExtensionSocketServer(
+                endpoint: rig.core, path: path, admit: AgentPeerCheck.admit(requirement: try #require(req)))
+            try server.start()
+            defer { server.stop() }
+            let fd = try ExtensionBridgeTests.connect(path)
+            defer { close(fd) }
+            // An admitted peer gets an answer (unknown type: the core closes); a refused one is closed at once,
+            // before anything is read. Tell them apart with a pairing request, which an admitted peer gets pair2 for.
+            try ExtensionBridgeTests.writeFrame(fd, TestInitiator().pair1(name: "x"))
+            let reply = try ExtensionBridgeTests.readFrame(fd)
+            #expect((reply != nil) == admitted)
+        }
+        // The DEBUG fallback without a helper: admitted, marked unverified.
+        #expect(AgentPeerCheck.admit(requirement: nil)(-1) == SocketPeer(pid: nil, codeVerified: false))
     }
 
     // MARK: The host frame

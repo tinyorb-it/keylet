@@ -6,7 +6,7 @@ import KeyletKit
 
 /// The Mac Settings (⌘, and the Pocket's Settings sheet): grouped cards, one icon per row, short labels, a line of help
 /// only where it earns its place, and a preview for the choices you can see (auto-lock, website icons).
-/// Sections: General · Security · Autofill & browsers · Devices · Appearance · Advanced.
+/// Sections: General · Security · Autofill & browsers · Agents · Devices · Appearance · Advanced.
 struct MacSettingsView: View {
     let model: AppModel
     @Environment(\.openVaultWindow) private var openVaultWindow
@@ -17,6 +17,7 @@ struct MacSettingsView: View {
                 GeneralSettings(model: model)
                 if model.phase == .unlocked { SecuritySettings(model: model) }
                 if model.extensionBridge != nil { AutofillSettings(model: model) }
+                if model.phase == .unlocked, let agents = model.agents { AgentsSettings(agents: agents) }
                 DevicesSettings(model: model)
                 AppearanceSettings(model: model)
                 AdvancedSettings(model: model)

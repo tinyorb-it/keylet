@@ -55,8 +55,16 @@ extension KeyletAppContext {
         #endif
         model.extensionBridge = bridge
         service.wipeExecutor.addFiles(bridge.pairingFiles)
-        model.onPhaseChange = { phase in bridge.lockChanged(locked: phase != .unlocked) }
         bridge.start()
+        // The Agent Bridge (ADR 0009) rides on the extension channel: it fills only through a paired browser.
+        let agentBridge = AgentBridge(service: service, extensionCore: bridge.core, host: AppAgentHost(model: model))
+        model.agents = AgentsModel(bridge: agentBridge)
+        model.onPhaseChange = { phase in
+            bridge.lockChanged(locked: phase != .unlocked)
+            // Locking ends session grants, closes prompts and fails pending fills.
+            if phase != .unlocked { Task { await agentBridge.vaultLocked() } }
+        }
+        Task { await agentBridge.start(namespace: LaunchOptions.current.extNamespace) }
     }
 }
 

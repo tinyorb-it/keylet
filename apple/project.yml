@@ -37,10 +37,23 @@ targets:
         basedOnDependencyAnalysis: false
         script: |
           # Fast no-op once the XCFramework exists. Rebuild manually with apple/scripts/build-core.sh.
-          if [ ! -d "${SRCROOT}/KeyletKit/Frameworks/KeyletCoreFFI.xcframework" ]; then
+          if [ ! -d "${SRCROOT}/KeyletKit/Frameworks/KeyletCoreFFI.xcframework" ] || [ ! -f "${SRCROOT}/KeyletKit/Frameworks/keylet-agent" ]; then
             export PATH="$HOME/.cargo/bin:/opt/homebrew/bin:/usr/local/bin:$PATH"
             "${SRCROOT}/scripts/build-core.sh"
           fi
+    postBuildScripts:
+      - name: Embed keylet-agent
+        basedOnDependencyAnalysis: false
+        script: |
+          # The Agent Bridge's MCP server (ADR 0009), built by build-core.sh. Signed like keylet-nm: sandboxed, with
+          # the app's identifier so it shares the app's container (and ag.sock in it). The app checks connecting
+          # peers against this binary's designated requirement. Runs before Xcode signs the app itself.
+          set -e
+          DEST="${TARGET_BUILD_DIR}/${CONTENTS_FOLDER_PATH}/Helpers"
+          mkdir -p "$DEST"
+          cp -f "${SRCROOT}/KeyletKit/Frameworks/keylet-agent" "$DEST/keylet-agent"
+          codesign --force --sign "${EXPANDED_CODE_SIGN_IDENTITY:--}" --identifier app.keylet.Keylet \
+            --entitlements "${SRCROOT}/KeyletNM/KeyletNM.entitlements" --options runtime "$DEST/keylet-agent"
     info:
       path: Keylet/Info.plist
       properties:

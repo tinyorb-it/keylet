@@ -194,7 +194,7 @@ await step("devices", async () => {
   await m.keyboard.press("Escape");
   await sleep(300);
   check("Esc closes the Settings sheet", !(await m.locator(".settings").isVisible().catch(() => false)));
-  await m.getByRole("button", { name: "Devices" }).click();
+  await m.getByRole("button", { name: "Devices", exact: true }).click();
   await sleep(600);
   const t = await m.locator("body").innerText();
   check("devices lists this device", t.includes("This device"));

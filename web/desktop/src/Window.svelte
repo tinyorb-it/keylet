@@ -9,7 +9,7 @@
     emptyTrash, list, lock, restore, scopes as fetchScopes, search, setCollections, settingsGet, totpCodes, trash, trashMany,
     type CollectionInfo, type Counts, type Field, type ItemDetail, type ItemKind, type ItemSummary, type NewTypesNotice, type TotpCode,
   } from "./api.ts";
-  import { applyTheme, friendly, groupCode, refreshStatus } from "./store.ts";
+  import { applyTheme, friendly, groupCode, lockAllAsk, refreshStatus } from "./store.ts";
   import {
     DRAG_TYPE, KINDS, collectionOf, emptyCopy, encodeDrag, isCollectionScope, isKindScope, kindInfo, listArgs, live, membership, newKindFor, scopeLabel, scopeOfCollection, selectCopy,
     trashedOnes, type Scope,
@@ -65,6 +65,13 @@
   let sideOpen = $state(true);
   let rev = $state(0);
   let dlg = $state<Kind | null>(null);
+  // The tray's "Lock all devices…" (or its replay for a window that opened late) shows the question here.
+  $effect(() => {
+    if ($lockAllAsk) {
+      lockAllAsk.set(false);
+      dlg = "lock-all";
+    }
+  });
   let sheet = $state<"settings" | "devices" | null>(null);
   let genOpen = $state(false);
   let confirmDel = $state<string | null>(null);
@@ -547,6 +554,7 @@
     let handled = true;
     if (c === "Comma") sheet = "settings";
     else if (c === "KeyS" && e.altKey && !e.shiftKey) sideOpen = !sideOpen;
+    else if (c === "KeyL" && e.shiftKey && !e.altKey) dlg = "lock-all";
     else if (c === "KeyL" && !e.altKey) void lock();
     else if (sheet) handled = false;
     else if (!e.shiftKey && !e.altKey && DIGIT_SCOPES[c]) go(DIGIT_SCOPES[c]!);
@@ -612,6 +620,7 @@
           <button class="tb-btn" aria-label="New item" aria-haspopup="menu" title="New item (Ctrl+N)" disabled={editing} onclick={openNewMenu}><Icon name="plus" size={21} /></button>
           <button class="tb-btn" aria-label="Generator" title="Password generator (Ctrl+Alt+G)" onclick={() => (genOpen = true)}><Icon name="dice" size={21} /></button>
           <button class="tb-btn" aria-label="Lock" title="Lock Keylet (Ctrl+L)" onclick={() => lock()}><Icon name="lock" size={21} /></button>
+          <button class="tb-btn" aria-label="Lock all devices" title="Lock all devices… (Ctrl+Shift+L)" onclick={() => (dlg = "lock-all")}><Icon name="lock-all" size={21} /></button>
         </div>
         <button class="tb-btn round" aria-label="Hide sidebar" title="Hide sidebar (Ctrl+Alt+S)" onclick={() => (sideOpen = false)}><Icon name="sidebar" size={21} /></button>
       </div>

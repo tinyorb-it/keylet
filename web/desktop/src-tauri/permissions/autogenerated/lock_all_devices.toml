@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-lock-all-devices"
+description = "Enables the lock_all_devices command without any pre-configured scope."
+commands.allow = ["lock_all_devices"]
+
+[[permission]]
+identifier = "deny-lock-all-devices"
+description = "Denies the lock_all_devices command without any pre-configured scope."
+commands.deny = ["lock_all_devices"]

@@ -6,8 +6,8 @@ use crate::clip::Clip;
 use crate::dto::{
     self, DeviceInfo, ExportReport, ExtDevice, Field, GeneratorKind, GeneratorRow, HistoryRow,
     ImportPreview, ImportResult, ItemDetail, ItemDraft, ItemHistory, ItemKind, ItemSummary,
-    NmBrowser, Page, PassphraseOptions, PasswordOptions, QuickMethodId, QuickMethodInfo,
-    RecoveryKit, Strength, TotpCode, VaultState, VaultStatus,
+    LockAllOutcome, NmBrowser, Page, PassphraseOptions, PasswordOptions, QuickMethodId,
+    QuickMethodInfo, RecoveryKit, RemoteLockNotice, Strength, TotpCode, VaultState, VaultStatus,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::files;
@@ -19,14 +19,16 @@ use crate::settings::{Settings, SettingsPatch};
 use crate::shell::Shell;
 use crate::sync::{self, Driver, SyncHost, SyncStatus, Transport};
 use crate::transfer::{self, TransferCounts};
+use crate::wipe::{Eraser, HelloKey, SystemHello};
 use keylet_ext_host::{BridgeCore, ExtStore, ServerConfig, ServerHandle, UsageStore};
 use keylet_ffi::{
     self as core, DeviceMetaRecord, ExportFormat, KdfClass, KeyletError, KeyletVault, PendingImport,
+    SyncReportRecord,
 };
 use keylet_pair::code::WordCode;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
@@ -108,6 +110,9 @@ pub struct Paths {
     pub settings_file: PathBuf,
     /// The sync server address (`sync.json`, next to the settings).
     pub sync_file: PathBuf,
+    /// The favicon cache's folder. It lives in the app's cache folder, so a remote wipe needs to
+    /// be told where (`with_icons_dir`).
+    pub icons_dir: PathBuf,
 }
 
 impl Paths {
@@ -117,10 +122,17 @@ impl Paths {
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         Self {
             vault_file,
-            dir,
             settings_file: config_dir.join("settings.json"),
             sync_file: config_dir.join("sync.json"),
+            icons_dir: dir.join("site-icons"),
+            dir,
         }
+    }
+
+    /// Where the favicon cache is kept (the app's cache folder).
+    pub fn with_icons_dir(mut self, dir: PathBuf) -> Self {
+        self.icons_dir = dir;
+        self
     }
 }
 
@@ -145,6 +157,13 @@ struct Inner {
     plugin_sync: Mutex<()>,
     /// The fresh check before an SSH private key is copied (ADR 0011 section 11).
     verifier: Mutex<Verifier>,
+    /// What deletes this device's files, keys and Hello credential when it is removed (ADR 0008).
+    eraser: Arc<Eraser>,
+    /// This device was removed and erased itself: every command answers `device_removed` until
+    /// `removal_ack`.
+    wiped: AtomicBool,
+    /// "Locked from <device> at <time>", until the next unlock.
+    remote_lock: Mutex<Option<RemoteLockNotice>>,
 }
 
 #[derive(Clone)]
@@ -152,7 +171,17 @@ pub struct AppState(Arc<Inner>);
 
 impl AppState {
     pub fn new(paths: Paths, shell: Arc<dyn Shell>) -> Self {
+        Self::with_hello(paths, shell, Arc::new(SystemHello))
+    }
+
+    /// `new`, with another Windows Hello key store (tests).
+    pub fn with_hello(paths: Paths, shell: Arc<dyn Shell>, hello: Arc<dyn HelloKey>) -> Self {
         let settings = Settings::load(&paths.settings_file);
+        let eraser = Arc::new(Eraser::new(
+            paths.dir.clone(),
+            paths.icons_dir.clone(),
+            hello,
+        ));
         let hub = Arc::new(Hub::new(
             Arc::clone(&shell),
             Arc::new(Clip::default()),
@@ -177,6 +206,9 @@ impl AppState {
             verifier: Mutex::new(Arc::new(|message, hwnd| {
                 keylet_platform::quick::verify_user(message, hwnd)
             })),
+            eraser,
+            wiped: AtomicBool::new(false),
+            remote_lock: Mutex::new(None),
         }));
         // Logins and passkeys the extension writes sync and reach Windows' passkey list too.
         let weak = Arc::downgrade(&state.0);
@@ -193,6 +225,11 @@ impl AppState {
 
     pub fn shell(&self) -> &Arc<dyn Shell> {
         &self.0.shell
+    }
+
+    /// The favicon cache's folder.
+    pub fn icons_dir(&self) -> &Path {
+        &self.0.paths.icons_dir
     }
 
     pub fn hub(&self) -> &Arc<Hub> {
@@ -222,8 +259,16 @@ impl AppState {
             return Ok(None);
         }
         let v = KeyletVault::open(self.0.paths.vault_file.to_string_lossy().into_owned())?;
-        self.0.slot.set(Arc::clone(&v));
+        self.install(Arc::clone(&v));
         Ok(Some(v))
+    }
+
+    /// Puts a vault handle in the shared slot, with the wipe executor set: a device that was
+    /// removed erases itself at its next unlock or sync round (ADR 0008 section 3).
+    fn install(&self, v: Arc<KeyletVault>) {
+        let eraser: Arc<dyn core::WipeExecutor> = self.0.eraser.clone();
+        let _ = v.set_wipe_executor(eraser);
+        self.0.slot.set(v);
     }
 
     fn handle_or_no_vault(&self) -> ApiResult<Arc<KeyletVault>> {
@@ -260,6 +305,11 @@ impl AppState {
     fn unlocked_event(&self) {
         self.touch();
         self.0.unlocked_at.store(now_ms(), Ordering::Relaxed);
+        *self
+            .0
+            .remote_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
         self.sync_passkeys_async();
         self.invalidate_sync();
         self.kick_sync();
@@ -278,14 +328,19 @@ impl AppState {
     // ------------------------------------------------------------ vault commands
 
     pub fn status(&self) -> ApiResult<VaultStatus> {
+        let none = |state| VaultStatus {
+            state,
+            vault_id: None,
+            quick: Vec::new(),
+            quick_needs_password: false,
+            keyring_warning: false,
+            remote_lock: None,
+        };
+        if self.0.wiped.load(Ordering::SeqCst) {
+            return Ok(none(VaultState::Removed));
+        }
         let Some(v) = self.handle()? else {
-            return Ok(VaultStatus {
-                state: VaultState::None,
-                vault_id: None,
-                quick: Vec::new(),
-                quick_needs_password: false,
-                keyring_warning: false,
-            });
+            return Ok(none(VaultState::None));
         };
         let id = v.vault_id()?;
         let enabled = files::enabled_quick(&self.0.paths.dir, &id);
@@ -300,6 +355,13 @@ impl AppState {
                 VaultState::Locked
             },
             keyring_warning: files::device_keys_in_file(&self.0.paths.dir, &id),
+            remote_lock: self
+                .0
+                .remote_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .filter(|_| !v.is_unlocked()),
             vault_id: Some(id),
             quick,
         })
@@ -328,7 +390,7 @@ impl AppState {
         let kit = v
             .take_recovery_kit()
             .ok_or_else(|| ApiError::internal("No Recovery Key was made."))?;
-        self.0.slot.set(v);
+        self.install(v);
         self.note_password_unlock(&id);
         self.unlocked_event();
         Ok(RecoveryKit {
@@ -340,10 +402,12 @@ impl AppState {
 
     pub fn unlock(&self, password: String) -> ApiResult<VaultStatus> {
         let password = Zeroizing::new(password);
+        self.refuse_when_wiped()?;
         let v = self.handle_or_no_vault()?;
         let keys = self.device_keys(&v.vault_id()?)?;
         let was = v.is_unlocked();
-        v.unlock((*password).clone(), keys.to_vec())?;
+        v.unlock((*password).clone(), keys.to_vec())
+            .map_err(|e| self.unlock_failed(&v, e))?;
         self.note_password_unlock(&v.vault_id()?);
         if !was {
             self.unlocked_event();
@@ -373,6 +437,7 @@ impl AppState {
     }
 
     pub fn unlock_quick(&self, method: QuickMethodId) -> ApiResult<VaultStatus> {
+        self.refuse_when_wiped()?;
         let v = self.handle_or_no_vault()?;
         let id = v.vault_id()?;
         let dir = &self.0.paths.dir;
@@ -402,7 +467,7 @@ impl AppState {
                 self.wipe_quick(&id);
                 return Err(KeyletError::WrongPassword.into());
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(self.unlock_failed(&v, e)),
         }
         if !was {
             self.unlocked_event();
@@ -416,6 +481,16 @@ impl AppState {
         self.cancel_pair();
         if let Some(v) = self.0.slot.handle() {
             v.lock()?;
+            // Whatever sheet was open is gone with the lock; a lock that waited for it is now
+            // done, and the unlock screen says who asked for it.
+            if let Ok(Some(rec)) = v.set_admin_sheet_open(false) {
+                *self
+                    .0
+                    .remote_lock
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner()) = Some(RemoteLockNotice::from_core(&rec));
+                let _ = v.take_remote_lock();
+            }
         }
         self.0
             .imports
@@ -447,10 +522,12 @@ impl AppState {
     pub fn recover(&self, recovery_key: String, new_password: String) -> ApiResult<VaultStatus> {
         let key = Zeroizing::new(recovery_key);
         let new = Zeroizing::new(new_password);
+        self.refuse_when_wiped()?;
         let v = self.handle_or_no_vault()?;
         let id = v.vault_id()?;
         let keys = self.device_keys(&id)?;
-        v.recover((*key).clone(), (*new).clone(), keys.to_vec())?;
+        v.recover((*key).clone(), (*new).clone(), keys.to_vec())
+            .map_err(|e| self.unlock_failed(&v, e))?;
         // A new password makes every old wrap stale.
         self.wipe_quick(&id);
         self.note_password_unlock(&id);
@@ -1709,6 +1786,209 @@ impl AppState {
         Ok(())
     }
 
+    // ------------------------------------------------------------ lock all and remote wipe (ADR 0008)
+
+    /// "Lock all devices" (section 2): queues the request, sends it in a sync round now, and locks
+    /// this device too when `include_self`. No password. At most one per 30 seconds.
+    pub fn lock_all_devices(&self, include_self: bool) -> ApiResult<LockAllOutcome> {
+        let v = self.open_vault()?;
+        let said = |message: String| LockAllOutcome {
+            message,
+            locked_self: false,
+            recipients: 0,
+            unconfirmed: 0,
+            sent: false,
+        };
+        // This device locks after the round, not inside the core: a round already running when the
+        // request was queued may end before it sends it.
+        let queued = match v.lock_all_devices(false) {
+            Ok(q) => q,
+            Err(KeyletError::TooManyAttempts { retry_after_ms }) => {
+                let secs = retry_after_ms.div_ceil(1000).max(1);
+                let unit = if secs == 1 { "second" } else { "seconds" };
+                return Ok(said(format!(
+                    "You just locked all devices. Try again in {secs} {unit}."
+                )));
+            }
+            Err(KeyletError::ReadOnly) => {
+                return Ok(said(
+                    "This device can't lock the others: it isn't an active device of this vault."
+                        .to_owned(),
+                ));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let syncing = self.server().is_some();
+        let mut sent = false;
+        if syncing && let Some(d) = self.driver() {
+            // Waits for a round already running, then runs one that carries the request.
+            let before = now_ms();
+            let st = d.run_now();
+            sent = st.last_error.is_none() && st.last_synced_at.is_some_and(|t| t >= before);
+        }
+        let locked_self = include_self && self.is_unlocked();
+        if locked_self {
+            self.lock()?;
+        }
+        Ok(LockAllOutcome {
+            message: lock_all_summary(queued.recipients, queued.unconfirmed, sent, syncing),
+            locked_self,
+            recipients: queued.recipients,
+            unconfirmed: queued.unconfirmed,
+            sent,
+        })
+    }
+
+    /// An admin sheet (remove, wipe, change password) opened or closed. While one is open a remote
+    /// lock waits (review S3), so a thief's lock loop can't interrupt the owner removing their
+    /// device; closing it applies a waiting lock.
+    pub fn admin_sheet(&self, open: bool) -> ApiResult<()> {
+        let Some(v) = self.0.slot.handle() else {
+            return Ok(());
+        };
+        if let Some(rec) = v.set_admin_sheet_open(open)? {
+            self.after_remote_lock(&rec);
+        }
+        Ok(())
+    }
+
+    /// Another device locked this one (the core already dropped every key): clear a copied
+    /// secret, close the Pocket, end the extension sessions, and keep the notice for the unlock
+    /// screen.
+    fn after_remote_lock(&self, rec: &core::RemoteLockRecord) {
+        if let Some(v) = self.0.slot.handle() {
+            let _ = v.take_remote_lock();
+        }
+        self.0.hub.clear_clipboard();
+        self.0.shell.hide_pocket();
+        *self
+            .0
+            .remote_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(RemoteLockNotice::from_core(rec));
+        let _ = self.lock();
+    }
+
+    /// Removes the devices `ids`, orders each to erase itself and rotates the vault key, in one
+    /// transaction (section 3). Needs the master password. This device can't be among them.
+    pub fn device_wipe(&self, ids: Vec<String>, password: String) -> ApiResult<()> {
+        let password = Zeroizing::new(password);
+        if ids.is_empty() {
+            return Err(ApiError::bad_request("Choose a device to remove."));
+        }
+        let ids = ids
+            .iter()
+            .map(|id| dto::unhex(id).filter(|b| b.len() == 16))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| ApiError::bad_request("Bad device id."))?;
+        let v = self.open_vault()?;
+        if v.devices()?
+            .iter()
+            .any(|d| d.this_device && ids.contains(&d.id))
+        {
+            return Err(ApiError::bad_request(
+                "This device can't remove itself. Do it from another device.",
+            ));
+        }
+        v.wipe_devices(ids, (*password).clone())?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    /// This device erased itself (the core's wipe ran): drop what is open, tell Windows, post the
+    /// signed `wiped` report and show the removed screen. Runs once. `retry` runs the platform half
+    /// again first, after it failed.
+    fn after_wipe(&self, retry: bool) {
+        if self.0.wiped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if retry
+            && let Some(v) = self.0.slot.handle()
+            && let Err(e) = v.wipe_this_device()
+        {
+            eprintln!("keylet: erasing this device did not finish: {e}");
+        }
+        self.invalidate_sync();
+        self.cancel_pair();
+        self.0
+            .imports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        *self
+            .0
+            .remote_lock
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(ext) = self
+            .0
+            .ext
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            ext.core.lock_changed(true);
+        }
+        // Windows' own passkey list names this vault's sites and users: empty it.
+        if self.settings().windows_passkeys {
+            let s = self.clone();
+            std::thread::spawn(move || {
+                let _one = s.0.plugin_sync.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = s.plugin().sync(&[]);
+            });
+        }
+        self.post_wiped_report();
+        self.0.shell.emit("vault-locked", serde_json::Value::Null);
+        self.0
+            .shell
+            .emit("vault-removed", serde_json::Value::Null);
+    }
+
+    /// The signed `wiped` report goes to the sync server once, best effort: the answers don't
+    /// matter (section 3, step 4).
+    fn post_wiped_report(&self) {
+        let (Some(server), Some(v), Some(d)) =
+            (self.server(), self.0.slot.handle(), self.driver())
+        else {
+            return;
+        };
+        std::thread::spawn(move || {
+            if let Ok(requests) = v.take_wiped_report(server) {
+                d.send_all(&requests);
+            }
+        });
+    }
+
+    /// Every command that would open a removed device's vault answers the same thing.
+    fn refuse_when_wiped(&self) -> ApiResult<()> {
+        if self.0.wiped.load(Ordering::SeqCst) {
+            return Err(ApiError::new(
+                "device_removed",
+                "This device was removed from the vault.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// An unlock failed. If the core found a wipe order and erased this device, show it.
+    fn unlock_failed(&self, v: &KeyletVault, e: KeyletError) -> ApiError {
+        if matches!(e, KeyletError::DeviceRemoved) {
+            self.after_wipe(false);
+        } else if v.is_wiped() {
+            self.after_wipe(true);
+        }
+        e.into()
+    }
+
+    /// The removed screen's button: on to setting Keylet up again (a new vault, or joining one).
+    pub fn removal_ack(&self) -> ApiResult<()> {
+        if self.0.wiped.load(Ordering::SeqCst) {
+            self.0.slot.clear();
+            self.0.wiped.store(false, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
     // ------------------------------------------------------------ pairing (6-word code, LAN)
 
     fn pair_host(&self) -> Arc<dyn PairHost> {
@@ -1851,7 +2131,7 @@ impl AppState {
                 return Err(e.into());
             }
         };
-        self.0.slot.set(v);
+        self.install(v);
         self.0.pair.lock().unwrap_or_else(|e| e.into_inner()).take();
         session.done();
         self.unlocked_event();
@@ -2113,6 +2393,55 @@ impl SyncHost for SyncHostImpl {
             i.shell.emit("sync-changed", serde_json::Value::Null);
         }
     }
+    fn round_ended(&self, report: Option<&SyncReportRecord>) {
+        let Some(i) = self.0.upgrade() else {
+            return;
+        };
+        let app = AppState(i);
+        let Some(v) = app.0.slot.handle() else {
+            return;
+        };
+        // This device was removed and the core erased it in the round. A round that ended with an
+        // error (no report) may have stopped in the platform half: run that again.
+        if v.is_wiped() {
+            app.after_wipe(report.is_none());
+            return;
+        }
+        let Some(r) = report else {
+            return;
+        };
+        // Another device locked this one. A lock that waits for an admin sheet leaves the vault
+        // unlocked: the sheet closing applies it (`admin_sheet`).
+        if let Some(from) = &r.locked_from
+            && !v.is_unlocked()
+        {
+            app.after_remote_lock(from);
+        } else if r.locked_self && !v.is_unlocked() {
+            let _ = app.lock();
+        }
+    }
+}
+
+/// The line under "Lock all devices" (the Mac's wording).
+pub fn lock_all_summary(recipients: u32, unconfirmed: u32, sent: bool, sync_on: bool) -> String {
+    if recipients + unconfirmed == 0 {
+        return "There are no other devices to lock.".to_owned();
+    }
+    if !sync_on {
+        return "Turn on sync to lock your other devices.".to_owned();
+    }
+    let mut text = if sent {
+        "Lock sent. Your other devices lock the next time they sync, within a minute when they're online."
+    } else {
+        "Lock queued. It goes out with the next sync."
+    }
+    .to_owned();
+    match unconfirmed {
+        0 => {}
+        1 => text.push_str(" 1 device can't receive it yet."),
+        n => text.push_str(&format!(" {n} devices can't receive it yet.")),
+    }
+    text
 }
 
 struct PairEmit(Arc<dyn Shell>);
@@ -2169,6 +2498,9 @@ fn install_manifests() -> Vec<NmBrowser> {
 
 #[cfg(test)]
 mod items_tests;
+
+#[cfg(test)]
+mod wipe_tests;
 
 #[cfg(test)]
 mod tests {

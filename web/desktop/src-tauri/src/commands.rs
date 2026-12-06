@@ -3,9 +3,9 @@
 
 use crate::dto::{
     DeviceInfo, ExportReport, ExtDevice, Field, GeneratorKind, GeneratorRow, ImportPreview,
-    ImportResult, ItemDetail, ItemDraft, ItemHistory, ItemKind, ItemSummary, NmBrowser, Page,
-    PassphraseOptions, PasswordOptions, QuickMethodId, QuickMethodInfo, RecoveryKit, Strength,
-    TotpCode, VaultStatus,
+    ImportResult, ItemDetail, ItemDraft, ItemHistory, ItemKind, ItemSummary, LockAllOutcome,
+    NmBrowser, Page, PassphraseOptions, PasswordOptions, QuickMethodId, QuickMethodInfo,
+    RecoveryKit, Strength, TotpCode, VaultStatus,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::kinds::{CollectionInfo, NewTypesNotice, OtherDraft, Scopes};
@@ -689,6 +689,38 @@ pub async fn device_remove(
     lost: bool,
 ) -> ApiResult<()> {
     run(&state, move |s| s.device_remove(&id, password, lost)).await
+}
+
+/// Removes devices, orders each to erase itself and rotates the vault key (ADR 0008 section 3).
+#[tauri::command]
+pub async fn device_wipe(
+    state: State<'_, AppState>,
+    ids: Vec<String>,
+    password: String,
+) -> ApiResult<()> {
+    run(&state, move |s| s.device_wipe(ids, password)).await
+}
+
+/// "Lock all devices" (ADR 0008 section 2). No password.
+#[tauri::command]
+pub async fn lock_all_devices(
+    state: State<'_, AppState>,
+    include_self: bool,
+) -> ApiResult<LockAllOutcome> {
+    run(&state, move |s| s.lock_all_devices(include_self)).await
+}
+
+/// A sheet that asks for the master password (remove, wipe, change password) opened or closed: a
+/// remote lock waits while one is open (ADR 0008 review S3).
+#[tauri::command]
+pub async fn admin_sheet(state: State<'_, AppState>, open: bool) -> ApiResult<()> {
+    run(&state, move |s| s.admin_sheet(open)).await
+}
+
+/// The removed screen's button: on to setting Keylet up again.
+#[tauri::command]
+pub async fn removal_ack(state: State<'_, AppState>) -> ApiResult<()> {
+    run(&state, |s| s.removal_ack()).await
 }
 
 #[tauri::command]

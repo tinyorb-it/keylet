@@ -225,6 +225,13 @@
 <main class="shell" aria-label="Keylet Pocket">
   {#if !$status}
     <section class="center" aria-busy="true"><p class="muted">Opening…</p></section>
+  {:else if $status.state === "removed"}
+    <section class="center">
+      <div class="hero-icon"><Icon name="shield" /></div>
+      <h1>This device was removed from the vault</h1>
+      <p class="muted">Open the Keylet window to set Keylet up again.</p>
+      <button class="primary" onclick={() => openMain()}>Open Keylet</button>
+    </section>
   {:else if $status.state === "none"}
     <section class="center">
       <div class="hero-icon"><Icon name="key" /></div>

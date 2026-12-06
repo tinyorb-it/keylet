@@ -32,6 +32,45 @@ pub enum VaultState {
     None,
     Locked,
     Unlocked,
+    /// Another device removed this one and it erased its copy (ADR 0008): the window shows
+    /// "This device was removed from the vault" until `removal_ack`.
+    Removed,
+}
+
+/// "Locked from <device> at <time>" (ADR 0008 section 2): another device locked this one. Shown on
+/// the unlock screen until the next unlock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteLockNotice {
+    /// The sender's name as this device knew it; `None` if it had none.
+    pub device_name: Option<String>,
+    /// Unix ms, this device's clock.
+    pub at_ms: i64,
+}
+
+impl RemoteLockNotice {
+    pub fn from_core(r: &core::RemoteLockRecord) -> Self {
+        Self {
+            device_name: r.device_name.clone(),
+            at_ms: i64::try_from(r.at_ms).unwrap_or(i64::MAX),
+        }
+    }
+}
+
+/// What "Lock all devices" did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockAllOutcome {
+    /// One sentence for the line under the button.
+    pub message: String,
+    /// This device locked too ("Lock this device too").
+    pub locked_self: bool,
+    /// Other devices confirmed to understand the message.
+    pub recipients: u32,
+    /// Other devices that can't receive it yet (an older version).
+    pub unconfirmed: u32,
+    /// A sync round carried the request out.
+    pub sent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -45,6 +84,8 @@ pub struct VaultStatus {
     pub quick_needs_password: bool,
     /// Linux with no keyring: the device keys are in a private file (Settings warns).
     pub keyring_warning: bool,
+    /// Another device locked this one (state `locked`); `None` once unlocked.
+    pub remote_lock: Option<RemoteLockNotice>,
 }
 
 /// One device of the vault (the Devices view).
@@ -65,6 +106,22 @@ pub struct DeviceInfo {
     pub equivocation: bool,
     /// This device holds everything the other device has acknowledged.
     pub up_to_date: bool,
+    /// Its remote wipe (ADR 0008 section 3): "Removed — wipe pending", then "reported wiped".
+    pub wipe: WipeInfo,
+    /// It can receive "Lock all devices"; false shows "Can't receive Lock all yet".
+    pub receives_lock_all: bool,
+}
+
+/// Where a removed device's remote wipe stands. Times are Unix ms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase", rename_all_fields = "camelCase")]
+pub enum WipeInfo {
+    /// No wipe was ordered.
+    None,
+    /// Ordered at `since_ms`, no report yet.
+    Pending { since_ms: i64 },
+    /// The device reported it wiped itself at `at_ms`. A report, not proof.
+    Reported { at_ms: i64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -110,6 +167,16 @@ impl DeviceInfo {
             clock_drift: d.clock_drift,
             equivocation: d.equivocation,
             up_to_date: d.up_to_date,
+            wipe: match d.wipe {
+                core::DeviceWipeRecord::None => WipeInfo::None,
+                core::DeviceWipeRecord::Pending { since_ms } => WipeInfo::Pending {
+                    since_ms: i64::try_from(since_ms).unwrap_or(i64::MAX),
+                },
+                core::DeviceWipeRecord::Reported { at_ms } => WipeInfo::Reported {
+                    at_ms: i64::try_from(at_ms).unwrap_or(i64::MAX),
+                },
+            },
+            receives_lock_all: d.receives_lock_all,
         }
     }
 }

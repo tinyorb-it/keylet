@@ -31,6 +31,7 @@ pub mod shell;
 pub mod state;
 pub mod sync;
 pub mod transfer;
+pub mod wipe;
 
 use shell::{Shell, TauriShell};
 use state::{AppState, Paths};
@@ -56,9 +57,21 @@ fn debug_vault_path(args: &[String]) -> Option<PathBuf> {
 fn tray(app: &AppHandle) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Open Keylet", true, None::<&str>)?;
     let lock = MenuItem::with_id(app, "lock", "Lock", true, None::<&str>)?;
+    // Off while locked: only an unlocked device can send "Lock all" (ADR 0008 section 2).
+    let lock_all = MenuItem::with_id(app, "lock_all", "Lock all devices…", false, None::<&str>)?;
     let sep = PredefinedMenuItem::separator(app)?;
     let quit = MenuItem::with_id(app, "quit", "Quit Keylet", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&open, &lock, &sep, &quit])?;
+    let menu = Menu::with_items(app, &[&open, &lock, &lock_all, &sep, &quit])?;
+    for (event, on) in [
+        ("vault-unlocked", true),
+        ("vault-locked", false),
+        ("vault-removed", false),
+    ] {
+        let item = lock_all.clone();
+        app.listen(event, move |_| {
+            let _ = item.set_enabled(on);
+        });
+    }
     let icon = tauri::image::Image::from_bytes(include_bytes!("../icons/32x32.png"))?;
     TrayIconBuilder::with_id("keylet")
         .icon(icon)
@@ -70,6 +83,14 @@ fn tray(app: &AppHandle) -> tauri::Result<()> {
             "lock" => {
                 if let Some(s) = app.try_state::<AppState>() {
                     let _ = s.lock();
+                }
+            }
+            "lock_all" => {
+                if let Some(s) = app.try_state::<AppState>() {
+                    if s.is_unlocked() {
+                        TauriShell(app.clone()).show_main();
+                        s.hub().ask_lock_all();
+                    }
                 }
             }
             "quit" => app.exit(0),
@@ -110,12 +131,15 @@ fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error
         }
         None => (app.path().app_config_dir()?, app.path().app_cache_dir()?),
     };
-    let paths = Paths::new(vault_file, &config_dir);
+    // The favicon cache is in the cache folder; a remote wipe deletes it with everything else.
+    let paths = Paths::new(vault_file, &config_dir).with_icons_dir(cache_dir.join("site-icons"));
     std::fs::create_dir_all(&paths.dir)?;
     let shell: Arc<dyn Shell> = Arc::new(TauriShell(handle.clone()));
     let state = AppState::new(paths, Arc::clone(&shell));
     app.manage(state.clone());
-    let icons = Arc::new(crate::icons::IconCache::new(cache_dir.join("site-icons")));
+    let icons = Arc::new(crate::icons::IconCache::new(
+        state.icons_dir().to_path_buf(),
+    ));
     app.manage(Arc::clone(&icons));
     // A lock drops the icon cache's keys and everything it decrypted.
     app.listen("vault-locked", move |_| icons.lock());
@@ -302,6 +326,10 @@ pub fn run() {
             commands::sync_now,
             commands::devices,
             commands::device_remove,
+            commands::device_wipe,
+            commands::lock_all_devices,
+            commands::admin_sheet,
+            commands::removal_ack,
             commands::pair_start,
             commands::pair_join,
             commands::pair_confirm,

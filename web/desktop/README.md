@@ -84,9 +84,10 @@ Tray, Pocket, window (Steps 3)
 - [ ] Idle memory under 60 MB RSS with the window closed.
 
 Extension pairing (Step 3, ADR 0006)
-- [ ] Install the extension in Chrome and in Edge. Settings > Browser lists both as installed. `reg query HKCU\Software\Google\Chrome\NativeMessagingHosts\app.keylet.nm` and the Edge key point at `%LOCALAPPDATA%\Keylet\app.keylet.nm.json`.
+- [ ] Install the extension in Chrome and in Edge. Settings > Autofill & browsers lists both as installed. `reg query HKCU\Software\Google\Chrome\NativeMessagingHosts\app.keylet.nm` and the Edge key point at `%LOCALAPPDATA%\Keylet\app.keylet.nm.json`.
 - [ ] Pair: the SAS words match in the browser and the app, and Cancel works. Fill, copy, TOTP, save a new login, and passkey create and sign in from the extension.
 - [ ] With the app closed, the extension launches it through `keylet-nm`. A locked vault shows Pocket unlock.
+- [ ] Round 8 #34: block a website in Settings > Autofill & browsers. In the paired browser the key icon, the list and the save offers stop on that site and its subdomains; allow it again and they come back. With "Open the list on focus" off, a click on a login field shows only the key icon.
 - [ ] Check the pipe: `\\.\pipe\keylet-kx-<SID>` exists, and a second Windows user cannot open it.
 
 Quick unlock (Step 4)
@@ -94,6 +95,8 @@ Quick unlock (Step 4)
 - [ ] "Unlock when I sign in to Windows" (DPAPI): off by default, wording explains the trust, works once enabled.
 - [ ] Change the master password: both quick unlock methods are cleared. A wrong password does the same.
 - [ ] Change Password, Recovery Kit, Export and turning methods on still ask for the master password.
+- [ ] Round 8 #34: turn on Settings > Security > Password after restart, then restart Windows (a sign-out is not a restart). The unlock screen says the PC restarted and offers only the password; after typing it once, Windows Hello and Windows sign-in are offered again. (`test/e2e/t7-wave3.mjs` fakes the boot time; only a real restart proves the boot time Windows reports.)
+- [ ] Round 8 #19: Settings with Narrator: each switch reads its visible name and state, the segmented choices read as radio groups, the drawers say expanded or collapsed. On a Windows 11 PC with Mica, the Settings sheet and the bulk bar look right in light and dark.
 
 Clipboard and lock (Steps 5 and 6)
 - [ ] Copy a password: it is not in Win+V clipboard history and not synced to other devices, and it clears after the timeout.

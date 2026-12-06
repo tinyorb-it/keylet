@@ -269,12 +269,17 @@ impl AppState {
                 state: VaultState::None,
                 vault_id: None,
                 quick: Vec::new(),
+                quick_needs_password: false,
                 keyring_warning: false,
             });
         };
         let id = v.vault_id()?;
-        let quick = files::enabled_quick(&self.0.paths.dir, &id);
+        let enabled = files::enabled_quick(&self.0.paths.dir, &id);
+        // "Require master password after restart": the methods stay turned on but are not offered.
+        let wait = !enabled.is_empty() && !self.quick_allowed(&id);
+        let quick = if wait { Vec::new() } else { enabled };
         Ok(VaultStatus {
+            quick_needs_password: wait,
             state: if v.is_unlocked() {
                 VaultState::Unlocked
             } else {
@@ -310,6 +315,7 @@ impl AppState {
             .take_recovery_kit()
             .ok_or_else(|| ApiError::internal("No Recovery Key was made."))?;
         self.0.slot.set(v);
+        self.note_password_unlock(&id);
         self.unlocked_event();
         Ok(RecoveryKit {
             key: kit,
@@ -324,10 +330,32 @@ impl AppState {
         let keys = self.device_keys(&v.vault_id()?)?;
         let was = v.is_unlocked();
         v.unlock((*password).clone(), keys.to_vec())?;
+        self.note_password_unlock(&v.vault_id()?);
         if !was {
             self.unlocked_event();
         }
         self.status()
+    }
+
+    /// Whether Windows Hello and Windows sign-in may be offered now. With "Require master password
+    /// after restart" on, only while the computer has not restarted since the master password was
+    /// last typed (ADR 0005 section 8); it fails closed when either boot time is unknown.
+    fn quick_allowed(&self, vault_id: &str) -> bool {
+        if !self.settings().require_master_after_restart {
+            return true;
+        }
+        crate::boot::same_boot(
+            files::password_boot(&self.0.paths.dir, vault_id),
+            crate::boot::boot_time_ms(now_ms()),
+        )
+    }
+
+    /// The master password was just typed correctly: remember which boot of the computer that was.
+    /// Recorded whatever the setting says, so turning it on later doesn't force a first prompt.
+    fn note_password_unlock(&self, vault_id: &str) {
+        if let Some(boot) = crate::boot::boot_time_ms(now_ms()) {
+            let _ = files::set_password_boot(&self.0.paths.dir, vault_id, boot);
+        }
     }
 
     pub fn unlock_quick(&self, method: QuickMethodId) -> ApiResult<VaultStatus> {
@@ -336,6 +364,11 @@ impl AppState {
         let dir = &self.0.paths.dir;
         if !files::enabled_quick(dir, &id).contains(&method) {
             return Err(ApiError::unsupported("Quick unlock is not turned on."));
+        }
+        if !self.quick_allowed(&id) {
+            return Err(ApiError::unsupported(
+                "Windows restarted. Type your master password once, then quick unlock works again.",
+            ));
         }
         let hwnd = self.0.shell.main_hwnd();
         let luk = match quick::unlock(method, dir, &id, hwnd) {
@@ -406,6 +439,7 @@ impl AppState {
         v.recover((*key).clone(), (*new).clone(), keys.to_vec())?;
         // A new password makes every old wrap stale.
         self.wipe_quick(&id);
+        self.note_password_unlock(&id);
         self.unlocked_event();
         self.status()
     }
@@ -419,6 +453,7 @@ impl AppState {
         let v = self.open_vault()?;
         v.change_password((*current).clone(), (*next).clone())?;
         self.wipe_quick(&v.vault_id()?);
+        self.note_password_unlock(&v.vault_id()?);
         self.kick_sync();
         Ok(())
     }
@@ -547,6 +582,59 @@ impl AppState {
         }
         self.passkeys_changed();
         Ok(n)
+    }
+
+    /// Moves each login to the Trash (bulk selection). Returns how many moved; the first failure
+    /// stops with that error, and the ones before it stay trashed.
+    pub fn trash_many(&self, ids: Vec<String>) -> ApiResult<u32> {
+        let v = self.open_vault()?;
+        let mut n = 0;
+        let result = ids.into_iter().try_for_each(|id| {
+            v.trash(id)?;
+            n += 1;
+            Ok::<(), ApiError>(())
+        });
+        if n > 0 {
+            self.passkeys_changed();
+        }
+        result.map(|()| n)
+    }
+
+    /// Stars (or un-stars) each login (bulk selection). Only the favourite flag changes.
+    pub fn favorite_many(&self, ids: Vec<String>, on: bool) -> ApiResult<u32> {
+        let v = self.open_vault()?;
+        let mut n = 0;
+        let result = ids.into_iter().try_for_each(|id| {
+            let base = v.get(id.clone())?;
+            if base.favorite != on {
+                let draft = ItemDraft {
+                    title: base.title.clone(),
+                    favorite: Some(on),
+                    ..ItemDraft::default()
+                };
+                v.update(id, draft.into_input(Some(&base)))?;
+            }
+            n += 1;
+            Ok::<(), ApiError>(())
+        });
+        if n > 0 {
+            self.kick_sync();
+        }
+        result.map(|()| n)
+    }
+
+    /// "Save account history" (ADR 0010 B): one setting for the whole vault, synced to every device.
+    pub fn account_history(&self) -> ApiResult<bool> {
+        Ok(self.open_vault()?.account_history_enabled()?)
+    }
+
+    /// Turns "Save account history" on or off; returns what is now in force. A read-only device
+    /// can't change it (`denied`).
+    pub fn set_account_history(&self, on: bool) -> ApiResult<bool> {
+        let v = self.open_vault()?;
+        v.set_account_history(on)?;
+        self.kick_sync();
+        Ok(v.account_history_enabled()?)
     }
 
     /// The text of one field. Empty is `bad_request`. For `totp` this is the current code.
@@ -753,6 +841,7 @@ impl AppState {
             return Err(KeyletError::WrongPassword.into());
         }
         let id = v.vault_id()?;
+        self.note_password_unlock(&id); // the password was just checked
         let secret = Zeroizing::new(v.unlock_secret()?);
         let luk: Zeroizing<[u8; 32]> = Zeroizing::new(
             secret
@@ -821,6 +910,7 @@ impl AppState {
             env!("CARGO_PKG_VERSION"),
         )
         .with_usage(usage);
+        core.set_preferences(self.settings().extension_prefs());
         let server = match ext_server_config() {
             Ok(cfg) => {
                 tauri::async_runtime::block_on(async { keylet_ext_host::start(core.clone(), cfg) })
@@ -833,6 +923,19 @@ impl AppState {
             }
         };
         *self.0.ext.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ext { core, server });
+    }
+
+    /// Tells the extension's sessions that Settings > Autofill changed (they ask `prefs` again).
+    fn push_extension_prefs(&self, s: &Settings) {
+        if let Some(ext) = self
+            .0
+            .ext
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            ext.core.set_preferences(s.extension_prefs());
+        }
     }
 
     pub fn stop_ext(&self) {
@@ -1304,6 +1407,25 @@ impl AppState {
     pub fn settings_set(&self, patch: &SettingsPatch) -> ApiResult<Settings> {
         let old = self.settings();
         let new = old.patched(patch)?;
+        self.apply_settings(&old, new)
+    }
+
+    /// Adds a website to "Blocked websites" (the extension is told at once). `bad_request` with the
+    /// Mac's words when it isn't a website, is already covered, or the list is full.
+    pub fn blocked_site_add(&self, input: &str) -> ApiResult<Settings> {
+        let old = self.settings();
+        let new = old.with_blocked(input)?;
+        self.apply_settings(&old, new)
+    }
+
+    pub fn blocked_site_remove(&self, site: &str) -> ApiResult<Settings> {
+        let old = self.settings();
+        let new = old.without_blocked(site);
+        self.apply_settings(&old, new)
+    }
+
+    /// Carries out the difference between two settings, saves, and keeps the live parts in step.
+    fn apply_settings(&self, old: &Settings, new: Settings) -> ApiResult<Settings> {
         if new.shortcut != old.shortcut {
             crate::shell::parse_shortcut(&new.shortcut).map_err(ApiError::bad_request)?;
             self.0
@@ -1329,6 +1451,9 @@ impl AppState {
         *self.0.settings.lock().unwrap_or_else(|e| e.into_inner()) = new.clone();
         if new.windows_passkeys && !old.windows_passkeys {
             self.sync_passkeys_async();
+        }
+        if new.extension_prefs() != old.extension_prefs() {
+            self.push_extension_prefs(&new);
         }
         Ok(new)
     }

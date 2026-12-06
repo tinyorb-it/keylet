@@ -64,14 +64,14 @@ const theme = (t) => main.evaluate((t) => (document.documentElement.dataset.them
 
 // ---- #27 Esc closes the open item
 {
-  await main.getByRole("button", { name: /Google/ }).first().click();
+  await main.getByRole("button", { name: /^Google/ }).first().click();
   await main.locator(".d-title").waitFor();
   check("#27 an item is open", (await main.locator(".d-title").textContent()) === "Google");
   await main.keyboard.press("Escape");
   await sleep(300);
   check("#27 Esc closes the open item", (await main.locator(".d-title").count()) === 0);
   check("#27 the list row keeps focus", await main.evaluate(() => document.activeElement?.id?.startsWith("r-")));
-  await main.getByRole("button", { name: /Google/ }).first().click();
+  await main.getByRole("button", { name: /^Google/ }).first().click();
   await main.locator(".d-title").waitFor();
 }
 
@@ -132,7 +132,6 @@ const theme = (t) => main.evaluate((t) => (document.documentElement.dataset.them
 {
   const before = await cls();
   await main.getByRole("button", { name: "Settings" }).click();
-  await main.getByRole("tab", { name: "Unlock" }).waitFor();
   await main.locator("#s-stay").waitFor();
   const opts = await main.locator("#s-stay option").allTextContents();
   check("#9 Stay unlocked offers the session policy and 1, 4 and 8 hours", opts.length === 4 && /using this/i.test(opts[0]), opts.join(" | "));
@@ -140,18 +139,18 @@ const theme = (t) => main.evaluate((t) => (document.documentElement.dataset.them
   await sleep(400);
   const kept = (await invoke(main, "settings_get")).stayUnlocked;
   check("#9 the choice is saved", kept === "4h", kept);
-  check("#9 the idle control dims for a fixed policy", await main.locator("#s-lock").isDisabled());
+  check("#9 the idle control goes away for a fixed policy", (await main.getByRole("radiogroup", { name: "Auto-lock" }).count()) === 0);
   await main.locator("#s-stay").selectOption("session");
   await sleep(300);
   await screen_(main, "settings-unlock");
-  await main.getByRole("tab", { name: "Browser" }).click();
-  await main.locator(".browser-row").first().waitFor();
-  const rows = await main.locator(".browser-row").evaluateAll((els) => els.map((e) => ({ id: e.dataset.browser, st: e.dataset.state, actions: [...e.querySelectorAll("button")].map((b) => b.textContent.trim()) })));
-  check("#8 one row per detected browser with a state and an action", rows.length >= 1 && rows.every((r) => r.st && r.actions.length >= 2), JSON.stringify(rows));
+  await main.locator(".sx-item[data-browser]").first().waitFor();
+  const rows = await main.locator(".sx-item[data-browser]").evaluateAll((els) => els.map((e) => ({ id: e.dataset.browser, st: e.dataset.state, actions: [...e.querySelectorAll(".sx-trail .secondary")].map((b) => b.textContent.trim()), more: !!e.querySelector(".sx-chev") })));
+  check("#8 one row per detected browser with a state, an action and more behind the chevron", rows.length >= 1 && rows.every((r) => r.st && r.actions.length >= 1 && r.more), JSON.stringify(rows));
+  await main.locator(".sx-item[data-browser]").first().scrollIntoViewIfNeeded();
   await screen_(main, "settings-browser");
-  for (const tab of ["General", "Vault", "Unlock", "Browser"]) { await main.getByRole("tab", { name: tab }).click(); await sleep(250); }
+  for (const y of [9999, 0, 9999, 0]) { await main.locator(".sx-scroll").evaluate((e, y) => (e.scrollTop = y), y); await sleep(250); }
   const d = (await cls()) - before;
-  check("#5 no layout shift opening Settings and switching tabs", d < 0.02, `CLS ${d.toFixed(4)}`);
+  check("#5 no layout shift opening Settings and scrolling it", d < 0.02, `CLS ${d.toFixed(4)}`);
   await main.keyboard.press("Escape");
   await sleep(300);
 }
@@ -164,7 +163,7 @@ async function screen_(p, name) {
     await p.screenshot({ path: join(SHOTS, `${name}-${t}.png`) });
   }
 }
-await main.getByRole("button", { name: /Google/ }).first().click();
+await main.getByRole("button", { name: /^Google/ }).first().click();
 await sleep(300);
 await screen_(main, "main");
 

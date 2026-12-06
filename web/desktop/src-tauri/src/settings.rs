@@ -1,6 +1,7 @@
 //! App settings: one JSON file in the config dir. They hold no secrets.
 
 use crate::error::{ApiError, ApiResult};
+use keylet_ext_host::blocked_sites;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -62,6 +63,14 @@ pub struct Settings {
     pub windows_passkeys: bool,
     /// Show each site's own icon in the lists (fetched from that site, cached on this PC).
     pub site_icons: bool,
+    /// After Windows restarts, Windows Hello and Windows sign-in wait until the master password has
+    /// been typed once (ADR 0005 section 8). Off by default.
+    pub require_master_after_restart: bool,
+    /// Websites where the extension shows no icon, no list and no save offer (ADR 0006 section 9).
+    /// Normalised domains; each covers its subdomains. Changed through [`Settings::with_blocked`].
+    pub blocked_sites: Vec<String>,
+    /// Open the extension's list when a login field is focused (ADR 0006 section 9). On by default.
+    pub show_list_on_focus: bool,
 }
 
 impl Default for Settings {
@@ -77,6 +86,9 @@ impl Default for Settings {
             theme: Theme::System,
             windows_passkeys: false,
             site_icons: true,
+            require_master_after_restart: false,
+            blocked_sites: Vec::new(),
+            show_list_on_focus: true,
         }
     }
 }
@@ -95,15 +107,62 @@ pub struct SettingsPatch {
     pub theme: Option<Theme>,
     pub windows_passkeys: Option<bool>,
     pub site_icons: Option<bool>,
+    pub require_master_after_restart: Option<bool>,
+    pub show_list_on_focus: Option<bool>,
 }
 
 impl Settings {
+    /// What the browser extension is told (the `prefs` op).
+    pub fn extension_prefs(&self) -> keylet_ext_host::ExtensionPreferences {
+        keylet_ext_host::ExtensionPreferences {
+            blocked_sites: self.blocked_sites.clone(),
+            show_list_on_focus: self.show_list_on_focus,
+        }
+    }
+
+    /// The settings with `input` (what the owner typed: an address or a domain) added to the blocked
+    /// websites. The messages are the Mac's.
+    pub fn with_blocked(&self, input: &str) -> ApiResult<Self> {
+        let Some(next) = blocked_sites::adding(input, &self.blocked_sites) else {
+            return Err(ApiError::bad_request(
+                if self.blocked_sites.len() >= blocked_sites::LIMIT {
+                    "That's the most Keylet can hold."
+                } else {
+                    "Enter a website, like example.com."
+                },
+            ));
+        };
+        if next == self.blocked_sites {
+            return Err(ApiError::bad_request("Already blocked."));
+        }
+        Ok(Self {
+            blocked_sites: next,
+            ..self.clone()
+        })
+    }
+
+    /// The settings with `site` allowed again.
+    pub fn without_blocked(&self, site: &str) -> Self {
+        Self {
+            blocked_sites: self
+                .blocked_sites
+                .iter()
+                .filter(|s| *s != site)
+                .cloned()
+                .collect(),
+            ..self.clone()
+        }
+    }
+
     /// A missing or unreadable file gives the defaults.
     pub fn load(path: &Path) -> Self {
-        std::fs::read(path)
+        let mut s: Self = std::fs::read(path)
             .ok()
             .and_then(|b| serde_json::from_slice(&b).ok())
-            .unwrap_or_default()
+            .unwrap_or_default();
+        // A hand-edited file never feeds the extension a list the app would not have made.
+        s.blocked_sites = blocked_sites::sanitized(&s.blocked_sites);
+        s
     }
 
     pub fn save(&self, path: &Path) -> ApiResult<()> {
@@ -161,6 +220,12 @@ impl Settings {
         if let Some(v) = patch.site_icons {
             s.site_icons = v;
         }
+        if let Some(v) = patch.require_master_after_restart {
+            s.require_master_after_restart = v;
+        }
+        if let Some(v) = patch.show_list_on_focus {
+            s.show_list_on_focus = v;
+        }
         Ok(s)
     }
 }
@@ -179,6 +244,49 @@ mod tests {
         assert!(s.lock_on_screen_lock);
         assert_eq!(s.stay_unlocked, StayUnlocked::Session);
         assert!(!s.tray_hint_shown);
+        // Round 8 #34: password after restart off, list on focus on, nothing blocked.
+        assert!(!s.require_master_after_restart);
+        assert!(s.show_list_on_focus);
+        assert!(s.blocked_sites.is_empty());
+    }
+
+    #[test]
+    fn blocked_sites_are_cleaned_added_and_removed_with_the_mac_messages() {
+        let base = Settings::default();
+        let a = base.with_blocked("https://www.Example.com/login").unwrap();
+        assert_eq!(a.blocked_sites, ["example.com"]);
+        assert_eq!(a.with_blocked("shop.example.com").unwrap_err().message, "Already blocked.");
+        assert_eq!(
+            base.with_blocked("nope").unwrap_err().message,
+            "Enter a website, like example.com."
+        );
+        let b = a.with_blocked("zed.org").unwrap();
+        assert_eq!(b.blocked_sites, ["example.com", "zed.org"]);
+        assert_eq!(b.without_blocked("example.com").blocked_sites, ["zed.org"]);
+        let full = Settings {
+            blocked_sites: (0..blocked_sites::LIMIT).map(|i| format!("a{i}.com")).collect(),
+            ..Settings::default()
+        };
+        assert_eq!(
+            full.with_blocked("new.com").unwrap_err().message,
+            "That's the most Keylet can hold."
+        );
+        assert!(!a.extension_prefs().blocked_sites.is_empty());
+        assert!(a.extension_prefs().show_list_on_focus);
+    }
+
+    #[test]
+    fn a_hand_edited_blocked_list_is_cleaned_on_load() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
+        std::fs::write(
+            &path,
+            br#"{"blockedSites":["WWW.A.com","x.a.com","bad entry","b.org"],"showListOnFocus":false}"#,
+        )
+        .unwrap();
+        let s = Settings::load(&path);
+        assert_eq!(s.blocked_sites, ["a.com", "b.org"]);
+        assert!(!s.show_list_on_focus);
     }
 
     #[test]

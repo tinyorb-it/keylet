@@ -25,13 +25,14 @@ const step = async (name, fn) => {
 const invoke = async (cmd, args) => { const r = await m.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a).then((v) => ({ ok: v }), (e) => ({ err: JSON.stringify(e) })), [cmd, args]); if ("err" in r) throw new Error(`${cmd}: ${r.err}`); return r.ok; };
 async function unlockWith(pw) {
   await m.getByRole("heading", { name: "Keylet is locked" }).waitFor();
-  await m.getByLabel("Master password").fill(pw);
+  await m.getByLabel("Master password", { exact: true }).fill(pw);
   await m.getByRole("button", { name: "Unlock", exact: true }).click();
   await m.getByRole("complementary", { name: "Vault" }).waitFor({ timeout: 30000 });
 }
-async function settingsTab(t) {
+// Settings is one page now (round 8, #19): the argument names the card the step is about and is kept for reading.
+async function settingsTab(_card) {
   await m.keyboard.press("Control+Comma");
-  await m.getByRole("tab", { name: t }).click();
+  await m.locator(".settings .sx-card").first().waitFor();
   await sleep(300);
 }
 
@@ -41,7 +42,7 @@ let key2 = "";
 await step("recovery kit from settings", async () => {
   await settingsTab("Vault");
   await m.getByRole("button", { name: "Recovery Kit…" }).click();
-  await m.getByLabel("Master password").fill(PW);
+  await m.getByLabel("Master password", { exact: true }).fill(PW);
   await m.getByRole("button", { name: "Show", exact: true }).click();
   key2 = (await m.getByLabel("Recovery Key", { exact: true }).textContent()).trim();
   check("new Recovery Kit shown after re-auth", key2.length > 20);
@@ -70,7 +71,7 @@ await step("quick unlock: Windows sign-in", async () => {
   await settingsTab("Unlock");
   const sw = m.getByRole("switch", { name: /Windows sign-in/ }).or(m.getByRole("checkbox", { name: /Windows sign-in/ }));
   await sw.click();
-  await m.getByLabel("Master password").fill(PW);
+  await m.getByLabel("Master password", { exact: true }).fill(PW);
   await m.getByRole("button", { name: /Turn on|Enable|Continue|OK/ }).click();
   await sleep(1500);
   await shot(m, "quick-on");
@@ -149,14 +150,14 @@ await step("recover with Recovery Key", async () => {
 
 await step("theme dark", async () => {
   await settingsTab("General");
-  await m.getByLabel(/Appearance|Theme/).selectOption("dark").catch(async () => m.getByRole("button", { name: "Dark" }).click());
+  await m.getByRole("radio", { name: "Dark" }).click();
   await sleep(400);
   await m.keyboard.press("Control+1");
   await sleep(400);
   await shot(m, "dark");
   check("dark theme applies", (await m.evaluate(() => document.documentElement.dataset.theme)) === "dark");
   await settingsTab("General");
-  await m.getByLabel(/Appearance|Theme/).selectOption("system").catch(() => {});
+  await m.getByRole("radio", { name: "System" }).click().catch(() => {});
 });
 
 console.log("\nAPP LOG:", proc.logs.join("").slice(-3000) || "none");

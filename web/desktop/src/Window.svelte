@@ -5,10 +5,11 @@
   // Settings window.
   import { onMount, tick } from "svelte";
   import {
-    ApiError, copyField, deleteForever, onItemsChanged, onSyncChanged, emptyTrash, list, lock, restore, search, settingsGet, totpCodes, trash,
+    ApiError, copyField, deleteForever, favoriteMany, onItemsChanged, onSyncChanged, emptyTrash, list, lock, restore, search, settingsGet, totpCodes, trash, trashMany,
     type Field, type ItemDetail, type ItemSummary, type TotpCode,
   } from "./api.ts";
   import { applyTheme, friendly, groupCode, refreshStatus } from "./store.ts";
+  import { NONE, exit as bulkExit, extend as bulkExtend, prune as bulkPrune, selectAll as bulkSelectAll, toggle as bulkToggle, type Bulk } from "./bulk.ts";
   import Detail from "./Detail.svelte";
   import Devices from "./Devices.svelte";
   import Dialogs, { type Kind } from "./Dialogs.svelte";
@@ -69,6 +70,9 @@
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   /** Esc closed the open item: lists reloading in the background must not open the first one again. */
   let userClosed = false;
+  /** The checkbox mode of the Logins list (#29): the row icon is its checkbox. */
+  let bulk = $state<Bulk>(NONE);
+  let bulkBusy = $state(false);
 
   // The sidebar's width (round 8, #23): drag the divider, arrow keys on it, double click resets.
   const SB_KEY = "keylet.sidebarWidth";
@@ -130,6 +134,9 @@
   });
   /** The ids the sidebar lists, in order (rows or code rows). */
   const ids = $derived(view === "codes" ? shownCodes.map((c) => c.itemId) : rows.map((r) => r.id));
+  const bulkOn = $derived(bulk.active && view === "logins");
+  /** Every checked login is already a favorite: the star then takes the star away. */
+  const allFav = $derived(bulk.ids.size > 0 && rows.filter((r) => bulk.ids.has(r.id)).every((r) => r.favorite));
   const hasSel = $derived(!!selId && ids.includes(selId));
   const editing = $derived(mode !== "view");
   /** The login actions in the toolbar are there, or their place is kept empty (no layout shift). */
@@ -193,6 +200,7 @@
   function go(v: View) {
     if (v === view) return;
     view = v;
+    bulk = bulkExit();
     mode = "view";
     query = "";
     error = "";
@@ -254,6 +262,48 @@
     rows = [];
     selId = null;
   }
+  // ---- bulk selection (#29): click a row's icon to check it, Shift-click for a range, Ctrl+A for all, Esc or Done to leave.
+  function pick(id: string, range: boolean) {
+    bulk = range ? bulkExtend(bulk, id, ids) : bulkToggle(bulk, id);
+  }
+  function endBulk() {
+    bulk = bulkExit();
+  }
+  /** Stars every checked login, or takes the star away when they all have it. Then the mode ends. */
+  async function bulkFavorite() {
+    if (bulkBusy || bulk.ids.size === 0) return;
+    const picked = [...bulk.ids];
+    const on = !allFav;
+    bulkBusy = true;
+    const ok = await guard(() => favoriteMany(picked, on));
+    if (ok) endBulk();
+    // Reload either way: a failure part-way leaves the first ones done.
+    rev++;
+    await load(selId);
+    bulkBusy = false;
+  }
+  async function bulkTrash() {
+    if (bulkBusy || bulk.ids.size === 0) return;
+    const picked = [...bulk.ids];
+    bulkBusy = true;
+    const ok = await guard(() => trashMany(picked));
+    if (ok) endBulk();
+    if (selId && picked.includes(selId)) {
+      userClosed = false;
+      selId = null;
+      shown = null;
+    }
+    // Reload either way: a failure part-way leaves the first ones trashed.
+    await load(selId);
+    bulkBusy = false;
+  }
+  // Rows that leave the list (a search, a sync, a trash) leave the selection too.
+  $effect(() => {
+    if (!bulk.active) return;
+    const next = bulkPrune(bulk, view === "logins" ? ids : []);
+    if (next !== bulk) bulk = next;
+  });
+
   function startNew() {
     sheet = null;
     if (view === "trash") go("logins");
@@ -296,6 +346,15 @@
     searchEl?.select();
   }
   function onRowKey(e: KeyboardEvent, i: number) {
+    // Space checks the row, as it does in a file list (the icon's own button is for the pointer).
+    if (e.key === " " && view === "logins" && !e.ctrlKey && !e.metaKey && !e.altKey) {
+      const id = ids[i];
+      if (id) {
+        e.preventDefault();
+        pick(id, e.shiftKey);
+      }
+      return;
+    }
     const d = e.key === "ArrowDown" ? 1 : e.key === "ArrowUp" ? -1 : 0;
     if (!d) return;
     e.preventDefault();
@@ -332,6 +391,11 @@
       return;
     }
     if (dlg || genOpen || confirmDel || editing) return;
+    if (e.key === "Escape" && bulkOn && !sheet && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey) {
+      e.preventDefault();
+      endBulk();
+      return;
+    }
     if (e.key === "Escape" && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && !sheet && selId) {
       e.preventDefault();
       closeItem();
@@ -350,6 +414,7 @@
     else if (c === "Digit1" && !e.shiftKey && !e.altKey) go("logins");
     else if (c === "Digit2" && !e.shiftKey && !e.altKey) go("codes");
     else if (c === "Digit3" && !e.shiftKey && !e.altKey) go("trash");
+    else if (c === "KeyA" && !e.altKey && !e.shiftKey && !typing && bulkOn) bulk = bulkSelectAll(bulk, ids);
     else if (c === "KeyN" && !e.altKey) startNew();
     else if (c === "KeyF" && !e.altKey) void focusSearch();
     else if (c === "KeyD" && !e.altKey && !e.shiftKey && !typing && !trashed && hasSel) void detailEl?.toggleFavorite();
@@ -453,9 +518,19 @@
       {:else}
         <ul class="rows">
           {#each rows as r, i (r.id)}
-            <li class="row" class:sel={r.id === selId} class:flash={r.id === flashId} out:fade={{ duration: leaving === r.id ? dur(160) : 0 }}>
+            {@const canPick = view === "logins"}
+            {@const checked = bulk.ids.has(r.id)}
+            <li class="row" class:sel={r.id === selId} class:flash={r.id === flashId} class:has-pick={canPick} class:picking={canPick && bulk.active} class:checked out:fade={{ duration: leaving === r.id ? dur(160) : 0 }}>
+              {#if canPick}
+                <!-- The icon is also the row's checkbox. Its own button is for the pointer; the keyboard checks a row with Space. -->
+                <button type="button" class="row-pick" tabindex="-1" aria-pressed={checked} aria-label="Select {r.title}"
+                  title={bulk.active ? "Select (Shift-click for a range)" : "Select several logins"} onclick={(e) => pick(r.id, e.shiftKey)}>
+                  <span class="pick-mono"><Mono title={r.title} host={r.host} size={28} /></span>
+                  <span class="pick-box" class:on={checked} aria-hidden="true">{#if checked}<span class="pick-dot"><Icon name="check" size={11} /></span>{:else}<span class="pick-ring"></span>{/if}</span>
+                </button>
+              {/if}
               <button id="r-{r.id}" class="row-main" aria-current={r.id === selId ? "true" : undefined} onclick={() => select(r.id)} onkeydown={(e) => onRowKey(e, i)}>
-                <Mono title={r.title} host={r.host} size={28} />
+                {#if !canPick}<Mono title={r.title} host={r.host} size={28} />{/if}
                 <span class="row-text"><span class="row-title trunc">{r.title}</span>{#if r.subtitle}<span class="row-sub"><MidText text={r.subtitle} /></span>{/if}</span>
                 <!-- Two slots, star then shield, kept even when empty so the icons line up from row to row. -->
                 <span class="row-meta">
@@ -473,8 +548,20 @@
     {#if trashed && rows.length}
       <div class="sb-foot"><button class="secondary small" onclick={() => (dlg = "confirm-empty")}><Icon name="trash" />Empty Trash…</button></div>
     {/if}
+    {#if bulkOn}
+      <!-- Favourite and Move to Trash for the checked logins. Export of a subset isn't in the core, so it isn't offered. -->
+      <div class="bulk-bar" role="toolbar" aria-label="Selected logins">
+        <span class="bulk-count" role="status">{bulk.ids.size === 0 ? "None selected" : `${bulk.ids.size} selected`}</span>
+        <button type="button" class="icon-btn" disabled={bulk.ids.size === 0 || bulkBusy} aria-pressed={allFav}
+          aria-label={allFav ? "Remove from favorites" : "Add to favorites"} title={allFav ? "Remove from favorites" : "Add to favorites"} onclick={bulkFavorite}>
+          <Morph a="star" b="star-fill" on={allFav} size={18} />
+        </button>
+        <button type="button" class="icon-btn" disabled={bulk.ids.size === 0 || bulkBusy} aria-label="Move to Trash" title="Move to Trash" onclick={bulkTrash}><Icon name="trash" size={18} /></button>
+        <button type="button" class="secondary small" title="Done (Esc)" onclick={endBulk}>Done</button>
+      </div>
+    {/if}
     <!-- Errors float over the foot of the sidebar: they never push the list around. -->
-    {#if error}<p class="notice sb-notice" role="alert">{error}</p>{/if}
+    {#if error}<p class="notice sb-notice" class:above-bar={bulkOn} role="alert">{error}</p>{/if}
   </aside>
   {/if}
 
@@ -533,10 +620,10 @@
 {#if sheet}
   <div class="sheet-wrap">
     <button class="sheet-scrim" tabindex="-1" aria-label="Close" onclick={() => (sheet = null)}></button>
-    <div class="sheet big-sheet" aria-label={sheet === "settings" ? "Settings" : "Devices"}>
+    <div class="sheet big-sheet" class:settings-sheet={sheet === "settings"} aria-label={sheet === "settings" ? "Settings" : "Devices"}>
       <button class="icon-btn sheet-close" aria-label="Close" title="Close (Esc)" onclick={() => (sheet = null)}><Icon name="close" /></button>
       {#if sheet === "settings"}
-        <Settings onaction={(k) => (dlg = k)} />
+        <Settings onaction={(k) => (dlg = k)} ondevices={() => (sheet = "devices")} />
       {:else}
         <Devices />
       {/if}

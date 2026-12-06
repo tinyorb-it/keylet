@@ -34,6 +34,9 @@ export interface VaultStatus {
   vaultId: string | null;
   /** Quick-unlock methods that are enabled for this vault (shown as buttons on the unlock screen). */
   quick: QuickMethodId[];
+  /** Quick unlock is on but waits for the master password: the PC restarted and "Password after
+   * restart" is on (ADR 0005 section 8). `quick` is empty until the password has been typed once. */
+  quickNeedsPassword: boolean;
   /** Linux with no keyring: device keys are in a private file (Settings shows a warning). */
   keyringWarning: boolean;
 }
@@ -109,6 +112,13 @@ export interface Settings {
   windowsPasskeys: boolean;
   /** Show each website's own icon in the lists (fetched from that website). */
   siteIcons: boolean;
+  /** After a restart, Windows Hello and Windows sign-in wait until the master password has been typed once. */
+  requireMasterAfterRestart: boolean;
+  /** Websites where the extension shows no icon, no list and no save offer. Normalised domains; each
+   * covers its subdomains. Read-only here: change them with `blockedSiteAdd` and `blockedSiteRemove`. */
+  blockedSites: string[];
+  /** The extension opens its list when a login field is focused. */
+  showListOnFocus: boolean;
 }
 
 // ---------------------------------------------------------------- vault
@@ -129,6 +139,10 @@ export const getItem = (itemId: string) => call<ItemDetail>("get_item", { itemId
 export const addItem = (draft: ItemDraft) => call<ItemDetail>("add_item", { draft });
 export const updateItem = (itemId: string, draft: ItemDraft) => call<ItemDetail>("update_item", { itemId, draft });
 export const trash = (itemId: string) => call<void>("trash", { itemId });
+/** Bulk selection: moves each login to the Trash. Resolves to how many moved. */
+export const trashMany = (itemIds: string[]) => call<number>("trash_many", { itemIds });
+/** Bulk selection: stars (`on`) or un-stars each login. Resolves to how many were handled. */
+export const favoriteMany = (itemIds: string[], on: boolean) => call<number>("favorite_many", { itemIds, on });
 export const restore = (itemId: string) => call<void>("restore", { itemId });
 export const deleteForever = (itemId: string) => call<void>("delete_forever", { itemId });
 export const emptyTrash = () => call<number>("empty_trash");
@@ -189,7 +203,14 @@ export const pairCancel = () => call<void>("pair_cancel");
 
 // ---------------------------------------------------------------- settings
 export const settingsGet = () => call<Settings>("settings_get");
-export const settingsSet = (patch: Partial<Settings>) => call<Settings>("settings_set", { patch });
+export const settingsSet = (patch: Partial<Omit<Settings, "blockedSites">>) => call<Settings>("settings_set", { patch });
+/** Adds an address or a domain to the blocked websites. Rejects `bad_request` with a sentence for people
+ * ("Enter a website, like example.com.", "Already blocked.", "That's the most Keylet can hold."). */
+export const blockedSiteAdd = (input: string) => call<Settings>("blocked_site_add", { input });
+export const blockedSiteRemove = (site: string) => call<Settings>("blocked_site_remove", { site });
+/** "Save account history" (ADR 0010 B): one setting for the whole vault, synced to every device. */
+export const accountHistoryGet = () => call<boolean>("account_history_get");
+export const accountHistorySet = (on: boolean) => call<boolean>("account_history_set", { on });
 
 // ---------------------------------------------------------------- additions beyond the Step 3 list (window plumbing)
 /** Answers a `pair-request` event. */

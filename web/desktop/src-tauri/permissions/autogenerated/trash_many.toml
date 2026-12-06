@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-trash-many"
+description = "Enables the trash_many command without any pre-configured scope."
+commands.allow = ["trash_many"]
+
+[[permission]]
+identifier = "deny-trash-many"
+description = "Denies the trash_many command without any pre-configured scope."
+commands.deny = ["trash_many"]

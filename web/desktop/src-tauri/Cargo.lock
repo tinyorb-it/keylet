@@ -2946,6 +2946,7 @@ dependencies = [
  "keylet-gen",
  "keylet-import",
  "keylet-otp",
+ "keylet-pair",
  "keylet-vault",
  "libc",
  "thiserror 2.0.21",

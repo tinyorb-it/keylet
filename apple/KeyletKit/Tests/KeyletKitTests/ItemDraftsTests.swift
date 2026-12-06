@@ -127,7 +127,7 @@ import Testing
 
     // MARK: Identity
 
-    @Test func anIdentityNeedsOnlyATitle() {
+    @Test func anIdentityNeedsATitleOrAName() {
         var d = IdentityDraft()
         #expect(!d.canSave)
         d.title = "Me"
@@ -136,6 +136,11 @@ import Testing
         d.lastName = "Morgan"
         #expect(d.suggestedTitle == "Alex Morgan")
         #expect(d.input.firstName == "Alex" && d.input.title == "Me")
+        d.title = "  "
+        #expect(d.canSave && d.input.title == "Alex Morgan")
+        d.firstName = ""
+        d.lastName = ""
+        #expect(!d.canSave)
     }
 
     // MARK: SSH key

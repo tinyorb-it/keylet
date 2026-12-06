@@ -1,11 +1,11 @@
 import CoreGraphics
 
-/// The vault window's sidebar width rules (#23): drag within a few points of the default and it snaps there;
+/// The vault window's sidebar (the scope column) width rules (#23): drag within a few points of the default and it snaps there;
 /// double-click the divider and it goes back to the default. Pure, so the numbers are tested.
 nonisolated public enum SidebarSnap {
-    public static let defaultWidth: CGFloat = 280
-    public static let minWidth: CGFloat = 240
-    public static let maxWidth: CGFloat = 360
+    public static let defaultWidth: CGFloat = 220
+    public static let minWidth: CGFloat = 190
+    public static let maxWidth: CGFloat = 300
     /// Dragging this close (either side) to the default snaps to it.
     public static let threshold: CGFloat = 12
     /// How far from the divider a double-click still counts as on it.

@@ -201,12 +201,15 @@ public struct IdentityDraft: Equatable, Sendable {
         [firstName, lastName].map(trimmed).filter { !$0.isEmpty }.joined(separator: " ")
     }
 
-    /// Blocking only when there is no title; the email is not validated (it is only copied).
-    public var canSave: Bool { !trimmed(title).isEmpty }
+    /// The title to save: the typed one, else the name ("Alex Morgan").
+    public var effectiveTitle: String { trimmed(title).isEmpty ? suggestedTitle : trimmed(title) }
+
+    /// Blocking only when there is neither a title nor a name to use as one; the email is not validated (it is only copied).
+    public var canSave: Bool { !effectiveTitle.isEmpty }
 
     public var input: IdentityInput {
         IdentityInput(
-            title: trimmed(title), nameTitle: nameTitle, firstName: firstName, middleName: middleName,
+            title: effectiveTitle, nameTitle: nameTitle, firstName: firstName, middleName: middleName,
             lastName: lastName, address1: address1, address2: address2, address3: address3, city: city,
             region: region, postalCode: postalCode, country: country, email: email, phone: phone,
             company: company, username: username, nationalId: nationalID, passport: passport, license: license,

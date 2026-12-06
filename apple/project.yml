@@ -45,6 +45,13 @@ targets:
       path: Keylet/Info.plist
       properties:
         CFBundleDisplayName: Keylet
+        UTExportedTypeDeclarations:
+          - UTTypeIdentifier: app.keylet.dragged-items
+            UTTypeDescription: Keylet items being moved
+            UTTypeConformsTo: [public.data]
+          - UTTypeIdentifier: app.keylet.dragged-collection
+            UTTypeDescription: Keylet collection being reordered
+            UTTypeConformsTo: [public.data]
         LSApplicationCategoryType: public.app-category.utilities
         NSHumanReadableCopyright: ""
         NSLocalNetworkUsageDescription: Keylet looks for your new device on this network when you add one to your vault.

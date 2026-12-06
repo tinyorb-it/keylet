@@ -118,6 +118,9 @@ public final class AppModel {
     public private(set) var collections: [CollectionRecord] = []
     /// What the "other devices may not show this yet" notice says, while it is on screen (ADR 0011 §7).
     public var newTypesNotice: NewTypesNotice?
+    /// The id of the item just made, so the vault window can select it (a new SSH key shows its public key and
+    /// fingerprint right away). The window clears it once it has looked.
+    public var revealRequest: String?
     /// Every device the vault knows, this device first. Cleared on lock.
     public private(set) var devices: [DeviceSummary] = []
     /// True while Argon2 or another vault call is running off the main actor.
@@ -784,6 +787,7 @@ public final class AppModel {
         trashedItems = []
         collections = []
         newTypesNotice = nil
+        revealRequest = nil
         collectionEditorRequest = nil
         devices = []
         lastCopy = nil
@@ -1164,6 +1168,7 @@ public final class AppModel {
                 saved = try await service.add(input)
             }
             await refresh()
+            if id == nil { revealRequest = saved }
             scheduleSync()
             Haptics.play(.save)
             if let generated, generated == input.password { await recordGenerated(generated, kind: .password) }
@@ -1180,6 +1185,7 @@ public final class AppModel {
     private func saved(_ id: String?, creating: ItemKind?) async -> String? {
         guard let id else { return nil }
         await refresh()
+        if creating != nil { revealRequest = id }
         scheduleSync()
         Haptics.play(.save)
         if let creating, creating != .login { await noteNewTypeCreated() }

@@ -217,17 +217,17 @@ import KeyletKit
 @MainActor
 @Suite struct SidebarSnapTests {
     @Test func withinTwelvePointsSnapsToTheDefault() {
-        #expect(SidebarSnap.snapTarget(for: 268) == 280)
-        #expect(SidebarSnap.snapTarget(for: 292) == 280)
-        #expect(SidebarSnap.snapTarget(for: 275.3) == 280)
+        #expect(SidebarSnap.snapTarget(for: 208) == 220)
+        #expect(SidebarSnap.snapTarget(for: 232) == 220)
+        #expect(SidebarSnap.snapTarget(for: 215.3) == 220)
     }
 
     @Test func beyondTwelveOrExactlyAtTheDefaultLeavesTheWidthAlone() {
-        #expect(SidebarSnap.snapTarget(for: 267.9) == nil)
-        #expect(SidebarSnap.snapTarget(for: 292.1) == nil)
-        #expect(SidebarSnap.snapTarget(for: 280) == nil)
+        #expect(SidebarSnap.snapTarget(for: 207.9) == nil)
+        #expect(SidebarSnap.snapTarget(for: 232.1) == nil)
+        #expect(SidebarSnap.snapTarget(for: 220) == nil)
         #expect(SidebarSnap.snapTarget(for: 0) == nil)  // a hidden sidebar
-        #expect(SidebarSnap.snapTarget(for: 360) == nil)
+        #expect(SidebarSnap.snapTarget(for: 300) == nil)
     }
 
     @Test func theDefaultIsInsideTheLimitsAndTheSnapWindowDoesNotReachThem() {
@@ -237,8 +237,8 @@ import KeyletKit
     }
 
     @Test func aClickNearTheDividerHitsIt() {
-        #expect(SidebarSnap.isOnDivider(x: 283, dividerX: 280))
-        #expect(SidebarSnap.isOnDivider(x: 272, dividerX: 280))
-        #expect(!SidebarSnap.isOnDivider(x: 250, dividerX: 280))
+        #expect(SidebarSnap.isOnDivider(x: 223, dividerX: 220))
+        #expect(SidebarSnap.isOnDivider(x: 212, dividerX: 220))
+        #expect(!SidebarSnap.isOnDivider(x: 190, dividerX: 220))
     }
 }

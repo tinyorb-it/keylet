@@ -22,8 +22,8 @@ struct ItemIdentity: View {
                     .foregroundStyle(KeyletTokens.Colors.ink)
                     .lineLimit(ItemRowLayout.titleLines)
                     .truncationMode(.tail)
-                if !item.username.isEmpty {
-                    Text(item.username).keyletType(KeyletTokens.Typography.body)
+                if !item.rowSubtitle.isEmpty {
+                    Text(item.rowSubtitle).keyletType(KeyletTokens.Typography.body)
                         .monospacedDigit()
                         .foregroundStyle(KeyletInk2())
                         .lineLimit(ItemRowLayout.accountLines)
@@ -40,10 +40,10 @@ extension ItemIdentity {
         if let selection {
             SelectableMonogram(item: item, size: monogramSize, selection: selection)
         } else {
-            Monogram(item: item, size: monogramSize)
+            ItemIcon(item: item, size: monogramSize)
         }
         #else
-        Monogram(item: item, size: monogramSize)
+        ItemIcon(item: item, size: monogramSize)
         #endif
     }
 }
@@ -142,7 +142,7 @@ struct SelectableMonogram: View {
             selection.toggle(NSEvent.modifierFlags.contains(.shift))
         } label: {
             ZStack {
-                Monogram(item: item, size: size)
+                ItemIcon(item: item, size: size)
                     .opacity(showsBox ? 0 : 1)
                     .scaleEffect(showsBox && !reduceMotion ? 0.8 : 1)
                     .blur(radius: showsBox && !reduceMotion ? 2 : 0)
@@ -160,7 +160,7 @@ struct SelectableMonogram: View {
         .animation(.keylet(0.15), value: selection.checked)
         .accessibilityLabel(selection.checked ? "Deselect \(item.title)" : "Select \(item.title)")
         .accessibilityValue(selection.checked ? "Selected" : "Not selected")
-        .help(selection.active ? "Select (Shift-click for a range)" : "Select several logins")
+        .help(selection.active ? "Select (Shift-click for a range)" : "Select several items")
     }
 
     private var box: some View {

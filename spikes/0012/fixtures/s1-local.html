@@ -1,0 +1,31 @@
+<!doctype html><meta charset=utf-8><title>S1 local synthetic-input probes</title>
+<style>#hovermenu{display:none}#hoverhost:hover #hovermenu{display:block}body{font:14px sans-serif}</style>
+<body>
+<form id=f action="#" onsubmit="event.preventDefault();window.__res.submitted=(window.__res.submitted||0)+1">
+  <input id=user name=user autocomplete=username> <input id=pass type=password name=pass> <button id=go type=submit>Go</button>
+</form>
+<button id=popup>open popup</button>
+<button id=file>file picker</button><input id=fileinput type=file style="display:none">
+<button id=fs>fullscreen</button>
+<button id=alertb>alert</button>
+<button id=clip>clipboard read</button>
+<div id=hoverhost>hover me<div id=hovermenu><a id=menuitem href="#">menu item</a></div></div>
+<input id=tabsrc> <input id=tabdst>
+<div id=editor contenteditable style="border:1px solid #888;min-height:24px"></div>
+<select id=sel><option value=a>A</option><option value=b>B</option></select>
+<div id=drag draggable=true>drag</div>
+<script>
+window.__res = { events: [] };
+const R = window.__res; const rec = (k, v) => (R[k] = v);
+document.addEventListener('click', (e) => { R.lastClickTrusted = e.isTrusted; R.userActivationActive = navigator.userActivation.isActive; R.hasBeenActive = navigator.userActivation.hasBeenActive; }, true);
+document.addEventListener('keydown', (e) => { (R.keydowns = R.keydowns || []).push({ k: e.key, trusted: e.isTrusted }); }, true);
+popup.onclick = () => { const w = window.open('about:blank', '_blank'); rec('popupResult', w ? 'opened' : 'blocked(null)'); };
+file.onclick = () => { try { fileinput.click(); rec('fileClickThrew', false); } catch (e) { rec('fileClickThrew', String(e)); } };
+fs.onclick = () => { document.documentElement.requestFullscreen().then(() => rec('fullscreen', 'entered'), (e) => rec('fullscreen', 'rejected: ' + e.name)); };
+alertb.onclick = () => { rec('alertShown', true); alert('hello'); rec('alertDismissed', true); };
+clip.onclick = () => { navigator.clipboard.readText().then(() => rec('clipboard', 'read'), (e) => rec('clipboard', 'rejected: ' + e.name)); };
+tabsrc.addEventListener('keydown', (e) => { if (e.key === 'Tab') rec('tabKeydownSeen', true); });
+selchange = 0; sel.onchange = () => rec('selectChange', sel.value);
+editor.addEventListener('input', (e) => rec('editorInput', { text: editor.textContent, trusted: e.isTrusted, type: e.inputType }));
+fileinput.addEventListener('click', () => rec('fileInputClickEvent', true));
+</script>

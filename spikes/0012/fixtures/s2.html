@@ -1,0 +1,44 @@
+<!doctype html><meta charset=utf-8><title>S2 redaction</title>
+<style>body{margin:0;font:14px sans-serif;background:#fff;min-height:100vh}.pad{height:1500px}.far{position:absolute;left:560px;top:520px;width:200px;height:40px;background:#0f0}
+iframe{border:3px solid #333;padding:5px;margin:30px 0 0 40px;width:420px;height:560px;box-sizing:content-box;background:#eee}</style>
+<body>
+<script src="/s2-block.js"></script>
+<script>
+const q = new URLSearchParams(location.search); const scene = q.get('scene') || 'plain';
+const B = 'http://localhost:4101', A = 'http://127.0.0.1:4101';
+const far = document.createElement('div'); far.className = 'far'; far.id = 'far'; document.body.appendChild(far);
+const mkFrame = (src, style) => { const i = document.createElement('iframe'); i.src = src; if (style) i.style.cssText += style; return i; };
+const host = document.createElement('div'); host.style.cssText = 'padding:16px'; document.body.appendChild(host);
+switch (scene) {
+  case 'plain': makeBlock(host); break;
+  case 'scrolled': host.style.paddingTop = '1400px'; makeBlock(host); document.body.style.minHeight = '3200px'; break;
+  case 'innerscroll': { const c = document.createElement('div'); c.id = 'inner'; c.style.cssText = 'width:420px;height:200px;overflow:auto;border:1px solid #000;background:#eee'; host.appendChild(c); makeBlock(c); setTimeout(() => (c.scrollTop = 40), 0); break; }
+  case 'transform': { const w = document.createElement('div'); w.style.cssText = 'transform:rotate(8deg) scale(1.15) translate(30px,10px);transform-origin:0 0;margin:30px'; host.appendChild(w); makeBlock(w); break; }
+  case 'sticky': { const h = document.createElement('div'); h.style.cssText = 'position:sticky;top:0;height:80px;background:#369;color:#fff;z-index:9;font:20px sans-serif;padding:20px 10px;box-sizing:border-box'; h.textContent = 'sticky header'; document.body.insertBefore(h, document.body.firstChild); host.style.paddingTop = '300px'; makeBlock(host); document.body.style.minHeight = '2600px'; break; }
+  case 'fixed': { const w = document.createElement('div'); w.style.cssText = 'position:fixed;right:10px;bottom:10px;background:#ddd;border:1px solid #000'; document.body.appendChild(w); makeBlock(w); document.body.style.minHeight = '3000px'; break; }
+  case 'iframe-same': host.appendChild(mkFrame(A + '/s2-frame.html')); break;
+  case 'iframe-cross': host.appendChild(mkFrame(B + '/s2-frame.html')); break;
+  case 'iframe-xform': { const w = document.createElement('div'); w.style.cssText = 'transform:scale(0.8) rotate(3deg);transform-origin:0 0'; host.appendChild(w); w.appendChild(mkFrame(B + '/s2-frame.html')); break; }
+  case 'iframe-scale': { const w = document.createElement('div'); w.style.cssText = 'transform:scale(0.7);transform-origin:0 0'; host.appendChild(w); w.appendChild(mkFrame(B + '/s2-frame.html')); break; }
+  case 'iframe-csszoom': { const w = document.createElement('div'); w.style.cssText = 'zoom:1.3'; host.appendChild(w); w.appendChild(mkFrame(B + '/s2-frame.html')); break; }
+  case 'iframe-nested': host.appendChild(mkFrame(B + '/s2-frame.html?nested=' + encodeURIComponent(A + '/s2-frame.html?pad=20'))); break;
+  case 'iframe-inner-scrolled': host.appendChild(mkFrame(B + '/s2-frame.html?pad=300&scroll=260')); break;
+  case 'iframe-sandbox': { const f = mkFrame(B + '/s2-frame.html'); f.sandbox = 'allow-scripts'; host.appendChild(f); break; }
+  case 'iframe-srcdoc': { const f = mkFrame('about:blank'); f.srcdoc = '<body style="margin:0;background:#fff"><script src="http://127.0.0.1:4101/s2-block.js"><\/script><script>makeBlock(document.body,"srcdoc")<\/script>'; host.appendChild(f); break; }
+  case 'shadow-open': { const h2 = document.createElement('div'); host.appendChild(h2); makeBlock(h2.attachShadow({ mode: 'open' })); break; }
+  case 'shadow-closed': { const h2 = document.createElement('div'); host.appendChild(h2); makeBlock(h2.attachShadow({ mode: 'closed' })); break; }
+  case 'animate': { const w = document.createElement('div'); w.id = 'mover'; w.style.cssText = 'position:relative'; host.appendChild(w); makeBlock(w); document.body.style.minHeight = '2400px'; break; }
+}
+// hooks the harness can call between "rect report" and "capture" to model the page changing layout
+const mover = () => document.getElementById('mover') || host;
+window.__shift60 = () => { mover().style.marginTop = (parseFloat(mover().style.marginTop || 0) + 60) + 'px'; };
+window.__shift12 = () => { mover().style.marginTop = (parseFloat(mover().style.marginTop || 0) + 12) + 'px'; };
+window.__shift5 = () => { mover().style.marginTop = (parseFloat(mover().style.marginTop || 0) + 5) + 'px'; };
+window.__insert = () => { const d = document.createElement('div'); d.style.cssText = 'height:70px;background:#fa0'; document.body.insertBefore(d, document.body.firstChild); };
+window.__scroll40 = () => window.scrollBy(0, 40);
+window.__reset = () => { mover().style.marginTop = ''; window.scrollTo(0, 0); };
+window.__osc = (ms) => { clearInterval(window.__oscT); const m = mover(); let on = false; window.__oscT = setInterval(() => { on = !on; m.style.transform = on ? 'translateY(220px)' : ''; }, ms || 40); };
+window.__oscStop = () => { clearInterval(window.__oscT); mover().style.transform = ''; };
+window.__css = () => { const st = document.createElement('style'); st.textContent = '@keyframes mv{0%{transform:translateX(0)}50%{transform:translateX(260px)}100%{transform:translateX(0)}}#mover{animation:mv .35s linear infinite}'; document.head.appendChild(st); };
+window.__sleep = () => { };
+</script>

@@ -227,12 +227,12 @@ func eventually(_ condition: () async -> Bool) async -> Bool {
         let call = try #require(ev["call_id"] as? String)
         // Another connection can't take the secret for this call.
         let other = try await r.rig.client()
-        #expect(try await other.err("agent_fill", ["call_id": call, "origin": o, "tab_id": 4]) != nil)
-        let secret = try await r.browser.call("agent_fill", ["call_id": call, "origin": o, "tab_id": 4])
+        #expect(try await other.err("agent_fill", ["call_id": call, "origin": o, "actions": [o], "tab_id": 4]) != nil)
+        let secret = try await r.browser.call("agent_fill", ["call_id": call, "origin": o, "actions": [o], "tab_id": 4])
         #expect(secret["password"] as? String == "hunter2-secret")
         #expect((secret["totp"] as? String)?.isEmpty == true)  // the TOTP needs its own call (S4)
         // Not twice.
-        #expect(try await r.browser.err("agent_fill", ["call_id": call, "origin": o, "tab_id": 4]) != nil)
+        #expect(try await r.browser.err("agent_fill", ["call_id": call, "origin": o, "actions": [o], "tab_id": 4]) != nil)
         #expect(try await r.browser.call("agent_result", ["call_id": call, "filled": true])["ok"] as? Bool == true)
         #expect(try await fillDone.value == true)
         #expect(r.host.presenceAsked.isEmpty)
@@ -242,7 +242,7 @@ func eventually(_ condition: () async -> Bool) async -> Bool {
         let ev2 = try await r.event()
         #expect(ev2["kind"] as? String == "totp")
         let call2 = try #require(ev2["call_id"] as? String)
-        let s2 = try await r.browser.call("agent_fill", ["call_id": call2, "origin": o, "tab_id": 4])
+        let s2 = try await r.browser.call("agent_fill", ["call_id": call2, "origin": o, "actions": [o], "tab_id": 4])
         #expect((s2["password"] as? String)?.isEmpty == true)
         #expect((s2["totp"] as? String)?.count == 6)
         _ = try await r.browser.call("agent_result", ["call_id": call2, "filled": true])
@@ -263,6 +263,34 @@ func eventually(_ condition: () async -> Bool) async -> Bool {
         // Lock ends the session grant.
         await r.bridge.vaultLocked()
         #expect(await r.bridge.grants().isEmpty)
+    }
+
+    @Test func formTargetsOnAnotherSiteAreRefusedByTheCore() async throws {
+        // The same-site verdict for the form's submit targets is the core's (public suffix list), not the extension's:
+        // a neighbour on a shared host is another site, a sibling under a multi-label suffix is the same one.
+        let o = "https://a.github.io"
+        let r = try await AgentRig(origin: o)
+        let item = try await r.rig.add("Tenant", password: "pw-tenant", url: o)
+        let a = try await AgentClientConn(bridge: r.bridge)
+        _ = try await a.call("hello", ["v": 1, "agent": r.agentID, "client": "test"])
+        let grant = try #require(try await a.call("request_access", ["ref": item, "purpose": "x"])["grant_id"] as? String)
+
+        let refused = Task { try await a.call("fill", ["grant_id": grant, "origin": o])["err"] as? String }
+        let ev = try await r.event()
+        let call = try #require(ev["call_id"] as? String)
+        // No `actions` at all (an extension that doesn't report them) is a bad request, never a skipped check.
+        #expect(try await r.browser.err("agent_fill", ["call_id": call, "origin": o, "tab_id": 2]) == "bad_request")
+        #expect(try await r.browser.err("agent_fill", ["call_id": call, "origin": o, "actions": ["https://b.github.io"], "tab_id": 2]) == "form_refused")
+        #expect(try await refused.value == "form_refused")
+
+        // The same tenant (and its own subdomains) is fine.
+        let ok = Task { try await a.call("fill", ["grant_id": grant, "origin": o])["filled"] as? Bool }
+        let ev2 = try await r.event()
+        let call2 = try #require(ev2["call_id"] as? String)
+        let s = try await r.browser.call("agent_fill", ["call_id": call2, "origin": o, "actions": [o, "https://x.a.github.io"], "tab_id": 2])
+        #expect(s["password"] as? String == "pw-tenant")
+        _ = try await r.browser.call("agent_result", ["call_id": call2, "filled": true])
+        #expect(try await ok.value == true)
     }
 
     @Test func noBrowserOnTheOriginFailsTheCall() async throws {
@@ -294,7 +322,7 @@ func eventually(_ condition: () async -> Bool) async -> Bool {
         let done = Task { try await a.call("fill", ["grant_id": grant, "origin": o])["filled"] as? Bool }
         let ev = try await r.event()
         let call = try #require(ev["call_id"] as? String)
-        _ = try await r.browser.call("agent_fill", ["call_id": call, "origin": o, "tab_id": 1])
+        _ = try await r.browser.call("agent_fill", ["call_id": call, "origin": o, "actions": [o], "tab_id": 1])
         _ = try await r.browser.call("agent_result", ["call_id": call, "filled": true])
         #expect(try await done.value == true)
         #expect(r.host.presenceAsked.count == 2)
@@ -305,7 +333,7 @@ func eventually(_ condition: () async -> Bool) async -> Bool {
         let rig = try await Rig()
         let id = try await rig.add("Example", password: "pw", url: "https://example.com")
         let c = try await rig.client()
-        #expect(try await c.err("agent_fill", ["call_id": "x", "origin": "https://example.com", "tab_id": 1]) == "bad_request")
+        #expect(try await c.err("agent_fill", ["call_id": "x", "origin": "https://example.com", "actions": ["https://example.com"], "tab_id": 1]) == "bad_request")
         #expect(try await c.err("agent_result", ["call_id": "x", "filled": true]) == "bad_request")
         let o = "https://example.com"
         #expect(try await c.call("fill", ["item_id": id, "origin": o, "frame_origin": o])["password"] as? String == "pw")

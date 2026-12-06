@@ -23,7 +23,7 @@ public enum AgentRelease: Sendable {
 /// The Agent Bridge's side of the extension channel. The bridge core forwards `agent_fill` and `agent_result`
 /// with the connection they came on; the handler checks that it routed that call to that connection.
 public protocol ExtensionAgentHandler: Sendable {
-    func release(conn: Int, callID: String, origin: String, tabID: Int64) async -> AgentRelease
+    func release(conn: Int, callID: String, origin: String, actions: [String], tabID: Int64) async -> AgentRelease
     func result(conn: Int, callID: String, filled: Bool, reason: String) async
 }
 
@@ -589,7 +589,10 @@ public actor ExtensionBridgeCore {
             let callID = try str(req, "call_id")
             let origin = try str(req, "origin")
             guard let tab = req["tab_id"] as? Int else { throw RequestError.bad_request }
-            switch await agent.release(conn: conn, callID: callID, origin: origin, tabID: Int64(tab)) {
+            // Every submit target of the page's form. Required, so a build that doesn't report them can't skip the
+            // same-site check: the core decides it with the public suffix list (ADR 0012 review S5).
+            guard let actions = req["actions"] as? [String] else { throw RequestError.bad_request }
+            switch await agent.release(conn: conn, callID: callID, origin: origin, actions: actions, tabID: Int64(tab)) {
             case .secret(let username, let password, let totp):
                 return ["username": username, "password": password, "totp": totp]
             case .refused(let code):

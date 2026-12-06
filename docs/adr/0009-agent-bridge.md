@@ -95,8 +95,8 @@ Independent threat-model review of §2–§4 with the v1 tool set of §6 (`list_
 3. The app routes the call to that connection and sends `{"ev":"agent","call":"fill",…}`.
 4. The extension's background finds the active tab on that origin and inspects its top document:
    - https only.
-   - For every form holding the fields, and for every submit button's `formaction`/`formmethod`/`formtarget`: no `get` or `dialog` method, target `_self` only, an https action on the same site.
-5. Only then does the extension send `agent_fill`. The app releases the secret only to the routed connection, and only the granted fields: the TOTP code needs its own `totp_fill` call and a grant that covers it.
+   - For every form holding the fields, and for every submit button's `formaction`/`formmethod`/`formtarget`: no `get` or `dialog` method, target `_self` only, an https action. "Same site" is not judged in the extension (it ships no public suffix list, and a short guess treats `a.github.io` and `b.github.io` as one site): it sends the distinct submit-target origins as `actions` with `agent_fill`, and the app compares each with the granted origin by registrable domain (the public suffix list the rest of Keylet uses; IP literals, `localhost` and bare suffixes match only the identical origin). `actions` is required (missing → `bad_request`), at most 64.
+5. Only then does the extension send `agent_fill {call_id, origin, actions, tab_id}`. The app refuses with `form_refused` (the agent hears it too) before it reads the secret if any target is off the granted site. It releases the secret only to the routed connection, and only the granted fields: the TOTP code needs its own `totp_fill` call and a grant that covers it.
 6. The extension delivers to that `documentId`; content.js re-checks the origin. The extension then reports `agent_result`.
 
 The owner's own fill paths (popup, ⇧⌘L, menu bar) are unchanged, and no agent path reaches them.

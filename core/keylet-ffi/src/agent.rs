@@ -54,6 +54,10 @@ impl AgentVault for VaultView<'_> {
         })
     }
 
+    fn registrable_domain(&self, host: &str) -> Option<String> {
+        keylet_vault::registrable_domain(host).map(str::to_owned)
+    }
+
     fn matching_ids(&self, host: &str) -> Result<Vec<String>, VaultFault> {
         Ok(self
             .0
@@ -486,13 +490,14 @@ impl AgentBroker {
         ext_conn: u64,
         call_id: String,
         origin: String,
+        actions: Vec<String>,
         tab_id: i64,
         now_ms: u64,
     ) -> Result<AgentReleaseResult, KeyletError> {
         let v = VaultView(&self.vault);
         let (r, fx) = self
             .b()?
-            .agent_fill(&v, ext_conn, &call_id, &origin, tab_id, now_ms);
+            .agent_fill(&v, ext_conn, &call_id, &origin, &actions, tab_id, now_ms);
         Ok(match r {
             Ok(s) => AgentReleaseResult {
                 secret: Some(AgentFillSecret {

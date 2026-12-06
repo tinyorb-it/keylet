@@ -11,7 +11,7 @@ public struct ExportOutcome: Sendable {
     public let isTemporary: Bool
 }
 
-public enum CopyKind: Sendable { case password, username, code }
+public enum CopyKind: Sendable { case password, username, code, privateKey }
 
 /// What the last copy was, so views can flash "Copied" and VoiceOver can announce it.
 public struct CopyEvent: Equatable, Sendable {
@@ -30,12 +30,37 @@ public struct CopyEvent: Equatable, Sendable {
 
 /// The one thing the editor is asked to do.
 public enum EditorRequest: Identifiable, Hashable, Sendable {
+    /// A new login (what ⌘N and the original + button make).
     case new
+    /// A new item of another kind (the + menu).
+    case newKind(ItemKind)
     case edit(String)
     public var id: String {
         switch self {
         case .new: "new"
+        case .newKind(let kind): "new-\(kind.singular)"
         case .edit(let id): "edit-\(id)"
+        }
+    }
+
+    /// The kind a new-item request makes; nil for an edit (the item says).
+    public var newItemKind: ItemKind? {
+        switch self {
+        case .new: .login
+        case .newKind(let kind): kind
+        case .edit: nil
+        }
+    }
+}
+
+/// The one thing the collection editor is asked to do.
+public enum CollectionEditorRequest: Identifiable, Hashable, Sendable {
+    case new
+    case edit(String)
+    public var id: String {
+        switch self {
+        case .new: "new-collection"
+        case .edit(let id): "edit-collection-\(id)"
         }
     }
 }
@@ -89,6 +114,10 @@ public final class AppModel {
     /// Live items in display order (favourites first). Cleared on lock.
     public private(set) var items: [ItemSummary] = []
     public private(set) var trashedItems: [ItemSummary] = []
+    /// Every collection in sidebar order, trashed ones included (flagged), each with its count of live items.
+    public private(set) var collections: [CollectionRecord] = []
+    /// What the "other devices may not show this yet" notice says, while it is on screen (ADR 0011 §7).
+    public var newTypesNotice: NewTypesNotice?
     /// Every device the vault knows, this device first. Cleared on lock.
     public private(set) var devices: [DeviceSummary] = []
     /// True while Argon2 or another vault call is running off the main actor.
@@ -137,8 +166,10 @@ public final class AppModel {
     public var debugOnboardingKit: String?
     #endif
 
-    /// Set by ⌘N; the vault window presents the editor when it sees this.
+    /// Set by ⌘N and the + menu; the vault window presents the editor when it sees this.
     public var editorRequest: EditorRequest?
+    /// Set by the sidebar's Collections section and the "+" menu; the vault window presents the collection editor.
+    public var collectionEditorRequest: CollectionEditorRequest?
     /// Set by the Item menu (macOS); the detail view shows its one "Delete this login forever?" dialog for this id.
     /// A fresh token each time, so a repeat request for the same id still registers as a change.
     public var deleteForeverRequest: DeleteForeverRequest?
@@ -159,6 +190,8 @@ public final class AppModel {
     public let siteIcons: SiteIconLoader
     #endif
     @ObservationIgnored private let clipboard: any Clipboard
+    /// Asks Touch ID before an SSH private key is copied (ADR 0011 §11). Replaced by a fake in tests.
+    @ObservationIgnored private let authenticator: any LocalAuthenticator
     @ObservationIgnored private let now: @MainActor () -> Date
     /// When the Mac started (injected so tests can "restart" it).
     @ObservationIgnored private let bootTime: @MainActor () -> Date?
@@ -275,9 +308,11 @@ public final class AppModel {
         syncTransport: any HTTPTransport = URLSessionTransport(),
         syncSettings: SyncSettings = SyncSettings(),
         usage: ItemUsageStore = ItemUsageStore(),
+        authenticator: any LocalAuthenticator = BiometricAuthenticator(),
         bootTime: @escaping @MainActor () -> Date? = { BootClock.current() }
     ) {
         self.bootTime = bootTime
+        self.authenticator = authenticator
         self.usage = usage
         self.syncTransport = syncTransport
         self.syncSettings = syncSettings
@@ -747,6 +782,9 @@ public final class AppModel {
         if syncStatus == .syncing { syncStatus = .idle }
         items = []
         trashedItems = []
+        collections = []
+        newTypesNotice = nil
+        collectionEditorRequest = nil
         devices = []
         lastCopy = nil
         pendingImport?.discard()
@@ -1062,9 +1100,11 @@ public final class AppModel {
         do {
             let all = try await service.items()
             let historyOn = try await service.accountHistoryEnabled()
+            let fresh = try await service.collections()
             // A lock during the await already cleared the items; don't refill them on the locked screen.
             guard session == sessionID, phase == .unlocked else { return }
             accountHistoryOn = historyOn
+            collections = fresh
             let live = all.filter { !$0.trashed }
             items = HeroSelection.displayOrder(live)
             trashedItems = all.filter(\.trashed).sorted { $0.modifiedMs > $1.modifiedMs }
@@ -1076,15 +1116,26 @@ public final class AppModel {
         }
     }
 
+    /// The live logins: what the Pocket, the browser bridge and the iOS app list until they learn the other kinds.
+    public var logins: [ItemSummary] { items.filter { $0.kind == .login } }
+
+    /// Collections that are not in the Trash, in sidebar order.
+    public var liveCollections: [CollectionRecord] { collections.filter { !$0.isTrashed } }
+    public var trashedCollections: [CollectionRecord] { collections.filter(\.isTrashed) }
+
+    public func collection(id: String) -> CollectionRecord? { collections.first { $0.id == id } }
+
     public var hero: (item: ItemSummary, reason: HeroSelection.Reason)? {
-        HeroSelection.pick(from: items, lastUsedID: settings.lastUsedItemID)
+        HeroSelection.pick(from: logins, lastUsedID: settings.lastUsedItemID)
     }
 
-    public func search(_ query: String) async -> [ItemSummary] {
+    /// Search over every kind (titles; identity names, emails and companies; card holders and brands; SSH comments;
+    /// note bodies). `loginsOnly` keeps only logins, for the surfaces that can't open the other kinds.
+    public func search(_ query: String, loginsOnly: Bool = false) async -> [ItemSummary] {
         let trimmed = query.trimmingCharacters(in: .whitespaces)
         guard phase == .unlocked, !trimmed.isEmpty else { return [] }
         do {
-            return try await service.search(trimmed).filter { !$0.trashed }
+            return try await service.search(trimmed).filter { !$0.trashed && (!loginsOnly || $0.kind == .login) }
         } catch {
             handle(error)
             return []
@@ -1123,6 +1174,229 @@ public final class AppModel {
         }
     }
 
+    // MARK: Notes, cards, identities, SSH keys
+
+    /// What an editor save did: the id, or nil with `errorMessage` set.
+    private func saved(_ id: String?, creating: ItemKind?) async -> String? {
+        guard let id else { return nil }
+        await refresh()
+        scheduleSync()
+        Haptics.play(.save)
+        if let creating, creating != .login { await noteNewTypeCreated() }
+        return id
+    }
+
+    /// Adds (`id == nil`) or updates a secure note. Returns the id on success.
+    @discardableResult
+    public func save(_ input: NoteInput, id: String?) async -> String? {
+        do {
+            if let id { try await service.update(id: id, input); return await saved(id, creating: nil) }
+            return await saved(try await service.add(input), creating: .note)
+        } catch { handle(error); return nil }
+    }
+
+    @discardableResult
+    public func save(_ input: CardInput, id: String?) async -> String? {
+        do {
+            if let id { try await service.update(id: id, input); return await saved(id, creating: nil) }
+            return await saved(try await service.add(input), creating: .card)
+        } catch { handle(error); return nil }
+    }
+
+    @discardableResult
+    public func save(_ input: IdentityInput, id: String?) async -> String? {
+        do {
+            if let id { try await service.update(id: id, input); return await saved(id, creating: nil) }
+            return await saved(try await service.add(input), creating: .identity)
+        } catch { handle(error); return nil }
+    }
+
+    /// Makes an SSH key from the draft: a new ed25519 key, or the pasted or opened one. A protected key throws
+    /// `VaultError.sshPassphraseRequired` (the form then asks for the passphrase) and `.sshWrongPassphrase`; those
+    /// are returned in `error`, not shown as the sheet's message, so the form can answer them in place.
+    public func create(_ draft: SshKeyDraft) async -> (id: String?, error: VaultError?) {
+        errorMessage = nil
+        do {
+            let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+            let comment = draft.effectiveComment
+            let id: String
+            switch draft.source {
+            case .generate: id = try await service.generateSshKey(title: title, comment: comment)
+            case .import:
+                id = try await service.importSshKey(
+                    title: title, privateKey: draft.privateKey, passphrase: draft.passphrase.isEmpty ? nil : draft.passphrase,
+                    comment: draft.commentEdited ? comment : nil)
+            }
+            return (await saved(id, creating: .sshKey), nil)
+        } catch let e as VaultError where e == .sshPassphraseRequired || e == .sshWrongPassphrase {
+            return (nil, e)
+        } catch {
+            handle(error)
+            return (nil, (error as? VaultError) ?? .internalFailure(String(describing: type(of: error))))
+        }
+    }
+
+    /// Changes the title, notes, star and comment of an SSH key (the key itself never changes).
+    @discardableResult
+    public func save(_ edit: SshKeyEdit, id: String, commentChanged: Bool) async -> Bool {
+        do {
+            try await service.updateSshKey(
+                id: id, title: edit.title.trimmingCharacters(in: .whitespacesAndNewlines), notes: edit.notes,
+                favorite: edit.favorite, comment: commentChanged ? edit.comment : nil)
+            return await saved(id, creating: nil) != nil
+        } catch { handle(error); return false }
+    }
+
+    public func note(id: String) async -> NoteRecord? { do { return try await service.note(id: id) } catch { handle(error); return nil } }
+    public func card(id: String) async -> CardRecord? { do { return try await service.card(id: id) } catch { handle(error); return nil } }
+    public func identity(id: String) async -> IdentityRecord? { do { return try await service.identity(id: id) } catch { handle(error); return nil } }
+    public func sshKey(id: String) async -> SshKeyRecord? { do { return try await service.sshKey(id: id) } catch { handle(error); return nil } }
+
+    // MARK: Copy an SSH private key (ADR 0011 §11)
+
+    /// How a private-key copy ended.
+    public enum PrivateKeyCopy: Equatable, Sendable {
+        case copied
+        /// The person cancelled Touch ID, or it failed. Nothing was copied.
+        case cancelled
+        /// Touch ID isn't available here: ask for the master password and call `copySshPrivateKey(id:masterPassword:)`.
+        case needsPassword
+        /// Something went wrong; `errorMessage` says what.
+        case failed
+    }
+
+    /// Asks Touch ID, then copies the private key with the concealed-clipboard flags and the usual auto-clear. Every
+    /// call asks again: a check from a minute ago never counts.
+    public func copySshPrivateKey(id: String) async -> PrivateKeyCopy {
+        noteActivity()
+        errorMessage = nil
+        let access = SshPrivateKeyAccess(service: service, authenticator: authenticator)
+        do {
+            switch try await access.requestPrivateKey(id: id) {
+            case .key(let pem): return finishPrivateKeyCopy(pem, id: id)
+            case .cancelled: return .cancelled
+            case .needsPassword: return .needsPassword
+            }
+        } catch { handle(error); return .failed }
+    }
+
+    /// The fallback when Touch ID can't be used: the core checks the master password (same back-off and message as
+    /// unlock) and returns the key.
+    public func copySshPrivateKey(id: String, masterPassword: String) async -> PrivateKeyCopy {
+        noteActivity()
+        guard !isWorking else { return .failed }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return .failed }
+        isWorking = true
+        defer { isWorking = false }
+        let access = SshPrivateKeyAccess(service: service, authenticator: authenticator)
+        do {
+            let pem = try await access.privateKey(id: id, masterPassword: masterPassword)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            return finishPrivateKeyCopy(pem, id: id)
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        return .failed
+    }
+
+    private func finishPrivateKeyCopy(_ pem: String, id: String) -> PrivateKeyCopy {
+        write(pem)
+        let event = CopyEvent(itemID: id, kind: .privateKey, animated: !InputOrigin.isKeyboard)
+        lastCopy = event
+        AccessibilityNotification.Announcement("Private key copied").post()
+        Task { [weak self] in
+            try? await Task.sleep(for: CopyFeedback.visibleFor)
+            guard let self, self.lastCopy == event else { return }
+            self.lastCopy = nil
+        }
+        return .copied
+    }
+
+    // MARK: Collections (ADR 0011 §5)
+
+    /// Creates a collection at the end of the sidebar. Returns its id.
+    @discardableResult
+    public func createCollection(name: String, icon: String, color: String) async -> String? {
+        do {
+            let id = try await service.createCollection(name: CollectionName.trimmed(name), icon: icon, color: color)
+            await refresh()
+            scheduleSync()
+            Haptics.play(.save)
+            await noteNewTypeCreated()
+            return id
+        } catch { handle(error); return nil }
+    }
+
+    @discardableResult
+    public func updateCollection(id: String, name: String, icon: String, color: String) async -> Bool {
+        await mutate { try await $0.updateCollection(id: id, name: CollectionName.trimmed(name), icon: icon, color: color) }
+    }
+
+    /// Drops collection `id` where `target` is now (drag in the sidebar).
+    @discardableResult
+    public func moveCollection(_ id: String, onto target: String) async -> Bool {
+        let order = liveCollections.map(\.id)
+        return await applyMove(CollectionOrder.move(id, onto: target, in: order), id: id)
+    }
+
+    /// One step up or down (the context menu: the same move for keyboard and VoiceOver users).
+    @discardableResult
+    public func moveCollection(_ id: String, by delta: Int) async -> Bool {
+        await applyMove(CollectionOrder.step(id, by: delta, in: liveCollections.map(\.id)), id: id)
+    }
+
+    private func applyMove(_ move: CollectionOrder.Move, id: String) async -> Bool {
+        guard case .after(let after) = move else { return false }
+        return await mutate { try await $0.moveCollection(id: id, after: after) }
+    }
+
+    /// Moves a collection to the Trash. Its items stay where they are; Restore brings the grouping back.
+    @discardableResult
+    public func trashCollection(id: String) async -> Bool {
+        let done = await mutate { try await $0.trashCollection(id: id) }
+        if done { Haptics.play(.delete) }
+        return done
+    }
+
+    @discardableResult
+    public func restoreCollection(id: String) async -> Bool { await mutate { try await $0.restoreCollection(id: id) } }
+
+    @discardableResult
+    public func deleteCollectionForever(id: String) async -> Bool {
+        let done = await mutate { try await $0.deleteCollectionForever(id: id) }
+        if done { Haptics.play(.delete) }
+        return done
+    }
+
+    /// Adds `ids` to and removes them from the given collections in one write per changed item ("Add to…", the
+    /// chips in an item's detail, a drop on a sidebar collection). Returns how many items changed, or nil on failure.
+    @discardableResult
+    public func setCollections(ids: [String], add: [String] = [], remove: [String] = []) async -> Int? {
+        guard !ids.isEmpty, !(add.isEmpty && remove.isEmpty) else { return 0 }
+        var changed: Int?
+        let ok = await mutate { changed = try await $0.setCollections(itemIDs: ids, add: add, remove: remove) }
+        if ok, (changed ?? 0) > 0 { Haptics.play(.save) }
+        return ok ? changed : nil
+    }
+
+    /// The first time a note, card, identity, SSH key or collection is made, and the vault has other devices: says
+    /// they may not show it yet. Once only; never blocks the save that came before it (ADR 0011 §7).
+    func noteNewTypeCreated() async {
+        guard !settings.newTypesNoticeShown else { return }
+        await refreshDevices()
+        // Nothing to warn about while this is the only device; ask again the next time a new kind is made.
+        guard let notice = NewTypesNotice.make(devices: devices) else { return }
+        settings.newTypesNoticeShown = true
+        newTypesNotice = notice
+    }
+
     public func trash(id: String) async { if await mutate({ try await $0.trash(id: id) }) { Haptics.play(.delete) } }
     public func restore(id: String) async { await mutate { try await $0.restore(id: id) } }
 
@@ -1132,21 +1406,16 @@ public final class AppModel {
         if await mutate({ service in for id in ids { try await service.trash(id: id) } }) { Haptics.play(.delete) }
     }
 
-    /// Sets or clears the favourite star on several logins in one pass (bulk selection). Logins already in that
-    /// state are left alone. Returns how many changed.
+    /// Sets or clears the favourite star on several items of any kind in one pass (bulk selection). Items already in
+    /// that state are left alone. Returns how many changed.
     @discardableResult
     public func setFavorite(_ favorite: Bool, ids: [String]) async -> Int {
         var changed = 0
+        let kinds = Dictionary((items + trashedItems).map { ($0.id, $0.kind) }, uniquingKeysWith: { a, _ in a })
         let ok = await mutate { service in
             for id in ids {
-                let r = try await service.login(id: id)
-                guard r.favorite != favorite else { continue }
-                try await service.update(
-                    id: id,
-                    LoginInput(
-                        title: r.title, username: r.username, password: r.password, urls: r.urls,
-                        notes: r.notes, totp: r.totp, favorite: favorite))
-                changed += 1
+                guard let kind = kinds[id] else { continue }
+                if try await service.setFavorite(favorite, id: id, kind: kind) { changed += 1 }
             }
         }
         if ok && changed > 0 { Haptics.play(.save) }
@@ -1157,9 +1426,11 @@ public final class AppModel {
     /// Deletes forever every login currently in the Trash, then refreshes.
     public func emptyTrash() async {
         let ids = trashedItems.map(\.id)
-        guard !ids.isEmpty else { return }
+        let collectionIDs = trashedCollections.map(\.id)
+        guard !ids.isEmpty || !collectionIDs.isEmpty else { return }
         await mutate { service in
             for id in ids { try await service.deleteForever(id: id) }
+            for id in collectionIDs { try await service.deleteCollectionForever(id: id) }
         }
     }
 
@@ -1222,6 +1493,7 @@ public final class AppModel {
         case .password: text = await login(id: itemID)?.password
         case .username: text = await login(id: itemID)?.username
         case .code: text = await totp(id: itemID)?.code
+        case .privateKey: text = nil  // only through `copySshPrivateKey`, which asks Touch ID first
         }
         guard let text, !text.isEmpty else { return }
         write(text)
@@ -1328,6 +1600,7 @@ public final class AppModel {
         case .password: "Password copied"
         case .username: "Username copied"
         case .code: "Code copied"
+        case .privateKey: "Private key copied"
         }
         AccessibilityNotification.Announcement(what).post()
     }

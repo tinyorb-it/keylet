@@ -12,7 +12,8 @@ enum PocketSheet: Hashable {
         case .devices: "Devices"
         case .settings: "Settings"
         case .editor(.new): "New login"
-        case .editor(.edit): "Edit login"
+        case .editor(.newKind(let kind)): "New \(kind.singular.lowercased())"
+        case .editor(.edit): "Edit"
         }
     }
 }
@@ -328,7 +329,7 @@ private struct PocketMain: View {
         guard isSearching else { results = []; settled = false; return }
         model.noteActivity()
         searchTask = Task {
-            let found = await model.search(q)
+            let found = await model.search(q, loginsOnly: true)
             guard !Task.isCancelled else { return }
             let lower = q.lowercased()
             let commands = PocketCommand.allCases.filter {

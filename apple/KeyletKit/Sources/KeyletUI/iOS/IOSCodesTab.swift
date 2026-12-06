@@ -8,7 +8,7 @@ struct IOSCodesTab: View {
     @Binding var showSettings: Bool
     @State private var ticker = CodeTicker()
 
-    private var withCodes: [ItemSummary] { model.items.filter(\.hasTotp) }
+    private var withCodes: [ItemSummary] { model.logins.filter(\.hasTotp) }
 
     var body: some View {
         NavigationStack {

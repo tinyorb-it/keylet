@@ -116,8 +116,12 @@ fn build_window(app: &AppHandle, label: &str) -> tauri::Result<WebviewWindow> {
     } else {
         WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html#/main".into()))
             .title("Keylet")
-            .inner_size(860.0, 580.0)
-            .min_inner_size(640.0, 520.0)
+            // Three columns now (the scopes, the list, the item): wider than the two-column window it was.
+            .inner_size(1040.0, 620.0)
+            .min_inner_size(820.0, 520.0)
+            // Drag items onto a collection: without this the window takes every drag for a file drop and
+            // the page's HTML5 drag and drop never fires on Windows.
+            .disable_drag_drop_handler()
             .center()
             // On Windows the app draws its own title bar (toolbars are the drag area, caption
             // buttons in `Caption.svelte`), so the window blends with the content like the Mac's

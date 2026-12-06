@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-collection-move"
+description = "Enables the collection_move command without any pre-configured scope."
+commands.allow = ["collection_move"]
+
+[[permission]]
+identifier = "deny-collection-move"
+description = "Denies the collection_move command without any pre-configured scope."
+commands.deny = ["collection_move"]

@@ -12,7 +12,7 @@ const win = (op) => execFileSync("powershell", ["-NoProfile", "-File", join(impo
 const errs = [];
 const { browser, main } = await open();
 watch(main, errs, "main");
-await main.setViewportSize({ width: 860, height: 580 }).catch(() => {});
+await main.setViewportSize({ width: 1040, height: 640 }).catch(() => {});
 await sleep(800);
 
 // Layout shift is measured from here on, per step.

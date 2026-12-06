@@ -51,7 +51,7 @@
 
   async function load() {
     await guard(async () => {
-      const p = await list({ limit: 50 });
+      const p = await list({ kind: "login", limit: 50 });
       recent = p.items;
       next = p.next;
       sel = 0;
@@ -61,7 +61,7 @@
     if (!next) return;
     const cursor = next;
     await guard(async () => {
-      const p = await list({ limit: 50, cursor });
+      const p = await list({ kind: "login", limit: 50, cursor });
       recent = [...recent, ...p.items];
       next = p.next;
     });
@@ -72,7 +72,7 @@
     sel = 0;
     if (!q) return void (found = []);
     void guard(async () => {
-      const r = await search(q, 50);
+      const r = await search(q, { kind: "login", limit: 50 });
       if (mine === seq) found = r;
     });
   }

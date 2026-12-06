@@ -55,6 +55,8 @@ pub struct Settings {
     pub stay_unlocked: StayUnlocked,
     /// The one-time "Keylet is still running in the tray" hint was shown (round 8, #41).
     pub tray_hint_shown: bool,
+    /// The one-time "other devices may not show this yet" notice was shown (ADR 0011 section 7).
+    pub new_types_notice_shown: bool,
     pub clipboard_clear_seconds: u32,
     pub shortcut: String,
     pub open_at_login: bool,
@@ -80,6 +82,7 @@ impl Default for Settings {
             lock_on_screen_lock: true,
             stay_unlocked: StayUnlocked::Session,
             tray_hint_shown: false,
+            new_types_notice_shown: false,
             clipboard_clear_seconds: 90,
             shortcut: DEFAULT_SHORTCUT.into(),
             open_at_login: false,
@@ -101,6 +104,7 @@ pub struct SettingsPatch {
     pub lock_on_screen_lock: Option<bool>,
     pub stay_unlocked: Option<StayUnlocked>,
     pub tray_hint_shown: Option<bool>,
+    pub new_types_notice_shown: Option<bool>,
     pub clipboard_clear_seconds: Option<u32>,
     pub shortcut: Option<String>,
     pub open_at_login: Option<bool>,
@@ -200,6 +204,9 @@ impl Settings {
         }
         if let Some(v) = patch.tray_hint_shown {
             s.tray_hint_shown = v;
+        }
+        if let Some(v) = patch.new_types_notice_shown {
+            s.new_types_notice_shown = v;
         }
         if let Some(v) = &patch.shortcut {
             let v = v.trim();

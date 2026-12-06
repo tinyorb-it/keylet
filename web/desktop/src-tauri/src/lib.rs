@@ -20,6 +20,7 @@ pub mod error;
 pub mod files;
 pub mod icons;
 pub mod idle;
+pub mod kinds;
 pub mod pair;
 pub mod passkeys;
 pub mod placement;
@@ -29,6 +30,7 @@ pub mod settings;
 pub mod shell;
 pub mod state;
 pub mod sync;
+pub mod transfer;
 
 use shell::{Shell, TauriShell};
 use state::{AppState, Paths};
@@ -231,6 +233,20 @@ pub fn run() {
             commands::get_item,
             commands::add_item,
             commands::update_item,
+            commands::add_other,
+            commands::update_other,
+            commands::ssh_key_generate,
+            commands::ssh_key_import,
+            commands::ssh_private_copy,
+            commands::scopes,
+            commands::collection_create,
+            commands::collection_update,
+            commands::collection_move,
+            commands::collection_trash,
+            commands::collection_restore,
+            commands::collection_delete_forever,
+            commands::set_collections,
+            commands::new_types_notice,
             commands::trash,
             commands::restore,
             commands::delete_forever,

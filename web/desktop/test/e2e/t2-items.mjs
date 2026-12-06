@@ -34,7 +34,8 @@ await step("unlock", async () => {
 });
 
 async function addLogin({ title, user, url, totp, notes, generate }) {
-  await m.getByRole("button", { name: "New login" }).first().click();
+  await m.getByRole("button", { name: "New item" }).first().click();
+  await m.getByRole("menuitem", { name: "Login", exact: true }).click();
   await m.getByLabel("Title", { exact: true }).fill(title);
   await m.getByLabel("Username", { exact: true }).fill(user);
   if (generate) {
@@ -63,11 +64,11 @@ await step("add logins", async () => {
 });
 
 await step("search", async () => {
-  await m.getByLabel("Search logins").fill("git");
+  await m.getByLabel("Search items").fill("git");
   await sleep(400);
   const rows = await m.locator(".row-main").count();
   check("search 'git' finds 1", rows === 1, `${rows}`);
-  await m.getByLabel("Search logins").fill("mail.example.com");
+  await m.getByLabel("Search items").fill("mail.example.com");
   await sleep(400);
   check("search by host finds Example Mail", (await m.locator(".row-main").first().innerText()).includes("Example Mail"));
   await m.getByRole("button", { name: "Clear search" }).click();

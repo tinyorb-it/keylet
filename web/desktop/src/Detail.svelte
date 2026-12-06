@@ -1,17 +1,24 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { copyField, copySecret, getItem, revealField, totpCodes, updateItem, type Field, type ItemDetail, type TotpCode } from "./api.ts";
+  import { ApiError, copyField, copySecret, favoriteMany, getItem, revealField, sshPrivateCopy, totpCodes, updateItem, type CollectionInfo, type Field, type ItemDetail, type TotpCode } from "./api.ts";
   import { friendly, groupCode } from "./store.ts";
   import { COPY_FLASH_MS } from "./motion.ts";
+  import { cardLine, expired, expiryText, groupNumber, kindInfo, maskedNumber } from "./kinds.ts";
   import CodeButton from "./CodeButton.svelte";
+  import CollectionChips from "./CollectionChips.svelte";
   import HistoryCard from "./HistoryCard.svelte";
   import Icon from "./Icon.svelte";
+  import ItemTile from "./ItemTile.svelte";
   import Morph from "./Morph.svelte";
-  import Mono from "./Mono.svelte";
+  import Reauth from "./Reauth.svelte";
   import Ring from "./Ring.svelte";
 
-  let { id, trashed, rev, ongone, onchanged = () => {}, onitem = () => {} }: {
+  let { id, trashed, rev, ongone, collections = [], onnewcollection = () => {}, onchanged = () => {}, onitem = () => {} }: {
     id: string; trashed: boolean; rev: number; ongone: () => void;
+    /** Every collection, for the chips. */
+    collections?: CollectionInfo[];
+    /** "New Collection" chip: make a collection and put this item in it. */
+    onnewcollection?: (itemIds: string[]) => void;
     /** The login changed here (favorite): reload the list. */
     onchanged?: () => void;
     /** The login now shown (null while loading or gone), for the window's toolbar. */
@@ -22,7 +29,11 @@
     if (!item || trashed) return;
     error = "";
     try {
-      item = await updateItem(item.id, { title: item.title, favorite: !item.favorite });
+      if (item.kind === "login") item = await updateItem(item.id, { title: item.title, favorite: !item.favorite });
+      else {
+        await favoriteMany([item.id], !item.favorite);
+        item = await getItem(item.id);
+      }
       onitem(item);
       onchanged();
     } catch (e) {
@@ -42,6 +53,8 @@
     return item;
   }
   export async function copy(field: Field) {
+    // The login shortcuts (username, password, code) mean nothing on the other kinds.
+    if (item && item.kind !== "login" && (field === "username" || field === "password" || field === "totp")) return;
     error = "";
     try {
       await copyField(id, field);
@@ -57,6 +70,7 @@
     shown = null;
     code = null;
     error = "";
+    hideAll();
     clearTimeout(revealTimer);
     onitem(null);
     try {
@@ -102,6 +116,7 @@
       clearTimeout(copiedTimer);
       clearTimeout(revealTimer);
       shown = null;
+      hideAll();
     };
   });
 
@@ -128,6 +143,84 @@
     }
     return r;
   }
+  // ---- the secrets of cards and identities: hidden until asked, hidden again after 15 seconds
+  let revealed = $state<Partial<Record<Field, string>>>({});
+  const hideTimers = new Map<Field, ReturnType<typeof setTimeout>>();
+  function hide(f: Field) {
+    clearTimeout(hideTimers.get(f));
+    hideTimers.delete(f);
+    const { [f]: _gone, ...rest } = revealed;
+    revealed = rest;
+  }
+  function hideAll() {
+    for (const t of hideTimers.values()) clearTimeout(t);
+    hideTimers.clear();
+    revealed = {};
+  }
+  async function revealSecret(f: Field) {
+    if (revealed[f] !== undefined) return hide(f);
+    try {
+      const v = await revealField(id, f);
+      revealed = { ...revealed, [f]: v };
+      hideTimers.set(f, setTimeout(() => hide(f), 15000));
+    } catch (e) {
+      error = friendly(e);
+    }
+  }
+  /** A value of a card, an identity or an SSH key that isn't a secret: copied through the protected clipboard. */
+  let copiedKey = $state<string | null>(null);
+  async function copyPlain(key: string, value: string) {
+    try {
+      await copySecret(value);
+      copiedKey = key;
+      clearTimeout(copiedTimer);
+      copiedTimer = setTimeout(() => (copiedKey = null), COPY_FLASH_MS);
+    } catch (e) {
+      error = friendly(e);
+    }
+  }
+  const fullName = $derived(item?.identity ? [item.identity.nameTitle, item.identity.firstName, item.identity.middleName, item.identity.lastName].filter(Boolean).join(" ") : "");
+  const address = $derived.by(() => {
+    const a = item?.identity;
+    if (!a) return "";
+    const cityLine = [a.city, a.region, a.postalCode].filter(Boolean).join(" ");
+    return [a.address1, a.address2, a.address3, cityLine, a.country].filter(Boolean).join("\n");
+  });
+  const subline = $derived.by(() => {
+    if (!item) return "";
+    if (item.kind === "login") return host;
+    if (item.kind === "note") return kindInfo(item.kind).label;
+    if (item.card) return cardLine(item.card.brandShown, item.card.lastFour) || kindInfo(item.kind).label;
+    if (item.ssh) return item.ssh.keyType || kindInfo(item.kind).label;
+    return item.subtitle || kindInfo(item.kind).label;
+  });
+  const cardExpired = $derived(!!item?.card && expired(item.card.expiryMonth, item.card.expiryYear));
+
+  // ---- SSH "Copy private key": Windows Hello first; the master password when Hello isn't available.
+  let sshAsk = $state(false);
+  let sshCopied = $state(false);
+  function flashSsh() {
+    sshCopied = true;
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => (sshCopied = false), COPY_FLASH_MS);
+  }
+  async function copyPrivate() {
+    error = "";
+    try {
+      await sshPrivateCopy(id);
+      flashSsh();
+    } catch (e) {
+      if (e instanceof ApiError && e.code === "password_required") sshAsk = true;
+      else if (e instanceof ApiError && e.code === "cancelled") return;
+      else error = friendly(e);
+    }
+  }
+  /** The master password dialog: a wrong password shows inside it and keeps it open. */
+  async function copyPrivateWith(password: string): Promise<void> {
+    await sshPrivateCopy(id, password);
+    flashSsh();
+  }
+
   let copiedUrl = $state<number | null>(null);
   async function copyUrl(u: string, i: number) {
     try {
@@ -141,16 +234,88 @@
   }
 </script>
 
-<section class="detail" aria-label="Login details">
+{#snippet secretRow(label: string, f: Field, mask: string, group: (s: string) => string = (s) => s)}
+  <div class="field f-row">
+    <div class="f-main"><dt>{label}</dt><dd class="pw sel-text" aria-label={revealed[f] === undefined ? "Hidden" : undefined}>{revealed[f] === undefined ? mask : group(revealed[f] ?? "")}</dd></div>
+    <button class="icon-btn" aria-label={revealed[f] === undefined ? `Show ${label.toLowerCase()}` : `Hide ${label.toLowerCase()}`} title={revealed[f] === undefined ? `Show ${label.toLowerCase()}` : `Hide ${label.toLowerCase()}`} aria-pressed={revealed[f] !== undefined} onclick={() => revealSecret(f)}><Morph a="eye" b="eye-off" on={revealed[f] !== undefined} /></button>
+    <button class="icon-btn" class:done={copied === f} aria-label="Copy {label.toLowerCase()}" title="Copy {label.toLowerCase()}" onclick={() => copy(f)}><Morph a="copy" b="check" on={copied === f} /></button>
+  </div>
+{/snippet}
+{#snippet plainRow(key: string, label: string, value: string, multiline = false)}
+  {#if value}
+    <div class="field f-row">
+      <div class="f-main"><dt>{label}</dt><dd class="sel-text" class:notes={multiline}>{value}</dd></div>
+      <button class="icon-btn" class:done={copiedKey === key} aria-label="Copy {label.toLowerCase()}" title="Copy {label.toLowerCase()}" onclick={() => copyPlain(key, value)}><Morph a="copy" b="check" on={copiedKey === key} /></button>
+    </div>
+  {/if}
+{/snippet}
+
+<section class="detail" aria-label="{item ? kindInfo(item.kind).label : 'Item'} details">
   {#if item}
     <header class="d-head">
-      <Mono title={item.title} host={item.host} size={56} />
+      <ItemTile kind={item.kind} title={item.title} host={item.host} size={56} />
       <div class="item-title">
         <h2 class="d-title">{item.title}</h2>
-        {#if host}<p class="muted trunc">{host}</p>{/if}
+        {#if subline}<p class="muted trunc">{subline}</p>{/if}
       </div>
     </header>
     <dl class="fields d-fields">
+      {#if item.kind === "note"}
+        {#if item.notes}
+          <div class="field f-row">
+            <div class="f-main"><dt>Text</dt><dd class="notes sel-text">{item.notes}</dd></div>
+            <button class="icon-btn" class:done={copied === "body"} aria-label="Copy text" title="Copy text" onclick={() => copy("body")}><Morph a="copy" b="check" on={copied === "body"} /></button>
+          </div>
+        {/if}
+      {:else if item.card}
+        {@render plainRow("holder", "Cardholder", item.card.holder)}
+        {#if item.card.hasNumber}{@render secretRow("Number", "cardnumber", maskedNumber(item.card.lastFour), groupNumber)}{/if}
+        {#if item.card.expiryMonth || item.card.expiryYear}
+          <div class="field f-row">
+            <div class="f-main"><dt>Expires</dt><dd class="sel-text">{expiryText(item.card.expiryMonth, item.card.expiryYear)}{#if cardExpired} <span class="chip warn expired">Expired</span>{/if}</dd></div>
+          </div>
+        {/if}
+        {#if item.card.hasCode}{@render secretRow("Security code", "cardcode", "•••")}{/if}
+        {#if item.notes}
+          <div class="field f-row">
+            <div class="f-main"><dt>Notes</dt><dd class="notes sel-text">{item.notes}</dd></div>
+            <button class="icon-btn" class:done={copied === "notes"} aria-label="Copy notes" title="Copy notes" onclick={() => copy("notes")}><Morph a="copy" b="check" on={copied === "notes"} /></button>
+          </div>
+        {/if}
+      {:else if item.identity}
+        {@render plainRow("name", "Name", fullName)}
+        {@render plainRow("company", "Company", item.identity.company)}
+        {@render plainRow("email", "Email", item.identity.email)}
+        {@render plainRow("phone", "Phone", item.identity.phone)}
+        {@render plainRow("username", "Username", item.identity.username)}
+        {@render plainRow("address", "Address", address, true)}
+        {#if item.identity.hasNationalId}{@render secretRow("National ID", "nationalid", "••••••••••", (s) => s)}{/if}
+        {#if item.identity.hasPassport}{@render secretRow("Passport", "passport", "••••••••••", (s) => s)}{/if}
+        {#if item.identity.hasLicense}{@render secretRow("Licence", "license", "••••••••••", (s) => s)}{/if}
+        {#if item.notes}
+          <div class="field f-row">
+            <div class="f-main"><dt>Notes</dt><dd class="notes sel-text">{item.notes}</dd></div>
+            <button class="icon-btn" class:done={copied === "notes"} aria-label="Copy notes" title="Copy notes" onclick={() => copy("notes")}><Morph a="copy" b="check" on={copied === "notes"} /></button>
+          </div>
+        {/if}
+      {:else if item.ssh}
+        {@render plainRow("pub", "Public key", item.ssh.publicKey, true)}
+        {@render plainRow("fp", "Fingerprint", item.ssh.fingerprint)}
+        {@render plainRow("cmt", "Comment", item.ssh.comment)}
+        <div class="field f-row">
+          <div class="f-main">
+            <dt>Private key</dt>
+            <dd class="muted ssh-note">Hidden. Copying it needs Windows Hello, or your master password if Hello isn't set up.</dd>
+          </div>
+          <button class="secondary small ssh-copy" class:done={sshCopied} disabled={trashed} onclick={copyPrivate}><Icon name={sshCopied ? "check" : "copy"} size={15} />{sshCopied ? "Copied" : "Copy private key"}</button>
+        </div>
+        {#if item.notes}
+          <div class="field f-row">
+            <div class="f-main"><dt>Notes</dt><dd class="notes sel-text">{item.notes}</dd></div>
+            <button class="icon-btn" class:done={copied === "notes"} aria-label="Copy notes" title="Copy notes" onclick={() => copy("notes")}><Morph a="copy" b="check" on={copied === "notes"} /></button>
+          </div>
+        {/if}
+      {:else}
       {#if item.username}
         <div class="field f-row">
           <div class="f-main"><dt>Username</dt><dd class="sel-text">{item.username}</dd></div>
@@ -192,10 +357,16 @@
           <button class="icon-btn" class:done={copied === "notes"} aria-label="Copy notes" title="Copy notes" onclick={() => copy("notes")}><Morph a="copy" b="check" on={copied === "notes"} /></button>
         </div>
       {/if}
+      {/if}
     </dl>
+    {#if !trashed}
+      <CollectionChips {item} {collections} onchanged={() => { void getItem(id).then((d) => { item = d; onitem(d); }).catch(() => {}); onchanged(); }} onnew={() => onnewcollection([id])} onerror={(m) => (error = m)} />
+    {/if}
     <!-- Round 8 #35: earlier values. Closed by default, hidden when there are none. -->
-    <HistoryCard {id} {trashed} stamp={item.updatedAt} onrestored={(d) => { item = d; onitem(d); onchanged(); }} />
-    <span class="sr-only" role="status" aria-live="polite">{(copied && copied !== "totp") || copiedUrl !== null ? "Copied" : ""}</span>
+    {#if item.kind === "login"}
+      <HistoryCard {id} {trashed} stamp={item.updatedAt} onrestored={(d) => { item = d; onitem(d); onchanged(); }} />
+    {/if}
+    <span class="sr-only" role="status" aria-live="polite">{(copied && copied !== "totp") || copiedUrl !== null || copiedKey !== null || sshCopied ? "Copied" : ""}</span>
     {#if error}<p class="notice d-notice" role="alert">{error}</p>{/if}
     {#if trashed}<p class="muted d-foot">In the Trash · updated {when(item.updatedAt)}</p>{/if}
   {:else if error}
@@ -208,3 +379,8 @@
     </header>
   {/if}
 </section>
+
+{#if sshAsk}
+  <Reauth title="Copy private key" body="Windows Hello isn't available, so confirm it's you: enter your master password. The key is copied without showing it, and the clipboard is cleared after a short time."
+    action="Copy private key" onclose={() => (sshAsk = false)} run={copyPrivateWith} />
+{/if}

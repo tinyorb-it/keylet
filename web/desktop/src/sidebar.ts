@@ -9,6 +9,9 @@ export const SIDEBAR_SNAP = 12;
 /** The detail pane never gets narrower than this, so the sidebar's room depends on the window. */
 export const DETAIL_MIN = 380;
 
+/** The scopes column (All Items, the kinds, Collections, Trash) in front of the list, in the same sidebar. */
+export const SCOPES_W = 208;
+
 /** The widest the sidebar may be in a window `windowWidth` px wide. */
 export function sidebarMax(windowWidth: number): number {
   return Math.max(SIDEBAR_MIN, Math.min(SIDEBAR_MAX, windowWidth - DETAIL_MIN));

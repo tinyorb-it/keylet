@@ -82,6 +82,8 @@ targets:
           - "*.entitlements"
           - "Info.plist"
           - "*.py"
+      # Strict-mode rules, shared with KeyletKit (and checked there against core/vectors).
+      - path: KeyletKit/Sources/KeyletKit/Agent/BrowserAutomation.swift
     preBuildScripts:
       - name: Generate ExtensionID.swift
         basedOnDependencyAnalysis: false

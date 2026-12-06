@@ -55,6 +55,14 @@ public actor VaultService {
 
     public var isUnlocked: Bool { vault?.isUnlocked() ?? false }
 
+    /// The core vault handle for the Agent Bridge's broker (ADR 0009), which keeps its own records in it.
+    /// Opens the vault file if needed, so the broker can answer `locked`; nil when there is no vault yet.
+    /// The handle changes only when a vault is created or joined.
+    public func agentVault() -> KeyletVault? {
+        guard vaultExists else { return nil }
+        return try? vault ?? openVault()
+    }
+
     /// False while locked, and when this device's keys are missing or don't match the vault: items
     /// can then be read but every edit throws `VaultError.readOnly`.
     public var canEdit: Bool { vault?.canEdit() ?? false }

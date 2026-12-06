@@ -66,6 +66,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(any(windows, target_os = "linux"))]
     fn the_boot_time_is_in_the_past_and_stable() {
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)

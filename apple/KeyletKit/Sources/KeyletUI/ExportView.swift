@@ -170,22 +170,18 @@ struct ExportView: View {
     }
 
     private func done(_ outcome: ExportOutcome) -> some View {
-        let s = outcome.summary
-        let logins = Int(s.logins), passkeys = Int(s.passkeys), left = Int(s.passkeysLeftOut)
-        var line = logins == 1 ? "Exported 1 login" : "Exported \(logins) logins"
-        if passkeys > 0 { line += passkeys == 1 ? " and 1 passkey" : " and \(passkeys) passkeys" }
-        line += "."
+        let line = TransferSentences.exported(outcome.summary)
+        let leftOut = TransferSentences.leftOut(outcome.summary, format: format)
         return VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
             Text(line)
                 .keyletType(KeyletTokens.Typography.body)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("export.result")
-            if format == .csv && left > 0 {
-                Text(left == 1
-                     ? "1 passkey was left out because CSV can't hold them."
-                     : "\(left) passkeys were left out because CSV can't hold them.")
+            if let leftOut {
+                Text(leftOut)
                     .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                     .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("export.leftOut")
             }
             if format.isEncrypted {
                 Text("Keep the export password safe. Without it, this file can't be opened.")

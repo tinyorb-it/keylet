@@ -2,8 +2,8 @@ import SwiftUI
 import KeyletKit
 
 /// Everything about one login: fields with copy buttons, reveal, live code, edit and trash.
-/// Shared by the macOS detail pane and the iOS detail screen.
-struct ItemDetailView: View {
+/// Shared by the macOS detail pane and the iOS detail screen (`ItemDetailView` picks the view for the kind).
+struct LoginDetailView: View {
     let model: AppModel
     let item: ItemSummary
     let onGone: () -> Void
@@ -12,7 +12,6 @@ struct ItemDetailView: View {
     @State private var history: [HistorySection] = []
     @State private var revealed = false
     @State private var ticker = CodeTicker()
-    @State private var confirmDelete = false
     @State private var flash = CopyFlash()
     @Environment(\.scenePhase) private var scenePhase
 
@@ -20,7 +19,7 @@ struct ItemDetailView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: KeyletTokens.Spacing.lg) {
                 HStack(spacing: KeyletTokens.Spacing.lg) {
-                    Monogram(item: item, size: 56)
+                    ItemIcon(item: item, size: 56)
                     VStack(alignment: .leading, spacing: 2) {
                         Text(item.title).keyletType(KeyletTokens.Typography.display)
                         if let host = item.primaryHost {
@@ -63,60 +62,8 @@ struct ItemDetailView: View {
         }
         .liveCodes(ticker, ids: item.hasTotp && !item.trashed ? [item.id] : [], model: model)
         .onChange(of: scenePhase) { if scenePhase != .active { revealed = false } }
-        .onChange(of: model.deleteForeverRequest) {
-            if model.deleteForeverRequest?.id == item.id {
-                model.deleteForeverRequest = nil
-                if item.trashed && model.canEdit { confirmDelete = true }
-            }
-        }
-        #if os(macOS)
-        .toolbar { toolbarActions }
-        // The system's scroll-edge band under the toolbar is only as wide as the content column (520 pt), so it shows
-        // as a darker inset rectangle that flickers when a toolbar button is hovered. The column starts below the
-        // toolbar, so there is nothing to blend: no band.
-        .scrollEdgeEffectHidden(true, for: .top)
-        #endif
-        .confirmationDialog("Delete this login forever?", isPresented: $confirmDelete) {
-            Button("Delete Forever", role: .destructive) {
-                Task { await model.deleteForever(id: item.id); onGone() }
-            }
-        } message: {
-            Text("This can't be undone.")
-        }
+        .modifier(ItemDetailActions(model: model, item: item, onGone: onGone))
     }
-
-    #if os(macOS)
-    /// Window-level actions live in the toolbar (HIG Toolbars), not in the page.
-    @ToolbarContentBuilder private var toolbarActions: some ToolbarContent {
-        if item.trashed {
-            ToolbarItem {
-                Button { Task { await model.restore(id: item.id); onGone() } } label: {
-                    Label("Restore", systemImage: "arrow.uturn.backward")
-                }
-                .help("Restore this login")
-                .disabled(!model.canEdit)
-            }
-            ToolbarItem {
-                Button { confirmDelete = true } label: { Label("Delete Forever", systemImage: "trash") }
-                    .help("Delete this login forever")
-                    .disabled(!model.canEdit)
-            }
-        } else {
-            ToolbarItem {
-                Button { model.editorRequest = .edit(item.id) } label: { Label("Edit", systemImage: "pencil") }
-                    .help("Edit this login")
-                    .disabled(!model.canEdit)
-            }
-            ToolbarItem {
-                Button { Task { await model.trash(id: item.id); onGone() } } label: {
-                    Label("Move to Trash", systemImage: "trash")
-                }
-                .help("Move this login to the Trash")
-                .disabled(!model.canEdit)
-            }
-        }
-    }
-    #endif
 
     #if os(iOS)
     @ViewBuilder private var actions: some View {
@@ -127,7 +74,7 @@ struct ItemDetailView: View {
                 }
                 .keyletPrimaryButton()
                 .disabled(!model.canEdit)
-                Button("Delete Forever", systemImage: "trash", role: .destructive) { confirmDelete = true }
+                Button("Delete Forever", systemImage: "trash", role: .destructive) { model.deleteForeverRequest = .init(id: item.id) }
                     .disabled(!model.canEdit)
                     .buttonStyle(KeyletButtonStyle())
                     .foregroundStyle(KeyletTokens.Colors.danger)
@@ -267,10 +214,4 @@ private struct ActionStack<Content: View>: View {
             VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) { content }
         }
     }
-}
-
-/// UI-test handles. A row whose value is selectable text: on the Mac a hidden AppKit text view backs that value, which
-/// the accessibility audit counts (see `MacAccessibilityAuditTests`).
-enum ItemDetailIDs {
-    static let selectableRow = "detail.selectableRow"
 }

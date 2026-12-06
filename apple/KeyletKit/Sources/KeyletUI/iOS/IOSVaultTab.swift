@@ -17,7 +17,7 @@ struct IOSVaultTab: View {
     @State private var hits: [ItemSummary]?
 
     private var isSearching: Bool { hits != nil || !query.trimmingCharacters(in: .whitespaces).isEmpty }
-    private var listed: [ItemSummary] { hits ?? model.items }
+    private var listed: [ItemSummary] { hits ?? model.logins }
 
     var body: some View {
         NavigationStack(path: $path) {
@@ -100,7 +100,7 @@ struct IOSVaultTab: View {
     }
 
     @ViewBuilder private func detail(id: String) -> some View {
-        if let item = (model.items + model.trashedItems).first(where: { $0.id == id }) {
+        if let item = (model.logins + model.trashedItems.filter { $0.kind == .login }).first(where: { $0.id == id }) {
             ItemDetailView(model: model, item: item, onGone: pop)
                 .navigationBarTitleDisplayMode(.inline)
                 .background(KeyletTokens.Colors.paper)
@@ -126,7 +126,7 @@ struct IOSVaultTab: View {
         guard !q.trimmingCharacters(in: .whitespaces).isEmpty else { hits = nil; return }
         model.noteActivity()
         Task {
-            let found = await model.search(q)
+            let found = await model.search(q, loginsOnly: true)
             guard q == query else { return }
             hits = HeroSelection.displayOrder(found)
         }
@@ -139,14 +139,14 @@ private struct IOSTrashList: View {
     let pop: () -> Void
 
     var body: some View {
-        List(model.trashedItems, id: \.id) { item in
+        List(model.trashedItems.filter { $0.kind == .login }, id: \.id) { item in
             NavigationLink(value: VaultRoute.item(item.id)) { ItemRow(item: item) }
         }
         .listStyle(.plain)
         .scrollContentBackground(.hidden)
         .background(KeyletTokens.Colors.paper)
         .overlay {
-            if model.trashedItems.isEmpty {
+            if !model.trashedItems.contains(where: { $0.kind == .login }) {
                 ContentUnavailableView("Trash is empty", systemImage: "trash",
                                        description: Text("Logins you remove wait here."))
             }

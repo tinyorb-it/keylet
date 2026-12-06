@@ -45,7 +45,7 @@ struct CodesSheet: View {
     let model: AppModel
     @State private var ticker = CodeTicker()
 
-    private var withCodes: [ItemSummary] { model.items.filter(\.hasTotp) }
+    private var withCodes: [ItemSummary] { model.logins.filter(\.hasTotp) }
 
     var body: some View {
         Group {

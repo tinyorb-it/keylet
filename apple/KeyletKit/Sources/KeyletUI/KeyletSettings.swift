@@ -87,6 +87,18 @@ public final class KeyletSettings {
         }
     }
 
+    /// The "other devices may not show this yet" notice was shown once (the first note, card, identity, SSH key or
+    /// collection made here; ADR 0011 §7). It is not shown again.
+    public var newTypesNoticeShown: Bool {
+        get {
+            access(keyPath: \.newTypesNoticeShown)
+            return defaults.bool(forKey: Keys.newTypesNoticeShown)
+        }
+        set {
+            withMutation(keyPath: \.newTypesNoticeShown) { defaults.set(newValue, forKey: Keys.newTypesNoticeShown) }
+        }
+    }
+
     /// When each other device was last seen up to date by this one (device id to time). Ids and times only.
     public var deviceLastSeen: [Data: Date] {
         get {
@@ -193,5 +205,6 @@ public final class KeyletSettings {
         static let stayUnlocked = "keylet.stayUnlocked"
         static let clipboardClear = "keylet.clipboardClearSeconds"
         static let lastUsed = "keylet.lastUsedItemID"
+        static let newTypesNoticeShown = "keylet.newTypesNoticeShown"
     }
 }

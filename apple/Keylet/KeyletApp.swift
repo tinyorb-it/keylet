@@ -103,7 +103,7 @@ struct KeyletApp: App {
             VaultWindowView(model: model)
                 .modifier(VaultWindowOpener())
         }
-        .defaultSize(width: 860, height: 580)
+        .defaultSize(width: 1040, height: 620)
         .defaultLaunchBehavior(.presented)
         .commands { KeyletCommands(model: model) }
 
@@ -132,9 +132,25 @@ struct KeyletCommands: Commands {
     let model: AppModel
     @Environment(\.openWindow) private var openWindow
     @FocusedValue(\.selectedVaultItem) private var selected
-    @FocusedBinding(\.vaultSection) private var vaultSection
+    @FocusedBinding(\.vaultScope) private var vaultScope
 
     private var unlocked: Bool { model.phase == .unlocked }
+    private var canCreate: Bool { unlocked && model.canEdit }
+
+    private func newItem(_ request: EditorRequest) {
+        showVaultWindow()
+        model.editorRequest = request
+    }
+
+    /// All Items ⌘1, Logins ⌘2, Codes ⌘3 (as Logins, Codes and Trash were before); the kinds in between have none.
+    private static func shortcut(for scope: ListScope) -> KeyEquivalent? {
+        switch scope {
+        case .filter(.all): "1"
+        case .filter(.logins): "2"
+        case .codes: "3"
+        default: nil
+        }
+    }
 
     private func showVaultWindow() {
         openWindow(id: WindowID.vault)
@@ -143,20 +159,33 @@ struct KeyletCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("New Login") {
-                openWindow(id: WindowID.vault)
-                NSApp.activate()
-                model.editorRequest = .new
+            Button("New Login") { newItem(.new) }
+                .keyboardShortcut("n")
+                .disabled(!canCreate)
+            Button("New Secure Note") { newItem(.newKind(.note)) }
+                .disabled(!canCreate)
+            Button("New Card") { newItem(.newKind(.card)) }
+                .disabled(!canCreate)
+            Button("New Identity") { newItem(.newKind(.identity)) }
+                .disabled(!canCreate)
+            Button("New SSH Key") { newItem(.newKind(.sshKey)) }
+                .disabled(!canCreate)
+            Divider()
+            Button("New Collection…") {
+                showVaultWindow()
+                model.collectionEditorRequest = .new
             }
-            .keyboardShortcut("n")
-            .disabled(model.phase != .unlocked || !model.canEdit)
+            .keyboardShortcut("n", modifiers: [.command, .shift])
+            .disabled(!canCreate)
         }
         CommandGroup(before: .sidebar) {
-            ForEach(Array(VaultSection.allCases.enumerated()), id: \.element) { index, section in
-                Button(section.rawValue) { vaultSection = section }
-                    .keyboardShortcut(KeyEquivalent(Character("\(index + 1)")), modifiers: .command)
-                    .disabled(!unlocked || vaultSection == nil)
+            // ⌘1 to ⌘3 for the three views people reach for most; the rest are in the menu.
+            ForEach(ListScope.menuScopes, id: \.self) { scope in
+                Button(scope.menuTitle) { vaultScope = scope }
+                    .modifier(OptionalShortcut(key: Self.shortcut(for: scope)))
+                    .disabled(!unlocked || vaultScope == nil)
             }
+            Divider()
             Button("Devices and Recovery Kit") { model.devicesPageRequested = true; showVaultWindow() }
                 .keyboardShortcut("4", modifiers: .command)
                 .disabled(!unlocked)
@@ -191,26 +220,27 @@ struct KeyletCommands: Commands {
             .disabled(!unlocked)
             Divider()
             Button("Empty Trash…") { model.emptyTrashRequested = true; showVaultWindow() }
-                .disabled(!unlocked || !model.canEdit || model.trashedItems.isEmpty)
+                .disabled(!unlocked || !model.canEdit || (model.trashedItems.isEmpty && model.trashedCollections.isEmpty))
         }
         CommandMenu("Item") {
             let item = selected
             let live = unlocked && item != nil
             let inTrash = item?.trashed ?? false
-            Button("Edit Login") { if let item { model.editorRequest = .edit(item.id) } }
+            let isLogin = item?.kind == .login
+            Button("Edit") { if let item { model.editorRequest = .edit(item.id) } }
                 .keyboardShortcut("e")
                 .disabled(!live || inTrash || !model.canEdit)
             Divider()
             // Always the core-backed copy (concealed clipboard, auto-clear); plain ⌘C is left to text fields.
             Button("Copy Username") { if let item { Task { await model.copy(.username, itemID: item.id) } } }
                 .keyboardShortcut("c", modifiers: [.command, .option])
-                .disabled(!live || inTrash)
+                .disabled(!live || inTrash || !isLogin)
             Button("Copy Password") { if let item { Task { await model.copy(.password, itemID: item.id) } } }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
-                .disabled(!live || inTrash)
+                .disabled(!live || inTrash || !isLogin)
             Button("Copy One-Time Code") { if let item { Task { await model.copy(.code, itemID: item.id) } } }
                 .keyboardShortcut("c", modifiers: [.command, .control])
-                .disabled(!live || inTrash)
+                .disabled(!live || inTrash || !isLogin)
             Divider()
             Button("Move to Trash") { item?.moveToTrash() }
                 .keyboardShortcut(.delete, modifiers: .command)
@@ -221,5 +251,14 @@ struct KeyletCommands: Commands {
                 .keyboardShortcut(.delete, modifiers: [.command, .option])
                 .disabled(!live || !inTrash || !model.canEdit)
         }
+    }
+}
+
+/// A ⌘-shortcut that only some menu entries have.
+private struct OptionalShortcut: ViewModifier {
+    let key: KeyEquivalent?
+
+    func body(content: Content) -> some View {
+        if let key { content.keyboardShortcut(key, modifiers: .command) } else { content }
     }
 }

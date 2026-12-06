@@ -314,12 +314,10 @@ public actor VaultService {
 
     // MARK: Items
 
-    /// Logins only until the apps learn to show notes, cards, identities and SSH keys (ADR 0011,
-    /// app phase): the core already lists them, and `item(id:)` of one would fail with `wrongItemKind`.
-    public func items() throws -> [ItemSummary] { try call { try $0.list().filter { $0.kind == .login } } }
-    public func search(_ query: String) throws -> [ItemSummary] {
-        try call { try $0.search(query: query).filter { $0.kind == .login } }
-    }
+    /// Every item, of every kind, live and trashed. (The browser bridge asks `matches` and `siteCandidates`, which
+    /// are logins-only by their nature.)
+    public func items() throws -> [ItemSummary] { try call { try $0.list() } }
+    public func search(_ query: String) throws -> [ItemSummary] { try call { try $0.search(query: query) } }
     /// One-pass candidates for the menu bar's site section (summaries, URLs, passkey flag; no passwords).
     public func siteCandidates(host: String, label: String) throws -> [SiteCandidateRecord] {
         try call { try $0.siteCandidates(host: host, label: label) }
@@ -343,6 +341,120 @@ public actor VaultService {
     public func totp(id: String, at date: Date = .now) throws -> TotpCode? {
         let seconds = UInt64(max(0, date.timeIntervalSince1970))
         return try call { try $0.totp(id: id, unixTimeSecs: seconds) }
+    }
+
+    // MARK: Notes, cards, identities, SSH keys (ADR 0011)
+
+    public func note(id: String) throws -> NoteRecord { try call { try $0.getNote(id: id) } }
+    @discardableResult
+    public func add(_ input: NoteInput) throws -> String { try call { try $0.addNote(input: input) } }
+    public func update(id: String, _ input: NoteInput) throws { try call { try $0.updateNote(id: id, input: input) } }
+
+    public func card(id: String) throws -> CardRecord { try call { try $0.getCard(id: id) } }
+    @discardableResult
+    public func add(_ input: CardInput) throws -> String { try call { try $0.addCard(input: input) } }
+    public func update(id: String, _ input: CardInput) throws { try call { try $0.updateCard(id: id, input: input) } }
+
+    public func identity(id: String) throws -> IdentityRecord { try call { try $0.getIdentity(id: id) } }
+    @discardableResult
+    public func add(_ input: IdentityInput) throws -> String { try call { try $0.addIdentity(input: input) } }
+    public func update(id: String, _ input: IdentityInput) throws { try call { try $0.updateIdentity(id: id, input: input) } }
+
+    /// The public side of an SSH key. Never the private key.
+    public func sshKey(id: String) throws -> SshKeyRecord { try call { try $0.getSshKey(id: id) } }
+
+    /// Generates an ed25519 key in the core and stores it.
+    @discardableResult
+    public func generateSshKey(title: String, comment: String?) throws -> String {
+        try call { try $0.sshKeyGenerate(title: title, comment: comment) }
+    }
+
+    /// Imports an OpenSSH private key. A protected key throws `.sshPassphraseRequired` until `passphrase` is given;
+    /// a wrong one throws `.sshWrongPassphrase`. Neither the passphrase nor the key text is kept here.
+    @discardableResult
+    public func importSshKey(title: String, privateKey: String, passphrase: String?, comment: String?) throws -> String {
+        try call { try $0.sshKeyImport(title: title, privateKey: privateKey, passphrase: passphrase, comment: comment) }
+    }
+
+    public func updateSshKey(id: String, title: String, notes: String, favorite: Bool, comment: String?) throws {
+        try call { try $0.updateSshKey(id: id, title: title, notes: notes, favorite: favorite, comment: comment) }
+    }
+
+    /// The private key, for an app that has just had the person pass a fresh biometric check. The core cannot verify
+    /// that check, so only `SshPrivateKeyAccess` calls this.
+    func sshPrivateKeyAfterLocalAuth(id: String) throws -> String {
+        try call { try $0.sshKeyPrivateAfterLocalAuth(id: id) }
+    }
+
+    /// The private key after a fresh check of the master password in the core (throttled like every password check).
+    func sshPrivateKey(id: String, masterPassword: String) throws -> String {
+        try call { try $0.sshKeyPrivate(id: id, masterPassword: masterPassword) }
+    }
+
+    /// Sets or clears the favourite star of one item of any kind. Returns whether it changed (an item already in that
+    /// state is left alone).
+    @discardableResult
+    public func setFavorite(_ favorite: Bool, id: String, kind: ItemKind) throws -> Bool {
+        try call { v in
+            switch kind {
+            case .login:
+                let r = try v.get(id: id)
+                guard r.favorite != favorite else { return false }
+                try v.update(
+                    id: id,
+                    input: LoginInput(
+                        title: r.title, username: r.username, password: r.password, urls: r.urls, notes: r.notes,
+                        totp: r.totp, favorite: favorite))
+            case .note:
+                let r = try v.getNote(id: id)
+                guard r.favorite != favorite else { return false }
+                try v.updateNote(id: id, input: NoteInput(title: r.title, body: r.body, favorite: favorite))
+            case .card:
+                let r = try v.getCard(id: id)
+                guard r.favorite != favorite else { return false }
+                var d = CardDraft(r)
+                d.favorite = favorite
+                try v.updateCard(id: id, input: d.input)
+            case .identity:
+                let r = try v.getIdentity(id: id)
+                guard r.favorite != favorite else { return false }
+                var d = IdentityDraft(r)
+                d.favorite = favorite
+                try v.updateIdentity(id: id, input: d.input)
+            case .sshKey:
+                let r = try v.getSshKey(id: id)
+                guard r.favorite != favorite else { return false }
+                try v.updateSshKey(id: id, title: r.title, notes: r.notes, favorite: favorite, comment: nil)
+            }
+            return true
+        }
+    }
+
+    // MARK: Collections (ADR 0011 §5)
+
+    /// Every collection in sidebar order, trashed ones flagged, each with its count of live items.
+    public func collections() throws -> [CollectionRecord] { try call { try $0.collections() } }
+
+    @discardableResult
+    public func createCollection(name: String, icon: String, color: String) throws -> String {
+        try call { try $0.createCollection(name: name, icon: icon, color: color) }
+    }
+
+    public func updateCollection(id: String, name: String, icon: String, color: String) throws {
+        try call { try $0.updateCollection(id: id, name: name, icon: icon, color: color) }
+    }
+
+    /// Moves a collection to just after `after`, or to the top when `after` is nil.
+    public func moveCollection(id: String, after: String?) throws { try call { try $0.moveCollection(id: id, after: after) } }
+    public func trashCollection(id: String) throws { try call { try $0.trashCollection(id: id) } }
+    public func restoreCollection(id: String) throws { try call { try $0.restoreCollection(id: id) } }
+    public func deleteCollectionForever(id: String) throws { try call { try $0.deleteCollectionForever(id: id) } }
+
+    /// Adds every item to each collection of `add` and removes it from each of `remove`, in one write per changed
+    /// item. Returns how many items changed.
+    @discardableResult
+    public func setCollections(itemIDs: [String], add: [String], remove: [String]) throws -> Int {
+        Int(try call { try $0.setCollections(itemIds: itemIDs, add: add, remove: remove) })
     }
 
     // MARK: Account history (#35)

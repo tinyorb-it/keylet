@@ -202,3 +202,13 @@ The owner's full goal holds for **Phase 2 + Phase 3 together**, for vault secret
 - Q3: in the user's own profile, **ask once per new site**, remembered for the session.
 - Q4: echo filter covers **granted items + logins for the current site**.
 Next: spikes S1, S2, S3, S5 before any product code (per §8).
+
+## Amendments from the spikes (2026-12-06, see `0012-spike-results.md`)
+These override the body where they conflict:
+1. **Frame ids:** `runtime.getFrameId` does not exist; map frames with a postMessage nonce handshake (covers sandboxed, `srcdoc`, `blob:`, `data:`, nested). `webNavigation.getAllFrames` omits `blob:` frames.
+2. **Screenshot redaction (§5.4):** wait two animation frames before each rect report; watch change signals (DOM mutation, layout shift, running animation); fail closed on any iframe without a responding runtime; paint the whole box for transformed or zoomed iframes.
+3. **Snapshot pruning (§5.3):** prune only `display:none`; never prune `aria-hidden` / `visibility:hidden` containers; treat `display:contents` as transparent.
+4. **Echo filter crypto:** the in-page runtime can't rely on `crypto.subtle`/`randomUUID` (absent in `data:` frames and plain-http pages): compute the keyed hash in pure JS or in the service worker.
+5. **`needs_user` detection:** a small main-world shim in agent-controlled tabs reports blocked popups / no-op clicks; "runtime times out while `tabs.get` answers" signals a native dialog. Hover menus, Tab focus, Enter submit, fullscreen and file pickers are handed to the user.
+6. **Optional permissions:** `permissions.request` must be triggered by a click in an extension page, not by the app. No install-time warning; `tabGroups` adds one line at request time.
+7. **Tests** for bfcache, prerender and popups must run without CDP (Playwright's CDP sets `navigator.webdriver` and disables prerender).

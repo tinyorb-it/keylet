@@ -1,6 +1,6 @@
 # ADR 0012 — Agent isolation: the agent drives the browser through Keylet (follows ADR 0009)
 
-Status: **Proposed**, revised 2026-12-06 after the owner's decisions (§3). Design only, no code. Needs the spikes (§11), the owner's answers (§12) and a security review before any phase is built. Opus decision.
+Status: **Accepted** (owner 2026-12-06; spikes S1–S3, S5 gate the build). Was **Proposed**, revised 2026-12-06 after the owner's decisions (§3). Design only, no code. Needs the spikes (§11), the owner's answers (§12) and a security review before any phase is built. Opus decision.
 
 ## 1. Goal and the bar
 - **Owner's goal (ADR 0009 §7):** "the AI never sees any data, all handled by Keylet."
@@ -195,3 +195,10 @@ The owner's full goal holds for **Phase 2 + Phase 3 together**, for vault secret
 [12] `chrome.scripting.executeScript`: https://developer.chrome.com/docs/extensions/reference/api/scripting
 [13] `chrome.permissions` (optional permissions), `chrome.browsingData`: https://developer.chrome.com/docs/extensions/reference/api/permissions , https://developer.chrome.com/docs/extensions/reference/api/browsingData
 [14] Permission warnings: https://developer.chrome.com/docs/extensions/develop/concepts/permission-warnings
+
+## Owner answers (2026-12-06)
+- Q1: one agent profile **per connected agent**.
+- Q2: simulated input only; steps that need real input are **handed to the user** (no `debugger` permission).
+- Q3: in the user's own profile, **ask once per new site**, remembered for the session.
+- Q4: echo filter covers **granted items + logins for the current site**.
+Next: spikes S1, S2, S3, S5 before any product code (per §8).

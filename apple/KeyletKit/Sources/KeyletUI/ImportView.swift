@@ -97,13 +97,13 @@ struct ImportView: View {
     }
 
     @ViewBuilder private func review(_ preview: ImportPreview) -> some View {
-        let n = Int(preview.loginCount)
-        let m = Int(preview.passkeyCount)
+        let counts = preview.counts
+        let n = counts.items
         VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
             Text("Ready to import").keyletType(KeyletTokens.Typography.headline)
             Text(preview.format.displayName)
                 .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
-            Text(Self.summary(logins: n, passkeys: m))
+            Text("Found \(counts.sentence).")
                 .keyletType(KeyletTokens.Typography.body)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityElement(children: .combine)
@@ -114,7 +114,7 @@ struct ImportView: View {
             }
             errorText
             if n == 0 {
-                Text("There are no logins in this file to import.")
+                Text("There is nothing in this file that Keylet can import.")
                     .keyletType(KeyletTokens.Typography.body)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Close", action: close).keyletPrimaryButton()
@@ -126,7 +126,7 @@ struct ImportView: View {
                         if committing {
                             HStack(spacing: KeyletTokens.Spacing.sm) { ProgressView().controlSize(.small); Text("Importing…") }
                         } else {
-                            Text(n == 1 ? "Import 1 Login" : "Import \(n) Logins")
+                            Text(Self.importTitle(counts))
                         }
                     }
                     .keyletPrimaryButton()
@@ -139,13 +139,16 @@ struct ImportView: View {
     }
 
     private func done(_ result: ImportResult, format: ImportFormat) -> some View {
-        let added = Int(result.added)
         let present = Int(result.passkeysAlreadyPresent)
         return VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
-            Text(added == 1 ? "Added 1 login." : "Added \(added) logins.")
+            Text(TransferSentences.added(result, file: fileCounts))
                 .keyletType(KeyletTokens.Typography.body)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("import.result")
+            ForEach(Array(TransferSentences.addedNotes(result).enumerated()), id: \.offset) { _, line in
+                Text(line).keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if present > 0 {
                 Text(present == 1
                      ? "1 passkey was already in your vault, so that login came in without it."
@@ -154,7 +157,7 @@ struct ImportView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             if format != .keyletArchive && format != .bitwardenJsonProtected {
-                Text("That file isn't encrypted. Delete it now that your logins are in Keylet.")
+                Text("That file isn't encrypted. Delete it now that your items are in Keylet.")
                     .keyletType(KeyletTokens.Typography.body)
                     .foregroundStyle(KeyletTokens.Colors.warn)
                     .fixedSize(horizontal: false, vertical: true)
@@ -185,11 +188,14 @@ struct ImportView: View {
 
     // MARK: Actions
 
-    static func summary(logins n: Int, passkeys m: Int) -> String {
-        var text = n == 1 ? "1 login" : "\(n) logins"
-        if m > 0 { text += m == 1 ? ", including 1 passkey" : ", including \(m) passkeys" }
-        return text
+    /// "Import 1 Login", "Import 12 Logins", "Import 15 Items" (a file with more than logins in it).
+    static func importTitle(_ counts: TransferCounts) -> String {
+        let n = counts.items
+        if counts.otherItems > 0 { return n == 1 ? "Import 1 Item" : "Import \(n) Items" }
+        return n == 1 ? "Import 1 Login" : "Import \(n) Logins"
     }
+
+    private var fileCounts: TransferCounts { preview?.counts ?? TransferCounts() }
 
     private func choosePressed() {
         #if DEBUG

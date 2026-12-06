@@ -289,11 +289,11 @@
     {:else}
       <div class="s-group v-actions">
         <button class="secondary" onclick={() => onaction("change")}>Change master password…</button>
-        <button class="secondary" onclick={() => onaction("kit")}>Recovery Kit…</button>
+        <button class="secondary" onclick={() => onaction("kit")}>Make a new Recovery Kit…</button>
         <button class="secondary" onclick={() => onaction("import")}>Import…</button>
         <button class="secondary" onclick={() => onaction("export")}>Export…</button>
       </div>
-      <p class="muted">Change password, Recovery Kit and Export ask for your master password.</p>
+      <p class="muted">Change password, a new Recovery Kit and Export ask for your master password.</p>
       {#if $status?.keyringWarning}
         <p class="notice" role="note">Your system has no keyring; device keys are stored in a private file.</p>
       {/if}

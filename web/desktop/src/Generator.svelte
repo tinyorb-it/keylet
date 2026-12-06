@@ -1,8 +1,9 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { copySecret, estimateStrength, generatePassphrase, generatePassword, type Strength as StrengthInfo } from "./api.ts";
+  import { copySecret, estimateStrength, generatePassphrase, generatePassword, generatorRecord, type Strength as StrengthInfo } from "./api.ts";
   import { friendly } from "./store.ts";
   import { COPY_FLASH_MS } from "./motion.ts";
+  import GeneratorHistory from "./GeneratorHistory.svelte";
   import Icon from "./Icon.svelte";
   import Morph from "./Morph.svelte";
   import Strength from "./Strength.svelte";
@@ -32,6 +33,7 @@
   let copied = $state(false);
   let error = $state("");
   let closeBtn = $state<HTMLButtonElement>();
+  let history = $state<ReturnType<typeof GeneratorHistory>>();
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
 
   // The generator's own limits (core): a request below them is refused, so ask for at least this
@@ -173,13 +175,25 @@
       copiedTimer = setTimeout(() => (copied = false), COPY_FLASH_MS);
     } catch {
       error = "Couldn't copy. Select the password and copy it by hand.";
+      return;
+    }
+    // Copying is "using" the value, so it is remembered here; a slider tick or a new roll never is.
+    // A PIN is not a password to keep: only passwords and passphrases are.
+    if (mode !== "pin") {
+      try {
+        await generatorRecord(out, mode === "passphrase" ? "passphrase" : "password");
+        await history?.reload();
+      } catch {
+        /* the history is a convenience: a failure to remember never gets in the way of the copy */
+      }
     }
   }
   onMount(() => {
     void regenerate();
     closeBtn?.focus();
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") {
+      // "Clear history" asks first: Esc then answers that question, not the sheet.
+      if (e.key === "Escape" && !document.querySelector(".gh-confirm")) {
         e.preventDefault();
         e.stopPropagation();
         onclose();
@@ -251,4 +265,5 @@
     </button>
     <span class="sr-only" role="status" aria-live="polite">{copied ? "Copied" : ""}</span>
   </div>
+  <GeneratorHistory bind:this={history} />
 </div>

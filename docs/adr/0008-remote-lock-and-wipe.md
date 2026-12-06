@@ -81,3 +81,28 @@ Independent review against CRYPTO.md, ADR 0003 (§2 op decoding, §5 registry, �
 ## 7. Review questions answered (2026-12-06, orchestrator default per the reviewer's proposals; owner may override)
 - Q1: a removed device does **not** wipe while locked (it can't check the removal is valid); it wipes at its next unlock.
 - Q2: a remote lock does **not** disable biometric unlock until the next master-password unlock.
+
+## Build notes (2026-12-06, branch `t3/remote-lock-and-wipe`)
+
+Built as amended: `device_wipe` (0x18), LockAll and `wiped` control messages in v2 mailbox segments, the in-remove rule, wipe-pending delivery, the platform executor hook, and the Mac app. Where the build had to choose, or differs from the text above:
+
+- **Delivery across the gap (B2).** A wipe target gets device ops only, so it usually holds them behind a seq gap (the item records in between never reach it) and can't verify them in order. The target therefore reads its own order from the pending records: it verifies each one against the DPK in a registry it grows from those same records, then applies the full in-remove rule to that view. Nothing pending is applied to the log; the view is only used to decide "wipe or not".
+- **Remove and wipe are sealed under the genesis key**, like every key op (ADR 0003 §12), so a target that missed rotations can still open them. Any removed device that holds the genesis key can see that a removal or wipe happened (metadata, no secrets).
+- **Stricter than §3: the wipe's author must also be "in".** If only the remove had to be in, a removed device that knows the master password could pair a `device_wipe` with the owner's plain removal of another device and erase it. The test `a_wipe_by_a_removed_author_does_not_turn_a_removal_into_a_wipe` covers it.
+- **S5 (mixed versions), as built.** No per-device protocol version exists yet, so each device sends one empty v2 control segment (a "hello") to every peer. A peer counts as v2 once a verified v2 segment arrives from it while it is active. LockAll goes to confirmed peers and to peers getting their hello in the same round. The Devices list shows "Can't receive Lock all yet" for the rest (only when sync is on). Old devices skip v2 segments without error, and a simulated legacy device stores and forwards 0x18 unchanged and still applies the removal.
+- **Receiver rate limit** (one per sender per 30 s) is HLC spacing against the persisted per-sender high-water mark, so it survives restarts like the replay rule.
+- **No resend loop.** A removed target never announces its version vector, so the sender records what it sent to each wipe target and doesn't resend it. If the server drops such a segment before the target downloads it, the order is not sent again, and the device stays "wipe pending". Accepted.
+- **The `wiped` report** is signed before anything is deleted. It goes to the genesis mailbox, addressed to the devices that are active in the target's own view. The platform posts it after the wipe (`take_wiped_report`). It is accepted once, only from the target, and only for its own remove.
+- **"Lock all" is "lock sent" (S4).** There is no lock acknowledgement. The UI says the lock was sent and that devices lock when they next sync. The sender locks itself after the round that carries the request, not before.
+- **S3 built:** a remote lock waits while a remove, wipe or change-password sheet is open, and applies when the sheet closes. "Not you? Remove <device>" is **not** built (optional UX). The lock screen shows "Locked from <device> at <time>".
+- **Device-op epoch filter.** Device ops sent to a wipe target are filtered by epoch against the newest key the target is confirmed to hold. The filter is approximate, which is harmless: the target can't open newer key ops and doesn't need them.
+- **Residual risks (documented, not fixed).**
+  - "In" is not stable over time. A concurrent removal of the remover that arrives later can make the remove "late" after the target already wiped.
+  - A removed device that knows the password can wipe a device that hasn't yet heard of the remover's own removal, for example if a malicious server withholds the remover's removal segment. This is the ADR 0003 §5 limit, now with data loss instead of deactivation. The device still has to know the master password, and the other devices keep the vault.
+- **Mac executor.**
+  - The Mac has no Keychain items yet: device keys are the `FileDeviceKeyStore` file.
+  - Each quick-unlock blob holds the only handle of its Secure Enclave key (`dataRepresentation`, no Keychain item), so deleting the blob destroys the key (S1).
+  - The executor also deletes `site-icons/`, `ext-paired.json` and `ext-key.bin`. Generator history and the wrap headers go with the database.
+  - There are no Agent Bridge records in the code yet (ADR 0009 is not built), so there is nothing to delete for them.
+  - The executor test uses a throwaway folder. A Keychain test under a test service name was not needed.
+- **Q1/Q2 as §7.** No wipe while locked; the wipe runs at the next unlock or sync round once the executor is set. A remote lock leaves quick unlock on.

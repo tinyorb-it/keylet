@@ -69,6 +69,11 @@ struct Conn {
     /// The app unlocked before this session's first valid frame, so the event is owed after it.
     owes_unlocked: bool,
     site: Option<ActiveSite>,
+    /// The native-messaging host reported that its browser runs under automation (ADR 0009 strict
+    /// mode). Set only by the host's own first frame.
+    automation: bool,
+    /// Any frame arrived; the host frame counts only as the very first one.
+    got_frame: bool,
 }
 
 struct State {
@@ -292,9 +297,17 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
                 ext_pub: None,
                 owes_unlocked: false,
                 site: None,
+                automation: false,
+                got_frame: false,
             },
         );
         id
+    }
+
+    /// Whether the browser behind connection `id` runs under automation, as its native-messaging
+    /// host reported (ADR 0009 strict mode). False for an unknown connection.
+    pub fn is_automated(&self, id: ConnId) -> bool {
+        self.inner.st().conns.get(&id).is_some_and(|c| c.automation)
     }
 
     /// The transport saw the connection end. Does not call `close` on the sink.
@@ -467,11 +480,18 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
             Session,
             Other,
         }
-        let kind = match self.inner.st().conns.get(&id).map(|c| &c.stage) {
-            None => return,
-            Some(Stage::Fresh) => Kind::Fresh,
-            Some(Stage::Session { .. }) => Kind::Session,
-            Some(Stage::Pairing) => Kind::Other,
+        let (kind, first) = {
+            let mut st = self.inner.st();
+            let Some(c) = st.conns.get_mut(&id) else {
+                return;
+            };
+            let first = !std::mem::replace(&mut c.got_frame, true);
+            let kind = match c.stage {
+                Stage::Fresh => Kind::Fresh,
+                Stage::Session { .. } => Kind::Session,
+                Stage::Pairing => Kind::Other,
+            };
+            (kind, first)
         };
         let Some(Value::Object(obj)) = serde_json::from_slice::<Value>(frame).ok() else {
             return self.drop_conn(id);
@@ -480,6 +500,14 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
             return self.drop_conn(id);
         };
         match (kind, t) {
+            // The native-messaging host's own report, sent before anything from the browser. The
+            // host drops a `host` message coming from the extension, so a second one is a fault.
+            (Kind::Fresh, "host") if first && obj.get("v").and_then(Value::as_i64) == Some(1) => {
+                let automated = obj.get("automation").and_then(Value::as_bool) == Some(true);
+                if let Some(c) = self.inner.st().conns.get_mut(&id) {
+                    c.automation = automated;
+                }
+            }
             (Kind::Fresh, "pair1") => self.pair(id, &obj).await,
             (Kind::Fresh, "open") => self.open(id, &obj),
             (Kind::Session, "m") => self.sealed_frame(id, &obj),

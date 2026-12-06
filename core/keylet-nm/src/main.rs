@@ -3,7 +3,10 @@
 //! data (ADR 0006). Port of `apple/KeyletNM/main.swift` (ADR 0007 section 4).
 //!
 //! Host-only messages: `ping` -> `pong`, `launch` -> `launched`; `noapp` when the app is not
-//! reachable; `closed` when the app ends the connection. Everything else goes to the app verbatim.
+//! reachable; `closed` when the app ends the connection. Everything else goes to the app verbatim,
+//! except a `host` message, which only this relay may send: on every new connection its first frame
+//! is `{"t":"host","v":1,"automation":bool}`, whether the browser that started it runs under
+//! automation (ADR 0009 strict mode).
 
 #![deny(unsafe_code)]
 
@@ -65,6 +68,34 @@ struct Shared {
 struct Relay {
     shared: Mutex<Shared>,
     out: Mutex<io::Stdout>,
+    /// The `host` frame sent first on every connection.
+    host_frame: Vec<u8>,
+}
+
+/// The first frame on each connection: what this relay knows about its browser.
+fn host_frame(automation: bool) -> Vec<u8> {
+    format!(r#"{{"t":"host","v":1,"automation":{automation}}}"#).into_bytes()
+}
+
+/// The browser's command line: the parent process's, since the browser starts this host directly.
+/// `None` when it can't be read.
+#[cfg(target_os = "linux")]
+fn browser_args() -> Option<Vec<String>> {
+    let ppid = std::os::unix::process::parent_id();
+    let buf = std::fs::read(format!("/proc/{ppid}/cmdline")).ok()?;
+    Some(keylet_agent_host::strict::parse_proc_cmdline(&buf))
+}
+
+/// Not yet on Windows (Chrome starts the host through `cmd.exe`, so the browser is the grandparent;
+/// left for the Windows Agent Bridge). macOS uses the Swift host, which reads `KERN_PROCARGS2`.
+#[cfg(not(target_os = "linux"))]
+fn browser_args() -> Option<Vec<String>> {
+    None
+}
+
+/// Strict mode: the browser runs under automation (a debugging port, `--enable-automation`, …).
+fn browser_automated() -> bool {
+    browser_args().is_some_and(|a| keylet_agent_host::strict::is_automated(&a))
 }
 
 impl Relay {
@@ -96,7 +127,14 @@ impl Relay {
         let Some(stream) = Self::connect() else {
             return false;
         };
-        let (recv, send) = stream.split();
+        let (recv, mut send) = stream.split();
+        if send
+            .write_all(&frame(&self.host_frame, Endian::Big))
+            .is_err()
+            || send.flush().is_err()
+        {
+            return false;
+        }
         sh.gen_id += 1;
         let gen_id = sh.gen_id;
         sh.link = Some(Link { send, gen_id });
@@ -203,6 +241,7 @@ fn main() {
     let relay = Arc::new(Relay {
         shared: Mutex::new(Shared::default()),
         out: Mutex::new(io::stdout()),
+        host_frame: host_frame(browser_automated()),
     });
     let mut stdin = io::stdin().lock();
     while let Some(msg) = read_frame(&mut stdin, Endian::Little, MAX_FROM_BROWSER) {
@@ -215,6 +254,8 @@ fn main() {
                 launch_app();
                 relay.to_browser(br#"{"t":"launched"}"#);
             }
+            // Only this relay speaks for the host.
+            Some("host") => {}
             _ => relay.forward(&msg),
         }
     }
@@ -251,5 +292,15 @@ mod tests {
         assert!(origin_ok(Some(&ok)));
         assert!(!origin_ok(Some("chrome-extension://abc/")));
         assert!(!origin_ok(None));
+    }
+
+    #[test]
+    fn host_frame_is_json() {
+        for a in [true, false] {
+            let v: serde_json::Value = serde_json::from_slice(&host_frame(a)).unwrap();
+            assert_eq!(v, serde_json::json!({"t": "host", "v": 1, "automation": a}));
+        }
+        // The test process's parent is cargo or a shell, never an automated browser.
+        assert!(!browser_automated());
     }
 }

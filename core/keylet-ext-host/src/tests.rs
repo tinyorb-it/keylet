@@ -698,6 +698,51 @@ impl Client {
 
 const TOTP: &str = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ";
 
+// ------------------------------------------------------------------- host frame (strict mode)
+
+#[tokio::test]
+async fn the_host_frame_counts_only_first() {
+    let rig = Rig::new(true);
+    let mut ini = rig.paired_browser("Yab").await;
+    // The host's report, then the browser's session.
+    let sink = Arc::new(TestSink::default());
+    let id = rig.core.connect(sink.clone());
+    rig.core
+        .receive(id, br#"{"t":"host","v":1,"automation":true}"#)
+        .await;
+    assert!(!sink.closed());
+    assert!(rig.core.is_automated(id));
+    let m = ini.open_message();
+    rig.core.receive(id, &m).await;
+    assert_eq!(sink.next_json().unwrap()["t"], "open2");
+    // A connection without the host frame is not automated.
+    let plain = rig.raw(br#"{"t":"pair1"}"#).await;
+    assert!(plain.closed());
+    let mut c = rig.client().await;
+    assert!(!rig.core.is_automated(c.id));
+    assert_eq!(
+        c.call("matches", json!({"origin": "https://a.example"}))
+            .await["id"],
+        1
+    );
+    // A second host frame (the extension trying to clear the flag) ends the connection.
+    let sink = Arc::new(TestSink::default());
+    let id = rig.core.connect(sink.clone());
+    rig.core
+        .receive(id, br#"{"t":"host","v":1,"automation":true}"#)
+        .await;
+    rig.core
+        .receive(id, br#"{"t":"host","v":1,"automation":false}"#)
+        .await;
+    assert!(sink.closed());
+    assert!(!rig.core.is_automated(id));
+    // So does one after another frame, or with an unknown version.
+    for first in [&br#"{"t":"host","v":2}"#[..], br#"{"t":"nope"}"#] {
+        let s = rig.raw(first).await;
+        assert!(s.closed());
+    }
+}
+
 // -------------------------------------------------------------------------------------- pairing
 
 #[tokio::test]

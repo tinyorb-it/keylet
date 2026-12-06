@@ -1,0 +1,273 @@
+{
+ "hooks": [
+  {
+   "hook": "__shift5",
+   "when": "Report",
+   "retries": 0,
+   "ok": false,
+   "attempts": 1,
+   "drift": "5",
+   "leakMarkerPx": null
+  },
+  {
+   "hook": "__shift5",
+   "when": "Report",
+   "retries": 2,
+   "ok": true,
+   "attempts": 2,
+   "drift": "5/0",
+   "leakMarkerPx": 0
+  },
+  {
+   "hook": "__shift5",
+   "when": "Capture",
+   "retries": 0,
+   "ok": false,
+   "attempts": 1,
+   "drift": "5",
+   "leakMarkerPx": null
+  },
+  {
+   "hook": "__shift5",
+   "when": "Capture",
+   "retries": 2,
+   "ok": true,
+   "attempts": 2,
+   "drift": "5/0",
+   "leakMarkerPx": 0
+  },
+  {
+   "hook": "__shift12",
+   "when": "Report",
+   "retries": 0,
+   "ok": false,
+   "attempts": 1,
+   "drift": "12",
+   "leakMarkerPx": null
+  },
+  {
+   "hook": "__shift12",
+   "when": "Report",
+   "retries": 2,
+   "ok": true,
+   "attempts": 2,
+   "drift": "12/0",
+   "leakMarkerPx": 0
+  },
+  {
+   "hook": "__shift12",
+   "when": "Capture",
+   "retries": 0,
+   "ok": false,
+   "attempts": 1,
+   "drift": "12",
+   "leakMarkerPx": null
+  },
+  {
+   "hook": "__shift12",
+   "when": "Capture",
+   "retries": 2,
+   "ok": true,
+   "attempts": 2,
+   "drift": "12/0",
+   "leakMarkerPx": 0
+  },
+  {
+   "hook": "__shift60",
+   "when": "Report",
+   "retries": 0,
+   "ok": false,
+   "attempts": 1,
+   "drift": "60",
+   "leakMarkerPx": null
+  },
+  {
+   "hook": "__shift60",
+   "when": "Report",
+   "retries": 2,
+   "ok": true,
+   "attempts": 2,
+   "drift": "60/0",
+   "leakMarkerPx": 0
+  },
+  {
+   "hook": "__shift60",
+   "when": "Capture",
+   "retries": 0,
+   "ok": false,
+   "attempts": 1,
+   "drift": "60",
+   "leakMarkerPx": null
+  },
+  {
+   "hook": "__shift60",
+   "when": "Capture",
+   "retries": 2,
+   "ok": true,
+   "attempts": 2,
+   "drift": "60/0",
+   "leakMarkerPx": 0
+  },
+  {
+   "hook": "__insert",
+   "when": "Report",
+   "retries": 0,
+   "ok": false,
+   "attempts": 1,
+   "drift": "70",
+   "leakMarkerPx": null
+  },
+  {
+   "hook": "__insert",
+   "when": "Report",
+   "retries": 2,
+   "ok": true,
+   "attempts": 2,
+   "drift": "70/0",
+   "leakMarkerPx": 0
+  },
+  {
+   "hook": "__insert",
+   "when": "Capture",
+   "retries": 0,
+   "ok": false,
+   "attempts": 1,
+   "drift": "70",
+   "leakMarkerPx": null
+  },
+  {
+   "hook": "__insert",
+   "when": "Capture",
+   "retries": 2,
+   "ok": true,
+   "attempts": 2,
+   "drift": "70/0",
+   "leakMarkerPx": 0
+  },
+  {
+   "hook": "__scroll40",
+   "when": "Report",
+   "retries": 0,
+   "ok": false,
+   "attempts": 1,
+   "drift": "40",
+   "leakMarkerPx": null
+  },
+  {
+   "hook": "__scroll40",
+   "when": "Report",
+   "retries": 2,
+   "ok": true,
+   "attempts": 2,
+   "drift": "40/0",
+   "leakMarkerPx": 0
+  },
+  {
+   "hook": "__scroll40",
+   "when": "Capture",
+   "retries": 0,
+   "ok": false,
+   "attempts": 1,
+   "drift": "40",
+   "leakMarkerPx": null
+  },
+  {
+   "hook": "__scroll40",
+   "when": "Capture",
+   "retries": 2,
+   "ok": true,
+   "attempts": 2,
+   "drift": "40/0",
+   "leakMarkerPx": 0
+  }
+ ],
+ "oscillateJS_40ms": {
+  "rectCompareOnly": {
+   "n": 25,
+   "ok": 24,
+   "failClosed": 1,
+   "leaks": 0
+  },
+  "withSignals": {
+   "n": 25,
+   "ok": 0,
+   "failClosed": 25,
+   "leaks": 0
+  }
+ },
+ "oscillateJS_150ms": {
+  "rectCompareOnly": {
+   "n": 25,
+   "ok": 12,
+   "failClosed": 13,
+   "leaks": 0
+  },
+  "withSignals": {
+   "n": 25,
+   "ok": 13,
+   "failClosed": 12,
+   "leaks": 0
+  }
+ },
+ "cssAnimation": {
+  "rectCompareOnly": {
+   "n": 25,
+   "ok": 2,
+   "failClosed": 23,
+   "leaks": 0
+  },
+  "withSignals": {
+   "n": 25,
+   "ok": 25,
+   "failClosed": 0,
+   "leaks": 0
+  }
+ },
+ "burst": [
+  {
+   "i": 0,
+   "ok": true,
+   "ms": 51
+  },
+  {
+   "i": 1,
+   "ok": false,
+   "error": "This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.",
+   "ms": 1
+  },
+  {
+   "i": 2,
+   "ok": false,
+   "error": "This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.",
+   "ms": 0
+  },
+  {
+   "i": 3,
+   "ok": false,
+   "error": "This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.",
+   "ms": 0
+  },
+  {
+   "i": 4,
+   "ok": false,
+   "error": "This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.",
+   "ms": 0
+  },
+  {
+   "i": 5,
+   "ok": false,
+   "error": "This request exceeds the MAX_CAPTURE_VISIBLE_TAB_CALLS_PER_SECOND quota.",
+   "ms": 0
+  }
+ ],
+ "timing": {
+  "n": 12,
+  "medianMs": 127,
+  "p95Ms": 1157,
+  "minMs": 96,
+  "pngKb": 90,
+  "jpegKb": 42,
+  "w": 2200,
+  "h": 1466
+ }
+}

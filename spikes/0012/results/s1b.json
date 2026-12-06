@@ -1,0 +1,79 @@
+[
+ {
+  "name": "x",
+  "target": "Continue with AppleContinue with Apple",
+  "isLink": false,
+  "inIframe": false,
+  "clicked": true,
+  "windowOpen": "ERR Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src 'self' 'nonce-i+XUX1rb5i1VRVn4eDVs9w==' 'unsafe-inline' 'wasm-unsafe-eval' 'report-sample' https://*.twimg.com https://abs.twimg.com https://accounts.google.com/gsi/client https://*.stripe.com https://cdn.plaid.com/link/v2/stable/link-initialize.js https://sdk.dv.socure.io/latest/device-risk-sdk.js https://cdn.getpinwheel.com/pinwheel-v3.2.1.js https://maps.googleapis.com/ https://maps.gstatic.com/ https://*.x.com https://js.braintreegateway.com https://assets.braintreegateway.com https://www.paypalobjects.com https://*.paypal.com https://app.intercom.io https://widget.intercom.io https://js.intercomcdn.com https://recaptcha.net/recaptcha/ https://www.recaptcha.net/recaptcha/ https://www.gstatic.com/recaptcha/ https://assets.very.org\".\n",
+  "clickEventsSeen": "ERR Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src 'self' 'nonce-i+XUX1rb5i1VRVn4eDVs9w==' 'unsafe-inline' 'wasm-unsafe-eval' 'report-sample' https://*.twimg.com https://abs.twimg.com https://accounts.google.com/gsi/client https://*.stripe.com https://cdn.plaid.com/link/v2/stable/link-initialize.js https://sdk.dv.socure.io/latest/device-risk-sdk.js https://cdn.getpinwheel.com/pinwheel-v3.2.1.js https://maps.googleapis.com/ https://maps.gstatic.com/ https://*.x.com https://js.braintreegateway.com https://assets.braintreegateway.com https://www.paypalobjects.com https://*.paypal.com https://app.intercom.io https://widget.intercom.io https://js.intercomcdn.com https://recaptcha.net/recaptcha/ https://www.recaptcha.net/recaptcha/ https://www.gstatic.com/recaptcha/ https://assets.very.org\".\n",
+  "newTabs": 0,
+  "urlNow": "https://x.com/i/jf/onboarding/web?mode=login"
+ },
+ {
+  "name": "reddit",
+  "target": "Sign in with Apple",
+  "isLink": false,
+  "inIframe": false,
+  "clicked": true,
+  "windowOpen": "ERR Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src 'self' 'strict-dynamic' 'report-sample' 'nonce-4N_lz5pMx1fXyonFDa3O_77n'\".\n",
+  "clickEventsSeen": "ERR Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src 'self' 'strict-dynamic' 'report-sample' 'nonce-4N_lz5pMx1fXyonFDa3O_77n'\".\n",
+  "newTabs": 0,
+  "urlNow": "https://www.reddit.com/login/?solution=b428ed296433264db428ed296433264"
+ },
+ {
+  "name": "dropbox",
+  "target": "Continue with Apple",
+  "isLink": false,
+  "inIframe": false,
+  "clicked": true,
+  "windowOpen": "[\"about:blank\",\"null\"]",
+  "clickEventsSeen": "[{\"trusted\":false,\"t\":\"BUTTON\"}]",
+  "newTabs": 0,
+  "urlNow": "https://www.dropbox.com/login"
+ },
+ {
+  "name": "wordpress",
+  "target": "Continue with Google",
+  "isLink": false,
+  "inIframe": false,
+  "clicked": true,
+  "windowOpen": "[\"https://accounts.google.com/o/oauth2/v2/auth?gsiwebsdk=gis_attributes&client_id=\",\"null\"]",
+  "clickEventsSeen": "[{\"trusted\":false,\"t\":\"BUTTON\"}]",
+  "newTabs": 0,
+  "urlNow": "https://wordpress.com/log-in"
+ },
+ {
+  "name": "pinterest",
+  "target": "Continue with Google",
+  "isLink": false,
+  "inIframe": false,
+  "clicked": true,
+  "windowOpen": "ERR Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src 'nonce-c8ffbdcd4f94145adbf7da967035d137' 'strict-dynamic' 'self' blob: 'unsafe-inline' *.pinimg.com *.pinterest.com *.adyen.com js.dlocal.com js-sandbox.dlocal.com static-sandbox.dlocal.com static.dlocal.com *.adyenpayments.com *.paypal.com 'report-sample' *.google.com connect.facebook.net *.facebook.com *.doubleclick.net *.adtrafficquality.google www.gstatic.com/recaptcha/ www.gstatic.cn/recaptcha/ www.recaptcha.net https://pinterest-api.arkoselabs.com/ 'wasm-unsafe-eval' js.basistheory.com 3ds.basistheory.com\".\n",
+  "clickEventsSeen": "ERR Evaluating a string as JavaScript violates the following Content Security Policy directive because 'unsafe-eval' is not an allowed source of script: script-src 'nonce-c8ffbdcd4f94145adbf7da967035d137' 'strict-dynamic' 'self' blob: 'unsafe-inline' *.pinimg.com *.pinterest.com *.adyen.com js.dlocal.com js-sandbox.dlocal.com static-sandbox.dlocal.com static.dlocal.com *.adyenpayments.com *.paypal.com 'report-sample' *.google.com connect.facebook.net *.facebook.com *.doubleclick.net *.adtrafficquality.google www.gstatic.com/recaptcha/ www.gstatic.cn/recaptcha/ www.recaptcha.net https://pinterest-api.arkoselabs.com/ 'wasm-unsafe-eval' js.basistheory.com 3ds.basistheory.com\".\n",
+  "newTabs": 0,
+  "urlNow": "https://www.pinterest.com/login/"
+ },
+ {
+  "name": "booking",
+  "target": "Sign in with Google",
+  "isLink": true,
+  "inIframe": false,
+  "clicked": true,
+  "windowOpen": "[\"/social/consent/google?as_token=UnQC2BAiFhRVenTMKUmQmrd4RlXw1QHvNcIr9nwVQL9lSOlA\",\"null\"]",
+  "clickEventsSeen": "[{\"trusted\":false,\"t\":\"A\"}]",
+  "newTabs": 0,
+  "urlNow": "https://account.booking.com/sign-in"
+ },
+ {
+  "name": "coinbase",
+  "target": "Sign in with passkey",
+  "isLink": false,
+  "inIframe": false,
+  "clicked": true,
+  "windowOpen": "[]",
+  "clickEventsSeen": "[{\"trusted\":false,\"t\":\"BUTTON\"}]",
+  "newTabs": 0,
+  "urlNow": "https://login.coinbase.com/signin"
+ }
+]

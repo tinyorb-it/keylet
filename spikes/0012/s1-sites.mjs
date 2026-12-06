@@ -1,0 +1,20 @@
+// ~30 public login / sign-up pages. Read-only interaction; nothing is submitted.
+export const SITES = [
+  ['github', 'login', 'https://github.com/login'], ['github-signup', 'signup', 'https://github.com/signup'],
+  ['google', 'login', 'https://accounts.google.com/signin'], ['microsoft', 'login', 'https://login.live.com/'],
+  ['facebook', 'login', 'https://www.facebook.com/login/'], ['instagram', 'login', 'https://www.instagram.com/accounts/login/'],
+  ['x', 'login', 'https://x.com/i/flow/login'], ['linkedin', 'login', 'https://www.linkedin.com/login'],
+  ['reddit', 'login', 'https://www.reddit.com/login/'], ['amazon', 'login', 'https://www.amazon.com/ap/signin?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0'],
+  ['paypal', 'login', 'https://www.paypal.com/signin'], ['netflix', 'login', 'https://www.netflix.com/login'],
+  ['spotify', 'login', 'https://accounts.spotify.com/en/login'], ['discord', 'login', 'https://discord.com/login'],
+  ['dropbox', 'login', 'https://www.dropbox.com/login'], ['slack', 'login', 'https://slack.com/signin'],
+  ['salesforce', 'login', 'https://login.salesforce.com/'], ['apple', 'login', 'https://appleid.apple.com/sign-in'],
+  ['ebay', 'login', 'https://signin.ebay.com/ws/eBayISAPI.dll?SignIn'], ['stackoverflow', 'login', 'https://stackoverflow.com/users/login'],
+  ['wordpress', 'login', 'https://wordpress.com/log-in'], ['medium', 'login', 'https://medium.com/m/signin'],
+  ['pinterest', 'login', 'https://www.pinterest.com/login/'], ['tumblr', 'login', 'https://www.tumblr.com/login'],
+  ['booking', 'login', 'https://account.booking.com/sign-in'], ['zoom', 'login', 'https://zoom.us/signin'],
+  ['atlassian', 'login', 'https://id.atlassian.com/login'], ['notion', 'login', 'https://www.notion.so/login'],
+  ['npm', 'login', 'https://www.npmjs.com/login'], ['gitlab', 'login', 'https://gitlab.com/users/sign_in'],
+  ['yahoo', 'login', 'https://login.yahoo.com/'], ['openai', 'login', 'https://auth.openai.com/log-in'],
+  ['coinbase', 'login', 'https://login.coinbase.com/signin'],
+];

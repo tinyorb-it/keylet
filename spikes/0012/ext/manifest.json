@@ -1,0 +1,10 @@
+{
+  "manifest_version": 3,
+  "name": "Keylet ADR0012 spike runtime",
+  "version": "0.0.1",
+  "minimum_chrome_version": "133",
+  "permissions": ["tabs", "scripting", "webNavigation", "tabGroups", "storage"],
+  "host_permissions": ["<all_urls>"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "action": { "default_title": "spike" }
+}

@@ -1234,6 +1234,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "keylet-agent-host"
+version = "0.0.0"
+dependencies = [
+ "getrandom 0.4.3",
+ "keylet-cbor",
+ "proptest",
+ "serde_json",
+ "zeroize",
+]
+
+[[package]]
 name = "keylet-ble-desktop"
 version = "0.0.0"
 
@@ -1304,6 +1315,7 @@ dependencies = [
 name = "keylet-ffi"
 version = "0.0.0"
 dependencies = [
+ "keylet-agent-host",
  "keylet-crypto",
  "keylet-ext",
  "keylet-gen",
@@ -1314,6 +1326,7 @@ dependencies = [
  "keylet-vault",
  "libc",
  "p256",
+ "serde_json",
  "tempfile",
  "thiserror",
  "uniffi",

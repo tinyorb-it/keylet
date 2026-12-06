@@ -1,0 +1,21 @@
+{
+  "about": "Strict mode (ADR 0012 §6): does the browser's command line show automation? argv[0] is the program and is never matched. Read by core/keylet-agent-host (Rust, keylet-nm) and apple/KeyletKit (Swift, KeyletNM).",
+  "cases": [
+    { "args": ["/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"], "automated": false },
+    { "args": ["chrome", "--profile-directory=Default"], "automated": false },
+    { "args": ["chrome", "--remote-debugging-port=9222"], "automated": true },
+    { "args": ["chrome", "--remote-debugging-port"], "automated": true },
+    { "args": ["chrome", "--remote-debugging-pipe"], "automated": true },
+    { "args": ["chrome", "--enable-automation", "--no-first-run"], "automated": true },
+    { "args": ["chrome", "--headless=new"], "automated": true },
+    { "args": ["chrome", "--headless"], "automated": true },
+    { "args": ["chrome", "--load-extension=/tmp/ext"], "automated": true },
+    { "args": ["chrome", "--remote-debugging-address=127.0.0.1"], "automated": false },
+    { "args": ["chrome", "--Remote-Debugging-Port=9222"], "automated": false },
+    { "args": ["chrome", "--remote-debugging-portx=1"], "automated": false },
+    { "args": ["chrome", "https://example.com/?--enable-automation"], "automated": false },
+    { "args": ["chrome", "--", "--headless"], "automated": false },
+    { "args": ["--headless"], "automated": false },
+    { "args": [], "automated": false }
+  ]
+}

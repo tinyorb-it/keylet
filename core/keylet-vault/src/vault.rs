@@ -56,6 +56,8 @@ pub use remote::{delete_vault_files, vault_files};
 
 #[path = "generator.rs"]
 mod generator;
+#[path = "local.rs"]
+mod local;
 pub use generator::{GENERATOR_HISTORY_CAP, GeneratorEntry, GeneratorKind};
 
 fn engine_ms() -> u64 {

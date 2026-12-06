@@ -62,6 +62,10 @@ pub trait AgentVault {
     fn login(&self, id: &str) -> Result<LoginMeta, VaultFault>;
     /// Ids of the logins core matches for `host` (exact host, `www.`, registrable domain).
     fn matching_ids(&self, host: &str) -> Result<Vec<String>, VaultFault>;
+    /// The registrable domain (public suffix list, the one the rest of Keylet uses) of a lowercased
+    /// host, `None` for IPs, single labels and bare suffixes. Decides "same site" for a form's
+    /// submit target (ADR 0012 review S5); the extension never guesses it.
+    fn registrable_domain(&self, host: &str) -> Option<String>;
     /// The secret for one fill: username + password for [`FillKind::Login`], the current code
     /// for [`FillKind::Totp`]. Nothing else.
     fn fill_secret(&self, id: &str, kind: FillKind, now_ms: u64) -> Result<FillSecret, VaultFault>;

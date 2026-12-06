@@ -4,16 +4,18 @@
 // The app sends {"ev":"agent","call":"fill","call_id","origin","kind"} only after the owner approved a grant. This
 // module finds the active tab on exactly that origin, inspects its top document (https, the form's effective submit
 // target), and only then asks the app for the secret with `agent_fill`, which the app releases to this connection
-// alone and only with the granted fields (the code only for kind "totp"). The secret goes to that one document by
-// its documentId. The result goes back with `agent_result`. Nothing here is reachable from a page or from the
+// alone and only with the granted fields (the code only for kind "totp"). The form's submit targets go along as
+// `actions`: whether each is on the same site is decided by the app with the real public suffix list (no second
+// list in here), and it refuses before releasing anything. The secret goes to that one document by its documentId. The result goes back with `agent_result`. Nothing here is reachable from a page or from the
 // owner's fill paths, and those paths never reach the agent ops (S1).
-import { sameSite } from "./site.ts";
 import type { ToContent } from "./types.ts";
 
 export interface FormCheck {
   origin: string;
   /** Why the page can't take an agent fill, or null when it can. */
   refuse: string | null;
+  /** The distinct https origins the page's forms can submit to. The app checks each against the granted site. */
+  actions: string[];
 }
 
 export interface Inspection extends FormCheck {
@@ -73,12 +75,15 @@ export function inspectPage(kind: string): { origin: string; refuse: string | nu
   return { origin, refuse: null, actions };
 }
 
-/** The page's answer, plus the same-site check of every submit target against the granted origin. */
+/**
+ * The page's answer. Whether a submit target is on the granted origin's site is NOT decided here: that needs the
+ * public suffix list (`a.github.io` and `b.github.io` are different sites), which only the app ships. The targets
+ * are passed on to `agent_fill`, where the app refuses before releasing the secret.
+ */
 export function judge(origin: string, r: { origin: string; refuse: string | null; actions: string[] }): FormCheck {
-  if (r.origin !== origin) return { origin: r.origin, refuse: "no_tab" };
-  if (r.refuse) return { origin: r.origin, refuse: r.refuse };
-  for (const a of r.actions) if (!sameSite(a, origin)) return { origin: r.origin, refuse: "form_refused" };
-  return { origin: r.origin, refuse: null };
+  if (r.origin !== origin) return { origin: r.origin, refuse: "no_tab", actions: [] };
+  if (r.refuse) return { origin: r.origin, refuse: r.refuse, actions: [] };
+  return { origin: r.origin, refuse: null, actions: [...new Set(r.actions)] };
 }
 
 export function createAgentBg(deps: AgentDeps) {
@@ -95,7 +100,7 @@ export function createAgentBg(deps: AgentDeps) {
     if (page.refuse) return report(callId, false, page.refuse);
     let secret: Record<string, unknown>;
     try {
-      secret = await deps.request("agent_fill", { call_id: callId, origin, tab_id: tabId });
+      secret = await deps.request("agent_fill", { call_id: callId, origin, actions: page.actions, tab_id: tabId });
     } catch {
       return; // the app refused and already told the agent why
     }

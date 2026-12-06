@@ -163,6 +163,30 @@ pub enum Effect {
     Changed,
 }
 
+/// The most distinct submit targets one `agent_fill` may report (the extension sends each origin once).
+const MAX_FORM_ACTIONS: usize = 64;
+
+/// Whether the form target `action` (an https origin) is on the same site as the granted `granted`
+/// origin: the same origin, or the same registrable domain by the public suffix list (so
+/// `login.example.co.uk` ~ `www.example.co.uk`, but `a.github.io` !~ `b.github.io`). Hosts with no
+/// registrable domain (IP literals, `localhost`, bare suffixes) match only the identical origin.
+/// Anything that isn't an https origin never matches.
+pub(crate) fn same_site(v: &impl AgentVault, action: &str, granted: &str) -> bool {
+    let Some(a) = origin::parse_https_origin(action) else {
+        return false;
+    };
+    if a == granted {
+        return true;
+    }
+    let (Some(ha), Some(hg)) = (origin::site_host(&a), origin::site_host(granted)) else {
+        return false;
+    };
+    match v.registrable_domain(&ha) {
+        Some(d) => v.registrable_domain(&hg) == Some(d),
+        None => false,
+    }
+}
+
 /// Why the extension's `agent_fill` was refused (sent back to it as the error).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FillRefusal {
@@ -171,6 +195,8 @@ pub enum FillRefusal {
     OriginMismatch,
     NoGrant,
     Locked,
+    /// A submit target of the page's form is not on the granted origin's site (ADR 0012 S5).
+    FormRefused,
 }
 
 impl FillRefusal {
@@ -181,6 +207,7 @@ impl FillRefusal {
             Self::OriginMismatch => "denied",
             Self::NoGrant => "denied",
             Self::Locked => "locked",
+            Self::FormRefused => "form_refused",
         }
     }
 }
@@ -1038,24 +1065,29 @@ impl Broker {
         }
     }
 
-    /// The extension's `agent_fill {call_id, origin, tab_id}` for the top frame's document it
-    /// checked. Returns only what the grant covers, once, and counts the use.
+    /// The extension's `agent_fill {call_id, origin, actions, tab_id}` for the top frame's document
+    /// it checked. `actions` are the origins every submit target of the page's form resolves to;
+    /// each must be on the granted origin's site by the public suffix list. Returns only what the
+    /// grant covers, once, and counts the use.
+    #[allow(clippy::too_many_arguments)]
     pub fn agent_fill(
         &mut self,
         v: &impl AgentVault,
         ext_conn: u64,
         call_id: &str,
         reported_origin: &str,
+        actions: &[String],
         tab_id: i64,
         now: u64,
     ) -> (Result<FillSecret, FillRefusal>, Vec<Effect>) {
         let refusal = self
-            .check_release(v, ext_conn, call_id, reported_origin, now)
+            .check_release(v, ext_conn, call_id, reported_origin, actions, now)
             .err();
         if let Some(r) = refusal {
             // A wrong connection or an unknown call must not end someone else's call.
             let fx = match r {
                 FillRefusal::NoCall | FillRefusal::WrongConnection => Vec::new(),
+                FillRefusal::FormRefused => self.fail_call(v, call_id, "form_refused", now),
                 _ => self.fail_call(v, call_id, "refused", now),
             };
             return (Err(r), fx);
@@ -1091,6 +1123,7 @@ impl Broker {
         ext_conn: u64,
         call_id: &str,
         reported_origin: &str,
+        actions: &[String],
         now: u64,
     ) -> Result<(), FillRefusal> {
         let c = self.calls.get(call_id).ok_or(FillRefusal::NoCall)?;
@@ -1115,6 +1148,9 @@ impl Broker {
             || now.saturating_sub(c.created_ms) >= CALL_TIMEOUT_MS
         {
             return Err(FillRefusal::NoGrant);
+        }
+        if actions.len() > MAX_FORM_ACTIONS || !actions.iter().all(|a| same_site(v, a, &c.origin)) {
+            return Err(FillRefusal::FormRefused);
         }
         Ok(())
     }

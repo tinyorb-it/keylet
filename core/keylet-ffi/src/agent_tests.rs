@@ -99,6 +99,7 @@ fn fill(b: &AgentBroker, conn: u64, g: &str, op: &str, req: u64) -> AgentFillSec
             42,
             order.call_id.clone(),
             "https://github.com".into(),
+            vec![],
             3,
             T0,
         )
@@ -226,4 +227,107 @@ fn texts() {
     assert!(agent_promise().starts_with("Keylet's tools never give an agent a password"));
     assert!(agent_strict_promise().contains("Touch ID"));
     assert!(agent_prompt_notice("A".into(), "https://x.com".into(), "u".into()).contains("as u."));
+}
+
+/// "Same site" for a form's submit target is decided here, with the public suffix list the rest of
+/// Keylet uses (ADR 0012 review S5), not by the extension's guess.
+#[test]
+fn form_targets_use_the_real_public_suffix_list() {
+    let (_dir, _path, v, _item) = setup();
+    let add = |url: &str| {
+        v.add(LoginInput {
+            title: url.into(),
+            username: "u".into(),
+            password: PASSWORD.into(),
+            urls: vec![url.into()],
+            notes: String::new(),
+            totp: None,
+            favorite: false,
+        })
+        .unwrap()
+    };
+    let (tenant, uk) = (
+        add("https://a.github.io/login"),
+        add("https://login.example.co.uk/"),
+    );
+    let b = AgentBroker::new(v.clone());
+    let agent = b
+        .add_agent(LABEL.into(), AgentClient::ClaudeCode, false, T0)
+        .unwrap();
+    let conn = b.connect(AgentPeer::default()).unwrap();
+    b.receive(
+        conn,
+        frame(serde_json::json!({"id": 1, "op": "hello", "v": 1, "agent": agent.id})),
+        T0,
+    )
+    .unwrap();
+    let mut req = 1;
+    // Grants `item` on `origin`, then reports `actions` as the form's submit targets.
+    let mut try_fill = |item: &str, origin: &str, actions: &[&str]| -> Result<(), String> {
+        req += 1;
+        let fx = b
+            .receive(conn, frame(serde_json::json!({"id": req, "op": "request_access", "ref": item, "purpose": "sign in", "totp": false})), T0)
+            .unwrap();
+        let AgentEffect::AskAccess { prompt } = &fx[0] else {
+            panic!("{fx:?}")
+        };
+        let fx = b
+            .answer_access(
+                prompt.ticket,
+                AgentDecision::Allow {
+                    origin: origin.into(),
+                    scope: AgentScope::OneUse,
+                    totp: false,
+                },
+                T0,
+            )
+            .unwrap();
+        let grant = sent(&fx)[0]["grant_id"].as_str().unwrap().to_owned();
+        req += 1;
+        let fx = b
+            .receive(conn, frame(serde_json::json!({"id": req, "op": "fill", "grant_id": grant, "origin": origin})), T0)
+            .unwrap();
+        let Some(AgentEffect::Fill { order }) = fx
+            .into_iter()
+            .find(|e| matches!(e, AgentEffect::Fill { .. }))
+        else {
+            panic!("no fill order")
+        };
+        assert!(b.route(order.call_id.clone(), 42, false).unwrap());
+        let r = b
+            .agent_fill(
+                42,
+                order.call_id,
+                origin.into(),
+                actions.iter().map(|s| (*s).to_owned()).collect(),
+                3,
+                T0,
+            )
+            .unwrap();
+        match r.error {
+            None => Ok(()),
+            Some(e) => Err(e),
+        }
+    };
+    // Shared host: a neighbour tenant is another site; the same tenant and its own subdomains are not.
+    let gh = "https://a.github.io";
+    assert_eq!(
+        try_fill(&tenant, gh, &["https://b.github.io"]),
+        Err("form_refused".into())
+    );
+    assert_eq!(
+        try_fill(
+            &tenant,
+            gh,
+            &["https://a.github.io", "https://x.a.github.io"]
+        ),
+        Ok(())
+    );
+    // Multi-label public suffix: same registrable domain; another .co.uk name is not.
+    let co = "https://login.example.co.uk";
+    assert_eq!(
+        try_fill(&uk, co, &["https://other.co.uk"]),
+        Err("form_refused".into())
+    );
+    assert_eq!(try_fill(&uk, co, &["https://www.example.co.uk"]), Ok(()));
 }

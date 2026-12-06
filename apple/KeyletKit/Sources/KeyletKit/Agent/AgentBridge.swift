@@ -219,10 +219,10 @@ public actor AgentBridge: SocketEndpoint, ExtensionAgentHandler {
 
     // MARK: ExtensionAgentHandler
 
-    public func release(conn: Int, callID: String, origin: String, tabID: Int64) async -> AgentRelease {
+    public func release(conn: Int, callID: String, origin: String, actions: [String], tabID: Int64) async -> AgentRelease {
         guard let broker,
             let r = try? broker.agentFill(
-                extConn: UInt64(conn), callId: callID, origin: origin, tabId: tabID, nowMs: now())
+                extConn: UInt64(conn), callId: callID, origin: origin, actions: actions, tabId: tabID, nowMs: now())
         else { return .refused("refused") }
         run(r.effects)
         if let s = r.secret { return .secret(username: s.username, password: s.password, totp: s.totp) }

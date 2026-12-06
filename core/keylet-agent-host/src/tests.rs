@@ -45,6 +45,21 @@ impl AgentVault for FakeVault {
             .map(|l| l.0.clone())
             .ok_or(VaultFault::NotFound)
     }
+    /// A stand-in public suffix list: two labels, three under `co.uk` or the shared host `github.io`.
+    /// The real list is tested through the vault in keylet-ffi.
+    fn registrable_domain(&self, host: &str) -> Option<String> {
+        if host.parse::<std::net::IpAddr>().is_ok() || !host.contains('.') {
+            return None;
+        }
+        let labels: Vec<&str> = host.split('.').collect();
+        let suffix = labels[labels.len() - 2..].join(".");
+        let n = if suffix == "co.uk" || suffix == "github.io" {
+            3
+        } else {
+            2
+        };
+        (labels.len() >= n).then(|| labels[labels.len() - n..].join("."))
+    }
     fn matching_ids(&self, host: &str) -> Result<Vec<String>, VaultFault> {
         Ok(self
             .logins
@@ -204,7 +219,7 @@ impl H {
         assert!(self.b.route(&order.call_id, 7, false));
         let (secret, fx2) = self
             .b
-            .agent_fill(&self.v, 7, &order.call_id, origin, 3, now);
+            .agent_fill(&self.v, 7, &order.call_id, origin, &[], 3, now);
         if secret.is_err() {
             return sent(&fx2)[0].clone();
         }
@@ -585,7 +600,7 @@ fn totp_secret_carries_only_the_code_and_login_only_the_password() {
         .unwrap();
         h.b.route(&o.call_id, 9, false);
         let (s, _) =
-            h.b.agent_fill(&h.v, 9, &o.call_id, "https://github.com", 1, T0);
+            h.b.agent_fill(&h.v, 9, &o.call_id, "https://github.com", &[], 1, T0);
         let s = s.unwrap();
         assert_eq!(
             (s.password.as_str(), s.totp.as_str()),
@@ -624,24 +639,24 @@ fn origins_are_exact_https_and_checked_twice() {
     assert_eq!(o.origin, "https://github.com");
     // Not routed yet: nobody gets it.
     assert_eq!(
-        h.b.agent_fill(&h.v, 5, &o.call_id, "https://github.com", 1, T0)
+        h.b.agent_fill(&h.v, 5, &o.call_id, "https://github.com", &[], 1, T0)
             .0,
         Err(FillRefusal::WrongConnection)
     );
     assert!(h.b.route(&o.call_id, 5, true));
     assert!(!h.b.route(&o.call_id, 6, false), "routed once");
     assert_eq!(
-        h.b.agent_fill(&h.v, 6, &o.call_id, "https://github.com", 1, T0)
+        h.b.agent_fill(&h.v, 6, &o.call_id, "https://github.com", &[], 1, T0)
             .0,
         Err(FillRefusal::WrongConnection)
     );
     assert_eq!(
-        h.b.agent_fill(&h.v, 5, "unknown", "https://github.com", 1, T0)
+        h.b.agent_fill(&h.v, 5, "unknown", "https://github.com", &[], 1, T0)
             .0,
         Err(FillRefusal::NoCall)
     );
     let (r, fx) =
-        h.b.agent_fill(&h.v, 5, &o.call_id, "https://gist.github.com", 1, T0);
+        h.b.agent_fill(&h.v, 5, &o.call_id, "https://gist.github.com", &[], 1, T0);
     assert_eq!(r, Err(FillRefusal::OriginMismatch));
     assert_eq!(err(&fx), "refused");
     // That call is over; the grant is free again (nothing was released).
@@ -653,19 +668,94 @@ fn origins_are_exact_https_and_checked_twice() {
     .unwrap();
     h.b.route(&o.call_id, 5, true);
     assert!(
-        h.b.agent_fill(&h.v, 5, &o.call_id, "https://github.com", 4, T0)
+        h.b.agent_fill(&h.v, 5, &o.call_id, "https://github.com", &[], 4, T0)
             .0
             .is_ok()
     );
     // Released once only.
     assert_eq!(
-        h.b.agent_fill(&h.v, 5, &o.call_id, "https://github.com", 4, T0)
+        h.b.agent_fill(&h.v, 5, &o.call_id, "https://github.com", &[], 4, T0)
             .0,
         Err(FillRefusal::WrongConnection)
     );
     h.b.fill_result(&h.v, 5, &o.call_id, true, "", T0);
     let top = &h.b.audit_log(&h.v).unwrap()[0];
     assert_eq!(top.detail, "tab 4, Touch ID (automated browser)");
+}
+
+#[test]
+fn form_targets_must_be_on_the_granted_site() {
+    let mut h = H::new();
+    let c = h.conn();
+    let g = h.grant(c, "gh", Scope::Session, false, T0);
+    let s = |xs: &[&str]| xs.iter().map(|x| (*x).to_owned()).collect::<Vec<_>>();
+    // Another site, http, a non-origin, no scheme: refused before anything is released, and the
+    // agent is told why.
+    for bad in [
+        s(&["https://evil.test"]),
+        s(&["https://github.com", "https://evil.test"]),
+        s(&["http://github.com"]),
+        s(&["https://github.com/login"]),
+        s(&["github.com"]),
+        s(&[""]),
+        s(&["https://github.com.evil.test"]),
+        (0..65)
+            .map(|i| format!("https://a{i}.github.com"))
+            .collect(),
+    ] {
+        let o = fill_order(&h.call(
+            c,
+            json!({"op": "fill", "grant_id": g, "origin": "https://github.com"}),
+            T0,
+        ))
+        .unwrap();
+        assert!(h.b.route(&o.call_id, 5, false));
+        let (r, fx) =
+            h.b.agent_fill(&h.v, 5, &o.call_id, "https://github.com", &bad, 1, T0);
+        assert_eq!(r, Err(FillRefusal::FormRefused), "{bad:?}");
+        assert_eq!(err(&fx), "form_refused");
+    }
+    // The same origin, another subdomain of the same site, a port: fine.
+    let o = fill_order(&h.call(
+        c,
+        json!({"op": "fill", "grant_id": g, "origin": "https://github.com"}),
+        T0,
+    ))
+    .unwrap();
+    assert!(h.b.route(&o.call_id, 5, false));
+    let ok = s(&[
+        "https://github.com",
+        "https://gist.github.com",
+        "https://www.github.com:8443",
+    ]);
+    assert!(
+        h.b.agent_fill(&h.v, 5, &o.call_id, "https://github.com", &ok, 1, T0)
+            .0
+            .is_ok()
+    );
+}
+
+#[test]
+fn shared_hosts_and_hosts_without_a_site_match_only_themselves() {
+    let sites =
+        |granted: &str, action: &str| crate::broker::same_site(&H::new().v, action, granted);
+    // Shared-host suffixes: a tenant is not its neighbour.
+    assert!(!sites("https://a.github.io", "https://b.github.io"));
+    assert!(sites("https://a.github.io", "https://a.github.io"));
+    assert!(sites("https://a.github.io", "https://x.a.github.io"));
+    // Multi-label public suffix.
+    assert!(sites(
+        "https://login.example.co.uk",
+        "https://www.example.co.uk"
+    ));
+    assert!(!sites("https://example.co.uk", "https://other.co.uk"));
+    // IP literals and single labels: the identical origin only.
+    assert!(sites("https://127.0.0.1:8443", "https://127.0.0.1:8443"));
+    assert!(!sites("https://127.0.0.1:8443", "https://127.0.0.1:9000"));
+    assert!(!sites("https://127.0.0.1", "https://127.0.0.2"));
+    assert!(sites("https://localhost:8443", "https://localhost:8443"));
+    assert!(!sites("https://localhost", "https://localhost:8443"));
+    assert!(!sites("https://localhost", "https://app.localhost"));
 }
 
 #[test]
@@ -703,7 +793,7 @@ fn failed_and_late_fills() {
     let fx = h.b.tick(&h.v, T0 + CALL_TIMEOUT_MS);
     assert_eq!(err(&fx), "timeout");
     assert_eq!(
-        h.b.agent_fill(&h.v, 5, &o.call_id, "https://github.com", 1, T0)
+        h.b.agent_fill(&h.v, 5, &o.call_id, "https://github.com", &[], 1, T0)
             .0,
         Err(FillRefusal::NoCall)
     );
@@ -740,7 +830,7 @@ fn failed_and_late_fills() {
     let fx = h.b.lock();
     assert_eq!(err(&fx), "locked");
     assert_eq!(
-        h.b.agent_fill(&h.v, 5, &o.call_id, "https://github.com", 1, T0)
+        h.b.agent_fill(&h.v, 5, &o.call_id, "https://github.com", &[], 1, T0)
             .0,
         Err(FillRefusal::NoCall)
     );
@@ -945,7 +1035,7 @@ proptest! {
             prop_assert_eq!(o.kind, kind);
             all.extend(fx);
             h.b.route(&o.call_id, 1, false);
-            let (s, fx) = h.b.agent_fill(&h.v, 1, &o.call_id, "https://site.example", 1, T0);
+            let (s, fx) = h.b.agent_fill(&h.v, 1, &o.call_id, "https://site.example", &[], 1, T0);
             prop_assert!(s.is_ok());
             all.extend(fx);
             all.extend(h.b.fill_result(&h.v, 1, &o.call_id, true, "", T0));

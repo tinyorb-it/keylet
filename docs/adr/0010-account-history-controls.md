@@ -159,7 +159,7 @@ Opus security and sync review of C and D, done before building them. It checks t
 - `OpBody::HistoryPurge`, kind 0x17, with exact-map decoding as in §3.
   - Reject a floor above the op HLC, an empty, unsorted or duplicate id list or one over 1 024 ids, a field below 16, and `SETTINGS_ITEM_ID`.
   - `admin_message` covers it. Not an item op, device op or key op for compaction: never compacted.
-- Validity: admin signature under APK plus `registry.accepts(author, dpk, seq)`. It is recomputed in the stale check of `adopt_registry` and in `rebuild_items`.
+- Validity: admin signature under APK plus `registry.accepts(author, dpk, seq)`. It is recomputed in the stale check of `refresh_registry` and in `rebuild_items`.
 - The policy is B's timeline plus floors per register: a global floor, item floors, and field floors from D. The drop rule is the down-set of §3, applied after the winner is chosen and before the cap.
 - A full normalize pass over every register in scope runs in `rebuild_items`, in `restore` and when a purge becomes stable.
 - `compact` folds under the floors of stable purges only, then normalizes and marks dirty the base rows in their scope. Then `wal_checkpoint(TRUNCATE)` runs.

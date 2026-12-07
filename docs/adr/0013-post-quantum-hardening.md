@@ -261,3 +261,5 @@ Each phase gets its own security review before release. The independent review t
 - BSI on Classic McEliece (Oct 2026): https://postquantum.com/security-pqc/classic-mceliece-key-recovery-bsi/
 - RFC 9180 (HPKE, PSK mode); FIPS 203/204/205; draft-connolly-cfrg-xwing-kem; draft-ietf-cose-dilithium.
 - Crates checked on crates.io 2026-12-07: `ml-dsa 0.1.2`, `slh-dsa 0.2.0`, `frodo-kem 0.1.0`, `frodo-kem-rs 0.10.0`, `libcrux-ml-dsa 0.0.12`, `hpke 0.15.1/0.15.2`, `rustls 0.23.46`, `iroh 1.6.0` (default `tls-ring`; `pq-only-key-exchange` example); npm `@noble/post-quantum 0.7.1`.
+
+**Owner answers, 2026-12-07:** all nine questions answered as recommended above. Next: an independent security review before any code.

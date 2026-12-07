@@ -95,6 +95,17 @@ const COMMANDS: &[&str] = &[
     "pair_join",
     "pair_confirm",
     "pair_cancel",
+    "agents_overview",
+    "agents_audit",
+    "agent_connect",
+    "agent_connect_info",
+    "agent_config_write",
+    "agent_disconnect",
+    "agent_set_may_list_all",
+    "agent_resume",
+    "agent_revoke",
+    "agent_clear_log",
+    "agent_prompt_respond",
 ];
 
 fn main() {

@@ -1,6 +1,7 @@
 //! `AppState`: everything the commands do, with no window or Tauri types in it (windows are behind
 //! [`Shell`]). Commands in `commands.rs` are thin wrappers, so this is what the tests exercise.
 
+use crate::agents::{Agents, ExtCore};
 use crate::bridge::{Hub, HubUi, VaultSlot};
 use crate::clip::Clip;
 use crate::dto::{
@@ -86,7 +87,7 @@ fn unix_secs() -> u64 {
 }
 
 struct Ext {
-    core: BridgeCore<VaultSlot, HubUi>,
+    core: ExtCore,
     server: Option<ServerHandle>,
 }
 
@@ -156,7 +157,9 @@ struct Inner {
     /// One push of passkey metadata to Windows at a time.
     plugin_sync: Mutex<()>,
     /// The fresh check before an SSH private key is copied (ADR 0011 section 11).
-    verifier: Mutex<Verifier>,
+    verifier: Arc<Mutex<Verifier>>,
+    /// The Agent Bridge (ADR 0009): `keylet-agent` connections, prompts and grants.
+    agents: Agents,
     /// What deletes this device's files, keys and Hello credential when it is removed (ADR 0008).
     eraser: Arc<Eraser>,
     /// This device was removed and erased itself: every command answers `device_removed` until
@@ -187,6 +190,10 @@ impl AppState {
             Arc::new(Clip::default()),
             settings.clipboard_clear_seconds,
         ));
+        let verifier: Arc<Mutex<Verifier>> = Arc::new(Mutex::new(Arc::new(|message, hwnd| {
+            keylet_platform::quick::verify_user(message, hwnd)
+        })));
+        let agents = Agents::new(Arc::clone(&hub), Arc::clone(&shell), Arc::clone(&verifier));
         let state = Self(Arc::new(Inner {
             paths,
             slot: Arc::new(VaultSlot::default()),
@@ -203,12 +210,17 @@ impl AppState {
             pair: Mutex::new(None),
             plugin: Mutex::new(Arc::new(SystemRegistry)),
             plugin_sync: Mutex::new(()),
-            verifier: Mutex::new(Arc::new(|message, hwnd| {
-                keylet_platform::quick::verify_user(message, hwnd)
-            })),
+            verifier,
+            agents,
             eraser,
             wiped: AtomicBool::new(false),
             remote_lock: Mutex::new(None),
+        }));
+        // The agent bridge reaches the vault the way the commands do: the file is opened on first use.
+        let weak = Arc::downgrade(&state.0);
+        state.0.agents.set_vault_provider(Arc::new(move || {
+            let s = Self(weak.upgrade()?);
+            s.handle().ok().flatten()
         }));
         // Logins and passkeys the extension writes sync and reach Windows' passkey list too.
         let weak = Arc::downgrade(&state.0);
@@ -234,6 +246,11 @@ impl AppState {
 
     pub fn hub(&self) -> &Arc<Hub> {
         &self.0.hub
+    }
+
+    /// The Agent Bridge (Settings > Agents, the approval prompts).
+    pub fn agents(&self) -> &Agents {
+        &self.0.agents
     }
 
     pub fn settings(&self) -> Settings {
@@ -506,6 +523,8 @@ impl AppState {
         {
             ext.core.lock_changed(true);
         }
+        // Every agent grant ends with the lock (ADR 0009 section 3).
+        self.0.agents.locked();
         self.0.shell.emit("vault-locked", serde_json::Value::Null);
         Ok(())
     }
@@ -1572,6 +1591,12 @@ impl AppState {
     /// not inside an async task. A failure (the socket is taken, say) leaves the app running
     /// without the bridge.
     pub fn start_ext(&self) {
+        self.start_ext_in(None);
+    }
+
+    /// `start_ext` on the sockets of `namespace` (DEBUG builds only: tests run beside a real
+    /// Keylet). The agent bridge listens on its own pipe next to the extension's.
+    pub fn start_ext_in(&self, namespace: Option<&str>) {
         let ui = Arc::new(HubUi(Arc::clone(&self.0.hub)));
         let store = ExtStore::new(&self.0.paths.dir);
         let usage = Arc::new(UsageStore::open(self.0.paths.dir.join("ext-usage.json")));
@@ -1583,7 +1608,7 @@ impl AppState {
         )
         .with_usage(usage);
         core.set_preferences(self.settings().extension_prefs());
-        let server = match ext_server_config() {
+        let server = match ext_server_config(namespace) {
             Ok(cfg) => {
                 tauri::async_runtime::block_on(async { keylet_ext_host::start(core.clone(), cfg) })
                     .map_err(|e| eprintln!("keylet: extension bridge is off: {e}"))
@@ -1594,6 +1619,8 @@ impl AppState {
                 None
             }
         };
+        // The agent bridge shares the extension's channel for the browser half of a fill.
+        self.0.agents.start(namespace, core.clone());
         *self.0.ext.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ext { core, server });
     }
 
@@ -1611,6 +1638,7 @@ impl AppState {
     }
 
     pub fn stop_ext(&self) {
+        self.0.agents.stop();
         let ext = self.0.ext.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(Ext {
             server: Some(s), ..
@@ -1929,6 +1957,8 @@ impl AppState {
         {
             ext.core.lock_changed(true);
         }
+        // The agents, their grants and connections belonged to the vault that was just erased.
+        self.0.agents.reset();
         // Windows' own passkey list names this vault's sites and users: empty it.
         if self.settings().windows_passkeys {
             let s = self.clone();
@@ -1984,6 +2014,7 @@ impl AppState {
     pub fn removal_ack(&self) -> ApiResult<()> {
         if self.0.wiped.load(Ordering::SeqCst) {
             self.0.slot.clear();
+            self.0.agents.reset();
             self.0.wiped.store(false, Ordering::SeqCst);
         }
         Ok(())
@@ -2454,9 +2485,9 @@ impl PairHost for PairEmit {
     }
 }
 
-fn ext_server_config() -> std::io::Result<ServerConfig> {
+fn ext_server_config(namespace: Option<&str>) -> std::io::Result<ServerConfig> {
     Ok(ServerConfig {
-        name: keylet_ext_host::default_name(None)?,
+        name: keylet_ext_host::default_name(namespace)?,
         #[cfg(windows)]
         user_sid: Some(keylet_ext_host::address::current_user_sid()?),
         #[cfg(not(windows))]
@@ -2498,6 +2529,9 @@ fn install_manifests() -> Vec<NmBrowser> {
 
 #[cfg(test)]
 mod items_tests;
+
+#[cfg(test)]
+mod agents_tests;
 
 #[cfg(test)]
 mod wipe_tests;

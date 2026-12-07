@@ -35,7 +35,7 @@ await step("settings structure", async () => {
   await m.locator(".settings .sx-card").first().waitFor();
   await sleep(500);
   const heads = await m.locator(".sx-h").allTextContents();
-  check("#19 six cards in the Mac's order", JSON.stringify(heads) === JSON.stringify(["General", "Security", "Autofill & browsers", "Devices", "Appearance", "Advanced"]), heads.join(" | "));
+  check("#19 the cards in the Mac's order", JSON.stringify(heads) === JSON.stringify(["General", "Security", "Autofill & browsers", "Agents", "Devices", "Appearance", "Advanced"]), heads.join(" | "));
   const tiles = await m.locator(".sx-tile").evaluateAll((els) => els.map((e) => { const r = e.getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height), getComputedStyle(e).backgroundColor]; }));
   check("#19 every row has a 28 px icon tile in a monogram colour", tiles.length >= 18 && tiles.every((t) => t[0] === 28 && t[1] === 28 && t[2] !== "rgba(0, 0, 0, 0)"), `${tiles.length} tiles`);
   const rows = await m.locator(".sx-row").evaluateAll((els) => els.map((e) => Math.round(e.getBoundingClientRect().height)));

@@ -59,7 +59,8 @@
       }
     },
     "externalBin": [
-      "binaries/keylet-nm"
+      "binaries/keylet-nm",
+      "binaries/keylet-agent"
     ],
     "longDescription": "Keylet keeps your passwords and passkeys in an encrypted vault on your own devices."
   }

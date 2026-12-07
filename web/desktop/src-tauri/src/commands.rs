@@ -750,3 +750,104 @@ pub async fn pair_cancel(state: State<'_, AppState>) -> ApiResult<()> {
     })
     .await
 }
+
+// ---------------------------------------------------------------- agents (ADR 0009)
+
+/// Settings > Agents: the connected agents, their grants and whether the pipe is listening.
+#[tauri::command]
+pub async fn agents_overview(state: State<'_, AppState>) -> ApiResult<crate::agents::Overview> {
+    run(&state, |s| s.agents().overview()).await
+}
+
+/// The encrypted activity log, newest first.
+#[tauri::command]
+pub async fn agents_audit(state: State<'_, AppState>) -> ApiResult<Vec<crate::agents::AuditDto>> {
+    run(&state, |s| s.agents().audit()).await
+}
+
+/// Adds an agent and returns the exact config to show (nothing is written yet).
+#[tauri::command]
+pub async fn agent_connect(
+    state: State<'_, AppState>,
+    label: String,
+    client: String,
+) -> ApiResult<crate::agents::Connect> {
+    run(&state, move |s| s.agents().connect(&label, &client)).await
+}
+
+/// The same config again, for an agent that exists.
+#[tauri::command]
+pub async fn agent_connect_info(
+    state: State<'_, AppState>,
+    agent_id: String,
+    client: String,
+) -> ApiResult<crate::agents::Connect> {
+    run(&state, move |s| s.agents().connect_info(&agent_id, &client)).await
+}
+
+/// Adds the entry to the config file the owner picked; everything else in the file is kept.
+#[tauri::command]
+pub async fn agent_config_write(
+    state: State<'_, AppState>,
+    agent_id: String,
+    client: String,
+    path: String,
+) -> ApiResult<crate::agents::WrittenConfig> {
+    run(&state, move |s| {
+        s.agents().write_config(&agent_id, &client, &path)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn agent_disconnect(state: State<'_, AppState>, agent_id: String) -> ApiResult<()> {
+    run(&state, move |s| s.agents().disconnect(&agent_id)).await
+}
+
+#[tauri::command]
+pub async fn agent_set_may_list_all(
+    state: State<'_, AppState>,
+    agent_id: String,
+    allow: bool,
+) -> ApiResult<()> {
+    run(&state, move |s| {
+        s.agents().set_may_list_all(&agent_id, allow)
+    })
+    .await
+}
+
+/// Lets a paused agent (10 prompts in an hour) ask again.
+#[tauri::command]
+pub async fn agent_resume(state: State<'_, AppState>, agent_id: String) -> ApiResult<()> {
+    run(&state, move |s| s.agents().resume(&agent_id)).await
+}
+
+#[tauri::command]
+pub async fn agent_revoke(state: State<'_, AppState>, grant_id: String) -> ApiResult<()> {
+    run(&state, move |s| s.agents().revoke(&grant_id)).await
+}
+
+#[tauri::command]
+pub async fn agent_clear_log(state: State<'_, AppState>) -> ApiResult<()> {
+    run(&state, |s| s.agents().clear_audit()).await
+}
+
+/// The owner's answer to an `agent-prompt`. An Allow is confirmed with Windows Hello, or the master
+/// password (`password_required` asks the page to show the field).
+#[tauri::command]
+pub async fn agent_prompt_respond(
+    state: State<'_, AppState>,
+    id: String,
+    allow: bool,
+    origin: Option<String>,
+    scope: Option<String>,
+    totp: Option<bool>,
+    password: Option<String>,
+) -> ApiResult<()> {
+    run(&state, move |s| {
+        s.touch();
+        s.agents()
+            .respond(&id, allow, origin, scope, totp.unwrap_or(false), password)
+    })
+    .await
+}

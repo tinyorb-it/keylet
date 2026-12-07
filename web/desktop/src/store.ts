@@ -1,5 +1,5 @@
 import { writable } from "svelte/store";
-import { adminSheet, ApiError, siteIcon, vaultStatus, type SiteIcon, type PairRequest, type PasskeyChoose, type PasskeyConfirm, type VaultStatus } from "./api.ts";
+import { adminSheet, ApiError, siteIcon, vaultStatus, type SiteIcon, type PairRequest, type PasskeyChoose, type PasskeyConfirm, type AgentPrompt, type VaultStatus } from "./api.ts";
 
 export const status = writable<VaultStatus | null>(null);
 /** True from "Create vault" until the Recovery Kit is acknowledged. `create_vault` unlocks the
@@ -8,6 +8,10 @@ export const onboarding = writable(false);
 export const pairRequest = writable<PairRequest | null>(null);
 export const passkeyConfirm = writable<PasskeyConfirm | null>(null);
 export const passkeyChoose = writable<PasskeyChoose | null>(null);
+/** Agent Bridge questions waiting for the person, oldest first (ADR 0009). The window answers the first. */
+export const agentPrompts = writable<AgentPrompt[]>([]);
+export const addAgentPrompt = (p: AgentPrompt) => agentPrompts.update((l) => (l.some((x) => x.id === p.id) ? l : [...l, p]));
+export const endAgentPrompt = (id: string) => agentPrompts.update((l) => l.filter((x) => x.id !== id));
 /** The tray's "Lock all devices…" asks the main window to show its question; the window clears it once it has. */
 export const lockAllAsk = writable(false);
 

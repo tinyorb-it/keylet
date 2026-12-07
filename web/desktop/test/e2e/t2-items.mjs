@@ -187,7 +187,7 @@ await step("settings cards", async () => {
     await sleep(300);
     await shot(m, `settings-${i}`);
   }
-  check("settings cards render", (await m.locator(".sx-card").count()) === 6);
+  check("settings cards render", (await m.locator(".sx-card").count()) === 7, "six, plus Agents");
 });
 
 await step("devices", async () => {

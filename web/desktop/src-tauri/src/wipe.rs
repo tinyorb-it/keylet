@@ -14,8 +14,12 @@
 //! - the "password typed since boot" file, and anything else Keylet named after this vault.
 //!
 //! The wrap headers (`wrap_pw`, `recovery_wrap`, `admin_wrap`), the generator history and the
-//! Agent Bridge's records live inside the database, so they go with it. Windows has no Agent
-//! Bridge yet (ADR 0009 is built for the Mac only), so there is nothing else to delete for it.
+//! Agent Bridge's records live inside the database, so they go with it. The Agent Bridge (ADR 0009,
+//! built for Windows in `agents.rs`) keeps its agent list and its encrypted activity log only as
+//! local-only vault records (CRYPTO 5.7) and its grants and connections only in memory, so the
+//! eraser has nothing of its own to delete for it: `AppState::after_wipe` drops the in-memory half
+//! (connections, prompts, grants), and `state/wipe_tests.rs` asserts that and that a new vault
+//! starts with no agents.
 //!
 //! Every step is idempotent and a missing file is fine: the core runs the whole eraser again
 //! from `wipe_this_device` if one step failed. A failure never stops the other steps.

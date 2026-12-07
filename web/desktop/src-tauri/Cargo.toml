@@ -33,11 +33,14 @@ tauri-plugin-global-shortcut = "=2.4.1"
 tauri-plugin-dialog = "=2.8.4"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
-tokio = { version = "=1.54.1", features = ["rt", "sync", "time"] }
+tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+# The Agent Bridge listens on its own owner-only pipe (ADR 0009); same version as keylet-ext-host.
+interprocess = { version = "=2.4.3", features = ["tokio"] }
 zeroize = "=1.9.1"
 thiserror = "=2.0.21"
 keylet-ffi = { path = "../../../core/keylet-ffi" }
 keylet-ext-host = { path = "../../../core/keylet-ext-host" }
+keylet-agent-host = { path = "../../../core/keylet-agent-host" }
 keylet-platform = { path = "../../../core/keylet-platform" }
 keylet-pair = { path = "../../../core/keylet-pair" }
 keylet-crypto = { path = "../../../core/keylet-crypto" }
@@ -56,12 +59,15 @@ rustls = { version = "=0.23.46", default-features = false, features = ["ring", "
 window-vibrancy = "=0.8.1"
 winreg = "=0.56.0"
 windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
-# The Windows Hello key credential, deleted when this device is removed (ADR 0008). Same version and
-# features as keylet-platform, so the lock file gains no new package.
-windows = { version = "=0.62.2", features = ["Foundation", "Security_Credentials"] }
+# The Windows Hello key credential, deleted when this device is removed (ADR 0008), and the toast an
+# agent fill shows (ADR 0009). Same version as keylet-platform.
+windows = { version = "=0.62.2", features = ["Foundation", "Security_Credentials", "Data_Xml_Dom", "UI_Notifications"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
+# The extension's side of the sealed channel, to play a browser in tests/agent_e2e.rs.
+keylet-ext = { path = "../../../core/keylet-ext", features = ["test-util"] }
+getrandom = "=0.4.3"
 
 # Argon2 is unusably slow at opt-level 0 (same as the core workspace).
 [profile.dev.package.argon2]

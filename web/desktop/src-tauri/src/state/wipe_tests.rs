@@ -373,6 +373,25 @@ fn removing_and_wiping_a_device_erases_everything_on_it() {
     for p in &planted {
         assert!(p.exists(), "{} should exist before the wipe", p.display());
     }
+    // An agent is connected to B (ADR 0009). Its record is a local-only record inside the vault
+    // database, so the eraser takes it with the file; the connection and what the app holds in
+    // memory are dropped by the wipe itself.
+    let agent = b
+        .app
+        .agents()
+        .connect("Claude Code", "claude_code")
+        .unwrap()
+        .agent
+        .id;
+    let (conn, mut agent_rx) = b.app.agents().open_for_test().unwrap();
+    let hello = serde_json::json!({"op": "hello", "v": 1, "agent": agent, "client": "t", "id": 1});
+    b.app
+        .agents()
+        .receive_for_test(conn, hello.to_string().as_bytes());
+    wait_for("the agent's hello to be answered", || {
+        agent_rx.try_recv().is_ok()
+    });
+    assert_eq!(b.app.agents().overview().unwrap().agents.len(), 1);
     settle(&a, &b);
 
     // What the sheet asks.
@@ -420,6 +439,17 @@ fn removing_and_wiping_a_device_erases_everything_on_it() {
         assert!(!std::path::Path::new(&p).exists());
     }
     assert!(!b.app.icons_dir().exists(), "the favicon cache is gone");
+    wait_for("the agent connection to be closed", || {
+        matches!(
+            agent_rx.try_recv(),
+            Err(tokio::sync::mpsc::error::TryRecvError::Disconnected)
+        )
+    });
+    assert_eq!(
+        b.app.agents().overview().unwrap_err().code,
+        "locked",
+        "no agent, grant or connection of the erased vault is left to show"
+    );
     assert_eq!(
         *b.hello.asked.lock().unwrap(),
         vec![format!("Keylet-{}", b.vault_id)],
@@ -453,6 +483,9 @@ fn removing_and_wiping_a_device_erases_everything_on_it() {
     // "Set up Keylet again".
     b.app.removal_ack().unwrap();
     assert_eq!(b.app.status().unwrap().state, VaultState::None);
+    // A new vault on this PC starts with no agents: the old ones are gone with the old file.
+    b.app.create_vault("another pass".into()).unwrap();
+    assert!(b.app.agents().overview().unwrap().agents.is_empty());
 }
 
 #[test]

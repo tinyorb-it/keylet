@@ -94,7 +94,10 @@ pub fn start<V: BridgeVault, U: BridgeUi>(
 }
 
 #[cfg(unix)]
-fn bind(config: &ServerConfig) -> Result<interprocess::local_socket::tokio::Listener, StartError> {
+/// Binds the owner-only local socket for `config` (also used by the app's Agent Bridge channel).
+pub fn bind(
+    config: &ServerConfig,
+) -> Result<interprocess::local_socket::tokio::Listener, StartError> {
     use std::os::unix::fs::PermissionsExt;
     let Some(path) = config.name.path() else {
         return Err(StartError::Socket(io::Error::other("not a socket path")));
@@ -124,7 +127,11 @@ fn bind(config: &ServerConfig) -> Result<interprocess::local_socket::tokio::List
 }
 
 #[cfg(windows)]
-fn bind(config: &ServerConfig) -> Result<interprocess::local_socket::tokio::Listener, StartError> {
+/// Binds the owner-only named pipe for `config`: a DACL for the current user only (also used by the
+/// app's Agent Bridge channel).
+pub fn bind(
+    config: &ServerConfig,
+) -> Result<interprocess::local_socket::tokio::Listener, StartError> {
     use interprocess::os::windows::local_socket::ListenerOptionsExt;
     use interprocess::os::windows::security_descriptor::SecurityDescriptor;
     let sid = config
@@ -150,7 +157,8 @@ fn bind(config: &ServerConfig) -> Result<interprocess::local_socket::tokio::List
 }
 
 #[cfg(unix)]
-fn peer_ok(stream: &interprocess::local_socket::tokio::Stream) -> bool {
+/// Whether the connecting peer is this user (unix: the peer uid).
+pub fn peer_ok(stream: &interprocess::local_socket::tokio::Stream) -> bool {
     // SAFETY: geteuid has no preconditions and cannot fail.
     #[allow(unsafe_code)]
     let me = unsafe { libc::geteuid() };
@@ -158,7 +166,8 @@ fn peer_ok(stream: &interprocess::local_socket::tokio::Stream) -> bool {
 }
 
 #[cfg(windows)]
-fn peer_ok(_stream: &interprocess::local_socket::tokio::Stream) -> bool {
+/// Whether the connecting peer is this user (Windows: the pipe's DACL already decided).
+pub fn peer_ok(_stream: &interprocess::local_socket::tokio::Stream) -> bool {
     // The pipe's DACL already limits it to this user.
     true
 }

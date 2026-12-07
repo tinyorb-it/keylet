@@ -108,7 +108,7 @@ fn every_kind_roundtrips_and_the_kind_never_changes() {
         assert!(!v.list().iter().find(|s| s.id == id).unwrap().trashed);
     }
     v.trash(&note).unwrap();
-    v.delete_forever(&note).unwrap();
+    v.delete_forever(&note, PW).unwrap();
     assert!(v.get(&note).is_err());
 }
 

@@ -39,7 +39,10 @@ impl ApiError {
 /// "notes too long" becomes "Notes too long."
 fn sentence(s: &str) -> String {
     let mut c = s.trim().chars();
-    let mut out: String = c.next().map(|f| f.to_uppercase().collect()).unwrap_or_default();
+    let mut out: String = c
+        .next()
+        .map(|f| f.to_uppercase().collect())
+        .unwrap_or_default();
     out.push_str(c.as_str());
     if !out.ends_with(['.', '!', '?']) {
         out.push('.');

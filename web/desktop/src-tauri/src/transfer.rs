@@ -35,7 +35,11 @@ impl TransferCounts {
     pub fn sentence(&self) -> String {
         let mut parts: Vec<String> = Vec::new();
         if self.logins > 0 {
-            let mut t = if self.logins == 1 { "1 login".to_owned() } else { format!("{} logins", self.logins) };
+            let mut t = if self.logins == 1 {
+                "1 login".to_owned()
+            } else {
+                format!("{} logins", self.logins)
+            };
             if self.passkeys == 1 {
                 t.push_str(" (1 with a passkey)");
             } else if self.passkeys > 1 {
@@ -45,7 +49,11 @@ impl TransferCounts {
         }
         let mut add = |n: u32, one: &str, many: &str| {
             if n > 0 {
-                parts.push(if n == 1 { format!("1 {one}") } else { format!("{n} {many}") });
+                parts.push(if n == 1 {
+                    format!("1 {one}")
+                } else {
+                    format!("{n} {many}")
+                });
             }
         };
         add(self.notes, "secure note", "secure notes");
@@ -67,7 +75,11 @@ pub fn list(parts: &[String]) -> String {
 }
 
 fn n(c: u32, one: &str, many: &str) -> String {
-    if c == 1 { one.to_owned() } else { format!("{c} {many}") }
+    if c == 1 {
+        one.to_owned()
+    } else {
+        format!("{c} {many}")
+    }
 }
 
 /// Plain sentences for what an import left out of the file.
@@ -75,25 +87,53 @@ pub fn skip_notes(s: &core::ImportSkipped) -> Vec<String> {
     let mut out = Vec::new();
     let was = |c: u32| if c == 1 { "wasn't" } else { "weren't" };
     if s.notes > 0 {
-        out.push(format!("{} {} imported. Keylet can't import notes from this kind of file.", n(s.notes, "1 secure note", "secure notes"), was(s.notes)));
+        out.push(format!(
+            "{} {} imported. Keylet can't import notes from this kind of file.",
+            n(s.notes, "1 secure note", "secure notes"),
+            was(s.notes)
+        ));
     }
     if s.cards > 0 {
-        out.push(format!("{} {} imported. Keylet can't import cards from this kind of file.", n(s.cards, "1 card", "cards"), was(s.cards)));
+        out.push(format!(
+            "{} {} imported. Keylet can't import cards from this kind of file.",
+            n(s.cards, "1 card", "cards"),
+            was(s.cards)
+        ));
     }
     if s.identities > 0 {
-        out.push(format!("{} {} imported. Keylet can't import identities from this kind of file.", n(s.identities, "1 identity", "identities"), was(s.identities)));
+        out.push(format!(
+            "{} {} imported. Keylet can't import identities from this kind of file.",
+            n(s.identities, "1 identity", "identities"),
+            was(s.identities)
+        ));
     }
     if s.ssh_keys > 0 {
-        out.push(format!("{} {} imported. Keylet can't import SSH keys from this kind of file.", n(s.ssh_keys, "1 SSH key", "SSH keys"), was(s.ssh_keys)));
+        out.push(format!(
+            "{} {} imported. Keylet can't import SSH keys from this kind of file.",
+            n(s.ssh_keys, "1 SSH key", "SSH keys"),
+            was(s.ssh_keys)
+        ));
     }
     if s.other_types > 0 {
-        out.push(format!("{} of a kind Keylet doesn't know {} imported.", n(s.other_types, "1 other item", "other items"), was(s.other_types)));
+        out.push(format!(
+            "{} of a kind Keylet doesn't know {} imported.",
+            n(s.other_types, "1 other item", "other items"),
+            was(s.other_types)
+        ));
     }
     if s.empty > 0 {
-        out.push(format!("{} {} skipped.", n(s.empty, "1 empty entry", "empty entries"), if s.empty == 1 { "was" } else { "were" }));
+        out.push(format!(
+            "{} {} skipped.",
+            n(s.empty, "1 empty entry", "empty entries"),
+            if s.empty == 1 { "was" } else { "were" }
+        ));
     }
     if s.too_large > 0 {
-        out.push(format!("{} {} too large to import.", n(s.too_large, "1 entry", "entries"), if s.too_large == 1 { "was" } else { "were" }));
+        out.push(format!(
+            "{} {} too large to import.",
+            n(s.too_large, "1 entry", "entries"),
+            if s.too_large == 1 { "was" } else { "were" }
+        ));
     }
     if s.passkeys_unsupported > 0 {
         out.push(if s.passkeys_unsupported == 1 {
@@ -114,7 +154,10 @@ pub fn skip_notes(s: &core::ImportSkipped) -> Vec<String> {
         out.push(if s.fields_dropped == 1 {
             "1 value, such as a card expiry date, couldn't be read and was left empty.".to_owned()
         } else {
-            format!("{} values, such as card expiry dates, couldn't be read and were left empty.", s.fields_dropped)
+            format!(
+                "{} values, such as card expiry dates, couldn't be read and were left empty.",
+                s.fields_dropped
+            )
         });
     }
     out
@@ -140,7 +183,14 @@ pub fn added(r: &core::ImportResult, file: &TransferCounts) -> String {
         } else {
             format!("{} and ", counts.sentence())
         };
-        return format!("Added {head}{}.", if others == 1 { "1 other item".to_owned() } else { format!("{others} other items") });
+        return format!(
+            "Added {head}{}.",
+            if others == 1 {
+                "1 other item".to_owned()
+            } else {
+                format!("{others} other items")
+            }
+        );
     }
     if counts.items() == 0 && r.collections_added == 0 {
         "Nothing new was added.".to_owned()
@@ -156,7 +206,10 @@ pub fn added_notes(r: &core::ImportResult) -> Vec<String> {
         out.push(if r.duplicates_skipped == 1 {
             "1 login was already in your vault, so it wasn't added again.".to_owned()
         } else {
-            format!("{} logins were already in your vault, so they weren't added again.", r.duplicates_skipped)
+            format!(
+                "{} logins were already in your vault, so they weren't added again.",
+                r.duplicates_skipped
+            )
         });
     }
     if r.invalid_skipped > 0 {
@@ -199,7 +252,11 @@ pub fn left_out(s: &core::ExportSummary) -> Option<String> {
     let mut parts: Vec<String> = Vec::new();
     let mut add = |c: u32, one: &str, many: &str| {
         if c > 0 {
-            parts.push(if c == 1 { format!("1 {one}") } else { format!("{c} {many}") });
+            parts.push(if c == 1 {
+                format!("1 {one}")
+            } else {
+                format!("{c} {many}")
+            });
         }
     };
     add(
@@ -212,13 +269,21 @@ pub fn left_out(s: &core::ExportSummary) -> Option<String> {
         "collection membership (Bitwarden keeps one folder per item)",
         "collection memberships (Bitwarden keeps one folder per item)",
     );
-    add(s.passkeys_left_out, "passkey (CSV can't hold passkeys)", "passkeys (CSV can't hold passkeys)");
+    add(
+        s.passkeys_left_out,
+        "passkey (CSV can't hold passkeys)",
+        "passkeys (CSV can't hold passkeys)",
+    );
     add(
         s.unknown_fields_left_out,
         "item with fields this version of Keylet doesn't know",
         "items with fields this version of Keylet doesn't know",
     );
-    add(s.trashed_left_out, "item or collection in the Trash", "items and collections in the Trash");
+    add(
+        s.trashed_left_out,
+        "item or collection in the Trash",
+        "items and collections in the Trash",
+    );
     if parts.is_empty() {
         None
     } else {
@@ -249,16 +314,37 @@ mod tests {
 
     #[test]
     fn counts_read_like_the_mac() {
-        let c = TransferCounts { logins: 12, passkeys: 2, notes: 3, cards: 2, identities: 1, ssh_keys: 1, collections: 4 };
-        assert_eq!(c.sentence(), "12 logins (2 with a passkey), 3 secure notes, 2 cards, 1 identity, 1 SSH key and 4 collections");
+        let c = TransferCounts {
+            logins: 12,
+            passkeys: 2,
+            notes: 3,
+            cards: 2,
+            identities: 1,
+            ssh_keys: 1,
+            collections: 4,
+        };
+        assert_eq!(
+            c.sentence(),
+            "12 logins (2 with a passkey), 3 secure notes, 2 cards, 1 identity, 1 SSH key and 4 collections"
+        );
         assert_eq!(TransferCounts::default().sentence(), "nothing");
-        assert_eq!(TransferCounts { logins: 1, ..Default::default() }.sentence(), "1 login");
+        assert_eq!(
+            TransferCounts {
+                logins: 1,
+                ..Default::default()
+            }
+            .sentence(),
+            "1 login"
+        );
         assert_eq!((c.items(), c.other_items()), (19, 7));
     }
 
     #[test]
     fn an_export_says_what_it_wrote_and_what_it_left_out() {
-        assert_eq!(exported(&summary()), "Exported 12 logins (2 with a passkey), 3 secure notes, 1 identity and 4 collections.");
+        assert_eq!(
+            exported(&summary()),
+            "Exported 12 logins (2 with a passkey), 3 secure notes, 1 identity and 4 collections."
+        );
         assert_eq!(left_out(&summary()), None);
         let mut s = summary();
         s.items_left_out = 2;
@@ -268,13 +354,25 @@ mod tests {
             left_out(&s).unwrap(),
             "Left out: 2 items the format can't hold (cards, identities and SSH keys don't fit in CSV), 3 collection memberships (Bitwarden keeps one folder per item) and 1 passkey (CSV can't hold passkeys)."
         );
-        let empty = core::ExportSummary { logins: 0, passkeys: 0, notes: 0, identities: 0, collections: 0, ..summary() };
+        let empty = core::ExportSummary {
+            logins: 0,
+            passkeys: 0,
+            notes: 0,
+            identities: 0,
+            collections: 0,
+            ..summary()
+        };
         assert_eq!(exported(&empty), "Exported nothing.");
     }
 
     #[test]
     fn an_import_says_what_came_in() {
-        let file = TransferCounts { logins: 12, notes: 3, collections: 4, ..Default::default() };
+        let file = TransferCounts {
+            logins: 12,
+            notes: 3,
+            collections: 4,
+            ..Default::default()
+        };
         let r = core::ImportResult {
             added: 12,
             passkeys_already_present: 0,
@@ -284,12 +382,34 @@ mod tests {
             collections_skipped: 0,
             invalid_skipped: 0,
         };
-        assert_eq!(added(&r, &file), "Added 12 logins, 3 secure notes and 4 collections.");
-        assert_eq!(added_notes(&r), vec!["1 login was already in your vault, so it wasn't added again."]);
-        let partial = core::ImportResult { other_items_added: 2, invalid_skipped: 1, ..r };
-        assert_eq!(added(&partial, &file), "Added 12 logins and 4 collections and 2 other items.");
-        let none = core::ImportResult { added: 0, other_items_added: 0, collections_added: 0, duplicates_skipped: 0, ..r };
-        assert_eq!(added(&none, &TransferCounts::default()), "Nothing new was added.");
+        assert_eq!(
+            added(&r, &file),
+            "Added 12 logins, 3 secure notes and 4 collections."
+        );
+        assert_eq!(
+            added_notes(&r),
+            vec!["1 login was already in your vault, so it wasn't added again."]
+        );
+        let partial = core::ImportResult {
+            other_items_added: 2,
+            invalid_skipped: 1,
+            ..r
+        };
+        assert_eq!(
+            added(&partial, &file),
+            "Added 12 logins and 4 collections and 2 other items."
+        );
+        let none = core::ImportResult {
+            added: 0,
+            other_items_added: 0,
+            collections_added: 0,
+            duplicates_skipped: 0,
+            ..r
+        };
+        assert_eq!(
+            added(&none, &TransferCounts::default()),
+            "Nothing new was added."
+        );
     }
 
     #[test]
@@ -307,10 +427,19 @@ mod tests {
             fields_dropped: 3,
         };
         let lines = skip_notes(&s);
-        assert_eq!(lines[0], "2 secure notes weren't imported. Keylet can't import notes from this kind of file.");
-        assert_eq!(lines[1], "1 card wasn't imported. Keylet can't import cards from this kind of file.");
+        assert_eq!(
+            lines[0],
+            "2 secure notes weren't imported. Keylet can't import notes from this kind of file."
+        );
+        assert_eq!(
+            lines[1],
+            "1 card wasn't imported. Keylet can't import cards from this kind of file."
+        );
         assert_eq!(lines[2], "1 empty entry was skipped.");
         assert!(lines[3].starts_with("1 item wasn't imported because its details weren't usable"));
-        assert_eq!(lines[4], "3 values, such as card expiry dates, couldn't be read and were left empty.");
+        assert_eq!(
+            lines[4],
+            "3 values, such as card expiry dates, couldn't be read and were left empty."
+        );
     }
 }

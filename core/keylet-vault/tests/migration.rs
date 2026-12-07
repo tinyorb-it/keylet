@@ -289,7 +289,10 @@ fn other_keys_open_read_only() {
     assert!(matches!(v.update(&id, changed), Err(Error::ReadOnly)));
     assert!(matches!(v.trash(&id), Err(Error::ReadOnly)));
     assert!(matches!(v.restore(&id), Err(Error::ReadOnly)));
-    assert!(matches!(v.delete_forever(&id), Err(Error::ReadOnly)));
+    assert!(matches!(
+        v.delete_forever(&id, PASSWORD),
+        Err(Error::ReadOnly)
+    ));
     assert_eq!(vv(&v), 6);
     assert_items_intact(&v);
     drop(v);

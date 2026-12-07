@@ -19,7 +19,7 @@ Every command except `vault_status create_vault unlock unlock_quick recover sett
 - `search(query, limit?) -> ItemSummary[]` ranked, default 50.
 - `get_item(itemId) -> ItemDetail`; errs `not_found`.
 - `add_item(draft: ItemDraft) -> ItemDetail`; `update_item(itemId, draft) -> ItemDetail` (omitted password/totpSecret = unchanged, "" = clear).
-- `trash(itemId)`, `restore(itemId)`, `delete_forever(itemId)`, `empty_trash() -> count`.
+- `trash(itemId)`, `restore(itemId)`, `delete_forever(itemId, password)`, `empty_trash(password?) -> count`. Deleting an item for good needs the master password (ADR 0010 R2; `wrong_password` if it is wrong, with the unlock back-off). `empty_trash` needs it when any item is in the Trash (one check for all of them); a Trash of only collections needs none, and `collection_delete_forever` needs none.
 - Bulk selection (round 8, #29): `trash_many(itemIds) -> count` moves each login to the Trash, `favorite_many(itemIds, on) -> count` stars (`on`) or un-stars each. The first failure (`not_found` for a login that is gone, `locked`) stops with that error and the ones before it stay done, so the UI reloads the list either way; a login already in that state counts as handled. Export of a subset is not in the core, so the list does not offer it.
 - `copy_field(itemId, field: username|password|totp|url|notes|body|cardnumber|cardcode|nationalid|passport|license) -> ()`; errs `not_found`, `bad_request` (field empty or not on that kind).
 - `reveal_field(itemId, field) -> string`.

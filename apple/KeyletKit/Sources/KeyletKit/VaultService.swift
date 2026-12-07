@@ -402,7 +402,15 @@ public actor VaultService {
     }
     public func trash(id: String) throws { try call { try $0.trash(id: id) } }
     public func restore(id: String) throws { try call { try $0.restore(id: id) } }
-    public func deleteForever(id: String) throws { try call { try $0.deleteForever(id: id) } }
+    /// Needs the master password (ADR 0010 R2); a wrong one counts toward the same back-off as unlocking.
+    public func deleteForever(id: String, password: String) throws {
+        try call { try $0.deleteForever(id: id, password: password) }
+    }
+
+    /// `deleteForever` for several logins under one password check ("Empty Trash").
+    public func deleteForeverMany(ids: [String], password: String) throws {
+        try call { try $0.deleteForeverMany(ids: ids, password: password) }
+    }
 
     /// The current one-time code for an item, or `nil` if it has no TOTP secret.
     /// Computed inside the Rust core; the secret never reaches Swift.

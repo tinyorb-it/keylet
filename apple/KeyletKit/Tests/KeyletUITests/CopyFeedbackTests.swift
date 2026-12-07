@@ -84,7 +84,7 @@ import KeyletKit
 
             await model.trash(id: id)
             #expect(rec.played.last == .delete)
-            await model.deleteForever(id: id)
+            _ = await model.deleteForever(id: id, password: "correct horse battery staple")
             #expect(rec.played.suffix(2) == [.delete, .delete])
         }
     }

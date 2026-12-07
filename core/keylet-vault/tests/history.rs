@@ -174,7 +174,7 @@ fn unknown_trashed_and_deleted_items() {
         values(&v.item_history(&id).unwrap(), HistoryField::Password),
         ["pw0"]
     );
-    v.delete_forever(&id).unwrap();
+    v.delete_forever(&id, PW).unwrap();
     assert!(matches!(v.item_history(&id), Err(Error::NotFound)));
 }
 

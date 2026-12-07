@@ -1588,15 +1588,30 @@ public final class AppModel {
         if ok && changed > 0 { Haptics.play(.save) }
         return changed
     }
-    public func deleteForever(id: String) async { if await mutate({ try await $0.deleteForever(id: id) }) { Haptics.play(.delete) } }
+    /// Deletes one trashed login for good. Needs the master password (ADR 0010 R2), with the same back-off as unlocking.
+    /// True if it went through.
+    public func deleteForever(id: String, password: String) async -> Bool {
+        let ok = await passwordGated { try await $0.deleteForever(id: id, password: password) }
+        if ok { Haptics.play(.delete) }
+        return ok
+    }
 
-    /// Deletes forever every login currently in the Trash, then refreshes.
-    public func emptyTrash() async {
+    /// Deletes forever every login and collection currently in the Trash, then refreshes. Logins need the master
+    /// password (one check for all of them); a Trash of only collections needs none, so `password` may be nil then.
+    /// True if it went through.
+    @discardableResult
+    public func emptyTrash(password: String?) async -> Bool {
         let ids = trashedItems.map(\.id)
         let collectionIDs = trashedCollections.map(\.id)
-        guard !ids.isEmpty || !collectionIDs.isEmpty else { return }
-        await mutate { service in
-            for id in ids { try await service.deleteForever(id: id) }
+        guard !ids.isEmpty || !collectionIDs.isEmpty else { return true }
+        if ids.isEmpty {
+            return await mutate { service in
+                for id in collectionIDs { try await service.deleteCollectionForever(id: id) }
+            }
+        }
+        guard let password else { return false }
+        return await passwordGated { service in
+            try await service.deleteForeverMany(ids: ids, password: password)
             for id in collectionIDs { try await service.deleteCollectionForever(id: id) }
         }
     }

@@ -106,11 +106,7 @@ impl Eraser {
         let mut failed: Vec<String> = Vec::new();
 
         // The key first: with it gone, no copy of a Hello blob can be opened again.
-        if self
-            .hello
-            .delete(&hello_credential_name(vault_id))
-            .is_err()
-        {
+        if self.hello.delete(&hello_credential_name(vault_id)).is_err() {
             failed.push("Windows Hello key".to_owned());
         }
 
@@ -124,7 +120,9 @@ impl Eraser {
             }
         }
         remove(
-            &self.dir.join(format!(".keylet-quick-state-{vault_id}.json")),
+            &self
+                .dir
+                .join(format!(".keylet-quick-state-{vault_id}.json")),
             "quick unlock settings",
             &mut failed,
         );
@@ -205,11 +203,7 @@ pub(crate) mod fake {
     impl HelloKey for FakeHello {
         fn delete(&self, credential_name: &str) -> Result<(), String> {
             self.asked.lock().unwrap().push(credential_name.to_owned());
-            if self.fail {
-                Err("no".into())
-            } else {
-                Ok(())
-            }
+            if self.fail { Err("no".into()) } else { Ok(()) }
         }
     }
 }
@@ -259,7 +253,9 @@ mod tests {
         let vault = d.path().join("vault.keyletdb");
         let made = litter(d.path(), &icons);
         // Another vault's files and the settings stay.
-        let other = d.path().join(".keylet-device-keys-ffeeddccbbaa99887766554433221100.bin");
+        let other = d
+            .path()
+            .join(".keylet-device-keys-ffeeddccbbaa99887766554433221100.bin");
         std::fs::write(&other, b"x").unwrap();
         let hello = Arc::new(FakeHello::default());
         let e = Eraser::new(d.path().to_path_buf(), icons.clone(), hello.clone());

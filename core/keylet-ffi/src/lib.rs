@@ -1511,9 +1511,25 @@ impl KeyletVault {
         self.with_unlocked(|v| v.restore(&raw))
     }
 
-    pub fn delete_forever(&self, id: String) -> Result<(), KeyletError> {
+    /// Permanently deletes an item on every device. Needs the master password (ADR 0010 R2): a
+    /// wrong one is `WrongPassword` and counts toward the same back-off as unlocking.
+    pub fn delete_forever(&self, id: String, password: String) -> Result<(), KeyletError> {
         let raw = parse_id(&id)?;
-        self.with_unlocked(|v| v.delete_forever(&raw))
+        self.with_unlocked(|v| v.delete_forever(&raw, &password))
+    }
+
+    /// `delete_forever` for several items under one password check ("Empty Trash"). Nothing is
+    /// deleted if the password is wrong or an id is unknown.
+    pub fn delete_forever_many(
+        &self,
+        ids: Vec<String>,
+        password: String,
+    ) -> Result<(), KeyletError> {
+        let raw = ids
+            .iter()
+            .map(|i| parse_id(i))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.with_unlocked(|v| v.delete_forever_many(&raw, &password))
     }
 
     /// Current TOTP code for an item, computed in Rust. `None` if the item has no TOTP secret.
@@ -2666,7 +2682,13 @@ mod tests {
         v.trash(id.clone()).unwrap();
         assert!(v.list().unwrap()[0].trashed);
         v.restore(id.clone()).unwrap();
-        v.delete_forever(id.clone()).unwrap();
+        assert!(matches!(
+            v.delete_forever(id.clone(), "nope".into()),
+            Err(KeyletError::WrongPassword)
+        ));
+        assert_eq!(v.get(id.clone()).unwrap().title, "Renamed");
+        v.delete_forever(id.clone(), "correct horse".into())
+            .unwrap();
         assert!(matches!(v.get(id), Err(KeyletError::NotFound)));
         assert!(matches!(
             v.get("zz".into()),

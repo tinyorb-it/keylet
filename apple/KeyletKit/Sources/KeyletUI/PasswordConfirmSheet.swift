@@ -1,8 +1,8 @@
 import SwiftUI
 import KeyletKit
 
-// The master-password check for deleting for good (ADR 0010 C and D): one sheet for "Delete existing history…" and
-// "Remove this and older values". It says what goes and what stays, asks for the
+// The master-password check for deleting for good (ADR 0010 C, D and R2): one sheet for "Delete existing history…",
+// "Remove this and older values", "Delete Forever" and "Empty Trash". It says what goes and what stays, asks for the
 // master password and nothing else, and uses the same back-off as unlocking. Mirrors RemoveDeviceSheet.
 
 /// What the sheet is confirming. Identifiable so a sheet can present it with `.sheet(item:)`.
@@ -12,6 +12,10 @@ struct PasswordConfirmRequest: Identifiable {
         case all
         /// One value and all older values of its field.
         case valueAndOlder(itemID: String, entry: HistoryValue, fieldTitle: String)
+        /// One trashed item, for good (ADR 0010 R2).
+        case deleteItem(id: String, kindName: String)
+        /// Everything in the Trash, for good.
+        case emptyTrash(items: Int, collections: Int)
     }
     let id = UUID()
     let kind: Kind
@@ -20,18 +24,24 @@ struct PasswordConfirmRequest: Identifiable {
         switch kind {
         case .all: "Delete existing history?"
         case .valueAndOlder(_, _, let field): "Remove this \(field.lowercased()) and older ones?"
+        case .deleteItem(_, let kind): "Delete this \(kind) forever?"
+        case .emptyTrash: "Empty the Trash?"
         }
     }
     var body: String {
         switch kind {
         case .all: AccountHistory.deleteAllBody
         case .valueAndOlder: AccountHistory.removeValueBody
+        case .deleteItem: AccountHistory.deleteForeverBody
+        case .emptyTrash(let items, let collections): AccountHistory.emptyTrashBody(items: items, collections: collections)
         }
     }
     var confirmTitle: String {
         switch kind {
         case .all: "Delete History"
         case .valueAndOlder: "Remove"
+        case .deleteItem: "Delete Forever"
+        case .emptyTrash: "Empty Trash"
         }
     }
 }
@@ -120,6 +130,10 @@ struct PasswordConfirmSheet: View {
                 ok = await model.deleteAccountHistory(password: pw)
             case .valueAndOlder(let itemID, let entry, _):
                 ok = await model.removeHistoryValueAndOlder(itemID: itemID, entry: entry, password: pw)
+            case .deleteItem(let id, _):
+                ok = await model.deleteForever(id: id, password: pw)
+            case .emptyTrash:
+                ok = await model.emptyTrash(password: pw)
             }
             if ok {
                 password = ""

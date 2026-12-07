@@ -262,7 +262,10 @@ mod tests {
         let base = Settings::default();
         let a = base.with_blocked("https://www.Example.com/login").unwrap();
         assert_eq!(a.blocked_sites, ["example.com"]);
-        assert_eq!(a.with_blocked("shop.example.com").unwrap_err().message, "Already blocked.");
+        assert_eq!(
+            a.with_blocked("shop.example.com").unwrap_err().message,
+            "Already blocked."
+        );
         assert_eq!(
             base.with_blocked("nope").unwrap_err().message,
             "Enter a website, like example.com."
@@ -271,7 +274,9 @@ mod tests {
         assert_eq!(b.blocked_sites, ["example.com", "zed.org"]);
         assert_eq!(b.without_blocked("example.com").blocked_sites, ["zed.org"]);
         let full = Settings {
-            blocked_sites: (0..blocked_sites::LIMIT).map(|i| format!("a{i}.com")).collect(),
+            blocked_sites: (0..blocked_sites::LIMIT)
+                .map(|i| format!("a{i}.com"))
+                .collect(),
             ..Settings::default()
         };
         assert_eq!(

@@ -291,13 +291,17 @@ pub async fn restore(state: State<'_, AppState>, item_id: String) -> ApiResult<(
 }
 
 #[tauri::command]
-pub async fn delete_forever(state: State<'_, AppState>, item_id: String) -> ApiResult<()> {
-    run(&state, move |s| s.delete_forever(item_id)).await
+pub async fn delete_forever(
+    state: State<'_, AppState>,
+    item_id: String,
+    password: String,
+) -> ApiResult<()> {
+    run(&state, move |s| s.delete_forever(item_id, password)).await
 }
 
 #[tauri::command]
-pub async fn empty_trash(state: State<'_, AppState>) -> ApiResult<u32> {
-    run(&state, |s| s.empty_trash()).await
+pub async fn empty_trash(state: State<'_, AppState>, password: Option<String>) -> ApiResult<u32> {
+    run(&state, move |s| s.empty_trash(password)).await
 }
 
 #[tauri::command]

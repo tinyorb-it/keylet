@@ -287,8 +287,10 @@ export const trashMany = (itemIds: string[]) => call<number>("trash_many", { ite
 /** Stars (`on`) or un-stars each item, of any kind. Resolves to how many were handled. */
 export const favoriteMany = (itemIds: string[], on: boolean) => call<number>("favorite_many", { itemIds, on });
 export const restore = (itemId: string) => call<void>("restore", { itemId });
-export const deleteForever = (itemId: string) => call<void>("delete_forever", { itemId });
-export const emptyTrash = () => call<number>("empty_trash");
+/** Needs the master password (ADR 0010 R2); a wrong one is `wrong_password`. */
+export const deleteForever = (itemId: string, password: string) => call<void>("delete_forever", { itemId, password });
+/** Items in the Trash need the master password; a Trash of only collections does not. */
+export const emptyTrash = (password?: string) => call<number>("empty_trash", { password: password ?? null });
 
 /** Copies in Rust (clipboard excluded from history, auto-cleared). The value never reaches JS. */
 export const copyField = (itemId: string, field: Field) => call<void>("copy_field", { itemId, field });

@@ -22,8 +22,8 @@ use crate::transfer::{self, TransferCounts};
 use crate::wipe::{Eraser, HelloKey, SystemHello};
 use keylet_ext_host::{BridgeCore, ExtStore, ServerConfig, ServerHandle, UsageStore};
 use keylet_ffi::{
-    self as core, DeviceMetaRecord, ExportFormat, KdfClass, KeyletError, KeyletVault, PendingImport,
-    SyncReportRecord,
+    self as core, DeviceMetaRecord, ExportFormat, KdfClass, KeyletError, KeyletVault,
+    PendingImport, SyncReportRecord,
 };
 use keylet_pair::code::WordCode;
 use std::collections::HashMap;
@@ -305,11 +305,7 @@ impl AppState {
     fn unlocked_event(&self) {
         self.touch();
         self.0.unlocked_at.store(now_ms(), Ordering::Relaxed);
-        *self
-            .0
-            .remote_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
+        *self.0.remote_lock.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.sync_passkeys_async();
         self.invalidate_sync();
         self.kick_sync();
@@ -484,11 +480,8 @@ impl AppState {
             // Whatever sheet was open is gone with the lock; a lock that waited for it is now
             // done, and the unlock screen says who asked for it.
             if let Ok(Some(rec)) = v.set_admin_sheet_open(false) {
-                *self
-                    .0
-                    .remote_lock
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner()) = Some(RemoteLockNotice::from_core(&rec));
+                *self.0.remote_lock.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(RemoteLockNotice::from_core(&rec));
                 let _ = v.take_remote_lock();
             }
         }
@@ -770,9 +763,15 @@ impl AppState {
 
     /// Makes an ed25519 key in the core. `comment` is published wherever the public key goes;
     /// it defaults to the title.
-    pub fn ssh_key_generate(&self, title: String, comment: Option<String>) -> ApiResult<ItemDetail> {
+    pub fn ssh_key_generate(
+        &self,
+        title: String,
+        comment: Option<String>,
+    ) -> ApiResult<ItemDetail> {
         let v = self.open_vault()?;
-        let comment = comment.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        let comment = comment
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty());
         let id = v.ssh_key_generate(title.trim().to_owned(), comment)?;
         self.kick_sync();
         Self::detail_of(&v, &id)
@@ -789,7 +788,9 @@ impl AppState {
         comment: Option<String>,
     ) -> ApiResult<ItemDetail> {
         let v = self.open_vault()?;
-        let comment = comment.map(|c| c.trim().to_owned()).filter(|c| !c.is_empty());
+        let comment = comment
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty());
         let passphrase = passphrase.filter(|p| !p.is_empty());
         let id = v.ssh_key_import(title.trim().to_owned(), private_key, passphrase, comment)?;
         self.kick_sync();
@@ -978,21 +979,42 @@ impl AppState {
         Ok(())
     }
 
-    pub fn delete_forever(&self, id: String) -> ApiResult<()> {
-        self.open_vault()?.delete_forever(id)?;
+    /// "Delete forever" needs the master password (ADR 0010 R2); a wrong one counts toward the same
+    /// back-off as unlocking.
+    pub fn delete_forever(&self, id: String, password: String) -> ApiResult<()> {
+        let password = Zeroizing::new(password);
+        self.open_vault()?.delete_forever(id, (*password).clone())?;
         self.passkeys_changed();
         Ok(())
     }
 
-    pub fn empty_trash(&self) -> ApiResult<u32> {
+    /// Items need the master password (one check for all of them); a Trash that holds only
+    /// collections does not.
+    pub fn empty_trash(&self, password: Option<String>) -> ApiResult<u32> {
+        let password = password.map(Zeroizing::new);
         let v = self.open_vault()?;
+        let ids: Vec<String> = v
+            .list()?
+            .into_iter()
+            .filter(|r| r.trashed)
+            .map(|r| r.id)
+            .collect();
         let mut n = 0;
-        for r in v.list()?.into_iter().filter(|r| r.trashed) {
-            v.delete_forever(r.id)?;
-            n += 1;
+        if !ids.is_empty() {
+            let Some(password) = password else {
+                return Err(ApiError::bad_request(
+                    "Enter your master password to delete items for good.",
+                ));
+            };
+            n += ids.len() as u32;
+            v.delete_forever_many(ids, (*password).clone())?;
         }
         // Collections in the Trash go too; their items were never touched.
-        for c in v.collections()?.into_iter().filter(|c| c.trashed_ms.is_some()) {
+        for c in v
+            .collections()?
+            .into_iter()
+            .filter(|c| c.trashed_ms.is_some())
+        {
             v.delete_collection_forever(c.id)?;
             n += 1;
         }
@@ -1034,7 +1056,14 @@ impl AppState {
             core::ItemKind::Note => {
                 let b = v.get_note(id.clone())?;
                 if b.favorite != on {
-                    v.update_note(id, core::NoteInput { title: b.title, body: b.body, favorite: on })?;
+                    v.update_note(
+                        id,
+                        core::NoteInput {
+                            title: b.title,
+                            body: b.body,
+                            favorite: on,
+                        },
+                    )?;
                 }
             }
             core::ItemKind::Card => {
@@ -1861,11 +1890,8 @@ impl AppState {
         }
         self.0.hub.clear_clipboard();
         self.0.shell.hide_pocket();
-        *self
-            .0
-            .remote_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = Some(RemoteLockNotice::from_core(rec));
+        *self.0.remote_lock.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(RemoteLockNotice::from_core(rec));
         let _ = self.lock();
     }
 
@@ -1915,11 +1941,7 @@ impl AppState {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
-        *self
-            .0
-            .remote_lock
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = None;
+        *self.0.remote_lock.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(ext) = self
             .0
             .ext
@@ -1939,16 +1961,13 @@ impl AppState {
         }
         self.post_wiped_report();
         self.0.shell.emit("vault-locked", serde_json::Value::Null);
-        self.0
-            .shell
-            .emit("vault-removed", serde_json::Value::Null);
+        self.0.shell.emit("vault-removed", serde_json::Value::Null);
     }
 
     /// The signed `wiped` report goes to the sync server once, best effort: the answers don't
     /// matter (section 3, step 4).
     fn post_wiped_report(&self) {
-        let (Some(server), Some(v), Some(d)) =
-            (self.server(), self.0.slot.handle(), self.driver())
+        let (Some(server), Some(v), Some(d)) = (self.server(), self.0.slot.handle(), self.driver())
         else {
             return;
         };
@@ -2617,7 +2636,7 @@ mod tests {
         );
         s.restore(a.summary.id.clone()).unwrap();
         s.trash(a.summary.id.clone()).unwrap();
-        assert_eq!(s.empty_trash().unwrap(), 1);
+        assert_eq!(s.empty_trash(Some("correct horse".into())).unwrap(), 1);
         assert_eq!(s.get_item(a.summary.id).unwrap_err().code, "not_found");
 
         // password checks
@@ -3196,8 +3215,15 @@ mod tests {
         assert_eq!(a.devices().unwrap().len(), 2);
         assert_eq!(b.devices().unwrap().len(), 2);
         // The first new kind made on either PC warns about the other one, once (ADR 0011 section 7).
-        let notice = a.new_types_notice().unwrap().expect("a second device is warned about");
-        assert!(notice.message.contains("may not have updated Keylet"), "{}", notice.message);
+        let notice = a
+            .new_types_notice()
+            .unwrap()
+            .expect("a second device is warned about");
+        assert!(
+            notice.message.contains("may not have updated Keylet"),
+            "{}",
+            notice.message
+        );
         assert!(a.settings().new_types_notice_shown);
         assert_eq!(a.new_types_notice().unwrap(), None, "only once");
         assert!(b.new_types_notice().unwrap().is_some(), "it is kept per PC");

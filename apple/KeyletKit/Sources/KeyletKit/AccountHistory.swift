@@ -58,6 +58,20 @@ public enum AccountHistory {
     public static let removeValueBody =
         "This removes this value and every older value of this field, including earlier copies of it from a restore. The same value in other fields or logins, and the current value, aren't touched. To remove the current value, change it first. It can't be undone."
 
+    /// What "Delete Forever" says (ADR 0010 R2): the item and its history go together, and it takes the master password.
+    public static let deleteForeverBody =
+        "This deletes it and its history for good, on every device that syncs. It can't be undone. Copies on devices that haven't updated Keylet, in Recovery Kit backups and in Keylet Sync data the server hasn't expired remain until they update or expire."
+
+    /// What "Empty Trash" says: how many go, and the same limits.
+    public static func emptyTrashBody(items: Int, collections: Int) -> String {
+        var parts: [String] = []
+        if items > 0 { parts.append(items == 1 ? "1 item" : "\(items) items") }
+        if collections > 0 { parts.append(collections == 1 ? "1 collection" : "\(collections) collections") }
+        let what = parts.joined(separator: " and ")
+        return "This deletes \(what) in the Trash, and the history of the items, for good. It can't be undone. " +
+            "Copies on devices that haven't updated Keylet, in Recovery Kit backups and in Keylet Sync data the server hasn't expired remain until they update or expire."
+    }
+
     /// The order a person reads a login in.
     private static let order: [HistoryFieldRecord] = [.username, .password, .totp, .urls, .notes, .title]
 

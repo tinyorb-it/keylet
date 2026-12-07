@@ -69,6 +69,8 @@ private struct VaultBrowser: View {
     let model: AppModel
     @State private var scope = ListScope.filter(.all)
     @State private var selection: String?
+    /// Whether "Empty Trash…" asked for the master password (the Trash held logins when it was chosen).
+    @State private var emptyTrashNeedsPassword = false
     @State private var query = ""
     @State private var hits: [ItemSummary]?
     @FocusState private var searchFocused: Bool
@@ -155,12 +157,35 @@ private struct VaultBrowser: View {
         }
         .focusedSceneValue(\.selectedVaultItem, selectedItem)
         .focusedSceneValue(\.vaultScope, $scope)
-        .confirmationDialog("Empty the Trash?", isPresented: $model.emptyTrashRequested) {
+        // Deleting logins for good needs the master password (ADR 0010 R2); a Trash of only collections does not. Which
+        // one is decided when "Empty Trash…" is chosen, so the refresh after it can't flip the other dialog open.
+        .onChange(of: model.emptyTrashRequested) {
+            if model.emptyTrashRequested { emptyTrashNeedsPassword = !model.trashedItems.isEmpty }
+        }
+        .sheet(isPresented: Binding(
+            get: { model.emptyTrashRequested && emptyTrashNeedsPassword },
+            set: { if !$0 { model.emptyTrashRequested = false } })
+        ) {
+            PasswordConfirmSheet(
+                model: model,
+                request: PasswordConfirmRequest(kind: .emptyTrash(
+                    items: model.trashedItems.count, collections: model.trashedCollections.count)),
+                cancel: { model.emptyTrashRequested = false }
+            ) {
+                model.emptyTrashRequested = false
+                selection = nil
+            }
+            .tint(KeyletTokens.Colors.lining)
+        }
+        .confirmationDialog("Empty the Trash?", isPresented: Binding(
+            get: { model.emptyTrashRequested && !emptyTrashNeedsPassword },
+            set: { if !$0 { model.emptyTrashRequested = false } })
+        ) {
             Button("Empty Trash", role: .destructive) {
-                Task { await model.emptyTrash(); selection = nil }
+                Task { await model.emptyTrash(password: nil); selection = nil }
             }
         } message: {
-            Text(Self.emptyTrashSentence(items: model.trashedItems.count, collections: model.trashedCollections.count))
+            Text(AccountHistory.emptyTrashBody(items: 0, collections: model.trashedCollections.count))
         }
         .sheet(item: $model.editorRequest) { request in
             VStack(alignment: .leading, spacing: 0) {
@@ -236,13 +261,6 @@ private struct VaultBrowser: View {
         .onChange(of: model.liveCollections.map(\.id)) { _, ids in
             if case .collection(let id) = scope, !ids.contains(id) { scope = .filter(.all) }
         }
-    }
-
-    static func emptyTrashSentence(items: Int, collections: Int) -> String {
-        var parts: [String] = []
-        if items > 0 { parts.append("\(items) \(items == 1 ? "item" : "items")") }
-        if collections > 0 { parts.append("\(collections) \(collections == 1 ? "collection" : "collections")") }
-        return "Deletes \(parts.joined(separator: " and ")) forever. This can't be undone."
     }
 
     // MARK: Toolbar

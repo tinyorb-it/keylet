@@ -291,7 +291,7 @@ import KeyletKit
         _ = await m.setCollections(ids: [note], add: [a])
         _ = await m.trashCollection(id: a)
         await m.trash(id: note)
-        await m.emptyTrash()
+        _ = await m.emptyTrash(password: password)
         #expect(m.collections.isEmpty && m.trashedItems.isEmpty)
     }
 

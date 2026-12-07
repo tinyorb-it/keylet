@@ -29,6 +29,7 @@
   import Menu, { type MenuItem } from "./Menu.svelte";
   import MidText from "./MidText.svelte";
   import Modal from "./Modal.svelte";
+  import Reauth from "./Reauth.svelte";
   import Morph from "./Morph.svelte";
   import Mono from "./Mono.svelte";
   import Ring from "./Ring.svelte";
@@ -311,19 +312,26 @@
       }
     } else if (await guard(() => restore(id))) advance(id);
   }
+  /** A collection in the Trash goes without a password; an item needs one (`doDeleteItem`, ADR 0010 R2). */
   async function doDelete() {
     const id = confirmDel;
     confirmDel = null;
     if (!id) return;
-    if (trashColls.some((c) => c.id === id)) {
-      if (await guard(() => collectionDeleteForever(id))) {
-        userClosed = false;
-        await load(null);
-      }
-    } else if (await guard(() => deleteForever(id))) advance(id);
+    if (await guard(() => collectionDeleteForever(id))) {
+      userClosed = false;
+      await load(null);
+    }
   }
-  async function doEmpty() {
-    await emptyTrash();
+  /** Run by the master-password prompt; a wrong password throws and the prompt stays open. */
+  async function doDeleteItem(password: string) {
+    const id = confirmDel;
+    if (!id) return;
+    await deleteForever(id, password);
+    confirmDel = null;
+    advance(id);
+  }
+  async function doEmpty(password?: string) {
+    await emptyTrash(password);
     rows = [];
     selId = null;
     await refreshScopes();
@@ -807,7 +815,7 @@
 {/if}
 
 {#if dlg}
-  <Dialogs kind={dlg} onclose={() => (dlg = null)} onchanged={() => void load(selId)} onempty={doEmpty} />
+  <Dialogs kind={dlg} onclose={() => (dlg = null)} onchanged={() => void load(selId)} onempty={doEmpty} trashHasItems={rows.length > 0} />
 {/if}
 {#if genOpen}
   <div class="gen-host"><Generator onclose={() => (genOpen = false)} /></div>
@@ -829,10 +837,12 @@
     </div>
   </Modal>
 {/if}
-{#if confirmDel}
+{#if confirmDel && !trashColls.some((c) => c.id === confirmDel)}
+  <Reauth title="Delete forever" body="This item is deleted for good, with its history, on every device. This can't be undone. Enter your master password to confirm." action="Delete forever" onclose={() => (confirmDel = null)} run={doDeleteItem} />
+{:else if confirmDel}
   <Modal title="Delete forever" onclose={() => (confirmDel = null)}>
     <div class="mform">
-      <p>{trashColls.some((c) => c.id === confirmDel) ? "This collection is deleted for good. The items in it stay in your vault." : "This item is deleted for good. This can't be undone."}</p>
+      <p>This collection is deleted for good. The items in it stay in your vault.</p>
       <div class="confirm-actions">
         <button class="secondary" onclick={() => (confirmDel = null)}>Cancel</button>
         <button class="primary danger-fill" onclick={doDelete}>Delete forever</button>

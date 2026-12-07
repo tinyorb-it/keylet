@@ -261,14 +261,14 @@ struct ItemDetailActions: ViewModifier {
     let model: AppModel
     let item: ItemSummary
     let onGone: () -> Void
-    @State private var confirmDelete = false
+    @State private var deleteRequest: PasswordConfirmRequest?
 
     func body(content: Content) -> some View {
         content
             .onChange(of: model.deleteForeverRequest) {
                 if model.deleteForeverRequest?.id == item.id {
                     model.deleteForeverRequest = nil
-                    if item.trashed && model.canEdit { confirmDelete = true }
+                    if item.trashed && model.canEdit { askDelete() }
                 }
             }
             #if os(macOS)
@@ -278,13 +278,19 @@ struct ItemDetailActions: ViewModifier {
             // toolbar, so there is nothing to blend: no band.
             .scrollEdgeEffectHidden(true, for: .top)
             #endif
-            .confirmationDialog("Delete this \(item.kind.singular.lowercased()) forever?", isPresented: $confirmDelete) {
-                Button("Delete Forever", role: .destructive) {
-                    Task { await model.deleteForever(id: item.id); onGone() }
+            // Deleting for good needs the master password (ADR 0010 R2): the prompt is the confirmation.
+            .sheet(item: $deleteRequest) { request in
+                PasswordConfirmSheet(model: model, request: request, cancel: { deleteRequest = nil }) {
+                    deleteRequest = nil
+                    onGone()
                 }
-            } message: {
-                Text("This can't be undone.")
+                .tint(KeyletTokens.Colors.lining)
             }
+    }
+
+    private func askDelete() {
+        deleteRequest = PasswordConfirmRequest(
+            kind: .deleteItem(id: item.id, kindName: item.kind.singular.lowercased()))
     }
 
     #if os(macOS)
@@ -299,7 +305,7 @@ struct ItemDetailActions: ViewModifier {
                 .disabled(!model.canEdit)
             }
             ToolbarItem {
-                Button { confirmDelete = true } label: { Label("Delete Forever", systemImage: "trash") }
+                Button { askDelete() } label: { Label("Delete Forever", systemImage: "trash") }
                     .help("Delete this \(what) forever")
                     .disabled(!model.canEdit)
             }

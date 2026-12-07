@@ -15,8 +15,10 @@
   import Modal from "./Modal.svelte";
   import Reauth from "./Reauth.svelte";
 
-  let { kind, onclose, onchanged, onempty }: {
-    kind: Kind; onclose: () => void; onchanged: () => void; onempty: () => Promise<void>;
+  let { kind, onclose, onchanged, onempty, trashHasItems }: {
+    kind: Kind; onclose: () => void; onchanged: () => void; onempty: (password?: string) => Promise<void>;
+    /** Items in the Trash need the master password to be deleted for good (ADR 0010 R2); collections do not. */
+    trashHasItems: boolean;
   } = $props();
 
   // ---- lock all devices (ADR 0008 section 2): no password; "Lock this device too" is on unless turned off.
@@ -326,6 +328,8 @@
   {:else if error}
     <Modal title="Export" {onclose}><p class="notice" role="alert">{error}</p></Modal>
   {/if}
+{:else if kind === "confirm-empty" && trashHasItems}
+  <Reauth title="Empty Trash" body="Everything in the Trash is deleted for good, on every device: items with their history, and collections. This can't be undone. Enter your master password to confirm." action="Empty Trash" {onclose} run={(pw) => onempty(pw)} />
 {:else if kind === "confirm-empty"}
   <Modal title="Empty Trash" {onclose}>
     <div class="mform">

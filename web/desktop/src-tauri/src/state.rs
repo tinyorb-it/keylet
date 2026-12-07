@@ -3629,4 +3629,56 @@ mod tests {
                 && sb.pair_phase().is_some_and(|(p, _)| p == "confirm")
         });
     }
+
+    /// ADR 0013 owner answer Q1: a pairing-v1 joiner reaches the handshake (its v1 probe is still
+    /// answered) and the v2 sponsor refuses it with the update message and no emoji.
+    #[test]
+    fn an_old_joiner_is_told_to_update() {
+        use keylet_pair::{Handshake, HelloFields};
+        use std::io::{Read, Write};
+        use std::net::{TcpStream, UdpSocket};
+        let frame = |s: &mut TcpStream, d: &[u8]| {
+            s.write_all(&(d.len() as u32).to_be_bytes()).unwrap();
+            s.write_all(d).unwrap();
+        };
+        let sa = Arc::new(Collect::default());
+        let (_da, a) = state_with(sa.clone());
+        a.create_vault("shared pass".into()).unwrap();
+        let (code, port) = a.pair_start_net(0).unwrap();
+        let code = WordCode::parse(&code).unwrap();
+        let probe = [
+            b"KEYLETPAIR1".as_slice(),
+            keylet_pair::code::lan_instance_name(&code).as_bytes(),
+        ]
+        .concat();
+        let udp = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        udp.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        udp.send_to(&probe, ("127.0.0.1", port)).unwrap();
+        let mut buf = [0u8; 128];
+        let (n, _) = udp.recv_from(&mut buf).unwrap();
+        let tcp_port = u16::from_be_bytes([buf[n - 2], buf[n - 1]]);
+
+        let keys = keylet_crypto::DeviceKeys::generate().unwrap();
+        let fields = HelloFields::from_keys(&keys, [7; 16], "Windows");
+        let (mut hs, msg1) = Handshake::scanner(code.prs(), false, &keys, fields).unwrap();
+        let mut c = TcpStream::connect(("127.0.0.1", tcp_port)).unwrap();
+        frame(&mut c, &msg1);
+        let mut len = [0u8; 4];
+        c.read_exact(&mut len).unwrap();
+        let mut msg2 = vec![0u8; u32::from_be_bytes(len) as usize];
+        c.read_exact(&mut msg2).unwrap();
+        let msg3 = hs.handle(&msg2).unwrap().remove(0);
+        let hello_v1 = hs.v1_hello_frame_for_tests().unwrap();
+        frame(&mut c, &msg3);
+        frame(&mut c, &hello_v1);
+        wait_for("the sponsor refuses", || {
+            sa.pair_phase().is_some_and(|(p, _)| p == "failed")
+        });
+        let (_, p) = sa.pair_phase().unwrap();
+        assert_eq!(
+            p["error"].as_str(),
+            Some("Update Keylet on the other device first.")
+        );
+    }
 }

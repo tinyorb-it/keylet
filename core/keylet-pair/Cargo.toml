@@ -7,6 +7,10 @@ publish.workspace = true
 license.workspace = true
 description = "Device pairing"
 
+[features]
+# Test support for the transports: play a pairing-v1 peer. Never enabled in a product build.
+test-util = []
+
 [dependencies]
 keylet-crypto = { path = "../keylet-crypto" }
 keylet-cbor = { path = "../keylet-cbor" }

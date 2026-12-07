@@ -16,4 +16,7 @@ mod emoji;
 pub mod handshake;
 
 pub use emoji::{SAS_EMOJI, SasEmoji};
-pub use handshake::{Handshake, HelloFields, PairError, PeerHello, Role, State};
+pub use handshake::{
+    HELLO_NONCE_LEN, Handshake, HelloFields, PAIRING_VERSION, PairError, PeerHello, Role, State,
+    hello_commit, joiner_record_ctx_aad, sas_indices, t_final, welcome_ctx_aad,
+};

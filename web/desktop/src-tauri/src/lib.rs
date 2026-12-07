@@ -200,8 +200,9 @@ fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error
 }
 
 pub fn run() {
-    // reqwest is built without a TLS provider (ADR 0007): install ring before any client exists.
-    let _ = rustls::crypto::ring::default_provider().install_default();
+    // reqwest is built without a TLS provider (ADR 0007): install ours (aws-lc-rs, hybrid
+    // X25519MLKEM768 first, ADR 0013) before any client exists.
+    sync::install_tls_provider();
     let args: Vec<String> = std::env::args().collect();
     let setup_args = args.clone();
     let app = tauri::Builder::default()

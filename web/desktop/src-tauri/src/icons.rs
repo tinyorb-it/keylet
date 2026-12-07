@@ -425,7 +425,7 @@ impl IconCache {
     fn client(&self) -> Option<&reqwest::blocking::Client> {
         self.client
             .get_or_init(|| {
-                let _ = rustls::crypto::ring::default_provider().install_default();
+                crate::sync::install_tls_provider();
                 reqwest::blocking::Client::builder()
                     .timeout(Duration::from_secs(8))
                     .connect_timeout(Duration::from_secs(5))

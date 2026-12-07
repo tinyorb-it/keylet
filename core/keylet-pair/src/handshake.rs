@@ -1,4 +1,5 @@
-//! The pairing handshake (ADR 0003 section 9) as a sans-IO state machine.
+//! The pairing handshake, pairing protocol v2 (ADR 0003 section 9, ADR 0013 section 4.1), as a
+//! sans-IO state machine.
 //!
 //! Roles: the **scanner** is CPace initiator A, the **displayer** is responder B. Separately, one
 //! side is the **sponsor** (already in the vault) and the other the **joiner**; either role can be
@@ -7,17 +8,29 @@
 //! ```text
 //! A (scanner)                                      B (displayer)
 //! Handshake::scanner(..) -> msg1  ------------->  Handshake::displayer(..)
-//!                                                  handle(msg1)  -> [msg2]
-//! handle(msg2) -> [msg3, helloA]  <-------------
-//!                                 ------------->  handle(msg3)  -> []
+//!                                                  handle(msg1)   -> [msg2]
+//! handle(msg2)   -> [msg3]        <-------------
+//!                                 ------------->  handle(msg3)   -> [commit]
+//! handle(commit) -> [helloA]      <-------------
 //!                                 ------------->  handle(helloA) -> [helloB]
 //! handle(helloB) -> []            <-------------
-//! both: sas() is Some  -> show emoji; user taps "They match" on the sponsor
-//! sponsor: confirm(welcome) -> frame  -------------> joiner: handle(frame) -> Paired
+//! both: sas() is Some  -> show emoji
+//! joiner: send_record(record) -> frame  ----------> sponsor: handle(frame) -> []
+//! sponsor (after "They match"): confirm(welcome) -> frame ----> joiner: handle(frame)
+//! joiner: confirm_joiner() ("They match"); Paired once it has both
 //! ```
 //!
 //! Wire formats: `msg1 = 0x01 ‖ sid[16] ‖ Ya[32]`, `msg2 = 0x02 ‖ Yb[32] ‖ tagB[32]`,
-//! `msg3 = 0x03 ‖ tagA[32]`; every later frame is a raw XChaCha20-Poly1305 ciphertext.
+//! `msg3 = 0x03 ‖ tagA[32]`; every later frame is a raw XChaCha20-Poly1305 channel ciphertext.
+//! The displayer's first channel frame is `commit = SHA-256("keylet/v2/pair/hello-commit" ‖ helloB)`,
+//! sent before it has seen helloA (review fix B2): the side that speaks last is bound before it
+//! sees the other Hello, so a man in the middle who knows the code cannot grind the emoji.
+//! The joiner record and the Welcome are Sealed boxes (kinds 0x17 and 0x16) to the peer's X-Wing
+//! key from its Hello, inside the channel, so a recorder must break CPace **and** X-Wing.
+//!
+//! There is no v1 mode. A peer Hello without version 2 (key 6) or without the nonce (key 8)
+//! aborts with [`PairError::PeerOutdated`] ("Update Keylet on the other device first"), and no
+//! input, flag or field can make this machine send or accept an unsealed Welcome.
 //!
 //! Any error aborts the machine for good ([`State::Aborted`]): every later input is rejected and
 //! all secrets are wiped. A code therefore gets exactly one guess. Operating-mode misuse
@@ -33,19 +46,32 @@ use curve25519_dalek::scalar::Scalar;
 use hkdf::Hkdf;
 use hmac::{Hmac, Mac};
 use keylet_cbor::Value;
-use keylet_crypto::{DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, XWING_PK_LEN, verify_strict};
+use keylet_crypto::{
+    DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, SealedKind, XWING_PK_LEN, XWingPublicKey,
+    open_sealed, seal_to, verify_strict,
+};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
+/// The pairing protocol version this crate speaks (Hello key 6). There is no other.
+pub const PAIRING_VERSION: u8 = 2;
+/// Length of the per-Hello random nonce (Hello key 8).
+pub const HELLO_NONCE_LEN: usize = 32;
+
 const CI: &[u8] = b"\x16keylet/v1/pair/scanner\x18keylet/v1/pair/displayer";
 const SID_LEN: usize = 16;
 const TAG_LEN: usize = 32;
+const COMMIT_LEN: usize = 32;
 const MSG1_LEN: usize = 1 + SID_LEN + cpace::POINT_LEN;
 const MSG2_LEN: usize = 1 + cpace::POINT_LEN + TAG_LEN;
 const MSG3_LEN: usize = 1 + TAG_LEN;
 const AAD_PREFIX: &[u8] = b"keylet/v1/pair";
-const HELLO_DST: &[u8] = b"keylet/v1/pair/hello";
+const HELLO_DST: &[u8] = b"keylet/v2/pair/hello";
+const COMMIT_DST: &[u8] = b"keylet/v2/pair/hello-commit";
+const SAS_LABEL: &[u8] = b"keylet/v2/pair/sas";
+const WELCOME_AAD: &[u8] = b"keylet/v2/welcome";
+const RECORD_AAD: &[u8] = b"keylet/v2/joiner-record";
 const MAX_PLATFORM_LEN: usize = 64;
 
 /// Which end of the CPace exchange this machine is.
@@ -62,9 +88,9 @@ pub enum Role {
 pub enum State {
     /// Key exchange, confirmation or Hello exchange still running.
     InProgress,
-    /// Hello exchange done: show [`Handshake::sas`]. The sponsor next calls
-    /// [`Handshake::confirm`]; the joiner calls [`Handshake::confirm_joiner`] and receives the
-    /// Welcome, in either order.
+    /// Hello exchange done: show [`Handshake::sas`]. The joiner sends its record
+    /// ([`Handshake::send_record`]); the sponsor then calls [`Handshake::confirm`]; the joiner
+    /// calls [`Handshake::confirm_joiner`] and receives the Welcome, in either order.
     SasReady,
     /// Finished: the sponsor sent the Welcome, or the joiner received it and confirmed the SAS.
     Paired,
@@ -93,9 +119,21 @@ pub enum PairError {
     /// A channel frame did not authenticate (tampered, replayed, reordered).
     #[error("channel decryption failed")]
     Decrypt,
-    /// A Hello was malformed.
+    /// A Hello was malformed (including an invalid X-Wing key).
     #[error("malformed hello")]
     BadHello,
+    /// The peer speaks an older pairing protocol (its Hello has no version 2 or no nonce).
+    #[error("Update Keylet on the other device first.")]
+    PeerOutdated,
+    /// The peer speaks a newer pairing protocol than this device.
+    #[error("Update Keylet on this device first.")]
+    PeerNewer,
+    /// The displayer's Hello does not match the commitment it sent before seeing ours.
+    #[error("hello does not match its commitment")]
+    BadCommit,
+    /// A sealed Welcome or joiner record did not open (or could not be sealed).
+    #[error("sealed pairing frame failed")]
+    Sealed,
     /// Both devices claim the same role (both sponsor or both joiner).
     #[error("both devices claim the same pairing role")]
     RoleMismatch,
@@ -105,7 +143,7 @@ pub enum PairError {
     /// Only the sponsor can send the Welcome.
     #[error("not the sponsor")]
     NotSponsor,
-    /// Only the joiner has a joiner confirmation.
+    /// Only the joiner has a joiner confirmation or a record to send.
     #[error("not the joiner")]
     NotJoiner,
     /// The call does not fit the current state (not an abort).
@@ -116,8 +154,9 @@ pub enum PairError {
     Random,
 }
 
-/// The identity a device presents in its Hello: `{0: device_id, 1: DPK, 2: DKPK, 3: NPK, 4: platform, 5: role}`
-/// (role: 0 = joiner, 1 = sponsor).
+/// The identity a device presents in its Hello:
+/// `{0: device_id, 1: DPK, 2: DKPK, 3: NPK, 4: platform, 5: role, 6: version (2), 8: nonce[32]}`
+/// (role: 0 = joiner, 1 = sponsor; key 7 is reserved and absent).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HelloFields {
     /// Device id (16 bytes).
@@ -133,6 +172,9 @@ pub struct HelloFields {
     /// Whether this device is the sponsor (CBOR field 5). Set by the handshake constructors from
     /// their `sponsor` argument, so callers cannot get it wrong; the peer checks it is the opposite.
     pub sponsor: bool,
+    /// The Hello's fresh random nonce (CBOR field 8). The handshake draws a new one for every
+    /// Hello it sends; whatever the caller puts here is overwritten.
+    pub nonce: [u8; HELLO_NONCE_LEN],
 }
 
 /// The authenticated Hello of the other device, available once the exchange completed.
@@ -148,6 +190,7 @@ impl HelloFields {
             npk: keys.npk(),
             platform: platform.to_owned(),
             sponsor: false,
+            nonce: [0; HELLO_NONCE_LEN],
         }
     }
 
@@ -159,13 +202,34 @@ impl HelloFields {
             (Value::Int(3), Value::Bytes(self.npk.to_vec())),
             (Value::Int(4), Value::Text(self.platform.clone())),
             (Value::Int(5), Value::Int(i128::from(self.sponsor))),
+            (Value::Int(6), Value::Int(i128::from(PAIRING_VERSION))),
+            (Value::Int(8), Value::Bytes(self.nonce.to_vec())),
         ]))
     }
 
+    /// Strict decode. The version is looked at first, so an older peer gets the "update the
+    /// other device" answer instead of a generic failure. Nothing about it is optional: a Hello
+    /// without key 6 = 2, or without the nonce, is refused.
     fn from_cbor(bytes: &[u8]) -> Result<Self, PairError> {
         let Ok(Value::Map(m)) = keylet_cbor::decode(bytes) else {
             return Err(PairError::BadHello);
         };
+        let get = |k: i128| {
+            m.iter()
+                .find(|(key, _)| *key == Value::Int(k))
+                .map(|(_, v)| v)
+        };
+        match get(6) {
+            Some(Value::Int(v)) if *v == i128::from(PAIRING_VERSION) => {}
+            Some(Value::Int(v)) if *v > i128::from(PAIRING_VERSION) => {
+                return Err(PairError::PeerNewer);
+            }
+            Some(Value::Int(_)) | None => return Err(PairError::PeerOutdated),
+            Some(_) => return Err(PairError::BadHello),
+        }
+        if get(8).is_none() {
+            return Err(PairError::PeerOutdated);
+        }
         let [
             (Value::Int(0), Value::Bytes(id)),
             (Value::Int(1), Value::Bytes(dpk)),
@@ -173,13 +237,18 @@ impl HelloFields {
             (Value::Int(3), Value::Bytes(npk)),
             (Value::Int(4), Value::Text(platform)),
             (Value::Int(5), Value::Int(role)),
-        ] = <[_; 6]>::try_from(m).map_err(|_| PairError::BadHello)?
+            (Value::Int(6), Value::Int(_)),
+            (Value::Int(8), Value::Bytes(nonce)),
+        ] = <[_; 8]>::try_from(m).map_err(|_| PairError::BadHello)?
         else {
             return Err(PairError::BadHello);
         };
         if dkpk.len() != XWING_PK_LEN || platform.len() > MAX_PLATFORM_LEN {
             return Err(PairError::BadHello);
         }
+        // P1-4: the X-Wing key must parse, including the FIPS 203 modulus check on its ML-KEM
+        // half, before anything is ever sealed to it.
+        XWingPublicKey::from_bytes(&dkpk).map_err(|_| PairError::BadHello)?;
         if !(0..=1).contains(&role) {
             return Err(PairError::BadHello);
         }
@@ -190,6 +259,7 @@ impl HelloFields {
             npk: npk.try_into().map_err(|_| PairError::BadHello)?,
             platform,
             sponsor: role == 1,
+            nonce: nonce.try_into().map_err(|_| PairError::BadHello)?,
         })
     }
 }
@@ -220,6 +290,42 @@ fn confirm_tag(k: &[u8; 32], who: u8, t: &[u8; 32]) -> [u8; TAG_LEN] {
     let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(&*ck).expect("hmac key");
     mac.update(t);
     mac.finalize().into_bytes().into()
+}
+
+/// `SHA-256("keylet/v2/pair/hello-commit" ‖ helloB)` over the full Hello bytes, signature included.
+pub fn hello_commit(hello_b: &[u8]) -> [u8; COMMIT_LEN] {
+    sha256(&[COMMIT_DST, hello_b])
+}
+
+/// `T_final = SHA-256(T ‖ SHA-256(helloA) ‖ SHA-256(helloB))`.
+pub fn t_final(t: &[u8; 32], hello_a: &[u8], hello_b: &[u8]) -> [u8; 32] {
+    sha256(&[t, &sha256(&[hello_a]), &sha256(&[hello_b])])
+}
+
+/// The four 6-bit SAS indices: `HKDF(K ‖ T_final, ∅, "keylet/v2/pair/sas", 3)`, split 6/6/6/6.
+pub fn sas_indices(k: &[u8; 32], t_final: &[u8; 32]) -> [u8; 4] {
+    let mut ikm = Zeroizing::new(Vec::with_capacity(64));
+    ikm.extend_from_slice(k);
+    ikm.extend_from_slice(t_final);
+    let bits = hkdf::<3>(&ikm, None, SAS_LABEL);
+    let v = u32::from(bits[0]) << 16 | u32::from(bits[1]) << 8 | u32::from(bits[2]);
+    [18, 12, 6, 0].map(|s| ((v >> s) & 63) as u8)
+}
+
+/// `ctx_aad` of the sealed Welcome (kind 0x16, review fix B1):
+/// `"keylet/v2/welcome" ‖ sponsor device_id ‖ joiner device_id ‖ T_final`.
+pub fn welcome_ctx_aad(sponsor_id: &[u8; 16], joiner_id: &[u8; 16], t_final: &[u8; 32]) -> Vec<u8> {
+    [WELCOME_AAD, sponsor_id, joiner_id, t_final].concat()
+}
+
+/// `ctx_aad` of the sealed joiner record (kind 0x17, review fix B1):
+/// `"keylet/v2/joiner-record" ‖ joiner device_id ‖ sponsor device_id ‖ T_final`.
+pub fn joiner_record_ctx_aad(
+    joiner_id: &[u8; 16],
+    sponsor_id: &[u8; 16],
+    t_final: &[u8; 32],
+) -> Vec<u8> {
+    [RECORD_AAD, joiner_id, sponsor_id, t_final].concat()
 }
 
 /// Everything derived once CPace and the confirmation tags are settled.
@@ -281,9 +387,8 @@ impl Session {
     }
 }
 
-/// `fields_cbor ‖ Ed25519(DSK, "keylet/v1/pair/hello" ‖ T ‖ SHA-256(fields_cbor))`.
-fn build_hello(keys: &DeviceKeys, fields: &HelloFields, t: &[u8; 32]) -> Vec<u8> {
-    let fields_cbor = fields.to_cbor();
+/// `fields_cbor ‖ Ed25519(DSK, "keylet/v2/pair/hello" ‖ T ‖ SHA-256(fields_cbor))`.
+fn sign_hello(keys: &DeviceKeys, fields_cbor: Vec<u8>, t: &[u8; 32]) -> Vec<u8> {
     let mut msg = Vec::with_capacity(HELLO_DST.len() + 64);
     msg.extend_from_slice(HELLO_DST);
     msg.extend_from_slice(t);
@@ -291,6 +396,11 @@ fn build_hello(keys: &DeviceKeys, fields: &HelloFields, t: &[u8; 32]) -> Vec<u8>
     let mut hello = fields_cbor;
     hello.extend_from_slice(&keys.sign(&msg));
     hello
+}
+
+#[cfg(test)]
+fn build_hello(keys: &DeviceKeys, fields: &HelloFields, t: &[u8; 32]) -> Vec<u8> {
+    sign_hello(keys, fields.to_cbor(), t)
 }
 
 enum Phase {
@@ -309,13 +419,23 @@ enum Phase {
         sess: Session,
         tag_a: [u8; TAG_LEN],
     },
-    /// Tags verified; waiting for the peer's Hello frame.
-    AwaitHello {
+    /// Scanner sent msg3, waits for the displayer's Hello commitment.
+    ScannerAwaitCommit {
         sess: Session,
+    },
+    /// Displayer sent its commitment (its Hello is built and fixed), waits for helloA.
+    DisplayerAwaitHello {
+        sess: Session,
+    },
+    /// Scanner sent helloA, waits for helloB, which must match `commit`.
+    ScannerAwaitHello {
+        sess: Session,
+        commit: [u8; COMMIT_LEN],
     },
     /// Hello exchange done.
     Ready {
         sess: Session,
+        t_final: [u8; 32],
     },
     Paired,
     Aborted,
@@ -325,18 +445,25 @@ enum Phase {
 pub struct Handshake {
     role: Role,
     sponsor: bool,
-    /// Secret blob of the signing keys; used to sign our Hello and then wiped.
+    /// Secret blob of the device keys: signs our Hello and opens the sealed frame addressed to us.
+    /// Wiped when the machine finishes or aborts.
     keys: Option<Zeroizing<[u8; keylet_crypto::DEVICE_SECRET_LEN]>>,
     fields: HelloFields,
     phase: Phase,
     my_hello: Vec<u8>,
     peer: Option<PeerHello>,
     sas: Option<[u8; 4]>,
+    /// Joiner: the record frame went out. Sponsor: the record that came in.
+    record_sent: bool,
+    joiner_record: Option<Vec<u8>>,
     /// Joiner: Welcome received and authenticated but not yet released (needs `confirmed`).
     held: Option<Zeroizing<Vec<u8>>>,
     /// Joiner: the user tapped "They match".
     confirmed: bool,
     welcome: Option<Zeroizing<Vec<u8>>>,
+    /// Tests: replace our Hello's field encoding (to play an old or misbehaving peer).
+    #[cfg(test)]
+    hello_override: Option<Vec<u8>>,
 }
 
 impl core::fmt::Debug for Handshake {
@@ -367,9 +494,13 @@ impl Handshake {
             my_hello: Vec::new(),
             peer: None,
             sas: None,
+            record_sent: false,
+            joiner_record: None,
             held: None,
             confirmed: false,
             welcome: None,
+            #[cfg(test)]
+            hello_override: None,
         }
     }
 
@@ -446,6 +577,12 @@ impl Handshake {
         self.peer.as_ref()
     }
 
+    /// Sponsor: the joiner's record (opaque to this crate), once its sealed frame arrived and
+    /// opened. The caller still checks it against [`Handshake::peer_hello`].
+    pub fn joiner_record(&self) -> Option<&[u8]> {
+        self.joiner_record.as_deref()
+    }
+
     /// The Welcome plaintext received by the joiner. `None` until the joiner has both received
     /// the Welcome and called [`Handshake::confirm_joiner`] (`State::Paired` only).
     pub fn welcome(&self) -> Option<&[u8]> {
@@ -459,6 +596,7 @@ impl Handshake {
         self.keys = None;
         self.welcome = None;
         self.held = None;
+        self.joiner_record = None;
     }
 
     /// Feeds one message or frame from the peer; returns the messages to send back, in order.
@@ -476,10 +614,56 @@ impl Handshake {
         }
     }
 
-    /// Sponsor only: after the user confirmed the emoji match, returns the frame carrying
-    /// `welcome` (opaque to this crate) for the joiner and finishes. Calling it on the joiner
-    /// ([`PairError::NotSponsor`]) or before [`State::SasReady`] ([`PairError::WrongState`]) is
-    /// refused without aborting.
+    fn peer_dkpk(&self) -> Result<XWingPublicKey, PairError> {
+        let peer = self.peer.as_ref().ok_or(PairError::WrongState)?;
+        XWingPublicKey::from_bytes(&peer.dkpk).map_err(|_| PairError::BadHello)
+    }
+
+    fn device_keys(&self) -> Result<DeviceKeys, PairError> {
+        let keys = self.keys.as_ref().ok_or(PairError::WrongState)?;
+        Ok(DeviceKeys::from_secret_bytes(keys))
+    }
+
+    /// Joiner only, at [`State::SasReady`]: returns the frame carrying `record` (this device's
+    /// `DeviceRecord`, opaque here) sealed to the sponsor's X-Wing key (kind 0x17). Once only.
+    /// Misuse is refused without aborting.
+    pub fn send_record(&mut self, record: &[u8]) -> Result<Vec<u8>, PairError> {
+        if matches!(self.phase, Phase::Aborted) {
+            return Err(PairError::Aborted);
+        }
+        if self.sponsor {
+            return Err(PairError::NotJoiner);
+        }
+        if self.record_sent || !matches!(self.phase, Phase::Ready { .. }) {
+            return Err(PairError::WrongState);
+        }
+        let result = self.seal_record(record);
+        if result.is_err() {
+            self.abort();
+        }
+        result
+    }
+
+    fn seal_record(&mut self, record: &[u8]) -> Result<Vec<u8>, PairError> {
+        let pk = self.peer_dkpk()?;
+        let peer_id = self.peer.as_ref().ok_or(PairError::WrongState)?.device_id;
+        let my_id = self.fields.device_id;
+        let Phase::Ready { sess, t_final } = &mut self.phase else {
+            return Err(PairError::WrongState);
+        };
+        let aad = joiner_record_ctx_aad(&my_id, &peer_id, t_final);
+        let sealed = seal_to(SealedKind::PairingJoinerRecord, &pk, record, &aad)
+            .map_err(|_| PairError::Sealed)?;
+        let frame = sess.seal(&sealed)?;
+        self.record_sent = true;
+        Ok(frame)
+    }
+
+    /// Sponsor only: after the user confirmed the emoji match and the joiner's record arrived,
+    /// returns the frame carrying `welcome` (opaque to this crate) sealed to the joiner's X-Wing
+    /// key (kind 0x16) and finishes. There is no way to send it unsealed. Calling it on the joiner
+    /// ([`PairError::NotSponsor`]), before [`State::SasReady`] or before the record
+    /// ([`PairError::WrongState`]) is refused without aborting.
     pub fn confirm(&mut self, welcome: &[u8]) -> Result<Vec<u8>, PairError> {
         if matches!(self.phase, Phase::Aborted) {
             return Err(PairError::Aborted);
@@ -487,12 +671,13 @@ impl Handshake {
         if !self.sponsor {
             return Err(PairError::NotSponsor);
         }
-        let Phase::Ready { sess } = &mut self.phase else {
+        if !matches!(self.phase, Phase::Ready { .. }) || self.joiner_record.is_none() {
             return Err(PairError::WrongState);
-        };
-        match sess.seal(welcome) {
+        }
+        match self.seal_welcome(welcome) {
             Ok(frame) => {
                 self.phase = Phase::Paired;
+                self.keys = None;
                 Ok(frame)
             }
             Err(e) => {
@@ -500,6 +685,19 @@ impl Handshake {
                 Err(e)
             }
         }
+    }
+
+    fn seal_welcome(&mut self, welcome: &[u8]) -> Result<Vec<u8>, PairError> {
+        let pk = self.peer_dkpk()?;
+        let peer_id = self.peer.as_ref().ok_or(PairError::WrongState)?.device_id;
+        let my_id = self.fields.device_id;
+        let Phase::Ready { sess, t_final } = &mut self.phase else {
+            return Err(PairError::WrongState);
+        };
+        let aad = welcome_ctx_aad(&my_id, &peer_id, t_final);
+        let sealed = seal_to(SealedKind::PairingWelcome, &pk, welcome, &aad)
+            .map_err(|_| PairError::Sealed)?;
+        sess.seal(&sealed)
     }
 
     /// Joiner only: the user tapped "They match". The joiner reaches [`State::Paired`] only
@@ -519,17 +717,21 @@ impl Handshake {
         if let Some(w) = self.held.take() {
             self.welcome = Some(w);
             self.phase = Phase::Paired;
+            self.keys = None;
         }
         Ok(())
     }
 
-    fn hello_frame(&mut self, sess: &mut Session) -> Result<Vec<u8>, PairError> {
-        let keys = self.keys.take().ok_or(PairError::WrongState)?;
-        let dk = DeviceKeys::from_secret_bytes(&keys);
-        let hello = build_hello(&dk, &self.fields, &sess.t);
-        let frame = sess.seal(&hello)?;
-        self.my_hello = hello;
-        Ok(frame)
+    /// Builds our Hello with a fresh nonce and remembers its bytes.
+    fn make_hello(&mut self, t: &[u8; 32]) -> Result<Vec<u8>, PairError> {
+        self.fields.nonce =
+            keylet_crypto::random_bytes::<HELLO_NONCE_LEN>().map_err(|_| PairError::Random)?;
+        let fields_cbor = self.fields.to_cbor();
+        #[cfg(test)]
+        let fields_cbor = self.hello_override.clone().unwrap_or(fields_cbor);
+        let hello = sign_hello(&self.device_keys()?, fields_cbor, t);
+        self.my_hello = hello.clone();
+        Ok(hello)
     }
 
     fn parse_hello(sess: &Session, hello: &[u8]) -> Result<PeerHello, PairError> {
@@ -548,19 +750,15 @@ impl Handshake {
     }
 
     /// Stores the peer Hello, derives `T_final` and the SAS.
-    fn finish_hellos(&mut self, sess: &Session, peer: PeerHello, peer_bytes: &[u8]) {
+    fn finish_hellos(&mut self, sess: Session, peer: PeerHello, peer_bytes: &[u8]) -> Phase {
         let (hello_a, hello_b) = match self.role {
             Role::Scanner => (&self.my_hello[..], peer_bytes),
             Role::Displayer => (peer_bytes, &self.my_hello[..]),
         };
-        let t_final = sha256(&[&sess.t, &sha256(&[hello_a]), &sha256(&[hello_b])]);
-        let mut ikm = Zeroizing::new(Vec::with_capacity(64));
-        ikm.extend_from_slice(&*sess.k);
-        ikm.extend_from_slice(&t_final);
-        let bits = hkdf::<3>(&ikm, None, b"keylet/v1/pair/sas");
-        let v = u32::from(bits[0]) << 16 | u32::from(bits[1]) << 8 | u32::from(bits[2]);
-        self.sas = Some([18, 12, 6, 0].map(|s| ((v >> s) & 63) as u8));
+        let t_final = t_final(&sess.t, hello_a, hello_b);
+        self.sas = Some(sas_indices(&sess.k, &t_final));
         self.peer = Some(peer);
+        Phase::Ready { sess, t_final }
     }
 
     /// `K` and `T` from the CPace outputs, for either side.
@@ -618,53 +816,134 @@ impl Handshake {
                 let mut msg3 = Vec::with_capacity(MSG3_LEN);
                 msg3.push(0x03);
                 msg3.extend_from_slice(&confirm_tag(&k, b'A', &t));
-                let mut sess = Session::new(Role::Scanner, k, t);
-                let hello = self.hello_frame(&mut sess)?;
-                self.phase = Phase::AwaitHello { sess };
-                Ok(vec![msg3, hello])
+                self.phase = Phase::ScannerAwaitCommit {
+                    sess: Session::new(Role::Scanner, k, t),
+                };
+                Ok(vec![msg3])
             }
-            Phase::DisplayerAwaitMsg3 { sess, tag_a } => {
+            Phase::DisplayerAwaitMsg3 { mut sess, tag_a } => {
                 if input.len() != MSG3_LEN || input[0] != 0x03 {
                     return Err(PairError::Malformed);
                 }
                 if !bool::from(tag_a.ct_eq(&input[1..])) {
                     return Err(PairError::BadConfirmation);
                 }
-                self.phase = Phase::AwaitHello { sess };
-                Ok(vec![])
+                // B2: fix helloB (fresh nonce) and commit to it before helloA can arrive.
+                let t = sess.t;
+                let hello_b = self.make_hello(&t)?;
+                let commit = sess.seal(&hello_commit(&hello_b))?;
+                self.phase = Phase::DisplayerAwaitHello { sess };
+                Ok(vec![commit])
             }
-            Phase::AwaitHello { mut sess } => {
+            Phase::ScannerAwaitCommit { mut sess } => {
+                let commit = sess.open(input)?;
+                let commit: [u8; COMMIT_LEN] =
+                    commit[..].try_into().map_err(|_| PairError::Malformed)?;
+                let t = sess.t;
+                let hello_a = self.make_hello(&t)?;
+                let frame = sess.seal(&hello_a)?;
+                self.phase = Phase::ScannerAwaitHello { sess, commit };
+                Ok(vec![frame])
+            }
+            Phase::DisplayerAwaitHello { mut sess } => {
                 let hello = sess.open(input)?;
                 let peer = Self::parse_hello(&sess, &hello)?;
                 if peer.sponsor == self.sponsor {
                     return Err(PairError::RoleMismatch);
                 }
-                let mut out = Vec::new();
-                if self.role == Role::Displayer {
-                    out.push(self.hello_frame(&mut sess)?);
-                }
-                self.finish_hellos(&sess, peer, &hello);
-                self.phase = Phase::Ready { sess };
-                Ok(out)
+                let frame = sess.seal(&self.my_hello.clone())?;
+                self.phase = self.finish_hellos(sess, peer, &hello);
+                Ok(vec![frame])
             }
-            Phase::Ready { mut sess } if !self.sponsor => {
-                // A second frame (even before the user confirmed) is out of order.
-                if self.held.is_some() {
+            Phase::ScannerAwaitHello { mut sess, commit } => {
+                let hello = sess.open(input)?;
+                // The commitment is checked before anything in the Hello is looked at.
+                if !bool::from(hello_commit(&hello).ct_eq(&commit)) {
+                    return Err(PairError::BadCommit);
+                }
+                let peer = Self::parse_hello(&sess, &hello)?;
+                if peer.sponsor == self.sponsor {
+                    return Err(PairError::RoleMismatch);
+                }
+                self.phase = self.finish_hellos(sess, peer, &hello);
+                Ok(vec![])
+            }
+            Phase::Ready { mut sess, t_final } if self.sponsor => {
+                // Exactly one frame reaches the sponsor after the Hellos: the sealed joiner record.
+                if self.joiner_record.is_some() {
                     return Err(PairError::OutOfOrder);
                 }
-                let welcome = sess.open(input)?;
+                let sealed = sess.open(input)?;
+                let peer_id = self.peer.as_ref().ok_or(PairError::WrongState)?.device_id;
+                let aad = joiner_record_ctx_aad(&peer_id, &self.fields.device_id, &t_final);
+                let dk = self.device_keys()?;
+                let record = open_sealed(
+                    SealedKind::PairingJoinerRecord,
+                    dk.dkpk_pair(),
+                    &sealed,
+                    &aad,
+                )
+                .map_err(|_| PairError::Sealed)?;
+                self.joiner_record = Some(record.to_vec());
+                self.phase = Phase::Ready { sess, t_final };
+                Ok(vec![])
+            }
+            Phase::Ready { mut sess, t_final } => {
+                // The joiner accepts one frame, the sealed Welcome, and only after its record went
+                // out. A second frame (even before the user confirmed) is out of order.
+                if !self.record_sent || self.held.is_some() {
+                    return Err(PairError::OutOfOrder);
+                }
+                let sealed = sess.open(input)?;
+                let peer_id = self.peer.as_ref().ok_or(PairError::WrongState)?.device_id;
+                let aad = welcome_ctx_aad(&peer_id, &self.fields.device_id, &t_final);
+                let dk = self.device_keys()?;
+                let welcome =
+                    open_sealed(SealedKind::PairingWelcome, dk.dkpk_pair(), &sealed, &aad)
+                        .map_err(|_| PairError::Sealed)?;
                 if self.confirmed {
                     self.welcome = Some(welcome);
                     self.phase = Phase::Paired;
+                    self.keys = None;
                 } else {
                     self.held = Some(welcome);
-                    self.phase = Phase::Ready { sess };
+                    self.phase = Phase::Ready { sess, t_final };
                 }
                 Ok(vec![])
             }
-            // The sponsor never receives after the Hello exchange; neither does a finished machine.
-            Phase::Ready { .. } | Phase::Paired | Phase::Aborted => Err(PairError::OutOfOrder),
+            // A finished machine receives nothing.
+            Phase::Paired | Phase::Aborted => Err(PairError::OutOfOrder),
         }
+    }
+}
+
+#[cfg(any(test, feature = "test-util"))]
+impl Handshake {
+    /// Test support only (feature `test-util`): plays a pairing-v1 scanner. On a scanner that has
+    /// just sent msg3, returns the Hello frame a v1 build sends at that moment (six fields, no
+    /// version or nonce, signed under the v1 label, channel counter 0), so transports can test
+    /// that a v2 sponsor refuses old peers.
+    #[doc(hidden)]
+    pub fn v1_hello_frame_for_tests(&mut self) -> Result<Vec<u8>, PairError> {
+        let Phase::ScannerAwaitCommit { sess } = &mut self.phase else {
+            return Err(PairError::WrongState);
+        };
+        let keys = DeviceKeys::from_secret_bytes(self.keys.as_ref().ok_or(PairError::WrongState)?);
+        let f = &self.fields;
+        let cbor = keylet_cbor::encode(&Value::Map(vec![
+            (Value::Int(0), Value::Bytes(f.device_id.to_vec())),
+            (Value::Int(1), Value::Bytes(f.dpk.to_vec())),
+            (Value::Int(2), Value::Bytes(f.dkpk.clone())),
+            (Value::Int(3), Value::Bytes(f.npk.to_vec())),
+            (Value::Int(4), Value::Text(f.platform.clone())),
+            (Value::Int(5), Value::Int(i128::from(f.sponsor))),
+        ]));
+        let mut msg = b"keylet/v1/pair/hello".to_vec();
+        msg.extend_from_slice(&sess.t);
+        msg.extend_from_slice(&sha256(&[&cbor]));
+        let mut hello = cbor;
+        hello.extend_from_slice(&keys.sign(&msg));
+        sess.seal(&hello)
     }
 }
 

@@ -91,7 +91,7 @@ where header = magic ‖ version ‖ kind ‖ suite ‖ epoch   (9 bytes)
 
 Decryption rejects unknown `version`/`suite`/`kind`, and any `epoch` this device doesn't hold a key for.
 
-**Sealed box (public-key):** `Sealed := magic "TS" ‖ version 0x01 ‖ kind u8 ‖ suite 0x01 ‖ enc[1120] ‖ ct`. Here `enc` is the HPKE encapsulated key (X-Wing ciphertext, 1120 bytes) and `ct` is the HPKE `Seal(info = "keylet/v1/sealed/" ‖ kind, aad = header ‖ ctx_aad)`. Sealed kinds: 0x10 VK delivery to a device, 0x11 password-wrap delivery (§5.3), 0x12 backup (§7.3), 0x13 VK to the recovery key, 0x14 share to a person (v1), 0x15 admin key to the recovery key (§7.1).
+**Sealed box (public-key):** `Sealed := magic "TS" ‖ version 0x01 ‖ kind u8 ‖ suite 0x01 ‖ enc[1120] ‖ ct`. Here `enc` is the HPKE encapsulated key (X-Wing ciphertext, 1120 bytes) and `ct` is the HPKE `Seal(info = "keylet/v1/sealed/" ‖ kind, aad = header ‖ ctx_aad)`. Sealed kinds: 0x10 VK delivery to a device, 0x11 password-wrap delivery (§5.3), 0x12 backup (§7.3), 0x13 VK to the recovery key, 0x14 share to a person (v1), 0x15 admin key to the recovery key (§7.1), 0x16 pairing Welcome to the joiner's device key (§8.5), 0x17 pairing joiner record to the sponsor's device key (§8.5).
 
 Sealed details (implemented in `keylet-crypto::sealed`):
 - HPKE base mode (RFC 9180 §5.1.1, `mode = 0x00`) with KEM 0x647A (X-Wing), KDF 0x0001 (HKDF-SHA256), AEAD 0x0003 (ChaCha20Poly1305). `header` for the AAD is the 5 bytes `magic ‖ version ‖ kind ‖ suite`.
@@ -104,6 +104,8 @@ Sealed details (implemented in `keylet-crypto::sealed`):
 | 0x13 | VK to the recovery key, stored in a device's local header (§5.2, §7.1) | `"keylet/v1/rk-wrap" ‖ vault_id ‖ device_id` |
 | 0x12 | backup (§7.3) | `backup_id ‖ u64(seq)` |
 | 0x10 | VK delivery inside a `vk_rotate`/`vk_grant` op (ADR 0003 §12) | `"keylet/v1/vk-delivery" ‖ vault_id ‖ recipient_id ‖ author_id ‖ u64(seq)` |
+| 0x16 | pairing Welcome, to the joiner's `DKPK` from its Hello (§8.5, ADR 0013 §4.1) | `"keylet/v2/welcome" ‖ sponsor device_id ‖ joiner device_id ‖ T_final` |
+| 0x17 | pairing joiner record, to the sponsor's `DKPK` from its Hello (§8.5) | `"keylet/v2/joiner-record" ‖ joiner device_id ‖ sponsor device_id ‖ T_final` |
 
 The plaintext of 0x13 is `VK ‖ u32(epoch)` (36 bytes). The plaintext of 0x10 is `n × (u32(epoch) ‖ VK)` (n ≥ 1; note the order), and each key is checked against `commit = HMAC-SHA256(VK, "keylet/v1/vk-commit" ‖ vault_id ‖ u32(epoch))` listed in the op. The wrap is stored per device, so its `ctx_aad` includes `device_id` (a wrap copied from another device or vault will not open). `ctx_aad` for 0x11 and 0x14 are fixed with their protocols (§5.3, §8, v1).
 
@@ -313,7 +315,8 @@ Written ≥10 min after the last change and at most once an hour. The server kee
 ### 8.2 QR content
 ```
 "KEYLET1:" ‖ Base32(secret[16] ‖ flags u8 ‖ crc16)
-flags: bit0 = displayer is sponsor, bit1 = displayer accepts the LAN fallback
+flags: bit0 = displayer is sponsor, bit1 = displayer accepts the LAN fallback,
+       bit2 = displayer speaks pairing v2 (always set; a QR without it is refused: "Update Keylet on the other device first")
 Valid for 120 s. One use. Regenerated on dismiss.
 ```
 6-word fallback: `code` = 6 words from the EFF short wordlist (1 296 words, ≈ 62 bits), also 120 s and one use.
@@ -335,17 +338,24 @@ Valid for 120 s. One use. Regenerated on dismiss.
      T = transcript hash of all messages so far. Abort on mismatch (wrong code or attacker).
 3. Channel keys: k_ab = HKDF(K, "keylet/v1/pair/ab"), k_ba = HKDF(K, "keylet/v1/pair/ba")
      messages = AEAD(k, nonce = u64 counter (zero-padded to 24 bytes), msg, aad = "keylet/v1/pair" ‖ T)
-4. Hello exchange (both directions):
-     Hello := { device_id, DPK, DKPK, NPK, platform, sig = Ed25519(DSK, "keylet/v1/pair/hello" ‖ T ‖ H(fields)) }
-5. SAS: 4 emoji = 4 × 6 bits of HKDF(K ‖ T_final, "keylet/v1/pair/sas") over a fixed 64-emoji table.
+4. Hello exchange, commit first (pairing v2, ADR 0013 §4.1):
+     Hello := { device_id, DPK, DKPK, NPK, platform, role, version = 2, nonce = rand(32),
+                sig = Ed25519(DSK, "keylet/v2/pair/hello" ‖ T ‖ H(fields)) }
+     B → A  commit = SHA-256("keylet/v2/pair/hello-commit" ‖ helloB)   (B has not seen helloA)
+     A → B  helloA
+     B → A  helloB   (A aborts unless it matches commit)
+5. SAS: 4 emoji = 4 × 6 bits of HKDF(K ‖ T_final, "keylet/v2/pair/sas") over a fixed 64-emoji table.
      Both screens show them, and the user must tap "They match" on both devices: the sponsor's tap sends
      the Welcome, and the joiner's releases it (ADR 0003 §9).
 ```
+Because the side that speaks last is bound by its commitment before it sees the other Hello, and the side that speaks first can't predict the reply, someone who saw the code and sits in the middle matches the emoji with probability 2^-24 per attempt, and each attempt burns a code. A device refuses a peer Hello without version 2 or without the nonce ("Update Keylet on the other device first"); there is no v1 mode.
 
 Exact message bytes, key-confirmation order, the channel nonce, Hello encoding and the SAS emoji table: ADR 0003 §9.
 
 ### 8.5 Welcome (sponsor → joiner, inside the channel)
-`Welcome := { vault_id, epoch, VK, device_list (signed state), RPK, sync_mode, server_url, pw_verify (§8.6) }`. The sponsor also signs and publishes `device_add(joiner)`. Bulk vault data then syncs over the home network, the internet or Keylet Sync (§9). BLE carries only keys and a few KB of state.
+`Welcome := { vault_id, epoch, VK, device_list (signed state), RPK, sync_mode, server_url, pw_verify (§8.6) }`.
+
+**Sealed (pairing v2, ADR 0013 §4.1).** After the Hellos the joiner sends its device record as Sealed kind 0x17 to the sponsor's `DKPK`, and the sponsor sends the Welcome as Sealed kind 0x16 to the joiner's `DKPK`, both inside the CPace channel (ctx_aad in §4). A recorder therefore has to break CPace **and** X-Wing to read VK, ASK, `pw_verify` or RPK. The ctx_aad holds only values both sides know before opening (the device ids from the Hellos and `T_final`); the joiner checks the Welcome's `vault_id` against the export after opening. Each side validates the peer's X-Wing key (length and the FIPS 203 modulus check) when it parses the Hello. A v2 device never sends or accepts an unsealed Welcome. The sponsor also signs and publishes `device_add(joiner)`. Bulk vault data then syncs over the home network, the internet or Keylet Sync (§9). BLE carries only keys and a few KB of state.
 
 **Refined by ADR 0003 §11 (2026-11-17):** exact Welcome encoding; `device_list` is replaced by a reference (length + SHA-256) to the sponsor's signed export, whose device ops are checked against the genesis anchor in the Welcome; sync mode and server URL are reserved keys until 3.3/3.4. Making a Welcome needs the master password again on the sponsor.
 

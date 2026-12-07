@@ -1,3 +1,4 @@
+#if os(macOS)
 import Foundation
 import os
 
@@ -286,3 +287,4 @@ public actor AgentBridge: SocketEndpoint, ExtensionAgentHandler {
         try b.clearAuditLog()
     }
 }
+#endif

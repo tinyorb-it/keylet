@@ -507,3 +507,5 @@ What holds, checked: B4's PoP binds every field it must (tests); B7's cutoffs (e
 
 ### Question only the owner can answer
 - **O4. Hardware-held ML-DSA keys later?** Apple OS 26 can keep an ML-DSA-65 key in the Secure Enclave, and Android 17 in Keystore. That would make the PQ device key non-exportable, the strongest form of what O1 asked for, at the cost of a signer callback through the FFI, unmeasured signing speed (imports), and a platform-specific PQ implementation. *Recommend:* ship Phase 3 with the 32-byte seed in the existing device-key store on every platform, and revisit after P3-10 measures the Secure Enclave on a real device.
+
+**Owner answer O4, 2026-12-07:** ship Phase 3 with the stored 32-byte ML-DSA seed (Keychain / DPAPI / Keystore-wrapped / Secret Service); measure Secure Enclave and Android 17 Keystore ML-DSA on real devices, then decide on hardware-held keys.

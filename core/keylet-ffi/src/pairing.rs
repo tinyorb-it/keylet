@@ -971,6 +971,27 @@ mod tests {
             added.meta.as_ref().map(|m| m.name.as_str()),
             Some("New Mac")
         );
+        // ADR 0013 B3: both devices published their caps; the apps read them from the FFI.
+        let on_b = b.devices().unwrap();
+        assert!(on_b.iter().all(|d| d.protocol == Some(2)), "{on_b:?}");
+        let ids: Vec<Vec<u8>> = on_b.iter().map(|d| d.id.clone()).collect();
+        let mut sorted = ids.clone();
+        sorted.sort();
+        assert_eq!(
+            b.devices_supporting(crate::CapabilityRecord::LockAll)
+                .unwrap(),
+            sorted
+        );
+        assert!(
+            b.devices_lacking(crate::CapabilityRecord::ItemTypes)
+                .unwrap()
+                .is_empty()
+        );
+        assert_eq!(
+            b.devices_lacking(crate::CapabilityRecord::HybridSignatures)
+                .unwrap(),
+            sorted
+        );
     }
 
     #[test]

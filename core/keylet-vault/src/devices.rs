@@ -174,6 +174,9 @@ pub struct DeviceSummary {
     /// It sent us a control segment, so it understands "Lock all devices" (ADR 0008 §2); always
     /// true for this device.
     pub receives_lock_all: bool,
+    /// The protocol version it published in a signed `device_caps` op (ADR 0013 B3); `None`
+    /// if it published none (a build from before ADR 0013 Phase 2).
+    pub protocol: Option<u16>,
 }
 
 #[cfg(test)]

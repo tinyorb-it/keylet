@@ -37,6 +37,17 @@ cargo test -p keylet-pair -- --ignored generate_vectors
 
 `handshake::tests::checked_in_vectors_match` fails if the file differs from what the code generates.
 
+## `agility.json` (written by `keylet-sync`)
+
+ADR 0013 Phase 2 crypto-agility formats (CRYPTO §6.3, §6.4): a `device_caps` (kind 0x1C) body; one op as SignedOp v1 and as SignedOp v2 (`Op_bytes(v = 2) ‖ 0x01 ‖ Ed25519("keylet/v2/op-sig" ‖ 0x01 ‖ SHA-256(Op_bytes))`) with both signing messages; and a device record with algorithm-tagged keys at key 7 and an unknown key 9. Fixed device keys; Ed25519 is deterministic.
+
+```
+cd core
+cargo test -p keylet-sync --test agility_vectors -- --ignored generate_vectors
+```
+
+`checked_in_vectors_match` in `keylet-sync/tests/agility_vectors.rs` fails if the file differs from what the code generates.
+
 ## Who checks what
 
 - **Rust:** `keylet-crypto` (`vectors::tests`), `keylet-pair` (CPace) and the recovery and X-Wing tests.

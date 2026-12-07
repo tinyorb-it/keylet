@@ -177,6 +177,7 @@ fn everything_new_survives_storage_and_the_wire_unchanged() {
         npk: k.npk(),
         kdf: Value::Map(vec![]),
         meta: vec![],
+        ext: Default::default(),
     };
     let s = w.a.sponsor(PW, rec).unwrap();
     let welcome = Welcome::decode(&s.welcome).unwrap();

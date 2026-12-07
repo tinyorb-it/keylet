@@ -419,6 +419,39 @@ pub struct DeviceSummaryRecord {
     pub wipe: DeviceWipeRecord,
     /// It can receive "Lock all devices"; false shows "can't receive Lock all yet".
     pub receives_lock_all: bool,
+    /// Protocol version from its signed `device_caps` (ADR 0013 B3); `None` = never published
+    /// (a build from before ADR 0013 Phase 2).
+    pub protocol: Option<u16>,
+}
+
+/// A capability apps can ask about with `devices_supporting` / `devices_lacking` (ADR 0013
+/// B3). Answers come only from signed `device_caps` records; a device that published none
+/// counts as not supporting any of these.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum CapabilityRecord {
+    /// Receives "Lock all devices" (ADR 0008).
+    LockAll,
+    /// Applies history purges (ADR 0010).
+    HistoryPurge,
+    /// Shows the ADR 0011 item types and collections.
+    ItemTypes,
+    /// Keeps algorithm-tagged keys in device records.
+    RecordKeys,
+    /// Reads quantum-safe hybrid signatures (ADR 0013 Phase 3).
+    HybridSignatures,
+}
+
+impl From<CapabilityRecord> for keylet_vault::keylet_sync::Capability {
+    fn from(c: CapabilityRecord) -> Self {
+        use keylet_vault::keylet_sync::Capability as C;
+        match c {
+            CapabilityRecord::LockAll => C::LockAll,
+            CapabilityRecord::HistoryPurge => C::HistoryPurge,
+            CapabilityRecord::ItemTypes => C::ItemTypes,
+            CapabilityRecord::RecordKeys => C::RecordKeys,
+            CapabilityRecord::HybridSignatures => C::HybridOps,
+        }
+    }
 }
 
 impl From<DeviceSummary> for DeviceSummaryRecord {
@@ -438,6 +471,7 @@ impl From<DeviceSummary> for DeviceSummaryRecord {
             up_to_date: d.up_to_date,
             wipe: d.wipe.into(),
             receives_lock_all: d.receives_lock_all,
+            protocol: d.protocol,
         }
     }
 }
@@ -1279,6 +1313,39 @@ impl KeyletVault {
     /// Every device the vault knows, this device first.
     pub fn devices(&self) -> Result<Vec<DeviceSummaryRecord>, KeyletError> {
         self.with_unlocked(|v| Ok(v.devices().into_iter().map(Into::into).collect()))
+    }
+
+    /// Ids of the active devices that published support for `capability` in a signed
+    /// `device_caps` op (ADR 0013 B3), ascending.
+    pub fn devices_supporting(
+        &self,
+        capability: CapabilityRecord,
+    ) -> Result<Vec<Vec<u8>>, KeyletError> {
+        self.with_unlocked(|v| {
+            Ok(v.engine()
+                .devices_supporting(capability.into())
+                .into_iter()
+                .map(|d| d.to_vec())
+                .collect())
+        })
+    }
+
+    /// Ids of the active devices that have not published support for `capability` (for "N
+    /// devices can't … yet"), ascending.
+    pub fn devices_lacking(
+        &self,
+        capability: CapabilityRecord,
+    ) -> Result<Vec<Vec<u8>>, KeyletError> {
+        self.with_unlocked(|v| {
+            let e = v.engine();
+            let cap = capability.into();
+            Ok(e.registry()
+                .active()
+                .into_iter()
+                .filter(|d| !e.supports(d, cap))
+                .map(|d| d.to_vec())
+                .collect())
+        })
     }
 
     /// Remove a device (`lost` marks it lost) and rotate the vault key. Needs the master

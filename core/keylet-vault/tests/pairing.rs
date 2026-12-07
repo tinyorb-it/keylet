@@ -31,6 +31,7 @@ fn record(k: &DeviceKeys) -> DeviceRecord {
         npk: k.npk(),
         kdf: Value::Map(vec![]),
         meta: vec![],
+        ext: Default::default(),
     }
 }
 
@@ -202,16 +203,17 @@ fn sync_both_ways_converges_and_compacts() {
     }
     same_items(&a, &b);
     assert_eq!(*a.engine().state_bytes(), *b.engine().state_bytes());
-    assert_eq!(a.engine().log_len(), 2);
-    assert_eq!(b.engine().log_len(), 2);
+    // Two device_adds and two device_caps (ADR 0013 B3): never compacted.
+    assert_eq!(a.engine().log_len(), 4);
+    assert_eq!(b.engine().log_len(), 4);
 
     let (pa, pb) = (a.path().to_owned(), b.path().to_owned());
     let a2 = a.lock().unlock(PW, keys()).unwrap();
     let b2 = b.lock().unlock(PW, joiner_keys()).unwrap();
     same_items(&a2, &b2);
     assert_eq!(*a2.engine().state_bytes(), *b2.engine().state_bytes());
-    assert_eq!(a2.engine().log_len(), 2);
-    assert_eq!(b2.engine().log_len(), 2);
+    assert_eq!(a2.engine().log_len(), 4);
+    assert_eq!(b2.engine().log_len(), 4);
     let _ = (pa, pb);
 }
 

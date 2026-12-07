@@ -621,6 +621,28 @@ impl Store {
             > 0)
     }
 
+    /// Folds the write-ahead log into the database file and truncates it, so page images of
+    /// rows that were just rewritten or deleted do not linger in `-wal` (ADR 0010 C). Not
+    /// `VACUUM`: `secure_delete` already zeroes freed cells in the main file. Returns false if
+    /// another connection held the log open and it could not be truncated; the caller retries
+    /// at its next commit.
+    pub fn checkpoint_truncate(&self) -> Result<bool, Error> {
+        let (busy, _, _): (i64, i64, i64) =
+            self.conn
+                .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |r| {
+                    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+                })?;
+        Ok(busy == 0)
+    }
+
+    /// Reads `PRAGMA secure_delete` (1 when on). For tests and diagnostics.
+    pub fn secure_delete_on(&self) -> Result<bool, Error> {
+        let v: i64 = self
+            .conn
+            .query_row("PRAGMA secure_delete", [], |r| r.get(0))?;
+        Ok(v == 1)
+    }
+
     /// Runs `f` inside one transaction (for bulk writes).
     pub fn transaction<T>(
         &mut self,
@@ -730,6 +752,38 @@ mod tests {
             .query_row("PRAGMA journal_mode", [], |r| r.get(0))
             .unwrap();
         assert_eq!(mode, "wal");
+    }
+
+    #[test]
+    fn secure_delete_is_on_for_every_connection_and_checkpoint_truncates_the_wal() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v.db");
+        let mut s = Store::create(&p, &meta()).unwrap();
+        assert!(s.secure_delete_on().unwrap());
+        let row = ItemRow {
+            item_id: [7; 16],
+            epoch: 0,
+            hlc: 0,
+            ik: vec![1, 2],
+            payload: vec![0xAB; 5000],
+        };
+        s.transaction(|s| s.put_item(&row)).unwrap();
+        s.transaction(|s| {
+            s.put_item(&ItemRow {
+                payload: vec![0xCD; 5000],
+                ..row.clone()
+            })
+        })
+        .unwrap();
+        let wal = dir.path().join("v.db-wal");
+        assert!(std::fs::metadata(&wal).unwrap().len() > 0);
+        assert!(s.checkpoint_truncate().unwrap());
+        assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+        // The replaced payload is in neither file.
+        let main = std::fs::read(&p).unwrap();
+        assert!(!main.windows(64).any(|w| w == [0xAB; 64]));
+        drop(s);
+        assert!(Store::open(&p).unwrap().secure_delete_on().unwrap());
     }
 
     #[test]

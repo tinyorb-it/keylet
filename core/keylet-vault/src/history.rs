@@ -11,8 +11,11 @@ use super::{UnlockedVault, engine_ms};
 use crate::Error;
 use crate::fields::id;
 use keylet_cbor::Value;
+use keylet_crypto::AdminKey;
 use keylet_crypto::DeviceId;
-use keylet_sync::{SETTING_ACCOUNT_HISTORY, SETTINGS_ITEM_ID, SETTINGS_ITEM_TYPE};
+use keylet_sync::{
+    Engine, MAX_PURGE_ITEMS, SETTING_ACCOUNT_HISTORY, SETTINGS_ITEM_ID, SETTINGS_ITEM_TYPE,
+};
 use std::collections::HashMap;
 
 /// A login field that keeps history.
@@ -65,6 +68,9 @@ pub struct HistoryEntry {
     pub value: String,
     /// When this value was written (Unix ms, from the write's hybrid logical clock).
     pub at_ms: u64,
+    /// The write's full hybrid logical clock value. With `device` it names the write, for
+    /// [`UnlockedVault::purge_history_value`].
+    pub write_hlc: u64,
     /// The device that wrote it.
     pub device: DeviceId,
     /// That device's name, when the registry knows one.
@@ -130,6 +136,7 @@ impl UnlockedVault {
                     field,
                     value,
                     at_ms: w.hlc.ms(),
+                    write_hlc: w.hlc.0,
                     device: w.device,
                     device_name: names.get(&w.device).cloned(),
                     this_device: w.device == me,
@@ -137,6 +144,84 @@ impl UnlockedVault {
             }
         }
         Ok(out)
+    }
+
+    /// Deletes every replaced value from the history of every item (ADR 0010 C): the values
+    /// that were already replaced when this runs. Current values stay, and so does the value
+    /// that was current right now, as history once it is replaced. Needs the master password
+    /// (checked like an unlock: a wrong one counts toward the back-off). Other devices apply
+    /// it when they next sync, if they run this version or later.
+    pub fn purge_history_all(&mut self, password: &str) -> Result<(), Error> {
+        self.purge_history_with(password, |e, admin, now| e.history_purge_all(admin, now))
+    }
+
+    /// Like [`UnlockedVault::purge_history_all`] for the named items (1 to 1 024).
+    pub fn purge_history_items(&mut self, password: &str, items: &[[u8; 16]]) -> Result<(), Error> {
+        if items.is_empty() || items.len() > MAX_PURGE_ITEMS {
+            return Err(Error::InvalidItem("history purge items"));
+        }
+        if items.iter().any(|i| !self.items.contains_key(i)) {
+            return Err(Error::NotFound);
+        }
+        let items = items.to_vec();
+        self.purge_history_with(password, move |e, admin, now| {
+            e.history_purge_items(&items, admin, now)
+        })
+    }
+
+    /// Removes one past value of one field and every older value of that field (ADR 0010 D).
+    /// `write` is the `(write_hlc, device)` of a [`HistoryEntry`]; every copy of the same
+    /// value in that field's history goes with it, including copies made by a restore. Other
+    /// fields, other items and the current value are not touched. Needs the master password.
+    pub fn purge_history_value(
+        &mut self,
+        password: &str,
+        item: &[u8; 16],
+        field: HistoryField,
+        write: (u64, DeviceId),
+    ) -> Result<(), Error> {
+        if !self.items.contains_key(item) {
+            return Err(Error::NotFound);
+        }
+        let field_id = field.field_id();
+        let reg = self
+            .engine
+            .item(item)
+            .and_then(|s| s.field(field_id))
+            .ok_or(Error::NotFound)?;
+        let chosen = reg
+            .history()
+            .iter()
+            .find(|w| w.hlc.0 == write.0 && w.device == write.1)
+            .ok_or(Error::NotFound)?;
+        let value = text_of(chosen.value.get());
+        // The newest history write holding the same value: older copies go with it.
+        let newest = reg
+            .history()
+            .iter()
+            .find(|w| text_of(w.value.get()) == value)
+            .map_or_else(|| chosen.id(), |w| w.id());
+        let item = *item;
+        self.purge_history_with(password, move |e, admin, now| {
+            e.history_purge_field(item, field_id, newest, admin, now)
+        })
+    }
+
+    /// Checks the master password (counting a wrong one toward the back-off), opens the admin
+    /// key for the one call, authors the purge and saves it.
+    fn purge_history_with(
+        &mut self,
+        password: &str,
+        author: impl FnOnce(&mut Engine, &AdminKey, u64) -> Result<Vec<u8>, keylet_sync::Error>,
+    ) -> Result<(), Error> {
+        self.require_edit()?;
+        let mkey = self.check_password(password)?;
+        let admin = super::open_admin(&self.meta, &mkey)?;
+        drop(mkey);
+        let authored = author(&mut self.engine, &admin, engine_ms());
+        drop(admin);
+        authored?;
+        self.commit()
     }
 
     /// "Save account history", a vault-wide setting synced to every device (ADR 0010 B).

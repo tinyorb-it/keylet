@@ -17,6 +17,19 @@ pub enum HistoryFieldRecord {
     Totp,
 }
 
+impl From<HistoryFieldRecord> for HistoryField {
+    fn from(f: HistoryFieldRecord) -> Self {
+        match f {
+            HistoryFieldRecord::Title => Self::Title,
+            HistoryFieldRecord::Username => Self::Username,
+            HistoryFieldRecord::Password => Self::Password,
+            HistoryFieldRecord::Urls => Self::Urls,
+            HistoryFieldRecord::Notes => Self::Notes,
+            HistoryFieldRecord::Totp => Self::Totp,
+        }
+    }
+}
+
 impl From<HistoryField> for HistoryFieldRecord {
     fn from(f: HistoryField) -> Self {
         match f {
@@ -39,6 +52,9 @@ pub struct HistoryEntryRecord {
     pub value: String,
     /// When the value was written, Unix milliseconds.
     pub at_ms: i64,
+    /// The write's full clock value. With `device_id` it names the write for
+    /// `remove_history_value_and_older`.
+    pub write_hlc: u64,
     /// The writing device's id, 32 lowercase hex characters.
     pub device_id: String,
     pub device_name: Option<String>,
@@ -57,6 +73,7 @@ impl From<HistoryEntry> for HistoryEntryRecord {
             field: e.field.into(),
             value: e.value,
             at_ms: i64::try_from(e.at_ms).unwrap_or(i64::MAX),
+            write_hlc: e.write_hlc,
             device_id: hex_id(&e.device),
             device_name: e.device_name,
             this_device: e.this_device,
@@ -143,6 +160,47 @@ impl KeyletVault {
     /// Forget every remembered generated value.
     pub fn clear_generator_history(&self) -> Result<(), KeyletError> {
         self.with_unlocked(|v| v.clear_generator_history())
+    }
+
+    /// Deletes every replaced value from the history of every item (ADR 0010 C). Current
+    /// values stay. Needs the master password: a wrong one is `WrongPassword` and counts
+    /// toward the same back-off as unlocking (`TooManyAttempts`). Other devices apply it when
+    /// they next sync, if they run this version or later.
+    pub fn delete_account_history(&self, password: String) -> Result<(), KeyletError> {
+        self.with_unlocked(|v| v.purge_history_all(&password))
+    }
+
+    /// Like `delete_account_history` for the given items (1 to 1 024 ids, 32 hex characters
+    /// each).
+    pub fn delete_item_history(
+        &self,
+        password: String,
+        ids: Vec<String>,
+    ) -> Result<(), KeyletError> {
+        let raw = ids
+            .iter()
+            .map(|i| parse_id(i))
+            .collect::<Result<Vec<_>, _>>()?;
+        self.with_unlocked(|v| v.purge_history_items(&password, &raw))
+    }
+
+    /// "Remove this and older values" (ADR 0010 D): removes the value named by an
+    /// `item_history` entry (`field`, `write_hlc`, `device_id`) and every older value of that
+    /// field, including copies made by a restore. Other fields, other items and the current
+    /// value stay. Needs the master password.
+    pub fn remove_history_value_and_older(
+        &self,
+        password: String,
+        id: String,
+        field: HistoryFieldRecord,
+        write_hlc: u64,
+        device_id: String,
+    ) -> Result<(), KeyletError> {
+        let raw = parse_id(&id)?;
+        let device = parse_id(&device_id)?;
+        self.with_unlocked(|v| {
+            v.purge_history_value(&password, &raw, field.into(), (write_hlc, device))
+        })
     }
 
     /// "Save account history": a vault-wide setting, synced to every device (ADR 0010 B).
@@ -249,6 +307,70 @@ mod tests {
             .map(|e| e.value)
             .collect();
         assert_eq!(after, ["pw2", "pw1", "pw0"]);
+    }
+
+    fn pw_values(v: &KeyletVault, id: &str) -> Vec<String> {
+        v.item_history(id.into())
+            .unwrap()
+            .into_iter()
+            .filter(|e| e.field == HistoryFieldRecord::Password)
+            .map(|e| e.value)
+            .collect()
+    }
+
+    #[test]
+    fn deleting_history_asks_for_the_master_password() {
+        let (_d, v) = make();
+        let id = v.add(input("pw0", "me")).unwrap();
+        let other = v.add(input("o0", "me")).unwrap();
+        for p in ["pw1", "pw2", "pw3"] {
+            v.update(id.clone(), input(p, "me")).unwrap();
+        }
+        v.update(other.clone(), input("o1", "me")).unwrap();
+        // A wrong password deletes nothing.
+        assert!(matches!(
+            v.delete_account_history("nope".into()),
+            Err(KeyletError::WrongPassword)
+        ));
+        assert_eq!(pw_values(&v, &id), ["pw2", "pw1", "pw0"]);
+        // D: the entry the person picked names the write; older values go with it.
+        let pw1 = v
+            .item_history(id.clone())
+            .unwrap()
+            .into_iter()
+            .find(|e| e.value == "pw1")
+            .unwrap();
+        v.remove_history_value_and_older(
+            "correct horse".into(),
+            id.clone(),
+            pw1.field,
+            pw1.write_hlc,
+            pw1.device_id.clone(),
+        )
+        .unwrap();
+        assert_eq!(pw_values(&v, &id), ["pw2"]);
+        assert!(matches!(
+            v.remove_history_value_and_older(
+                "correct horse".into(),
+                id.clone(),
+                pw1.field,
+                pw1.write_hlc,
+                pw1.device_id,
+            ),
+            Err(KeyletError::NotFound)
+        ));
+        // C for one item, then for all.
+        v.delete_item_history("correct horse".into(), vec![id.clone()])
+            .unwrap();
+        assert!(pw_values(&v, &id).is_empty());
+        assert_eq!(pw_values(&v, &other), ["o0"]);
+        v.delete_account_history("correct horse".into()).unwrap();
+        assert!(pw_values(&v, &other).is_empty());
+        assert_eq!(v.get(other).unwrap().password, "o1");
+        assert!(matches!(
+            v.delete_item_history("correct horse".into(), vec!["zz".into()]),
+            Err(KeyletError::InvalidInput { .. })
+        ));
     }
 
     #[test]

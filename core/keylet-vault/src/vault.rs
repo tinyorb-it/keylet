@@ -1437,6 +1437,20 @@ impl UnlockedVault {
     /// write key changed. A failed write leaves the delta unsaved (and memory at the old
     /// epoch); the next commit carries it.
     fn commit(&mut self) -> Result<(), Error> {
+        let saved = self.commit_rows();
+        // Rows were rewritten or records dropped under a purge: shrink the WAL so the old page
+        // images go too (ADR 0010 C). Not done after a failed write; the engine keeps the flag.
+        if saved.is_ok() && self.engine.take_checkpoint_due() {
+            match self.store.checkpoint_truncate() {
+                Ok(true) => {}
+                // Busy or failed: keep owing it; the next commit retries.
+                _ => self.engine.set_checkpoint_due(),
+            }
+        }
+        saved
+    }
+
+    fn commit_rows(&mut self) -> Result<(), Error> {
         self.apply_password_change();
         if self.engine.can_author() {
             // Never blocks saving: a failed maintenance is retried at the next commit.

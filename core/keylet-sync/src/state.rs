@@ -76,6 +76,11 @@ impl Write {
         }
     }
 
+    /// The write id `(hlc, device)`.
+    pub fn id(&self) -> WriteId {
+        (self.hlc, self.device)
+    }
+
     fn same_id(&self, o: &Write) -> bool {
         self.hlc == o.hlc && self.device == o.device
     }
@@ -97,6 +102,84 @@ fn cap_for(field: u64) -> usize {
     }
 }
 
+/// A write id `(hlc, device)`: unique and totally ordered (ADR 0003 §4).
+pub type WriteId = (Hlc, DeviceId);
+
+/// The write id that stands for "every write with this HLC or lower" (ADR 0010 C): the highest
+/// device id at that HLC.
+pub fn hlc_floor(hlc: Hlc) -> WriteId {
+    (hlc, [0xff; 16])
+}
+
+/// What the purge ops that count have removed (ADR 0010 C and D), as monotone floors: each
+/// map only grows, and two floor sets combine by taking the max per key, so the combination
+/// is commutative, associative and idempotent.
+///
+/// - `all` and `items` are C floors: [`Rule`] drops the replaced writes already replaced at
+///   the floor.
+/// - `fields` are D floors: they drop every replaced write of that one field at or below the
+///   named write id.
+///
+/// Only history fields (id ≥ 16) of items other than the settings item are ever in scope.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Floors {
+    all: Option<WriteId>,
+    items: BTreeMap<ItemId, WriteId>,
+    fields: BTreeMap<(ItemId, u64), WriteId>,
+}
+
+impl Floors {
+    /// No floors: nothing is purged.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// True if no purge is in effect.
+    pub fn is_empty(&self) -> bool {
+        self.all.is_none() && self.items.is_empty() && self.fields.is_empty()
+    }
+
+    /// Raises the floor over every item to `hlc` (never lowers it).
+    pub fn raise_all(&mut self, hlc: Hlc) {
+        let f = hlc_floor(hlc);
+        self.all = Some(self.all.map_or(f, |a| a.max(f)));
+    }
+
+    /// Raises the floor of one item to `hlc`.
+    pub fn raise_item(&mut self, item: ItemId, hlc: Hlc) {
+        let f = hlc_floor(hlc);
+        let e = self.items.entry(item).or_insert(f);
+        *e = (*e).max(f);
+    }
+
+    /// Raises the floor of one field to the write id `id`.
+    pub fn raise_field(&mut self, item: ItemId, field: u64, id: WriteId) {
+        let e = self.fields.entry((item, field)).or_insert(id);
+        *e = (*e).max(id);
+    }
+
+    /// The highest floor HLC of any C floor (0 if none); a quick bound for "could this write
+    /// be affected".
+    pub fn max_hlc(&self) -> Hlc {
+        self.all
+            .iter()
+            .chain(self.items.values())
+            .chain(self.fields.values())
+            .map(|f| f.0)
+            .max()
+            .unwrap_or_default()
+    }
+
+    /// The C floor and the D floor of one register.
+    fn of(&self, item: &ItemId, field: u64) -> (Option<WriteId>, Option<WriteId>) {
+        let c = match (self.all, self.items.get(item)) {
+            (Some(a), Some(i)) => Some(a.max(*i)),
+            (a, i) => a.or(i.copied()),
+        };
+        (c, self.fields.get(&(*item, field)).copied())
+    }
+}
+
 /// Which replaced writes may stay in history (ADR 0010 B).
 ///
 /// Built from the toggle timeline in the settings item: a write may stay as history only if
@@ -110,6 +193,8 @@ fn cap_for(field: u64) -> usize {
 pub struct HistoryPolicy {
     /// `(hlc, device, on)`, newest first. Empty keeps everything.
     toggles: Vec<(Hlc, DeviceId, bool)>,
+    /// What purges removed (ADR 0010 C/D). Empty removes nothing.
+    floors: Floors,
 }
 
 impl HistoryPolicy {
@@ -130,7 +215,26 @@ impl HistoryPolicy {
                     .collect()
             })
             .unwrap_or_default();
-        Self { toggles }
+        Self {
+            toggles,
+            floors: Floors::none(),
+        }
+    }
+
+    /// This timeline plus the floors of the purges in effect.
+    pub fn with_floors(mut self, floors: Floors) -> Self {
+        self.floors = floors;
+        self
+    }
+
+    /// The purge floors.
+    pub fn floors(&self) -> &Floors {
+        &self.floors
+    }
+
+    /// True if both policies have the same toggle timeline (floors aside).
+    pub fn same_timeline(&self, other: &Self) -> bool {
+        self.toggles == other.toggles
     }
 
     /// The current setting: on unless the newest toggle is off.
@@ -144,6 +248,41 @@ impl HistoryPolicy {
             .iter()
             .find(|(h, d, _)| (*h, *d) < (w.hlc, w.device))
             .is_none_or(|t| t.2)
+    }
+}
+
+/// How one register is cut (ADR 0010 B and C/D): the toggle timeline plus the floors in scope.
+///
+/// For the set `S` of writes of the register, with `w0` its winner (the greatest id):
+/// - `m` is the greatest id at or below the C floor among the writes the timeline keeps;
+/// - a write other than `w0` is dropped if the timeline does not keep it, if its id is below
+///   `m`, or if its id is at or below the D floor;
+/// - then the newest `cap` writes of what is left stay.
+///
+/// Everything here depends only on `S`, the timeline and the floors, and every drop is a
+/// down-set, so it commutes with the cap and the result of merging does not depend on order,
+/// grouping or repetition.
+#[derive(Clone, Copy)]
+struct Rule<'a> {
+    policy: &'a HistoryPolicy,
+    floor_c: Option<WriteId>,
+    floor_d: Option<WriteId>,
+}
+
+impl Rule<'_> {
+    /// `m` over writes sorted newest first.
+    fn m(&self, sorted: &[Write]) -> Option<WriteId> {
+        let f = self.floor_c?;
+        sorted
+            .iter()
+            .find(|w| w.id() <= f && self.policy.keeps(w))
+            .map(Write::id)
+    }
+
+    fn drops(&self, w: &Write, m: Option<WriteId>) -> bool {
+        !self.policy.keeps(w)
+            || m.is_some_and(|m| w.id() < m)
+            || self.floor_d.is_some_and(|d| w.id() <= d)
     }
 }
 
@@ -175,22 +314,34 @@ impl Register {
         &mut self,
         incoming: impl IntoIterator<Item = &'a Write>,
         cap: usize,
-        keep: impl Fn(&Write) -> bool,
+        rule: Option<Rule<'_>>,
     ) {
         let mut all = std::mem::take(&mut self.writes);
         all.extend(incoming.into_iter().cloned());
         all.sort_by(|a, b| rank(b, a));
         all.dedup_by(|cur, prev| cur.same_id(prev));
+        let m = rule.and_then(|r| r.m(&all));
         let mut out = Vec::with_capacity(cap.min(all.len()));
         for w in all {
             if out.len() == cap {
                 break;
             }
-            if out.is_empty() || keep(&w) {
+            if out.is_empty() || rule.is_none_or(|r| !r.drops(&w, m)) {
                 out.push(w);
             }
         }
         self.writes = out;
+    }
+
+    /// Applies `rule` to the writes already held (no cap change: only drops). Returns true if
+    /// anything was dropped.
+    fn normalize(&mut self, rule: Rule<'_>) -> bool {
+        let m = rule.m(&self.writes);
+        let before = self.writes.len();
+        let mut first = true;
+        self.writes
+            .retain(|w| std::mem::take(&mut first) || !rule.drops(w, m));
+        self.writes.len() != before
     }
 }
 
@@ -254,17 +405,49 @@ impl ItemState {
         if self.purged {
             return;
         }
-        let filtered = self.filtered(field);
+        let rule = self.rule(field, policy);
         self.fields
             .entry(field)
             .or_default()
-            .absorb([&write], cap_for(field), |w| !filtered || policy.keeps(w));
+            .absorb([&write], cap_for(field), rule);
     }
 
     /// Whether `policy` applies to `field` of this item: history fields of items other than
     /// the settings item.
     fn filtered(&self, field: u64) -> bool {
         field >= HISTORY_FIELD_MIN && self.item_id != SETTINGS_ITEM_ID
+    }
+
+    /// The rule that cuts `field` under `policy`; `None` outside the policy's scope.
+    fn rule<'a>(&self, field: u64, policy: &'a HistoryPolicy) -> Option<Rule<'a>> {
+        self.filtered(field).then(|| {
+            let (floor_c, floor_d) = policy.floors.of(&self.item_id, field);
+            Rule {
+                policy,
+                floor_c,
+                floor_d,
+            }
+        })
+    }
+
+    /// Applies `policy` to every register already held, not only the ones a new write
+    /// touches (ADR 0010 C: a purge must reach registers no op names). Returns true if
+    /// anything was dropped. A policy without floors changes nothing here: the timeline only
+    /// filters writes as they come in.
+    pub fn normalize(&mut self, policy: &HistoryPolicy) -> bool {
+        if self.purged || policy.floors.is_empty() {
+            return false;
+        }
+        let mut changed = false;
+        let fields: Vec<u64> = self.fields.keys().copied().collect();
+        for f in fields {
+            if let Some(rule) = self.rule(f, policy)
+                && let Some(reg) = self.fields.get_mut(&f)
+            {
+                changed |= reg.normalize(rule);
+            }
+        }
+        changed
     }
 
     /// Purge: drops every field and ignores later writes.
@@ -289,11 +472,11 @@ impl ItemState {
             return;
         }
         for (f, reg) in &other.fields {
-            let filtered = self.filtered(*f);
+            let rule = self.rule(*f, policy);
             self.fields
                 .entry(*f)
                 .or_default()
-                .absorb(&reg.writes, cap_for(*f), |w| !filtered || policy.keeps(w));
+                .absorb(&reg.writes, cap_for(*f), rule);
         }
     }
 
@@ -734,6 +917,255 @@ mod tests {
         all.merge_with(&raw(2), &p);
         all.merge_with(&raw(3), &p);
         assert_eq!(all, m(&m(&a, &b), &c));
+    }
+
+    // ---- ADR 0010 C/D: purge floors -----------------------------------------------------
+
+    fn vals(s: &ItemState, f: u64) -> Vec<i128> {
+        s.field(f)
+            .map(|r| {
+                r.writes()
+                    .iter()
+                    .map(|w| match w.value.get() {
+                        Value::Int(i) => *i,
+                        _ => -1,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    fn floors_all(ms: u64) -> Floors {
+        let mut f = Floors::none();
+        f.raise_all(Hlc::from_ms(ms));
+        f
+    }
+
+    fn policy_with(f: Floors) -> HistoryPolicy {
+        HistoryPolicy::keep_all().with_floors(f)
+    }
+
+    #[test]
+    fn a_floor_drops_what_was_already_replaced_and_keeps_the_value_current_at_it() {
+        let p = policy_with(floors_all(4));
+        let mut s = item();
+        for ms in 1..=5u64 {
+            s.put_with(18, w(ms, D1, i128::from(ms)), &p);
+        }
+        // Winner 5; 4 was current at the floor and stays; 1 to 3 were already replaced.
+        assert_eq!(vals(&s, 18), vec![5, 4]);
+        // Regression (review fix 1): the value current at the purge stays as history after a
+        // later edit, so a rejected password change can still be undone.
+        let p = policy_with(floors_all(10));
+        let mut t = item();
+        t.put_with(18, w(1, D1, 1), &p);
+        t.put_with(18, w(20, D1, 2), &p);
+        assert_eq!(vals(&t, 18), vec![2, 1]);
+        let mut u = item();
+        for ms in 1..=3u64 {
+            u.put_with(18, w(ms, D1, i128::from(ms)), &p);
+        }
+        assert_eq!(vals(&u, 18), vec![3], "the winner at the floor stays alone");
+        u.put_with(18, w(20, D1, 4), &p);
+        assert_eq!(vals(&u, 18), vec![4, 3]);
+    }
+
+    #[test]
+    fn a_late_write_below_the_floor_does_not_come_back_but_one_above_it_stays() {
+        let p = policy_with(floors_all(10));
+        let mut s = item();
+        s.put_with(18, w(5, D1, 5), &p);
+        s.put_with(18, w(30, D1, 30), &p);
+        // An offline device's write from before the floor: below m = the write at 5.
+        s.put_with(18, w(3, D2, 3), &p);
+        s.put_with(18, w(20, D2, 20), &p);
+        assert_eq!(vals(&s, 18), vec![30, 20, 5]);
+    }
+
+    #[test]
+    fn a_field_floor_drops_the_named_value_and_older_but_never_the_winner() {
+        let mut f = Floors::none();
+        f.raise_field(*item().item_id(), 18, (Hlc::from_ms(3), D1));
+        let p = policy_with(f);
+        let mut s = item();
+        for ms in 1..=6u64 {
+            s.put_with(18, w(ms, D1, i128::from(ms)), &p);
+        }
+        // 1 to 3 go (the chosen write and older); 4 and 5 stay.
+        assert_eq!(vals(&s, 18), vec![6, 5, 4]);
+        // Another field of the same item is untouched.
+        s.put_with(19, w(1, D1, 1), &p);
+        s.put_with(19, w(2, D1, 2), &p);
+        assert_eq!(vals(&s, 19), vec![2, 1]);
+        // The winner is never dropped, even at or below the floor.
+        let mut only = item();
+        only.put_with(18, w(2, D1, 2), &p);
+        assert_eq!(vals(&only, 18), vec![2]);
+        let mut high = Floors::none();
+        high.raise_field(*item().item_id(), 18, (Hlc::from_ms(900), D2));
+        high.raise_all(Hlc::from_ms(900));
+        let p = policy_with(high);
+        let mut t = item();
+        for ms in 1..=4u64 {
+            t.put_with(18, w(ms, D1, i128::from(ms)), &p);
+        }
+        assert_eq!(vals(&t, 18), vec![4]);
+    }
+
+    #[test]
+    fn item_floors_name_their_items() {
+        let mut f = Floors::none();
+        f.raise_item([1; 16], Hlc::from_ms(100));
+        let p = policy_with(f);
+        for (id, want) in [([1u8; 16], vec![3i128]), ([2u8; 16], vec![3, 2, 1])] {
+            let mut s = ItemState::new(id);
+            for ms in 1..=3u64 {
+                s.put_with(18, w(ms, D1, i128::from(ms)), &p);
+            }
+            assert_eq!(vals(&s, 18), want);
+        }
+    }
+
+    #[test]
+    fn the_settings_item_and_metadata_fields_are_out_of_scope() {
+        let p = policy_with(floors_all(1_000));
+        let mut st = settings_with(&[(10, false), (11, true), (12, false)]);
+        st.put_with(
+            SETTING_ACCOUNT_HISTORY,
+            Write::new(Hlc::from_ms(13), D1, Value::Bool(true)),
+            &p,
+        );
+        assert_eq!(st.field(SETTING_ACCOUNT_HISTORY).unwrap().writes().len(), 4);
+        assert!(!st.clone().normalize(&p));
+        let mut s = item();
+        for ms in 1..=3u64 {
+            s.put_with(5, w(ms, D1, i128::from(ms)), &p);
+            s.put_with(0, w(ms, D1, i128::from(ms)), &p);
+        }
+        assert_eq!(vals(&s, 5), vec![3]);
+        assert_eq!(vals(&s, 0), vec![3]);
+    }
+
+    #[test]
+    fn normalize_reaches_registers_no_write_touches() {
+        let mut s = item();
+        for ms in 1..=5u64 {
+            s.put(18, w(ms, D1, i128::from(ms)));
+            s.put(19, w(ms, D1, i128::from(ms)));
+        }
+        let p = policy_with(floors_all(3));
+        assert!(s.normalize(&p));
+        assert_eq!(vals(&s, 18), vec![5, 4, 3]);
+        assert_eq!(vals(&s, 19), vec![5, 4, 3]);
+        assert!(!s.normalize(&p), "idempotent");
+        assert!(!s.normalize(&HistoryPolicy::keep_all()));
+    }
+
+    #[test]
+    fn a_purged_item_is_left_alone() {
+        let mut s = item();
+        s.purge();
+        assert!(!s.normalize(&policy_with(floors_all(5))));
+    }
+
+    #[test]
+    fn floors_only_grow() {
+        let mut f = Floors::none();
+        assert!(f.is_empty());
+        f.raise_all(Hlc::from_ms(5));
+        f.raise_all(Hlc::from_ms(3));
+        f.raise_item([1; 16], Hlc::from_ms(7));
+        f.raise_item([1; 16], Hlc::from_ms(2));
+        f.raise_field([1; 16], 18, (Hlc::from_ms(9), D2));
+        f.raise_field([1; 16], 18, (Hlc::from_ms(9), D1));
+        assert_eq!(f.max_hlc(), Hlc::from_ms(9));
+        assert!(!f.is_empty());
+    }
+
+    mod laws {
+        use super::*;
+        use proptest::prelude::*;
+
+        fn arb_writes() -> impl Strategy<Value = Vec<(u64, u8, u8)>> {
+            prop::collection::vec((1..70u64, 0..3u8, 0..255u8), 0..130)
+        }
+
+        fn dev(d: u8) -> DeviceId {
+            [d + 1; 16]
+        }
+
+        fn build(ws: &[(u64, u8, u8)], p: &HistoryPolicy) -> ItemState {
+            let mut s = item();
+            for (ms, d, v) in ws {
+                s.put_with(18, w(*ms, dev(*d), i128::from(*v)), p);
+            }
+            s
+        }
+
+        fn arb_policy() -> impl Strategy<Value = HistoryPolicy> {
+            (
+                prop::collection::vec((1..70u64, any::<bool>()), 0..4),
+                prop::option::of(0..70u64),
+                prop::option::of((0..70u64, 0..3u8)),
+            )
+                .prop_map(|(toggles, all, field)| {
+                    let st = settings_with(&toggles);
+                    let mut f = Floors::none();
+                    if let Some(ms) = all {
+                        f.raise_all(Hlc::from_ms(ms));
+                    }
+                    if let Some((ms, d)) = field {
+                        f.raise_field(*item().item_id(), 18, (Hlc::from_ms(ms), dev(d)));
+                    }
+                    HistoryPolicy::from_settings(Some(&st)).with_floors(f)
+                })
+        }
+
+        proptest! {
+            #![proptest_config(ProptestConfig::with_cases(256))]
+
+            /// Merge is commutative, associative and idempotent under any timeline and floors,
+            /// and splitting the writes between devices (each applying the rule and the cap on
+            /// its own) gives the same register as one device that saw everything: the floor,
+            /// the filter and the cap commute.
+            #[test]
+            fn merge_laws_and_split_equivalence(
+                p in arb_policy(),
+                a in arb_writes(), b in arb_writes(), c in arb_writes(),
+            ) {
+                let (sa, sb, sc) = (build(&a, &p), build(&b, &p), build(&c, &p));
+                let m = |x: &ItemState, y: &ItemState| {
+                    let mut z = x.clone();
+                    z.merge_with(y, &p);
+                    z
+                };
+                prop_assert_eq!(m(&sa, &sb), m(&sb, &sa));
+                prop_assert_eq!(m(&m(&sa, &sb), &sc), m(&sa, &m(&sb, &sc)));
+                prop_assert_eq!(m(&sa, &sa), sa.clone());
+                let all: Vec<_> = a.iter().chain(&b).chain(&c).copied().collect();
+                prop_assert_eq!(build(&all, &p), m(&m(&sa, &sb), &sc));
+            }
+
+            /// The winner never depends on the policy, and the base can be normalized after
+            /// the fact: filtering by the timeline only, then applying the floors, equals
+            /// applying both at once.
+            #[test]
+            fn winner_is_exempt_and_normalize_equals_filtering_as_you_go(
+                p in arb_policy(), a in arb_writes(),
+            ) {
+                let s = build(&a, &p);
+                let raw = build(&a, &HistoryPolicy::keep_all());
+                prop_assert_eq!(
+                    s.field(18).and_then(|r| r.winner().cloned()),
+                    raw.field(18).and_then(|r| r.winner().cloned())
+                );
+                // Apply the timeline as the app does (at write time), then the floors.
+                let only_timeline = p.clone().with_floors(Floors::none());
+                let mut t = build(&a, &only_timeline);
+                t.normalize(&p);
+                prop_assert_eq!(t, s);
+            }
+        }
     }
 
     #[test]

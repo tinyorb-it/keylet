@@ -17,6 +17,9 @@ struct AccountHistoryCard: View {
     /// Entries whose secret is showing. Cleared when the card closes and when the app is no longer active.
     @State private var revealed: Set<String> = []
     @State private var flash = CopyFlash()
+    @State private var removeRequest: PasswordConfirmRequest?
+    /// Shows `AccountHistory.deletedNotice` under the card after a value and its older ones were removed.
+    @State private var removed = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
 
@@ -33,9 +36,26 @@ struct AccountHistoryCard: View {
                 }
                 .transition(.opacity)
             }
+            if removed {
+                Text(AccountHistory.deletedNotice)
+                    .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(KeyletTokens.Spacing.md)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(KeyletFill())
+                    .accessibilityIdentifier("detail.history.deletedNote")
+            }
         }
         .clipShape(RoundedRectangle(cornerRadius: KeyletTokens.Radii.card))
         .onChange(of: scenePhase) { if scenePhase != .active { revealed = [] } }
+        .sheet(item: $removeRequest) { r in
+            PasswordConfirmSheet(model: model, request: r, cancel: { removeRequest = nil }) {
+                removeRequest = nil
+                removed = true
+                AccessibilityNotification.Announcement("Removed").post()
+            }
+        }
+        .onChange(of: model.sessionID) { removeRequest = nil }
         .accessibilityElement(children: .contain)
     }
 
@@ -105,7 +125,10 @@ struct AccountHistoryCard: View {
             HStack(spacing: 2) {
                 if section.isSecret { revealButton(entry, shown: shown) }
                 if !entry.value.isEmpty { copyButton(entry, title: section.title) }
-                if canRestore { restoreButton(entry, title: section.title, when: when) }
+                if canRestore {
+                    removeButton(entry, in: section)
+                    restoreButton(entry, title: section.title, when: when)
+                }
             }
         }
         .padding(.horizontal, KeyletTokens.Spacing.md)
@@ -157,6 +180,17 @@ struct AccountHistoryCard: View {
         .accessibilityLabel("Copy earlier \(title.lowercased())")
         .accessibilityValue(flash.isActive(entry.id) ? "Copied" : "")
         .help("Copy")
+    }
+
+    private func removeButton(_ entry: HistoryValue, in section: HistorySection) -> some View {
+        Button { removed = false; removeRequest = PasswordConfirmRequest(
+            kind: .valueAndOlder(itemID: itemID, entry: entry, fieldTitle: section.title)) } label: {
+            Image(systemName: "trash")
+        }
+        .buttonStyle(KeyletIconButtonStyle(compact: true))
+        .accessibilityLabel("Remove this \(section.title.lowercased()) and older ones")
+        .accessibilityIdentifier("history.removeOlder")
+        .help("Remove this and older values")
     }
 
     private func restoreButton(_ entry: HistoryValue, title: String, when: String) -> some View {

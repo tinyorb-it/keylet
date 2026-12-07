@@ -136,6 +136,9 @@ private struct SecuritySettings: View {
     let model: AppModel
     @Environment(\.openVaultWindow) private var openVaultWindow
     @State private var request: QuickUnlockSection.Request?
+    @State private var historyRequest: PasswordConfirmRequest?
+    /// Shows `AccountHistory.deletedNotice` after "Delete existing history…" went through.
+    @State private var historyDeleted = false
 
     var body: some View {
         @Bindable var settings = model.settings
@@ -222,6 +225,24 @@ private struct SecuritySettings: View {
                 }
             }
             SettingsRow(
+                symbol: "trash", hue: SettingsHue.rose, title: "Delete existing history",
+                detail: "Removes earlier values from every login. Current values stay."
+            ) {
+                SettingsActionButton(title: "Delete existing history…", identifier: "settings.deleteHistory") {
+                    historyDeleted = false
+                    historyRequest = PasswordConfirmRequest(kind: .all)
+                }
+                .disabled(model.phase != .unlocked || !model.canEdit)
+            }
+            if historyDeleted {
+                SettingsDrawer {
+                    Text(AccountHistory.deletedNotice)
+                        .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                        .fixedSize(horizontal: false, vertical: true)
+                        .accessibilityIdentifier("settings.deleteHistory.note")
+                }
+            }
+            SettingsRow(
                 symbol: "calendar.badge.clock", hue: SettingsHue.indigo, title: "Master password every 14 days",
                 detail: "Keylet asks for it now and then, and to change security settings.")
         }
@@ -229,7 +250,14 @@ private struct SecuritySettings: View {
             QuickUnlockSheet(model: model, kind: r) { request = nil }
                 .tint(KeyletTokens.Colors.lining)
         }
-        .onChange(of: model.sessionID) { request = nil }
+        .sheet(item: $historyRequest) { r in
+            PasswordConfirmSheet(model: model, request: r, cancel: { historyRequest = nil }) {
+                historyRequest = nil
+                historyDeleted = true
+            }
+            .tint(KeyletTokens.Colors.lining)
+        }
+        .onChange(of: model.sessionID) { request = nil; historyRequest = nil; historyDeleted = false }
         .task { await model.refreshQuickUnlock() }
     }
 

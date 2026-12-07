@@ -547,6 +547,20 @@ public actor VaultService {
     /// replaced (on devices that have this version); history already kept stays.
     public func setAccountHistory(_ on: Bool) throws { try call { try $0.setAccountHistory(on: on) } }
 
+    /// "Delete existing history…" (ADR 0010 C): removes every replaced value from the history of every login. Needs
+    /// the master password; a wrong one counts toward the same back-off as unlocking.
+    public func deleteAccountHistory(password: String) throws {
+        try call { try $0.deleteAccountHistory(password: password) }
+    }
+
+    /// "Remove this and older values" (ADR 0010 D): the value `entry` names and every older value of its field.
+    public func removeHistoryValueAndOlder(id: String, entry: HistoryValue, password: String) throws {
+        try call {
+            try $0.removeHistoryValueAndOlder(
+                password: password, id: id, field: entry.field, writeHlc: entry.writeHLC, deviceId: entry.deviceID)
+        }
+    }
+
     // MARK: Generator history (#26)
 
     /// The last 50 generated values this device remembers, newest first. Local: never synced.

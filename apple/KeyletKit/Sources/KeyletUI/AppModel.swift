@@ -146,6 +146,8 @@ public final class AppModel {
     /// "Save account history", the vault-wide setting (ADR 0010 B). Read with the list, so a change synced from
     /// another device shows up on the next refresh. On until read.
     public private(set) var accountHistoryOn = true
+    /// Bumped when history was deleted, so an open detail pane reloads even though no login's own time changed.
+    public private(set) var historyRevision = 0
     /// Set by Settings (macOS shows it in the vault window); the flow itself lives in view state.
     public var recoveryKitRequest: RecoveryKitRequest?
     /// The "Add a device" flow while the Devices screen shows it (the button's action; cleared on lock).
@@ -1701,6 +1703,45 @@ public final class AppModel {
         let done = await mutate { try await $0.setAccountHistory(on) }
         if !done, let stored = try? await service.accountHistoryEnabled() { accountHistoryOn = stored }
         return done
+    }
+
+    /// "Delete existing history…" (ADR 0010 C): needs the master password, which counts toward the same back-off as
+    /// unlocking. True if it went through; other devices apply it when they next sync (`AccountHistory.deletedNotice`).
+    public func deleteAccountHistory(password: String) async -> Bool {
+        await passwordGated { try await $0.deleteAccountHistory(password: password) }
+    }
+
+    /// "Remove this and older values" (ADR 0010 D): the value `entry` names and every older value of its field.
+    public func removeHistoryValueAndOlder(itemID: String, entry: HistoryValue, password: String) async -> Bool {
+        await passwordGated {
+            try await $0.removeHistoryValueAndOlder(id: itemID, entry: entry, password: password)
+        }
+    }
+
+    /// Runs one change that needs the master password, with the same back-off as `removeDevice`.
+    private func passwordGated(_ body: (VaultService) async throws -> Void) async -> Bool {
+        guard !isWorking else { return false }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await body(service)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            historyRevision += 1
+            await refresh()
+            scheduleSync()
+            return true
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+        } catch {
+            handle(error)
+        }
+        return false
     }
 
     /// Writes an old value back as the current one: an ordinary edit, so the value it replaces becomes history.

@@ -97,7 +97,11 @@ mod tests {
         assert_eq!(password_boot(dir.path(), ID), None);
         set_password_boot(dir.path(), ID, 1_700_000_000_123).unwrap();
         assert_eq!(password_boot(dir.path(), ID), Some(1_700_000_000_123));
-        std::fs::write(dir.path().join(format!(".keylet-pw-boot-{ID}.json")), b"junk").unwrap();
+        std::fs::write(
+            dir.path().join(format!(".keylet-pw-boot-{ID}.json")),
+            b"junk",
+        )
+        .unwrap();
         assert_eq!(password_boot(dir.path(), ID), None);
         assert!(set_password_boot(dir.path(), "../x", 1).is_err());
     }

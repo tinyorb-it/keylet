@@ -55,7 +55,7 @@ struct LoginDetailView: View {
             .padding(KeyletTokens.Spacing.xl)
             .frame(maxWidth: 520, alignment: .leading)
         }
-        .task(id: "\(item.id)-\(item.modifiedMs)") {
+        .task(id: "\(item.id)-\(item.modifiedMs)-\(model.historyRevision)") {
             revealed = false
             record = await model.login(id: item.id)
             history = await model.itemHistory(id: item.id)

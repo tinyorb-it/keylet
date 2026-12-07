@@ -65,7 +65,10 @@ fn subtitle_of_card(c: &core::CardRecord) -> String {
     } else if c.brand_shown.is_empty() {
         format!("\u{2022}\u{2022}\u{2022}\u{2022} {}", c.last_four)
     } else {
-        format!("{} \u{2022}\u{2022}\u{2022}\u{2022} {}", c.brand_shown, c.last_four)
+        format!(
+            "{} \u{2022}\u{2022}\u{2022}\u{2022} {}",
+            c.brand_shown, c.last_four
+        )
     }
 }
 
@@ -289,7 +292,9 @@ impl NoteDraft {
         core::NoteInput {
             title: self.title.trim().to_owned(),
             body: keep(self.body, base.map(|b| b.body.as_str())),
-            favorite: self.favorite.unwrap_or_else(|| base.is_some_and(|b| b.favorite)),
+            favorite: self
+                .favorite
+                .unwrap_or_else(|| base.is_some_and(|b| b.favorite)),
         }
     }
 }
@@ -319,7 +324,9 @@ impl CardDraft {
             expiry_year: self.expiry_year,
             code: keep(self.code, base.map(|b| b.code.as_str())),
             notes: keep(self.notes, base.map(|b| b.notes.as_str())),
-            favorite: self.favorite.unwrap_or_else(|| base.is_some_and(|b| b.favorite)),
+            favorite: self
+                .favorite
+                .unwrap_or_else(|| base.is_some_and(|b| b.favorite)),
         }
     }
 }
@@ -374,7 +381,9 @@ impl IdentityDraft {
             passport: keep(self.passport, b.map(|x| x.passport.as_str())),
             license: keep(self.license, b.map(|x| x.license.as_str())),
             notes: keep(self.notes, b.map(|x| x.notes.as_str())),
-            favorite: self.favorite.unwrap_or_else(|| b.is_some_and(|x| x.favorite)),
+            favorite: self
+                .favorite
+                .unwrap_or_else(|| b.is_some_and(|x| x.favorite)),
         }
     }
 }
@@ -496,7 +505,12 @@ mod tests {
     use super::*;
     use keylet_ffi as core;
 
-    fn device(this: bool, name: &str, platform: &str, status: core::DeviceStatusRecord) -> core::DeviceSummaryRecord {
+    fn device(
+        this: bool,
+        name: &str,
+        platform: &str,
+        status: core::DeviceStatusRecord,
+    ) -> core::DeviceSummaryRecord {
         core::DeviceSummaryRecord {
             id: vec![0; 16],
             this_device: this,
@@ -518,13 +532,23 @@ mod tests {
     #[test]
     fn the_notice_names_the_other_active_devices_only() {
         use core::DeviceStatusRecord::{Active, Removed};
-        assert_eq!(NewTypesNotice::make(&[device(true, "PC", "Windows", Active)]), None);
         assert_eq!(
-            NewTypesNotice::make(&[device(true, "PC", "Windows", Active), device(false, "Old", "Mac", Removed)]),
+            NewTypesNotice::make(&[device(true, "PC", "Windows", Active)]),
+            None
+        );
+        assert_eq!(
+            NewTypesNotice::make(&[
+                device(true, "PC", "Windows", Active),
+                device(false, "Old", "Mac", Removed)
+            ]),
             None,
             "a removed device is not warned about"
         );
-        let one = NewTypesNotice::make(&[device(true, "PC", "Windows", Active), device(false, "Sam's iPhone", "iOS", Active)]).unwrap();
+        let one = NewTypesNotice::make(&[
+            device(true, "PC", "Windows", Active),
+            device(false, "Sam's iPhone", "iOS", Active),
+        ])
+        .unwrap();
         assert_eq!(one.title, "Other devices may not show this yet");
         assert!(one.message.starts_with("Sam's iPhone may not have updated Keylet. Devices that haven't updated Keylet won't show notes, cards, identities, SSH keys or collections yet."));
         let two = NewTypesNotice::make(&[
@@ -534,13 +558,20 @@ mod tests {
             device(false, "", "", Active),
         ])
         .unwrap();
-        assert!(two.message.starts_with("Mac, A Android device and Another device may not have updated Keylet."));
+        assert!(
+            two.message.starts_with(
+                "Mac, A Android device and Another device may not have updated Keylet."
+            )
+        );
     }
 
     #[test]
     fn names_join_like_the_mac() {
         let n = |v: &[&str]| join_names(&v.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!((n(&["A"]), n(&["A", "B"]), n(&["A", "B", "C"])), ("A".into(), "A and B".into(), "A, B and C".into()));
+        assert_eq!(
+            (n(&["A"]), n(&["A", "B"]), n(&["A", "B", "C"])),
+            ("A".into(), "A and B".into(), "A, B and C".into())
+        );
     }
 
     #[test]
@@ -563,12 +594,36 @@ mod tests {
             trashed_ms: None,
             collections: Vec::new(),
         };
-        let keep_all = CardDraft { title: " Visa ".into(), ..Default::default() }.into_input(Some(&base));
-        assert_eq!((keep_all.number.as_str(), keep_all.code.as_str(), keep_all.holder.as_str()), ("4242424242424242", "123", "Sam"));
+        let keep_all = CardDraft {
+            title: " Visa ".into(),
+            ..Default::default()
+        }
+        .into_input(Some(&base));
+        assert_eq!(
+            (
+                keep_all.number.as_str(),
+                keep_all.code.as_str(),
+                keep_all.holder.as_str()
+            ),
+            ("4242424242424242", "123", "Sam")
+        );
         assert!(keep_all.favorite);
-        assert_eq!((keep_all.expiry_month, keep_all.expiry_year), (None, None), "expiry is always taken as sent");
-        let cleared = CardDraft { title: "V".into(), code: Some(String::new()), number: Some("5555".into()), ..Default::default() }.into_input(Some(&base));
-        assert_eq!((cleared.code.as_str(), cleared.number.as_str()), ("", "5555"));
+        assert_eq!(
+            (keep_all.expiry_month, keep_all.expiry_year),
+            (None, None),
+            "expiry is always taken as sent"
+        );
+        let cleared = CardDraft {
+            title: "V".into(),
+            code: Some(String::new()),
+            number: Some("5555".into()),
+            ..Default::default()
+        }
+        .into_input(Some(&base));
+        assert_eq!(
+            (cleared.code.as_str(), cleared.number.as_str()),
+            ("", "5555")
+        );
     }
 
     #[test]
@@ -593,9 +648,15 @@ mod tests {
         };
         let d = ItemDetail::from_card(&card);
         let json = serde_json::to_string(&d).unwrap();
-        assert!(!json.contains("4242424242424242") && !json.contains("987"), "{json}");
+        assert!(
+            !json.contains("4242424242424242") && !json.contains("987"),
+            "{json}"
+        );
         assert!(json.contains("\"lastFour\":\"4242\"") && json.contains("\"hasNumber\":true"));
-        assert_eq!(d.summary.subtitle, "Visa \u{2022}\u{2022}\u{2022}\u{2022} 4242");
+        assert_eq!(
+            d.summary.subtitle,
+            "Visa \u{2022}\u{2022}\u{2022}\u{2022} 4242"
+        );
         assert_eq!(d.summary.collections, vec!["aa".to_string()]);
 
         let ident = core::IdentityRecord {

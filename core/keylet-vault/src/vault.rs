@@ -1437,6 +1437,20 @@ impl UnlockedVault {
     /// write key changed. A failed write leaves the delta unsaved (and memory at the old
     /// epoch); the next commit carries it.
     fn commit(&mut self) -> Result<(), Error> {
+        let saved = self.commit_rows();
+        // Rows were rewritten or records dropped under a purge: shrink the WAL so the old page
+        // images go too (ADR 0010 C). Not done after a failed write; the engine keeps the flag.
+        if saved.is_ok() && self.engine.take_checkpoint_due() {
+            match self.store.checkpoint_truncate() {
+                Ok(true) => {}
+                // Busy or failed: keep owing it; the next commit retries.
+                _ => self.engine.set_checkpoint_due(),
+            }
+        }
+        saved
+    }
+
+    fn commit_rows(&mut self) -> Result<(), Error> {
         self.apply_password_change();
         if self.engine.can_author() {
             // Never blocks saving: a failed maintenance is retried at the next commit.
@@ -1964,15 +1978,31 @@ impl UnlockedVault {
         self.edit(id, |d| d.set_trashed(None))
     }
 
-    /// Permanently deletes an item (a purge on every device); its memberships go with it.
-    pub fn delete_forever(&mut self, id: &[u8; 16]) -> Result<(), Error> {
+    /// Permanently deletes an item (a purge on every device); its memberships go with it. Needs
+    /// the master password (ADR 0010 R2): a thief with an unlocked device could otherwise trash
+    /// and purge an item and destroy its current value and history together. A wrong password
+    /// counts toward the same back-off as unlocking.
+    pub fn delete_forever(&mut self, id: &[u8; 16], password: &str) -> Result<(), Error> {
+        self.delete_forever_many(std::slice::from_ref(id), password)
+    }
+
+    /// [`delete_forever`](Self::delete_forever) for several items under one password check and
+    /// one save ("Empty Trash"). Nothing is deleted if the password is wrong or an item is
+    /// missing.
+    pub fn delete_forever_many(&mut self, ids: &[[u8; 16]], password: &str) -> Result<(), Error> {
         self.require_edit()?;
-        if !self.items.contains_key(id) {
+        drop(self.check_password(password)?);
+        if ids.iter().any(|id| !self.items.contains_key(id)) {
             return Err(Error::NotFound);
         }
-        self.engine.purge(*id, engine_ms())?;
+        let now = engine_ms();
+        for id in ids {
+            self.engine.purge(*id, now)?;
+        }
         let r = self.commit();
-        self.refresh(id);
+        for id in ids {
+            self.refresh(id);
+        }
         r
     }
 

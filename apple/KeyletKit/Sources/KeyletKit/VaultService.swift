@@ -402,7 +402,15 @@ public actor VaultService {
     }
     public func trash(id: String) throws { try call { try $0.trash(id: id) } }
     public func restore(id: String) throws { try call { try $0.restore(id: id) } }
-    public func deleteForever(id: String) throws { try call { try $0.deleteForever(id: id) } }
+    /// Needs the master password (ADR 0010 R2); a wrong one counts toward the same back-off as unlocking.
+    public func deleteForever(id: String, password: String) throws {
+        try call { try $0.deleteForever(id: id, password: password) }
+    }
+
+    /// `deleteForever` for several logins under one password check ("Empty Trash").
+    public func deleteForeverMany(ids: [String], password: String) throws {
+        try call { try $0.deleteForeverMany(ids: ids, password: password) }
+    }
 
     /// The current one-time code for an item, or `nil` if it has no TOTP secret.
     /// Computed inside the Rust core; the secret never reaches Swift.
@@ -546,6 +554,20 @@ public actor VaultService {
     /// Turns "Save account history" on or off for every device. Off: values written from now on are not kept once
     /// replaced (on devices that have this version); history already kept stays.
     public func setAccountHistory(_ on: Bool) throws { try call { try $0.setAccountHistory(on: on) } }
+
+    /// "Delete existing history…" (ADR 0010 C): removes every replaced value from the history of every login. Needs
+    /// the master password; a wrong one counts toward the same back-off as unlocking.
+    public func deleteAccountHistory(password: String) throws {
+        try call { try $0.deleteAccountHistory(password: password) }
+    }
+
+    /// "Remove this and older values" (ADR 0010 D): the value `entry` names and every older value of its field.
+    public func removeHistoryValueAndOlder(id: String, entry: HistoryValue, password: String) throws {
+        try call {
+            try $0.removeHistoryValueAndOlder(
+                password: password, id: id, field: entry.field, writeHlc: entry.writeHLC, deviceId: entry.deviceID)
+        }
+    }
 
     // MARK: Generator history (#26)
 

@@ -236,13 +236,16 @@ Op (CBOR) := { 0: v=1, 1: vault_id, 2: epoch, 3: device_id, 4: seq u64 (per devi
                5: hlc, 6: kind u8, 7: body bstr }
 kinds: 0x01 item_put (body = StoredItem, or a field-level delta)  0x02 item_trash  0x03 item_restore
        0x04 item_purge  0x10 device_add  0x11 device_remove  0x12 device_lost  0x13 password_change (ADR 0003 §13)
-       0x14 vk_rotate (§6.6)  0x15 recovery_rotate  0x16 vk_grant (ADR 0003 §12)  0x20 settings_put
+       0x14 vk_rotate (§6.6)  0x15 recovery_rotate  0x16 vk_grant (ADR 0003 §12)  0x17 history_purge (ADR 0010 C/D)
+       0x18 device_wipe (ADR 0008 §3)  0x20 settings_put
 SignedOp := Op_bytes ‖ sig[64]   where sig = Ed25519(DSK, "keylet/v1/op-sig" ‖ H(Op_bytes))
 Wire/stored form := Envelope(kind 0x03, key = OLK, plaintext = SignedOp)
 ```
 On receipt: decrypt with OLK → parse → check that `device_id` is in the device list and was active at `hlc` → `verify_strict` the signature → check that `seq` = last_seen(device_id)+1, buffering it if ahead → apply.
 
 **Refined by ADR 0003 §2, §5–6:** the stored/sent form is an OpRecord (`device_id ‖ u64(seq) ‖` the envelope), op bodies carry plaintext field writes (no IK layer), item_trash/restore are `item_put` writes, device validity uses seq cutoffs, and compaction waits for causal stability.
+
+**`history_purge` (0x17, ADR 0010 C/D, added 2026-12-07).** Admin-signed like `device_remove`, so it needs the master password. Body (exact CBOR map, keys in order): all `{0: 0, 1: floor_hlc, 2: admin_sig}`; items `{0: 1, 1: floor_hlc, 2: admin_sig, 3: [item_id, …]}` (1 to 1 024 ids, sorted, unique, never the settings item); one field `{0: 2, 1: [hlc, device_id], 2: admin_sig, 3: [item_id, field_id]}` (field 16 or higher, never the settings item). `admin_sig` is the §5 admin signature (`"keylet/v1/admin-sig"` context, author, seq, epoch, HLC, kind 0x17 and the body without key 2 bound). A body that does not decode, or whose floor is above the op's own HLC (or `(hlc, device)` for the field form), has no effect. It counts only if the signature verifies under the admin public key and its author's seq is within the author's cutoff (the item-op rule), and is re-checked on every registry change. Its effect is a monotone floor per register: the greatest write at or below the floor that history keeps stays as history, every older non-winner is dropped (field form: the named write and every older one); winners and fields below 16 are never touched. The op is never compacted. The base and rows at rest take floors only from purges every trusted device has acknowledged; the store then runs `wal_checkpoint(TRUNCATE)` (§5.5 already sets `secure_delete`). A build from before 0x17 stores and forwards it as an unknown kind; an upgraded build applies it when it next restores its state.
 
 **Version vector:** `{device_id → highest contiguous seq}`. If a seq is missing for longer than a sync round, ask another peer for it. A server that drops ops is detected; it can't forge, change or reorder them.
 

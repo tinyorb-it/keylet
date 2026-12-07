@@ -73,7 +73,7 @@ fn populate(a: &mut UnlockedVault) {
     x.extra = vec![(40, Value::Text("future".into()))];
     a.add(x).unwrap();
     let p = a.add(login("Purged")).unwrap();
-    a.delete_forever(&p).unwrap();
+    a.delete_forever(&p, PW).unwrap();
 }
 
 fn lo(v: &UnlockedVault, id: &[u8; 16]) -> Login {

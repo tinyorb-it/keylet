@@ -84,7 +84,7 @@ import Testing
         try await service.trash(id: id)
         #expect(try await service.items().first?.trashed == true)
         try await service.restore(id: id)
-        try await service.deleteForever(id: id)
+        try await service.deleteForever(id: id, password: "correct horse")
         #expect(try await service.items().isEmpty)
     }
 

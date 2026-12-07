@@ -160,9 +160,15 @@ fn update_trash_restore_delete() {
     v.restore(&id).unwrap();
     assert_eq!(v.search("new").len(), 1);
     v.trash(&id).unwrap();
-    v.delete_forever(&id).unwrap();
+    // "Delete forever" needs the master password (ADR 0010 R2): a wrong one deletes nothing.
+    assert!(matches!(
+        v.delete_forever(&id, "not the password"),
+        Err(Error::WrongPassword)
+    ));
+    assert!(v.get(&id).is_ok());
+    v.delete_forever(&id, PW).unwrap();
     assert!(matches!(v.get(&id), Err(Error::NotFound)));
-    assert!(matches!(v.delete_forever(&id), Err(Error::NotFound)));
+    assert!(matches!(v.delete_forever(&id, PW), Err(Error::NotFound)));
     assert!(matches!(v.trash(&id), Err(Error::NotFound)));
     let v = v.lock().unlock(PW, keys()).unwrap();
     assert!(v.list().is_empty());
@@ -339,7 +345,7 @@ fn raw_files_contain_no_plaintext() {
     }
     // Deleted items are not recoverable from free pages either.
     let mut v = v;
-    v.delete_forever(&id).unwrap();
+    v.delete_forever(&id, PW).unwrap();
     drop(v);
     let raw = read_all(&path);
     assert!(!contains(&raw, "Zanzibar") && !contains(&raw, "zanzibar"));
@@ -780,4 +786,27 @@ fn an_item_too_large_to_sync_is_refused_distinctly() {
     assert!(v.list().is_empty());
     v.add(login("ok".into())).unwrap();
     assert_eq!(v.list().len(), 1);
+}
+
+#[test]
+fn delete_forever_many_checks_the_password_once_and_is_all_or_nothing() {
+    let (_d, path, mut v) = new_vault();
+    let a = v.add(login("A", "u", &["a.example"])).unwrap();
+    let b = v.add(login("B", "u", &["b.example"])).unwrap();
+    assert!(matches!(
+        v.delete_forever_many(&[a, b], "not the password"),
+        Err(Error::WrongPassword)
+    ));
+    assert_eq!(v.list().len(), 2);
+    // An unknown id stops everything before anything is purged.
+    assert!(matches!(
+        v.delete_forever_many(&[a, [9; 16]], PW),
+        Err(Error::NotFound)
+    ));
+    assert_eq!(v.list().len(), 2);
+    v.delete_forever_many(&[a, b], PW).unwrap();
+    assert!(v.list().is_empty());
+    let v = v.lock().unlock(PW, keys()).unwrap();
+    assert!(v.list().is_empty());
+    drop(path);
 }

@@ -695,7 +695,7 @@ final class Client {
         #expect(try await c.err("fill", ["item_id": id, "origin": o]) == "bad_request")
         #expect(try await c.err("fill", ["item_id": id, "origin": "data:text/html,x", "frame_origin": "data:text/html,x"]) == "bad_request")
         try await rig.service.trash(id: id)
-        try await rig.service.deleteForever(id: id)
+        try await rig.service.deleteForever(id: id, password: "correct horse")
         #expect(try await c.err("fill", ["item_id": id, "origin": evil, "frame_origin": evil, "force": true]) == "not_found")
         #expect(try await c.err("fill", ["origin": o, "frame_origin": o]) == "bad_request")
     }
@@ -752,7 +752,7 @@ final class Client {
         #expect(try await c.call("item", ["item_id": plain])["has_totp"] as? Bool == false)
         let gone = try await rig.add("Gone", url: "https://gone.test")
         try await rig.service.trash(id: gone)
-        try await rig.service.deleteForever(id: gone)
+        try await rig.service.deleteForever(id: gone, password: "correct horse")
         #expect(try await c.err("item", ["item_id": gone]) == "not_found")
 
         let t = try await c.call("totp", ["item_id": withCode])

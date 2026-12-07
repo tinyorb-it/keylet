@@ -174,7 +174,7 @@ fn unknown_trashed_and_deleted_items() {
         values(&v.item_history(&id).unwrap(), HistoryField::Password),
         ["pw0"]
     );
-    v.delete_forever(&id).unwrap();
+    v.delete_forever(&id, PW).unwrap();
     assert!(matches!(v.item_history(&id), Err(Error::NotFound)));
 }
 
@@ -248,4 +248,234 @@ fn with_history_off_new_values_are_not_kept_and_earlier_history_stays() {
         values(&v.item_history(&id).unwrap(), HistoryField::Password),
         ["pw4", "pw1", "pw0"]
     );
+}
+
+// ---- ADR 0010 C/D: deleting history behind the master password --------------------------
+
+fn pw_history(v: &UnlockedVault, id: &[u8; 16]) -> Vec<String> {
+    values(&v.item_history(id).unwrap(), HistoryField::Password)
+}
+
+fn set_pw(v: &mut UnlockedVault, id: &[u8; 16], pw: &str) {
+    change(v, id, |l| l.password = pw.into());
+}
+
+#[test]
+fn purge_all_deletes_replaced_values_and_keeps_the_current_one() {
+    let (_d, path, mut v) = new_vault();
+    let a = v.add(login()).unwrap();
+    let mut other = login();
+    other.title = "Other".into();
+    let b = v.add(other).unwrap();
+    for pw in ["pw1", "pw2", "pw3"] {
+        set_pw(&mut v, &a, pw);
+        set_pw(&mut v, &b, pw);
+    }
+    assert_eq!(pw_history(&v, &a), ["pw2", "pw1", "pw0"]);
+    v.purge_history_all(PW).unwrap();
+    for id in [&a, &b] {
+        assert!(v.item_history(id).unwrap().is_empty());
+        assert_eq!(v.get(id).unwrap().as_login().unwrap().password, "pw3");
+    }
+    // The value that was current at the purge stays as history once it is replaced.
+    set_pw(&mut v, &a, "pw4");
+    assert_eq!(pw_history(&v, &a), ["pw3"]);
+    // It survives a lock and unlock (the purge is stored, not only in memory).
+    let v = v.lock().unlock(PW, keys()).unwrap();
+    assert_eq!(pw_history(&v, &a), ["pw3"]);
+    assert!(v.item_history(&b).unwrap().is_empty());
+    drop(v);
+    assert!(path.exists());
+}
+
+#[test]
+fn purge_items_names_its_items() {
+    let (_d, _p, mut v) = new_vault();
+    let a = v.add(login()).unwrap();
+    let mut other = login();
+    other.title = "Other".into();
+    let b = v.add(other).unwrap();
+    for pw in ["pw1", "pw2"] {
+        set_pw(&mut v, &a, pw);
+        set_pw(&mut v, &b, pw);
+    }
+    v.purge_history_items(PW, &[a]).unwrap();
+    assert!(v.item_history(&a).unwrap().is_empty());
+    assert_eq!(pw_history(&v, &b), ["pw1", "pw0"]);
+    // An unknown item, an empty list and too many ids are refused before any password check.
+    assert!(matches!(
+        v.purge_history_items(PW, &[[9u8; 16]]),
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        v.purge_history_items(PW, &[]),
+        Err(Error::InvalidItem(_))
+    ));
+    assert!(matches!(
+        v.purge_history_items(PW, &vec![a; 1025]),
+        Err(Error::InvalidItem(_))
+    ));
+}
+
+#[test]
+fn removing_a_value_removes_it_and_every_older_value_of_that_field_only() {
+    let (_d, _p, mut v) = new_vault();
+    let id = v.add(login()).unwrap();
+    // pw0, pw1, pw2, then a restore of pw1, then pw4: history is pw1 (restored copy), pw2, pw1,
+    // pw0, newest first; the current value is pw4.
+    set_pw(&mut v, &id, "pw1");
+    change(&mut v, &id, |l| {
+        l.password = "pw2".into();
+        l.username = "me2".into();
+    });
+    set_pw(&mut v, &id, "pw1");
+    set_pw(&mut v, &id, "pw4");
+    let h = v.item_history(&id).unwrap();
+    assert_eq!(
+        values(&h, HistoryField::Password),
+        ["pw1", "pw2", "pw1", "pw0"]
+    );
+    // Choose the OLDER copy of pw1: the app names the newest copy, so the restored one goes
+    // too, and everything below it.
+    let older = h
+        .iter()
+        .filter(|e| e.field == HistoryField::Password)
+        .nth(2)
+        .unwrap();
+    assert_eq!(older.value, "pw1");
+    v.purge_history_value(
+        PW,
+        &id,
+        HistoryField::Password,
+        (older.write_hlc, older.device),
+    )
+    .unwrap();
+    let h = v.item_history(&id).unwrap();
+    assert!(values(&h, HistoryField::Password).is_empty());
+    // Other fields are untouched, and so is the current value.
+    assert_eq!(values(&h, HistoryField::Username), ["me"]);
+    assert_eq!(v.get(&id).unwrap().as_login().unwrap().password, "pw4");
+}
+
+#[test]
+fn removing_a_middle_value_keeps_the_newer_ones() {
+    let (_d, _p, mut v) = new_vault();
+    let id = v.add(login()).unwrap();
+    for pw in ["pw1", "pw2", "pw3", "pw4"] {
+        set_pw(&mut v, &id, pw);
+    }
+    let h = v.item_history(&id).unwrap();
+    let pw1 = h
+        .iter()
+        .find(|e| e.field == HistoryField::Password && e.value == "pw1")
+        .unwrap();
+    v.purge_history_value(PW, &id, HistoryField::Password, (pw1.write_hlc, pw1.device))
+        .unwrap();
+    assert_eq!(pw_history(&v, &id), ["pw3", "pw2"]);
+    // A value that is already gone, or an unknown item, is not found.
+    assert!(matches!(
+        v.purge_history_value(PW, &id, HistoryField::Password, (pw1.write_hlc, pw1.device)),
+        Err(Error::NotFound)
+    ));
+    assert!(matches!(
+        v.purge_history_value(PW, &[9u8; 16], HistoryField::Password, (1, [1; 16])),
+        Err(Error::NotFound)
+    ));
+    // The current value can't be named: it is not in the history list.
+    assert!(matches!(
+        v.purge_history_value(PW, &id, HistoryField::Password, (1, [1; 16])),
+        Err(Error::NotFound)
+    ));
+}
+
+#[test]
+fn a_wrong_master_password_deletes_nothing_and_counts_toward_the_back_off() {
+    let (_d, _p, mut v) = new_vault();
+    let id = v.add(login()).unwrap();
+    set_pw(&mut v, &id, "pw1");
+    let e = v.item_history(&id).unwrap()[0].clone();
+    assert!(matches!(
+        v.purge_history_all("nope"),
+        Err(Error::WrongPassword)
+    ));
+    assert!(matches!(
+        v.purge_history_items("nope", &[id]),
+        Err(Error::WrongPassword)
+    ));
+    assert!(matches!(
+        v.purge_history_value("nope", &id, HistoryField::Password, (e.write_hlc, e.device)),
+        Err(Error::WrongPassword)
+    ));
+    assert_eq!(pw_history(&v, &id), ["pw0"]);
+    // Five wrong tries in all (any mix of unlock, verify and purge): the right password waits.
+    for _ in 0..2 {
+        assert!(matches!(
+            v.purge_history_all("nope"),
+            Err(Error::WrongPassword)
+        ));
+    }
+    assert!(matches!(
+        v.purge_history_all(PW),
+        Err(Error::TooManyAttempts { .. })
+    ));
+    assert_eq!(pw_history(&v, &id), ["pw0"]);
+    std::thread::sleep(std::time::Duration::from_millis(1100));
+    v.purge_history_all(PW).unwrap();
+    assert!(v.item_history(&id).unwrap().is_empty());
+}
+
+#[test]
+fn deleted_values_leave_neither_the_database_nor_its_wal() {
+    let (_d, path, mut v) = new_vault();
+    let id = v.add(login()).unwrap();
+    for i in 1..=6 {
+        set_pw(&mut v, &id, &format!("pw{i}"));
+    }
+    // What is at rest before the purge: every row and log record.
+    let before: Vec<Vec<u8>> = {
+        let s = keylet_store::Store::open(&path).unwrap();
+        let mut rows: Vec<Vec<u8>> = s
+            .all_items()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.payload)
+            .collect();
+        rows.extend(s.ops().unwrap().into_iter().map(|o| o.record));
+        rows
+    };
+    assert!(!before.is_empty());
+    v.purge_history_all(PW).unwrap();
+    // Another commit so a purge that is stable by now has been folded and the log truncated.
+    set_pw(&mut v, &id, "pw7");
+    // Read while the vault is open: closing the last connection would checkpoint on its own.
+    let mut bytes = std::fs::read(&path).unwrap();
+    let wal = path.with_extension("db-wal");
+    if let Ok(w) = std::fs::read(&wal) {
+        bytes.extend(w);
+    }
+    drop(v);
+    // The base row that held the old history is gone from the file and from the WAL.
+    let after: Vec<Vec<u8>> = {
+        let s = keylet_store::Store::open(&path).unwrap();
+        assert!(s.secure_delete_on().unwrap(), "secure_delete is on");
+        let mut rows: Vec<Vec<u8>> = s
+            .all_items()
+            .unwrap()
+            .into_iter()
+            .map(|r| r.payload)
+            .collect();
+        rows.extend(s.ops().unwrap().into_iter().map(|o| o.record));
+        rows
+    };
+    let gone: Vec<&Vec<u8>> = before
+        .iter()
+        .filter(|b| b.len() > 64 && !after.contains(b))
+        .collect();
+    assert!(!gone.is_empty(), "the purge rewrote at least one row");
+    for g in gone {
+        assert!(
+            !bytes.windows(g.len()).any(|w| w == g.as_slice()),
+            "a replaced row's old bytes are still in the file or its WAL"
+        );
+    }
 }

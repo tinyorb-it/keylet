@@ -114,7 +114,11 @@ pub struct DeviceInfo {
 
 /// Where a removed device's remote wipe stands. Times are Unix ms.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(tag = "state", rename_all = "lowercase", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "state",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
 pub enum WipeInfo {
     /// No wipe was ordered.
     None,
@@ -905,9 +909,21 @@ mod tests {
 
     #[test]
     fn kinds_are_camel_case_on_the_wire() {
-        assert_eq!(serde_json::to_string(&ItemKind::SshKey).unwrap(), "\"sshKey\"");
-        assert_eq!(serde_json::from_str::<ItemKind>("\"identity\"").unwrap(), ItemKind::Identity);
-        for k in [ItemKind::Login, ItemKind::Note, ItemKind::Card, ItemKind::Identity, ItemKind::SshKey] {
+        assert_eq!(
+            serde_json::to_string(&ItemKind::SshKey).unwrap(),
+            "\"sshKey\""
+        );
+        assert_eq!(
+            serde_json::from_str::<ItemKind>("\"identity\"").unwrap(),
+            ItemKind::Identity
+        );
+        for k in [
+            ItemKind::Login,
+            ItemKind::Note,
+            ItemKind::Card,
+            ItemKind::Identity,
+            ItemKind::SshKey,
+        ] {
             assert_eq!(ItemKind::from_core(k.to_core()), k);
         }
         let f: Field = serde_json::from_str("\"cardnumber\"").unwrap();

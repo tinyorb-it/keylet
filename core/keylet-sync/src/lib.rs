@@ -28,15 +28,16 @@ pub use error::Error;
 pub use hlc::{Clock, DRIFT_LIMIT_MS, Hlc};
 pub use mailbox::{HeldSegment, MailboxState};
 pub use op::{
-    DeviceRecord, MAX_RECORD, Op, OpBody, OpKind, OpenError, OpenedRecord, open_record,
-    open_record_ring,
+    DeviceRecord, MAX_PURGE_ITEMS, MAX_RECORD, Op, OpBody, OpKind, OpenError, OpenedRecord,
+    PurgeScope, open_record, open_record_ring,
 };
 pub use persist::{Delta, Restore, SyncState};
 pub use registry::{Anchor, DeviceEntry, Registry};
 pub use ring::{KeyId, KeyRing, MAX_RING};
 pub use snapshot::{SNAPSHOT_SIG_LABEL, SealedExport};
 pub use state::{
-    HISTORY_CAP, HistoryPolicy, ItemState, Register, SETTING_ACCOUNT_HISTORY, SETTINGS_ITEM_ID,
-    SETTINGS_ITEM_TYPE, SecretValue, Write,
+    Floors, HISTORY_CAP, HISTORY_FIELD_MIN, HistoryPolicy, ItemState, Register,
+    SETTING_ACCOUNT_HISTORY, SETTINGS_ITEM_ID, SETTINGS_ITEM_TYPE, SecretValue, Write, WriteId,
+    hlc_floor,
 };
 pub use vv::VersionVector;

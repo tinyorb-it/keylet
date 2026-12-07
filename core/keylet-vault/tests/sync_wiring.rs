@@ -148,7 +148,7 @@ fn persistence_roundtrip_with_purge() {
     v.trash(&b).unwrap();
     v.restore(&b).unwrap();
     v.trash(&c).unwrap();
-    v.delete_forever(&c).unwrap();
+    v.delete_forever(&c, PW).unwrap();
     let before = v.list();
     assert!(v.get(&c).is_err());
     assert!(v.engine().item(&c).unwrap().is_purged());

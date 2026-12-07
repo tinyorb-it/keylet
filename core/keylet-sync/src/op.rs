@@ -4,7 +4,7 @@ use crate::{
     Error, codec,
     hlc::Hlc,
     ring::{KeyId, KeyRing},
-    state::SecretValue,
+    state::{HISTORY_FIELD_MIN, SETTINGS_ITEM_ID, SecretValue},
 };
 use keylet_cbor::Value;
 use keylet_crypto::{
@@ -29,6 +29,8 @@ pub const MAX_DELIVERIES: usize = 1024;
 /// Largest op record (bytes) a device authors or accepts. Mailbox segments cannot split a
 /// record, so an unbounded record would stall every upload.
 pub const MAX_RECORD: usize = 1 << 20;
+/// Most item ids one `history_purge` may name (ADR 0010 C).
+pub const MAX_PURGE_ITEMS: usize = 1024;
 /// Length of the `device_id ‖ seq` prefix of an op record.
 pub const RECORD_PREFIX_LEN: usize = 16 + 8;
 
@@ -51,6 +53,8 @@ pub enum OpKind {
     VkRotate,
     /// 0x16 VK grant.
     VkGrant,
+    /// 0x17 history purge (ADR 0010 C/D).
+    HistoryPurge,
     /// 0x18 wipe order for a removed device (ADR 0008 §3).
     DeviceWipe,
     /// Reserved or unknown: verified, kept, forwarded, no state effect.
@@ -69,6 +73,7 @@ impl OpKind {
             Self::PasswordChange => 0x13,
             Self::VkRotate => 0x14,
             Self::VkGrant => 0x16,
+            Self::HistoryPurge => 0x17,
             Self::DeviceWipe => 0x18,
             Self::Other(c) => c,
         }
@@ -85,6 +90,7 @@ impl OpKind {
             0x13 => Self::PasswordChange,
             0x14 => Self::VkRotate,
             0x16 => Self::VkGrant,
+            0x17 => Self::HistoryPurge,
             0x18 => Self::DeviceWipe,
             o => Self::Other(o),
         }
@@ -157,6 +163,33 @@ impl DeviceRecord {
     }
 }
 
+/// What a `history_purge` removes (ADR 0010 C/D).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PurgeScope {
+    /// Every history field of every item (body kind 0): replaced writes already replaced at
+    /// the floor HLC.
+    All {
+        /// Floor HLC, at most the op's own HLC.
+        floor: Hlc,
+    },
+    /// Those items (body kind 1): 1 to 1 024 ids, sorted, unique.
+    Items {
+        /// Floor HLC, at most the op's own HLC.
+        floor: Hlc,
+        /// The items.
+        ids: Vec<ItemId>,
+    },
+    /// One field (body kind 2, ADR 0010 D): every replaced write at or below `floor`.
+    Field {
+        /// The chosen write id `(hlc, device)`; its HLC is at most the op's own HLC.
+        floor: (Hlc, DeviceId),
+        /// The item.
+        item: ItemId,
+        /// The field, 16 or higher.
+        field: u64,
+    },
+}
+
 /// The typed body of an op.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpBody {
@@ -215,6 +248,15 @@ pub enum OpBody {
         /// Admin signature (body key 1); `None` if absent.
         admin_sig: Option<[u8; ED25519_SIG_LEN]>,
     },
+    /// Removes replaced values from history (ADR 0010 C/D), admin-signed. Counts only if its
+    /// signature verifies under the admin key and its author's seq is within the author's
+    /// `cut`; never compacted.
+    HistoryPurge {
+        /// What it removes.
+        scope: PurgeScope,
+        /// Admin signature (body key 2); `None` if absent.
+        admin_sig: Option<[u8; ED25519_SIG_LEN]>,
+    },
     /// Orders a removed device to erase its local vault (ADR 0008 §3). Authored next to the
     /// `device_remove` it names; counts only if that remove is an in-remove.
     DeviceWipe {
@@ -246,6 +288,7 @@ impl OpBody {
             Self::PasswordChange { .. } => OpKind::PasswordChange,
             Self::VkRotate { .. } => OpKind::VkRotate,
             Self::VkGrant { .. } => OpKind::VkGrant,
+            Self::HistoryPurge { .. } => OpKind::HistoryPurge,
             Self::DeviceWipe { .. } => OpKind::DeviceWipe,
             Self::Other { kind, .. } => OpKind::Other(*kind),
         }
@@ -267,6 +310,11 @@ impl OpBody {
     /// True for put/purge.
     pub fn is_item_op(&self) -> bool {
         matches!(self, Self::ItemPut { .. } | Self::ItemPurge { .. })
+    }
+
+    /// True for history_purge (ADR 0010 C/D).
+    pub fn is_history_purge(&self) -> bool {
+        matches!(self, Self::HistoryPurge { .. })
     }
 
     /// Deterministic body bytes (may contain secrets).
@@ -376,6 +424,53 @@ impl OpBody {
                 if let Some(sig) = admin_sig {
                     m.push((Value::Int(1), Value::Bytes(sig.to_vec())));
                 }
+                Value::Map(m)
+            }
+            Self::HistoryPurge { scope, admin_sig } => {
+                let sig = admin_sig.map(|s| (Value::Int(2), Value::Bytes(s.to_vec())));
+                let m = match scope {
+                    PurgeScope::All { floor } => {
+                        let mut m = vec![
+                            (Value::Int(0), Value::Int(0)),
+                            (Value::Int(1), codec::int_value(floor.0)),
+                        ];
+                        m.extend(sig);
+                        m
+                    }
+                    PurgeScope::Items { floor, ids } => {
+                        let mut m = vec![
+                            (Value::Int(0), Value::Int(1)),
+                            (Value::Int(1), codec::int_value(floor.0)),
+                        ];
+                        m.extend(sig);
+                        m.push((
+                            Value::Int(3),
+                            Value::Array(ids.iter().map(|i| Value::Bytes(i.to_vec())).collect()),
+                        ));
+                        m
+                    }
+                    PurgeScope::Field { floor, item, field } => {
+                        let mut m = vec![
+                            (Value::Int(0), Value::Int(2)),
+                            (
+                                Value::Int(1),
+                                Value::Array(vec![
+                                    codec::int_value(floor.0.0),
+                                    Value::Bytes(floor.1.to_vec()),
+                                ]),
+                            ),
+                        ];
+                        m.extend(sig);
+                        m.push((
+                            Value::Int(3),
+                            Value::Array(vec![
+                                Value::Bytes(item.to_vec()),
+                                codec::int_value(*field),
+                            ]),
+                        ));
+                        m
+                    }
+                };
                 Value::Map(m)
             }
             Self::DeviceWipe {
@@ -541,6 +636,7 @@ impl OpBody {
                     admin_sig: f.get(1).map(|x| codec::array(x)).transpose()?,
                 })
             }
+            OpKind::HistoryPurge => decode_purge(&v),
             OpKind::DeviceWipe => {
                 let n = if codec::pairs(&v)?.len() == 3 { 3 } else { 2 };
                 let f = codec::exact_map(&v, n)?;
@@ -560,6 +656,78 @@ impl OpBody {
             OpKind::Other(_) => Err(Error::Malformed("op kind")),
         }
     }
+}
+
+/// Strict decode of a `history_purge` body: exact keys for its scope, with or without the
+/// signature (an unsigned body is valid to decode and has no effect), sorted unique item ids,
+/// a field of 16 or higher, and never the settings item.
+fn decode_purge(v: &Value) -> Result<OpBody, Error> {
+    let m = codec::pairs(v)?;
+    let bad = Error::Malformed("history_purge");
+    let kind = m.first().ok_or(bad)?;
+    let kind = match kind {
+        (Value::Int(0), k) => codec::int(k)?,
+        _ => return Err(Error::Malformed("history_purge")),
+    };
+    // Keys in order: 0, 1, [2 signature], [3 scope list for kinds 1 and 2].
+    let has_list = kind != 0;
+    let mut keys: Vec<u64> = Vec::with_capacity(m.len());
+    for (k, _) in m {
+        keys.push(codec::int(k)?);
+    }
+    let signed = match (keys.as_slice(), has_list) {
+        ([0, 1], false) | ([0, 1, 3], true) => false,
+        ([0, 1, 2], false) | ([0, 1, 2, 3], true) => true,
+        _ => return Err(Error::Malformed("history_purge keys")),
+    };
+    let admin_sig = if signed {
+        Some(codec::array::<ED25519_SIG_LEN>(&m[2].1)?)
+    } else {
+        None
+    };
+    let scope = match kind {
+        0 => PurgeScope::All {
+            floor: Hlc(codec::int(&m[1].1)?),
+        },
+        1 => {
+            let list = codec::items(&m[m.len() - 1].1)?;
+            if list.is_empty() || list.len() > MAX_PURGE_ITEMS {
+                return Err(Error::Malformed("purge items"));
+            }
+            let mut ids: Vec<ItemId> = Vec::with_capacity(list.len());
+            for it in list {
+                let id: ItemId = codec::array(it)?;
+                if id == SETTINGS_ITEM_ID || ids.last().is_some_and(|p| *p >= id) {
+                    return Err(Error::Malformed("purge item order"));
+                }
+                ids.push(id);
+            }
+            PurgeScope::Items {
+                floor: Hlc(codec::int(&m[1].1)?),
+                ids,
+            }
+        }
+        2 => {
+            let [h, d] = codec::items(&m[1].1)? else {
+                return Err(Error::Malformed("purge write id"));
+            };
+            let [item, field] = codec::items(&m[m.len() - 1].1)? else {
+                return Err(Error::Malformed("purge field"));
+            };
+            let item: ItemId = codec::array(item)?;
+            let field = codec::int(field)?;
+            if item == SETTINGS_ITEM_ID || field < HISTORY_FIELD_MIN {
+                return Err(Error::Malformed("purge field"));
+            }
+            PurgeScope::Field {
+                floor: (Hlc(codec::int(h)?), codec::array(d)?),
+                item,
+                field,
+            }
+        }
+        _ => return Err(Error::Malformed("purge scope")),
+    };
+    Ok(OpBody::HistoryPurge { scope, admin_sig })
 }
 
 /// An unsigned op.
@@ -614,6 +782,10 @@ impl Op {
             } => OpBody::DeviceWipe {
                 device_id: *device_id,
                 remove: *remove,
+                admin_sig: None,
+            },
+            OpBody::HistoryPurge { scope, .. } => OpBody::HistoryPurge {
+                scope: scope.clone(),
                 admin_sig: None,
             },
             _ => return None,
@@ -672,12 +844,25 @@ impl Op {
         {
             return Err(Error::Malformed("vk_rotate epoch"));
         }
+        let hlc = Hlc(codec::int(f[5])?);
+        let device_id: DeviceId = codec::array(f[3])?;
+        if let OpBody::HistoryPurge { scope, .. } = &body {
+            // A floor above the op's own HLC would reach into the future: no effect (ADR 0010
+            // C/D review, fix 3).
+            let ok = match scope {
+                PurgeScope::All { floor } | PurgeScope::Items { floor, .. } => *floor <= hlc,
+                PurgeScope::Field { floor, .. } => *floor <= (hlc, device_id),
+            };
+            if !ok {
+                return Err(Error::Malformed("purge floor"));
+            }
+        }
         Ok(Self {
             vault_id: codec::array(f[1])?,
             epoch,
-            device_id: codec::array(f[3])?,
+            device_id,
             seq,
-            hlc: Hlc(codec::int(f[5])?),
+            hlc,
             body,
         })
     }
@@ -1397,6 +1582,277 @@ mod tests {
             }
             .is_device_op()
         );
+    }
+
+    // ---- history_purge (ADR 0010 C/D) ---------------------------------------------------
+
+    fn purge_op(scope: PurgeScope, sig: Option<[u8; 64]>, hlc_ms: u64) -> Op {
+        Op {
+            vault_id: V,
+            epoch: 1,
+            device_id: [1; 16],
+            seq: 4,
+            hlc: Hlc::from_ms(hlc_ms),
+            body: OpBody::HistoryPurge {
+                scope,
+                admin_sig: sig,
+            },
+        }
+    }
+
+    fn purge_scopes() -> Vec<PurgeScope> {
+        vec![
+            PurgeScope::All {
+                floor: Hlc::from_ms(5),
+            },
+            PurgeScope::Items {
+                floor: Hlc::from_ms(5),
+                ids: vec![[1; 16], [2; 16], [9; 16]],
+            },
+            PurgeScope::Field {
+                floor: (Hlc::from_ms(5), [3; 16]),
+                item: [7; 16],
+                field: 18,
+            },
+        ]
+    }
+
+    #[test]
+    fn history_purge_round_trips_signed_and_unsigned() {
+        for scope in purge_scopes() {
+            for sig in [None, Some([5u8; 64])] {
+                let op = purge_op(scope.clone(), sig, 10);
+                assert_eq!(Op::decode(&op.encode()).unwrap(), op);
+                assert_eq!(op.kind(), OpKind::HistoryPurge);
+                assert_eq!(op.kind().code(), 0x17);
+                assert_eq!(OpKind::from_code(0x17), OpKind::HistoryPurge);
+                assert!(op.body.is_history_purge() && !op.body.is_item_op());
+                assert!(!op.body.is_device_op() && !op.body.is_key_op());
+            }
+        }
+    }
+
+    #[test]
+    fn history_purge_body_is_the_documented_map() {
+        // all: {0: 0, 1: floor, 2: sig}
+        let all = OpBody::HistoryPurge {
+            scope: PurgeScope::All { floor: Hlc(9) },
+            admin_sig: Some([1; 64]),
+        };
+        assert_eq!(
+            keylet_cbor::decode(&all.encode()).unwrap(),
+            Value::Map(vec![
+                (Value::Int(0), Value::Int(0)),
+                (Value::Int(1), Value::Int(9)),
+                (Value::Int(2), Value::Bytes(vec![1; 64])),
+            ])
+        );
+        // field: {0: 2, 1: [hlc, device], 2: sig, 3: [item, field]}
+        let field = OpBody::HistoryPurge {
+            scope: PurgeScope::Field {
+                floor: (Hlc(9), [2; 16]),
+                item: [3; 16],
+                field: 20,
+            },
+            admin_sig: Some([1; 64]),
+        };
+        assert_eq!(
+            keylet_cbor::decode(&field.encode()).unwrap(),
+            Value::Map(vec![
+                (Value::Int(0), Value::Int(2)),
+                (
+                    Value::Int(1),
+                    Value::Array(vec![Value::Int(9), Value::Bytes(vec![2; 16])])
+                ),
+                (Value::Int(2), Value::Bytes(vec![1; 64])),
+                (
+                    Value::Int(3),
+                    Value::Array(vec![Value::Bytes(vec![3; 16]), Value::Int(20)])
+                ),
+            ])
+        );
+    }
+
+    fn purge_body(m: Vec<(i128, Value)>) -> Vec<u8> {
+        keylet_cbor::encode(&Value::Map(
+            m.into_iter().map(|(k, v)| (Value::Int(k), v)).collect(),
+        ))
+    }
+
+    #[test]
+    fn history_purge_decoder_rejects_what_the_adr_forbids() {
+        let dec = |b: Vec<u8>| OpBody::decode(OpKind::HistoryPurge, &b);
+        let sig = Value::Bytes(vec![1; 64]);
+        let ids = |v: &[u8]| Value::Array(v.iter().map(|b| Value::Bytes(vec![*b; 16])).collect());
+        let items = |floor: i128, l: Value| {
+            purge_body(vec![
+                (0, Value::Int(1)),
+                (1, Value::Int(floor)),
+                (2, sig.clone()),
+                (3, l),
+            ])
+        };
+        assert!(dec(items(5, ids(&[1, 2]))).is_ok());
+        // Empty, unsorted, duplicate, settings item, and over 1 024 ids.
+        assert!(dec(items(5, ids(&[]))).is_err());
+        assert!(dec(items(5, ids(&[2, 1]))).is_err());
+        assert!(dec(items(5, ids(&[1, 1]))).is_err());
+        let settings = Value::Array(vec![Value::Bytes(SETTINGS_ITEM_ID.to_vec())]);
+        assert!(dec(items(5, settings)).is_err());
+        let many = |n: usize| {
+            Value::Array(
+                (0..n)
+                    .map(|i| {
+                        let mut id = [0u8; 16];
+                        id[..8].copy_from_slice(&(i as u64).to_be_bytes());
+                        Value::Bytes(id.to_vec())
+                    })
+                    .collect(),
+            )
+        };
+        assert!(dec(items(5, many(MAX_PURGE_ITEMS))).is_ok());
+        assert!(dec(items(5, many(MAX_PURGE_ITEMS + 1))).is_err());
+        // A field below 16 and the settings item.
+        let field = |item: Vec<u8>, f: i128| {
+            purge_body(vec![
+                (0, Value::Int(2)),
+                (
+                    1,
+                    Value::Array(vec![Value::Int(5), Value::Bytes(vec![3; 16])]),
+                ),
+                (2, sig.clone()),
+                (3, Value::Array(vec![Value::Bytes(item), Value::Int(f)])),
+            ])
+        };
+        assert!(dec(field(vec![7; 16], 16)).is_ok());
+        assert!(dec(field(vec![7; 16], 15)).is_err());
+        assert!(dec(field(SETTINGS_ITEM_ID.to_vec(), 20)).is_err());
+        // Wrong scope kind, key sets, key order, types and sizes.
+        assert!(dec(purge_body(vec![(0, Value::Int(3)), (1, Value::Int(5))])).is_err());
+        assert!(dec(purge_body(vec![(0, Value::Int(0))])).is_err());
+        assert!(
+            dec(purge_body(vec![
+                (0, Value::Int(0)),
+                (1, Value::Int(5)),
+                (3, ids(&[1])),
+            ]))
+            .is_err(),
+            "all takes no list"
+        );
+        assert!(
+            dec(purge_body(vec![
+                (0, Value::Int(1)),
+                (1, Value::Int(5)),
+                (2, sig.clone()),
+            ]))
+            .is_err(),
+            "items needs a list"
+        );
+        assert!(
+            dec(purge_body(vec![
+                (0, Value::Int(0)),
+                (1, Value::Int(5)),
+                (2, Value::Bytes(vec![1; 63])),
+            ]))
+            .is_err()
+        );
+        assert!(
+            dec(purge_body(vec![
+                (0, Value::Int(0)),
+                (1, Value::Int(-5)),
+                (2, sig.clone()),
+            ]))
+            .is_err()
+        );
+        assert!(
+            dec(purge_body(vec![
+                (0, Value::Int(0)),
+                (1, Value::Int(5)),
+                (2, sig.clone()),
+                (4, Value::Int(0)),
+            ]))
+            .is_err(),
+            "extra key"
+        );
+        // Not even a map.
+        assert!(dec(keylet_cbor::encode(&Value::Array(vec![]))).is_err());
+        assert!(dec(vec![]).is_err());
+    }
+
+    #[test]
+    fn a_floor_above_the_ops_own_hlc_does_not_decode() {
+        for scope in purge_scopes() {
+            // The floor is at HLC 5 ms: fine from 6 ms on, not before.
+            assert!(Op::decode(&purge_op(scope.clone(), None, 6).encode()).is_ok());
+            assert!(
+                Op::decode(&purge_op(scope.clone(), None, 4).encode()).is_err(),
+                "{scope:?}"
+            );
+        }
+        // Same HLC, device above the author: a concurrent write's id, so not the past.
+        let at = |dev: u8| PurgeScope::Field {
+            floor: (Hlc::from_ms(5), [dev; 16]),
+            item: [7; 16],
+            field: 18,
+        };
+        assert!(Op::decode(&purge_op(at(1), None, 5).encode()).is_ok());
+        assert!(Op::decode(&purge_op(at(2), None, 5).encode()).is_err());
+    }
+
+    #[test]
+    fn history_purge_admin_message_binds_kind_scope_and_slot_but_not_the_signature() {
+        let all = PurgeScope::All {
+            floor: Hlc::from_ms(5),
+        };
+        let base = purge_op(all.clone(), None, 10).admin_message().unwrap();
+        assert_eq!(
+            purge_op(all.clone(), Some([9; 64]), 10)
+                .admin_message()
+                .unwrap(),
+            base
+        );
+        assert_eq!(base[ADMIN_SIG_CONTEXT.len() + 16 + 16 + 8 + 4 + 8], 0x17);
+        for other in [
+            purge_op(
+                PurgeScope::All {
+                    floor: Hlc::from_ms(6),
+                },
+                None,
+                10,
+            ),
+            purge_op(all.clone(), None, 11),
+            Op {
+                seq: 5,
+                ..purge_op(all.clone(), None, 10)
+            },
+            Op {
+                epoch: 2,
+                ..purge_op(all.clone(), None, 10)
+            },
+            Op {
+                device_id: [2; 16],
+                ..purge_op(all.clone(), None, 10)
+            },
+        ] {
+            assert_ne!(other.admin_message().unwrap(), base);
+        }
+        let items = purge_scopes()[1].clone();
+        assert_ne!(
+            purge_op(items, None, 10).admin_message().unwrap(),
+            base,
+            "the scope is bound"
+        );
+        // A signature over a device_remove of the same slot is not one over a purge.
+        let rm = Op {
+            body: OpBody::DeviceRemove {
+                device_id: [3; 16],
+                cutoff: 0,
+                lost: false,
+                admin_sig: None,
+            },
+            ..purge_op(all, None, 10)
+        };
+        assert_ne!(rm.admin_message().unwrap(), base);
     }
 
     #[test]

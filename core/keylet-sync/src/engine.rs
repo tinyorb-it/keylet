@@ -12,13 +12,16 @@ use crate::{
         seal_control_segment, seal_segment,
     },
     op::{
-        DeviceRecord, MAX_DELIVERIES, MAX_RECORD, Op, OpBody, OpenError, OpenedRecord,
-        open_record_ring, seal_record, split_record,
+        DeviceRecord, MAX_DELIVERIES, MAX_PURGE_ITEMS, MAX_RECORD, Op, OpBody, OpenError,
+        OpenedRecord, PurgeScope, open_record_ring, seal_record, split_record,
     },
     persist::{Delta, Restore, SyncState},
     registry::{Anchor, Registry},
     ring::{KeyId, KeyRing, MAX_RING},
-    state::{HistoryPolicy, ItemState, SETTINGS_ITEM_ID, SecretValue, Write},
+    state::{
+        Floors, HISTORY_FIELD_MIN, HistoryPolicy, ItemState, SETTINGS_ITEM_ID, SecretValue, Write,
+        WriteId,
+    },
     vv::VersionVector,
 };
 use keylet_cbor::Value;
@@ -242,6 +245,13 @@ impl Held {
     fn is_item_op(&self) -> bool {
         self.op.as_ref().is_some_and(|o| o.body.is_item_op())
     }
+
+    /// Item ops and history purges: ops whose effect depends on the registry (`effective`).
+    fn tracks_effect(&self) -> bool {
+        self.op
+            .as_ref()
+            .is_some_and(|o| o.body.is_item_op() || o.body.is_history_purge())
+    }
 }
 
 enum Step {
@@ -301,6 +311,17 @@ pub struct Engine {
     /// Behave like a build from before ADR 0008 (tests only): 0x18 is an unknown kind and v2
     /// segments don't decode.
     legacy_wipe: bool,
+    /// What the purges that count have removed (ADR 0010 C/D), derived from the log in
+    /// `rebuild_items`. The view applies all of them.
+    floors: Floors,
+    /// The floors of the stable purges the base rows were last normalized under. In memory
+    /// only: a restart normalizes once more.
+    base_floors: Floors,
+    /// Behave like a build from before ADR 0010 C/D (tests only): 0x17 is an unknown kind.
+    legacy_purge: bool,
+    /// Rows were rewritten or records dropped under a purge: the store should checkpoint and
+    /// truncate its write-ahead log (ADR 0010 C).
+    checkpoint_due: bool,
 }
 
 /// An upload handed to the platform that has no server id yet.
@@ -522,6 +543,10 @@ impl Engine {
             unlocked_at_ms: 0,
             last_lock_sent_ms: None,
             legacy_wipe: false,
+            floors: Floors::none(),
+            base_floors: Floors::none(),
+            legacy_purge: false,
+            checkpoint_due: false,
         }
     }
 
@@ -844,12 +869,21 @@ impl Engine {
             hlc,
             body,
         };
+        if let OpBody::HistoryPurge { scope, .. } = &mut op.body {
+            // The floor is the op's own HLC (ADR 0010 C review, fix 3); a field floor names a
+            // write we already hold, so it is below the HLC just issued.
+            match scope {
+                PurgeScope::All { floor } | PurgeScope::Items { floor, .. } => *floor = hlc,
+                PurgeScope::Field { .. } => {}
+            }
+        }
         if let (Some(admin), Some(msg)) = (admin, op.admin_message()) {
             let sig = Some(admin.sign(&msg));
             if let OpBody::DeviceAdd { admin_sig, .. }
             | OpBody::DeviceRemove { admin_sig, .. }
             | OpBody::DeviceWipe { admin_sig, .. }
-            | OpBody::PasswordChange { admin_sig, .. } = &mut op.body
+            | OpBody::PasswordChange { admin_sig, .. }
+            | OpBody::HistoryPurge { admin_sig, .. } = &mut op.body
             {
                 *admin_sig = sig;
             }
@@ -911,6 +945,87 @@ impl Engine {
     pub fn purge(&mut self, item_id: ItemId, now_ms: u64) -> Result<Vec<u8>, Error> {
         self.require_active()?;
         self.author(OpBody::ItemPurge { item_id }, now_ms)
+    }
+
+    /// Removes replaced values from the history of every item (ADR 0010 C): everything that
+    /// was already replaced at this op's own HLC. Needs the admin key. Current values and the
+    /// settings item are untouched.
+    pub fn history_purge_all(&mut self, admin: &AdminKey, now_ms: u64) -> Result<Vec<u8>, Error> {
+        self.purge_history(PurgeScope::All { floor: Hlc(0) }, admin, now_ms)
+    }
+
+    /// Like [`Engine::history_purge_all`] for 1 to [`MAX_PURGE_ITEMS`] items.
+    pub fn history_purge_items(
+        &mut self,
+        ids: &[ItemId],
+        admin: &AdminKey,
+        now_ms: u64,
+    ) -> Result<Vec<u8>, Error> {
+        let mut ids = ids.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.is_empty() || ids.len() > MAX_PURGE_ITEMS || ids.contains(&SETTINGS_ITEM_ID) {
+            return Err(Error::Malformed("purge items"));
+        }
+        self.purge_history(PurgeScope::Items { floor: Hlc(0), ids }, admin, now_ms)
+    }
+
+    /// Removes from one field's history the write `write` and every older replaced write
+    /// (ADR 0010 D). `write` must be a write this device holds for that field.
+    pub fn history_purge_field(
+        &mut self,
+        item: ItemId,
+        field: u64,
+        write: WriteId,
+        admin: &AdminKey,
+        now_ms: u64,
+    ) -> Result<Vec<u8>, Error> {
+        if item == SETTINGS_ITEM_ID || field < HISTORY_FIELD_MIN {
+            return Err(Error::Malformed("purge field"));
+        }
+        let held = self
+            .items
+            .get(&item)
+            .and_then(|s| s.field(field))
+            .is_some_and(|r| r.writes().iter().any(|w| w.id() == write));
+        if !held {
+            return Err(Error::Malformed("purge write"));
+        }
+        // The floor may not lie above the op's own id (ADR 0010 review, fix 3): a write from a
+        // device whose clock runs more than a day ahead of ours can't be named until our clock
+        // catches up, so the app says so instead of authoring an op nobody honours.
+        let next = Hlc(self.clock.last().0.saturating_add(1)).max(Hlc::from_ms(now_ms));
+        if write > (next, self.id) {
+            return Err(Error::Malformed("purge write ahead of this clock"));
+        }
+        self.purge_history(
+            PurgeScope::Field {
+                floor: write,
+                item,
+                field,
+            },
+            admin,
+            now_ms,
+        )
+    }
+
+    fn purge_history(
+        &mut self,
+        scope: PurgeScope,
+        admin: &AdminKey,
+        now_ms: u64,
+    ) -> Result<Vec<u8>, Error> {
+        self.require_active()?;
+        self.check_admin(admin)?;
+        self.author_with(
+            OpBody::HistoryPurge {
+                scope,
+                admin_sig: None,
+            },
+            self.write_key,
+            Some(admin),
+            now_ms,
+        )
     }
 
     /// Checks that `admin` is this vault's admin key.
@@ -1351,6 +1466,10 @@ impl Engine {
             let raw = op.body.encode().to_vec();
             op.body = OpBody::Other { kind: 0x18, raw };
         }
+        if self.legacy_purge && matches!(op.body, OpBody::HistoryPurge { .. }) {
+            let raw = op.body.encode().to_vec();
+            op.body = OpBody::Other { kind: 0x17, raw };
+        }
         Ok(op)
     }
 
@@ -1438,6 +1557,32 @@ impl Engine {
         Ok(record)
     }
 
+    /// True if a history purge counts (ADR 0010 C/D): its admin signature verifies under the
+    /// admin key, and its author is known with that DPK and its seq is within the author's
+    /// `cut`, which is the rule item ops follow, so a late remove can't void a stable purge.
+    fn purge_counts(&self, op: &Op, dpk: &[u8; ED25519_PK_LEN]) -> bool {
+        let OpBody::HistoryPurge {
+            admin_sig: Some(sig),
+            ..
+        } = &op.body
+        else {
+            return false;
+        };
+        let (Some(apk), Some(msg)) = (self.anchor.admin_pk.as_ref(), op.admin_message()) else {
+            return false;
+        };
+        verify_admin(apk, &msg, sig) && self.registry.accepts(&op.device_id, dpk, op.seq)
+    }
+
+    /// Whether a held op that tracks the registry counts now.
+    fn counts_now(&self, k: &(DeviceId, u64), h: &Held) -> bool {
+        match h.op.as_ref() {
+            Some(o) if o.body.is_item_op() => self.registry.accepts(&k.0, &h.dpk, k.1),
+            Some(o) if o.body.is_history_purge() => self.purge_counts(o, &h.dpk),
+            _ => false,
+        }
+    }
+
     /// True if a held password change counts: admin-signed under APK and its author's seq is
     /// within `cut_all` (a trusted author).
     fn pw_valid(&self, h: &Held, op: &Op) -> bool {
@@ -1511,6 +1656,14 @@ impl Engine {
         }
         self.anchor.admin_pk = Some(apk);
         self.refresh_registry(&mut ReceiveReport::default());
+        if self
+            .log
+            .values()
+            .any(|h| h.op.as_ref().is_some_and(|o| o.body.is_history_purge()))
+        {
+            // Purges signed under this key can count now.
+            self.rebuild_items();
+        }
         Ok(())
     }
 
@@ -2089,9 +2242,14 @@ impl Engine {
         rep.accepted += 1;
         let is_device = op.as_ref().is_some_and(|o| o.body.is_device_op());
         let is_item = op.as_ref().is_some_and(|o| o.body.is_item_op());
-        let effective = is_item && self.registry.accepts(&d, &dpk, s);
+        let is_purge = op.as_ref().is_some_and(|o| o.body.is_history_purge());
+        let effective = (is_item && self.registry.accepts(&d, &dpk, s))
+            || (is_purge && op.as_ref().is_some_and(|o| self.purge_counts(o, &dpk)));
         let mut policy_changed = false;
-        if effective && let Some(op) = &op {
+        if effective
+            && is_item
+            && let Some(op) = &op
+        {
             let policy = self.history_policy();
             apply_op(&mut self.items, op, &policy);
             policy_changed = touches_settings(op) && self.history_policy() != policy;
@@ -2114,8 +2272,9 @@ impl Engine {
         if !late {
             self.vv.set(d, s);
         }
-        if policy_changed {
-            // The toggle timeline moved: re-derive every register under it (ADR 0010 B).
+        if policy_changed || (is_purge && effective) {
+            // The toggle timeline or the floors moved: re-derive every register under them
+            // (ADR 0010 B, C).
             self.rebuild_items();
             rep.items_rebuilt = true;
         }
@@ -2150,9 +2309,10 @@ impl Engine {
         self.registry = new;
         rep.registry_changed = true;
         self.retry_skipped(None, rep);
-        let stale = self.log.iter().any(|(k, h)| {
-            h.is_item_op() && self.registry.accepts(&k.0, &h.dpk, k.1) != h.effective
-        });
+        let stale = self
+            .log
+            .iter()
+            .any(|(k, h)| h.tracks_effect() && self.counts_now(k, h) != h.effective);
         if stale {
             self.rebuild_items();
             rep.items_rebuilt = true;
@@ -2163,11 +2323,22 @@ impl Engine {
     /// settings item in that same union describes (two passes, so the result does not depend
     /// on the order ops are applied in).
     fn rebuild_items(&mut self) {
-        for (k, h) in &mut self.log {
-            if h.is_item_op() {
-                h.effective = self.registry.accepts(&k.0, &h.dpk, k.1);
+        let counted: Vec<((DeviceId, u64), bool)> = self
+            .log
+            .iter()
+            .filter(|(_, h)| h.tracks_effect())
+            .map(|(k, h)| (*k, self.counts_now(k, h)))
+            .collect();
+        for (k, now) in counted {
+            if let Some(h) = self.log.get_mut(&k) {
+                h.effective = now;
             }
         }
+        self.floors = if self.legacy_history {
+            Floors::none()
+        } else {
+            self.purge_floors(|_| true)
+        };
         let valid = || {
             self.log
                 .values()
@@ -2189,11 +2360,45 @@ impl Engine {
         } else {
             HistoryPolicy::from_settings(settings.get(&SETTINGS_ITEM_ID))
         };
+        let policy = policy.with_floors(self.floors.clone());
         let mut items = self.base.clone();
         for op in valid() {
             apply_op(&mut items, op, &policy);
         }
+        // A purge reaches registers no op touches: normalize every register in scope.
+        for it in items.values_mut() {
+            it.normalize(&policy);
+        }
         self.items = items;
+    }
+
+    /// The floors of the counting purges in the log that `pick` selects (by their
+    /// `(author, seq)`).
+    fn purge_floors(&self, pick: impl Fn(&(DeviceId, u64)) -> bool) -> Floors {
+        let mut floors = Floors::none();
+        for (k, h) in &self.log {
+            if !h.effective || !pick(k) {
+                continue;
+            }
+            if let Some(Op {
+                body: OpBody::HistoryPurge { scope, .. },
+                ..
+            }) = &h.op
+            {
+                match scope {
+                    PurgeScope::All { floor } => floors.raise_all(*floor),
+                    PurgeScope::Items { floor, ids } => {
+                        for id in ids {
+                            floors.raise_item(*id, *floor);
+                        }
+                    }
+                    PurgeScope::Field { floor, item, field } => {
+                        floors.raise_field(*item, *field, *floor)
+                    }
+                }
+            }
+        }
+        floors
     }
 
     /// The history policy the current items describe (ADR 0010 B).
@@ -2202,6 +2407,7 @@ impl Engine {
             return HistoryPolicy::keep_all();
         }
         HistoryPolicy::from_settings(self.items.get(&SETTINGS_ITEM_ID))
+            .with_floors(self.floors.clone())
     }
 
     /// Test hook: from now on behave like a build from before ADR 0010 B, which keeps every
@@ -2209,7 +2415,42 @@ impl Engine {
     #[doc(hidden)]
     pub fn emulate_pre_history_setting(&mut self) {
         self.legacy_history = true;
+        self.legacy_purge = true;
         self.rebuild_items();
+    }
+
+    /// Test hook: from now on behave like a build from before ADR 0010 C/D, which stores and
+    /// forwards `history_purge` (0x17) as an unknown kind with no effect. Call it on a fresh
+    /// engine; the ops it already holds are re-read as unknown.
+    #[doc(hidden)]
+    pub fn emulate_pre_history_purge(&mut self) {
+        self.legacy_purge = true;
+        for h in self.log.values_mut() {
+            if let Some(op) = h.op.as_mut()
+                && matches!(op.body, OpBody::HistoryPurge { .. })
+            {
+                let raw = op.body.encode().to_vec();
+                op.body = OpBody::Other { kind: 0x17, raw };
+                h.effective = false;
+            }
+        }
+        self.rebuild_items();
+    }
+
+    /// The floors of the purges in effect (what the view applies).
+    pub fn purge_floors_in_effect(&self) -> &Floors {
+        &self.floors
+    }
+
+    /// True once, after rows were rewritten or records dropped under a purge: the store should
+    /// run `wal_checkpoint(TRUNCATE)` after the write that carries them (ADR 0010 C).
+    pub fn take_checkpoint_due(&mut self) -> bool {
+        std::mem::take(&mut self.checkpoint_due)
+    }
+
+    /// Owes the checkpoint again (the store could not truncate its log yet).
+    pub fn set_checkpoint_due(&mut self) {
+        self.checkpoint_due = true;
     }
 
     // ---- sync ------------------------------------------------------------------------
@@ -2236,6 +2477,18 @@ impl Engine {
     /// Records that `device` acknowledged holding `vv` (merged; acks only grow).
     pub fn record_ack(&mut self, device: DeviceId, vv: &VersionVector) {
         self.acks.entry(device).or_default().merge(vv);
+    }
+
+    /// The highest HLC of any purge that counts (0 if none).
+    fn last_purge_hlc(&self) -> Hlc {
+        self.log
+            .values()
+            .filter(|h| h.effective)
+            .filter_map(|h| h.op.as_ref())
+            .filter(|o| o.body.is_history_purge())
+            .map(|o| o.hlc)
+            .max()
+            .unwrap_or_default()
     }
 
     /// Folds stable, valid item ops into the base and drops their records (ADR §6). Device ops
@@ -2275,9 +2528,17 @@ impl Engine {
             })
             .map(|(k, _)| *k)
             .collect();
+        // The base takes floors only from causally stable purges (ADR 0010 C review, fix 5):
+        // an unstable purge can still be voided by a late in-remove of its author.
+        let stable_floors = if self.legacy_history {
+            Floors::none()
+        } else {
+            self.purge_floors(|k| views.iter().all(|v| v.get(&k.0) >= k.1))
+        };
         // A stable op's past is complete here (every op with a lower HLC from any trusted
         // device is held), so the timeline at its id is final when it is folded.
-        let policy = self.history_policy();
+        let policy = self.history_policy().with_floors(stable_floors.clone());
+        let purge_hlc = self.last_purge_hlc();
         for k in &stable {
             if let Some(h) = self.log.remove(k)
                 && let Some(op) = &h.op
@@ -2286,7 +2547,21 @@ impl Engine {
                 if let OpBody::ItemPut { item_id, .. } | OpBody::ItemPurge { item_id } = &op.body {
                     self.dirty_base.insert(*item_id);
                 }
+                if op.hlc <= purge_hlc {
+                    // Records that may carry purged values are gone: shrink the WAL.
+                    self.checkpoint_due = true;
+                }
             }
+        }
+        if stable_floors != self.base_floors {
+            // A full pass over every base register in scope, not only the ones an op touched.
+            for it in self.base.values_mut() {
+                if it.normalize(&policy) {
+                    self.dirty_base.insert(*it.item_id());
+                    self.checkpoint_due = true;
+                }
+            }
+            self.base_floors = stable_floors;
         }
         stable.len()
     }

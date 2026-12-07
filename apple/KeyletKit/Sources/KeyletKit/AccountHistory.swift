@@ -16,6 +16,8 @@ public struct HistoryValue: Identifiable, Equatable, Sendable, CustomDebugString
     public let deviceName: String?
     /// The write was made on this device.
     public let thisDevice: Bool
+    /// The write's full clock value; with `deviceID` it names the write for "Remove this and older values".
+    public let writeHLC: UInt64
 
     init(_ r: HistoryEntryRecord, index: Int) {
         id = "\(r.field)-\(r.deviceId)-\(r.atMs)-\(index)"
@@ -25,6 +27,7 @@ public struct HistoryValue: Identifiable, Equatable, Sendable, CustomDebugString
         deviceID = r.deviceId
         deviceName = r.deviceName
         thisDevice = r.thisDevice
+        writeHLC = r.writeHlc
     }
 
     public var debugDescription: String { "HistoryValue(\(field), [redacted])" }
@@ -42,6 +45,33 @@ public struct HistorySection: Identifiable, Equatable, Sendable {
 }
 
 public enum AccountHistory {
+    /// What the app says after history was deleted (ADR 0010 §5). The wording is fixed: it never says "all devices",
+    /// because devices that have not updated, removed devices and backups keep their copies.
+    public static let deletedNotice =
+        "Deleted from this device's history. Your other devices delete it when they next sync, if they run this version or later. Until every device has synced, and on removed devices, older copies can remain."
+
+    /// What "Delete existing history…" removes, and the limits of it (ADR 0010 §5).
+    public static let deleteAllBody =
+        "This deletes every earlier username, password, website, note and one-time-code secret kept for your logins. Current values stay. It can't be undone. Copies on devices that haven't updated Keylet, in Recovery Kit backups and in Keylet Sync data the server hasn't expired remain until they update or expire."
+
+    /// What "Remove this and older values" removes (ADR 0010 D).
+    public static let removeValueBody =
+        "This removes this value and every older value of this field, including earlier copies of it from a restore. The same value in other fields or logins, and the current value, aren't touched. To remove the current value, change it first. It can't be undone."
+
+    /// What "Delete Forever" says (ADR 0010 R2): the item and its history go together, and it takes the master password.
+    public static let deleteForeverBody =
+        "This deletes it and its history for good, on every device that syncs. It can't be undone. Copies on devices that haven't updated Keylet, in Recovery Kit backups and in Keylet Sync data the server hasn't expired remain until they update or expire."
+
+    /// What "Empty Trash" says: how many go, and the same limits.
+    public static func emptyTrashBody(items: Int, collections: Int) -> String {
+        var parts: [String] = []
+        if items > 0 { parts.append(items == 1 ? "1 item" : "\(items) items") }
+        if collections > 0 { parts.append(collections == 1 ? "1 collection" : "\(collections) collections") }
+        let what = parts.joined(separator: " and ")
+        return "This deletes \(what) in the Trash, and the history of the items, for good. It can't be undone. " +
+            "Copies on devices that haven't updated Keylet, in Recovery Kit backups and in Keylet Sync data the server hasn't expired remain until they update or expire."
+    }
+
     /// The order a person reads a login in.
     private static let order: [HistoryFieldRecord] = [.username, .password, .totp, .urls, .notes, .title]
 

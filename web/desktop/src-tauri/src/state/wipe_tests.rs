@@ -137,7 +137,11 @@ fn pair() -> (Device, Device, Arc<Mail>) {
         std::fs::create_dir_all(&paths.dir).unwrap();
         let hello = Arc::new(FakeHello::default());
         let app = AppState::with_hello(paths, Arc::new(NullShell), hello.clone());
-        app.start_sync(mail.clone(), Duration::from_secs(3600), Duration::from_secs(3600));
+        app.start_sync(
+            mail.clone(),
+            Duration::from_secs(3600),
+            Duration::from_secs(3600),
+        );
         (dir, app, hello)
     };
     let (dir_a, a, hello_a) = make();
@@ -237,7 +241,9 @@ fn lock_all_locks_the_other_device_and_says_who_and_when() {
     // Not twice in 30 seconds.
     let again = a.app.lock_all_devices(false).unwrap();
     assert!(
-        again.message.starts_with("You just locked all devices. Try again in"),
+        again
+            .message
+            .starts_with("You just locked all devices. Try again in"),
         "{}",
         again.message
     );
@@ -253,7 +259,10 @@ fn lock_all_locks_the_other_device_and_says_who_and_when() {
     // The clipboard no longer holds the secret.
     if let Ok(mut cb) = keylet_platform::clipboard::SystemClipboard::new() {
         use keylet_platform::clipboard::Backend;
-        assert_ne!(cb.get_text().map(|t| t.to_string()).as_deref(), Some(secret));
+        assert_ne!(
+            cb.get_text().map(|t| t.to_string()).as_deref(),
+            Some(secret)
+        );
     }
 
     // The next unlock clears the notice.
@@ -348,10 +357,7 @@ impl crate::plugin::PluginRegistry for Windows {
     fn set_registered(&self, _on: bool) -> ApiResult<()> {
         Ok(())
     }
-    fn sync(
-        &self,
-        items: &[keylet_platform::win_passkey::ctap::CredentialMeta],
-    ) -> ApiResult<()> {
+    fn sync(&self, items: &[keylet_platform::win_passkey::ctap::CredentialMeta]) -> ApiResult<()> {
         self.0.lock().unwrap().push(items.len());
         Ok(())
     }
@@ -396,7 +402,14 @@ fn removing_and_wiping_a_device_erases_everything_on_it() {
 
     // What the sheet asks.
     let b_id = row(&a, "Old laptop").id;
-    let this_id = a.app.devices().unwrap().into_iter().find(|d| d.this_device).unwrap().id;
+    let this_id = a
+        .app
+        .devices()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.this_device)
+        .unwrap()
+        .id;
     assert_eq!(
         a.app.device_wipe(vec![], PW.into()).unwrap_err().code,
         "bad_request"
@@ -421,7 +434,11 @@ fn removing_and_wiping_a_device_erases_everything_on_it() {
     // A's list: removed, wipe pending.
     let r = row(&a, "Old laptop");
     assert_eq!(r.status, dto::DeviceStatus::Removed);
-    assert!(matches!(r.wipe, dto::WipeInfo::Pending { .. }), "{:?}", r.wipe);
+    assert!(
+        matches!(r.wipe, dto::WipeInfo::Pending { .. }),
+        "{:?}",
+        r.wipe
+    );
     assert!(b.app.is_unlocked(), "B hasn't heard yet");
     round(&a);
 
@@ -460,16 +477,16 @@ fn removing_and_wiping_a_device_erases_everything_on_it() {
     });
 
     // It stays gone: no unlock, no new keys made by a try.
-    assert_eq!(
-        b.app.unlock(PW.into()).unwrap_err().code,
-        "device_removed"
-    );
+    assert_eq!(b.app.unlock(PW.into()).unwrap_err().code, "device_removed");
     assert_eq!(
         b.app.unlock_quick(QuickMethodId::Session).unwrap_err().code,
         "device_removed"
     );
     let keys = keylet_platform::devkeys::file_path(&b.files(), &b.vault_id).unwrap();
-    assert!(!keys.exists(), "a failed unlock did not make new device keys");
+    assert!(
+        !keys.exists(),
+        "a failed unlock did not make new device keys"
+    );
 
     // A shows "wipe pending" until B's signed report arrives, then "reported".
     wait_for("B's report", || {
@@ -503,7 +520,8 @@ fn a_wipe_that_could_not_finish_runs_again() {
         fail: true,
         ..FakeHello::default()
     });
-    let eraser = crate::wipe::Eraser::new(b.files(), b.app.icons_dir().to_path_buf(), failing.clone());
+    let eraser =
+        crate::wipe::Eraser::new(b.files(), b.app.icons_dir().to_path_buf(), failing.clone());
     let v = b.app.0.slot.handle().unwrap();
     let exec: Arc<dyn core::WipeExecutor> = Arc::new(eraser);
     v.set_wipe_executor(exec).unwrap();
@@ -515,7 +533,11 @@ fn a_wipe_that_could_not_finish_runs_again() {
         assert!(!p.exists(), "{} survived", p.display());
     }
     assert_eq!(b.app.status().unwrap().state, VaultState::Removed);
-    assert_eq!(failing.asked.lock().unwrap().len(), 2, "the retry asked again");
+    assert_eq!(
+        failing.asked.lock().unwrap().len(),
+        2,
+        "the retry asked again"
+    );
 }
 
 #[test]

@@ -418,7 +418,11 @@ import KeyletKit
         await model.trash(id: b)
         #expect(model.trashedItems.count == 2)
 
-        await model.emptyTrash()
+        // Deleting logins for good needs the master password (ADR 0010 R2); a wrong one deletes nothing.
+        #expect(await model.emptyTrash(password: nil) == false)
+        #expect(await model.emptyTrash(password: "not the password") == false)
+        #expect(model.trashedItems.count == 2)
+        #expect(await model.emptyTrash(password: password))
         #expect(model.trashedItems.isEmpty)
         #expect(model.items.map(\.id) == [c])
         #expect(await model.login(id: a) == nil)

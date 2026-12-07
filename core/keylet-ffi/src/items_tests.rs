@@ -183,7 +183,7 @@ fn every_kind_adds_reads_updates_and_keeps_its_kind() {
     v.trash(note.clone()).unwrap();
     assert!(v.get_note(note.clone()).unwrap().trashed_ms.is_some());
     v.restore(note.clone()).unwrap();
-    v.delete_forever(note.clone()).unwrap();
+    v.delete_forever(note.clone(), PW.into()).unwrap();
     assert!(matches!(v.get_note(note), Err(KeyletError::NotFound)));
 }
 

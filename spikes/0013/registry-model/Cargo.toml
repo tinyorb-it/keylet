@@ -1,0 +1,21 @@
+[package]
+name = "registry-model-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+description = "ADR 0013 P3-13: executable model of the Phase 3 device-registry rules, with property tests. Never shipped."
+
+# Own workspace: not a member of core/Cargo.toml, never built by the product.
+[workspace]
+
+[dependencies]
+
+[dev-dependencies]
+proptest = "=1.12.0"
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3

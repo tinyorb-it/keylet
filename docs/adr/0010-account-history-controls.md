@@ -196,3 +196,5 @@ Opus security and sync review of C and D, done before building them. It checks t
 **Owner questions**
 - **R1.** D removes the chosen value *and every older value of that field* (fix 2). Is that acceptable as "Remove this and older values"? Exact single-value removal needs a placeholder per removed write at rest, which is a format change, and another review. Proposed: yes, ship the floor form.
 - **R2.** Should "Delete forever" (item purge) also ask for the master password? Today a thief with an unlocked device can destroy an item's current value and history without it, which makes C's password gate weaker than §2 intends. Proposed: yes, as a separate change.
+
+**Owner answers, 2026-12-07:** R1 yes (D ships as "Remove this and older values"). R2 yes ("Delete forever" asks for the master password; built as a separate change).

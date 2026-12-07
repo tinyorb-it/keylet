@@ -597,3 +597,5 @@ R3 (bind or add race, DoS only), R5 (unaudited crates) and R6 stand.
 
 ### Question only the owner can answer
 - **O5. A password change that races a key rotation.** With C5, after the first rotation every password change is also an admin rotation, and every removal brings one. If you change the password on one device while another device is removing a device, one of the two wins everywhere. If the removal wins, your new password is not applied and the old one keeps working until you change it again; the app tells you. (The alternative, letting the password change always win, leaves no device holding the new admin key, which breaks every later removal.) *Reviewer recommends accepting this,* with the message. It is how two concurrent password changes already behave (ADR 0003 §13).
+
+**Owner answer O5, 2026-12-07:** accepted. A password change that loses the race to a removal's rotation is not applied; the old password keeps working and the app says to set it again.

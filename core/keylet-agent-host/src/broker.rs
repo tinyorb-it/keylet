@@ -1200,7 +1200,7 @@ impl Broker {
             "tab {}{}",
             c.tab_id,
             if c.strict {
-                ", Touch ID (automated browser)"
+                ", Touch ID or Windows Hello (automated browser)"
             } else {
                 ""
             }

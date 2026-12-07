@@ -112,7 +112,7 @@ controls your browser or has a shell on your account can still read a password K
 
 /// Strict mode (ADR 0012 §9 phase 1), one sentence.
 pub const STRICT_PROMISE: &str = "Keylet won't fill for an agent into a browser it can see is \
-automated without your Touch ID each time; an agent that hides its automation or reads your \
+automated without your Touch ID or Windows Hello each time; an agent that hides its automation or reads your \
 files can still get a filled password.";
 
 #[cfg(test)]

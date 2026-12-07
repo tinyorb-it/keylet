@@ -56,7 +56,7 @@ pub fn tools() -> Value {
         {
             "name": "request_access",
             "title": "Ask to use a login",
-            "description": "Ask the user, in Keylet on their computer, for permission to sign in with one login. The user sees your purpose, picks the exact website and how long the permission lasts (one use, 15 minutes, or until Keylet locks), and approves with Touch ID. Waits up to about a minute. Returns a grant_id and the approved origin, nothing secret. Set totp=true if the site will also ask for a one-time code.",
+            "description": "Ask the user, in Keylet on their computer, for permission to sign in with one login. The user sees your purpose, picks the exact website and how long the permission lasts (one use, 15 minutes, or until Keylet locks), and approves with Touch ID or Windows Hello. Waits up to about a minute. Returns a grant_id and the approved origin, nothing secret. Set totp=true if the site will also ask for a one-time code.",
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -121,7 +121,7 @@ pub fn explain(code: &str) -> String {
         "no_browser" | "no_tab" => "No browser with the Keylet extension has a tab open on that origin right now. Open the sign-in page there, make it the active tab, then try again.".into(),
         "form_refused" => "Keylet refused to fill this form: it would send the password somewhere unsafe (a GET form, plain http, another site, or another window).".into(),
         "not_filled" => "Keylet found no field to fill on that page. Go to the sign-in (or code) form first.".into(),
-        "presence_failed" => "That browser looks automated, so Keylet asked the user for Touch ID for this fill, and it wasn't given.".into(),
+        "presence_failed" => "That browser looks automated, so Keylet asked the user for Touch ID or Windows Hello for this fill, and it wasn't given.".into(),
         "refused" => "Keylet refused the fill: the tab wasn't on the approved origin any more.".into(),
         "timeout" => "Keylet didn't finish in time. Try again.".into(),
         other => format!("Keylet couldn't do that ({other})."),

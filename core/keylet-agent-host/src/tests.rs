@@ -680,7 +680,7 @@ fn origins_are_exact_https_and_checked_twice() {
     );
     h.b.fill_result(&h.v, 5, &o.call_id, true, "", T0);
     let top = &h.b.audit_log(&h.v).unwrap()[0];
-    assert_eq!(top.detail, "tab 4, Touch ID (automated browser)");
+    assert_eq!(top.detail, "tab 4, Touch ID or Windows Hello (automated browser)");
 }
 
 #[test]

@@ -5,6 +5,7 @@
 
 use crate::{
     Error,
+    caps::{self, Capability, DeviceCaps},
     control::{Control, ControlState, SignedControl, WipedReport},
     hlc::{Clock, DRIFT_LIMIT_MS, Hlc},
     mailbox::{
@@ -12,8 +13,9 @@ use crate::{
         seal_control_segment, seal_segment,
     },
     op::{
-        DeviceRecord, MAX_DELIVERIES, MAX_PURGE_ITEMS, MAX_RECORD, Op, OpBody, OpenError,
-        OpenedRecord, PurgeScope, open_record_ring, seal_record, split_record,
+        DeviceRecord, MAX_DELIVERIES, MAX_PURGE_ITEMS, MAX_RECORD, OP_V2_MIN_PROTOCOL, OP_VERSION,
+        OP_VERSION_2, Op, OpBody, OpSig, OpenError, OpenedRecord, PurgeScope, RecordExt,
+        open_record_ring, seal_record_v, split_record,
     },
     persist::{Delta, Restore, SyncState},
     registry::{Anchor, Registry},
@@ -322,6 +324,14 @@ pub struct Engine {
     /// Rows were rewritten or records dropped under a purge: the store should checkpoint and
     /// truncate its write-ahead log (ADR 0010 C).
     checkpoint_due: bool,
+    /// Published caps per device (ADR 0013 B3), derived from the log and the registry.
+    caps: BTreeMap<DeviceId, DeviceCaps>,
+    /// What this device publishes instead of [`caps::own`] (tests only).
+    caps_override: Option<(u16, Vec<u8>, Vec<u8>)>,
+    /// Behave like a build from before ADR 0013 Phase 2 (tests only): 0x1C is an unknown kind,
+    /// a device record with keys 7 and up does not decode, and an op v2 record fails its
+    /// signature check (the last 64 bytes are taken as an Ed25519 signature).
+    legacy_caps: bool,
 }
 
 /// An upload handed to the platform that has no server id yet.
@@ -547,6 +557,9 @@ impl Engine {
             base_floors: Floors::none(),
             legacy_purge: false,
             checkpoint_due: false,
+            caps: BTreeMap::new(),
+            caps_override: None,
+            legacy_caps: false,
         }
     }
 
@@ -621,6 +634,7 @@ impl Engine {
             npk: e.keys.npk(),
             kdf,
             meta,
+            ext: Default::default(),
         };
         e.author(
             OpBody::DeviceAdd {
@@ -758,6 +772,7 @@ impl Engine {
             npk: self.keys.npk(),
             kdf,
             meta,
+            ext: Default::default(),
         }
     }
 
@@ -888,7 +903,9 @@ impl Engine {
                 *admin_sig = sig;
             }
         }
-        let record = match seal_record(&olk, &self.keys, &op) {
+        // Op v2 only once every active device reads it (ADR 0013 P2-3).
+        let version = self.op_write_version();
+        let record = match seal_record_v(&olk, &self.keys, &op, version) {
             Ok(r) if r.len() <= MAX_RECORD => r,
             Ok(_) => {
                 self.clock = clock_before;
@@ -904,8 +921,12 @@ impl Engine {
             device_id: self.id,
             seq,
             epoch: key.0,
-            op_bytes: op.encode(),
-            sig: [0; 64],
+            op_bytes: op.encode_v(version),
+            sig: if version == OP_VERSION_2 {
+                OpSig::V2(keylet_crypto::SigBlock::ed25519([0; 64]))
+            } else {
+                OpSig::V1([0; 64])
+            },
         };
         let mut rep = ReceiveReport::default();
         self.accept(opened, Some(op), self.keys.dpk(), 0, false, &mut rep);
@@ -1267,7 +1288,7 @@ impl Engine {
                     continue;
                 };
                 used[i] = true;
-                if !c.verify(&dpk) {
+                if !self.verify_rec(c, &dpk) {
                     continue;
                 }
                 if let Ok(op) = self.decode(c)
@@ -1470,7 +1491,155 @@ impl Engine {
             let raw = op.body.encode().to_vec();
             op.body = OpBody::Other { kind: 0x17, raw };
         }
+        if self.legacy_caps {
+            match &op.body {
+                OpBody::DeviceCaps { .. } => {
+                    let raw = op.body.encode().to_vec();
+                    op.body = OpBody::Other { kind: 0x1C, raw };
+                }
+                // The old decoder took `device_add` only as an exact 6- or 7-key map.
+                OpBody::DeviceAdd { record, .. } if record.ext != RecordExt::default() => {
+                    return Err(Error::Malformed("map size"));
+                }
+                _ => {}
+            }
+        }
         Ok(op)
+    }
+
+    /// Verifies a record's signature as this build does (see `legacy_caps`).
+    fn verify_rec(&self, c: &OpenedRecord, dpk: &[u8; ED25519_PK_LEN]) -> bool {
+        if self.legacy_caps && matches!(c.sig, OpSig::V2(_)) {
+            return false;
+        }
+        c.verify(dpk)
+    }
+
+    /// Test hook: from now on behave like a build from before ADR 0013 Phase 2. Call it on a
+    /// fresh engine.
+    #[doc(hidden)]
+    pub fn emulate_pre_caps(&mut self) {
+        self.legacy_caps = true;
+        self.caps.clear();
+    }
+
+    /// Test hook: publish `(protocol, suites, algs)` instead of this build's own caps.
+    #[doc(hidden)]
+    pub fn override_caps(&mut self, protocol: u16, suites: Vec<u8>, algs: Vec<u8>) {
+        self.caps_override = Some((protocol, suites, algs));
+    }
+
+    // ---- published capabilities (ADR 0013 §4.7 rule 3, B3) ------------------------------
+
+    fn recompute_caps(&mut self) {
+        if self.legacy_caps {
+            return;
+        }
+        self.caps = caps::derive(
+            &self.registry,
+            self.log
+                .values()
+                .filter_map(|h| h.op.as_ref().map(|o| (o, &h.dpk))),
+        );
+    }
+
+    /// Every device's published caps that count, by device id.
+    pub fn device_caps(&self) -> &BTreeMap<DeviceId, DeviceCaps> {
+        &self.caps
+    }
+
+    /// True if `id` has published support for `cap` (a device that published nothing is
+    /// protocol 1).
+    pub fn supports(&self, id: &DeviceId, cap: Capability) -> bool {
+        cap.supported_by(self.caps.get(id))
+    }
+
+    /// Active devices that support `cap`, ascending.
+    pub fn devices_supporting(&self, cap: Capability) -> Vec<DeviceId> {
+        self.registry
+            .active()
+            .into_iter()
+            .filter(|d| self.supports(d, cap))
+            .collect()
+    }
+
+    /// True if every active device has published protocol `v` or higher. Every replica with
+    /// the same log computes the same answer.
+    pub fn all_active_at_least(&self, v: u16) -> bool {
+        self.registry.active().iter().all(|d| {
+            self.caps
+                .get(d)
+                .map_or(caps::UNPUBLISHED_PROTOCOL, |c| c.protocol)
+                >= v
+        })
+    }
+
+    /// The op format this device writes: v2 only once every active device has published
+    /// protocol [`OP_V2_MIN_PROTOCOL`] or higher (ADR 0013 P2-3).
+    pub fn op_write_version(&self) -> u64 {
+        if !self.legacy_caps && self.all_active_at_least(OP_V2_MIN_PROTOCOL) {
+            OP_VERSION_2
+        } else {
+            OP_VERSION
+        }
+    }
+
+    fn active_readers(&self) -> Vec<Option<&DeviceCaps>> {
+        self.registry
+            .active()
+            .iter()
+            .map(|d| self.caps.get(d))
+            .collect()
+    }
+
+    /// The newest suite this build and every active device can open: what a writer seals
+    /// with (ADR 0013 §4.7 rule 3). Comes only from the signed caps table.
+    pub fn write_suite(&self) -> u8 {
+        caps::common_suite(&self.active_readers())
+    }
+
+    /// The signature algorithm a writer uses for `obj` today: the strongest one the policy
+    /// accepts, this build signs and every active device verifies. Comes only from the
+    /// signed caps table.
+    pub fn write_sig_alg(&self, obj: keylet_crypto::SigObject) -> Option<keylet_crypto::SigAlg> {
+        keylet_crypto::agility::write_alg(
+            obj,
+            keylet_crypto::PolicyState::Classic,
+            &caps::common_algs(&self.active_readers()),
+        )
+    }
+
+    /// What this device publishes.
+    fn wanted_caps(&self) -> (u16, Vec<u8>, Vec<u8>) {
+        self.caps_override.clone().unwrap_or_else(caps::own)
+    }
+
+    /// Publishes this device's caps if the log doesn't hold them yet: on the first unlock
+    /// after an upgrade and after any capability change (ADR 0013 §4.7 rule 3). Returns the
+    /// record, or `None` when nothing changed. A lower protocol than the one already published
+    /// is not authored (it would be ignored).
+    pub fn publish_caps(&mut self, now_ms: u64) -> Result<Option<Vec<u8>>, Error> {
+        if self.legacy_caps {
+            return Ok(None);
+        }
+        self.require_active()?;
+        let (protocol, suites, algs) = self.wanted_caps();
+        if let Some(c) = self.caps.get(&self.id)
+            && (c.protocol > protocol
+                || (c.protocol == protocol && c.suites == suites && c.algs == algs))
+        {
+            return Ok(None);
+        }
+        let rec = self.author(
+            OpBody::DeviceCaps {
+                protocol,
+                suites,
+                algs,
+                unknown: Vec::new(),
+            },
+            now_ms,
+        )?;
+        Ok(Some(rec))
     }
 
     /// Test hook: from now on behave like a build from before ADR 0008, which keeps `device_wipe`
@@ -2165,7 +2334,7 @@ impl Engine {
             if let Some(h) = self.log.get(&(d, s)) {
                 if h.record == c.record {
                     rep.duplicates += 1;
-                } else if c.verify(&h.dpk) {
+                } else if self.verify_rec(&c, &h.dpk) {
                     let f = self.flags.entry(d).or_default();
                     if !f.equivocation {
                         f.equivocation = true;
@@ -2184,7 +2353,7 @@ impl Engine {
             let Some(dpk) = self.registry.dpk(&d) else {
                 return Step::Wait(c);
             };
-            if !c.verify(&dpk) {
+            if !self.verify_rec(&c, &dpk) {
                 rep.invalid += 1;
                 return Step::Done;
             }
@@ -2197,7 +2366,7 @@ impl Engine {
         };
         if s != cur.saturating_add(1) {
             // A key op stuck behind a gap still delivers its keys (ADR 0003 §12).
-            if c.verify(&dpk)
+            if self.verify_rec(&c, &dpk)
                 && let Ok(op) = self.decode(&c)
                 && let Some(ko) = self.key_op(&op)
             {
@@ -2206,7 +2375,7 @@ impl Engine {
             }
             return Step::Wait(c);
         }
-        if !c.verify(&dpk) {
+        if !self.verify_rec(&c, &dpk) {
             rep.invalid += 1;
             return Step::Done;
         }
@@ -2243,6 +2412,9 @@ impl Engine {
         let is_device = op.as_ref().is_some_and(|o| o.body.is_device_op());
         let is_item = op.as_ref().is_some_and(|o| o.body.is_item_op());
         let is_purge = op.as_ref().is_some_and(|o| o.body.is_history_purge());
+        let is_caps = op
+            .as_ref()
+            .is_some_and(|o| matches!(o.body, OpBody::DeviceCaps { .. }));
         let effective = (is_item && self.registry.accepts(&d, &dpk, s))
             || (is_purge && op.as_ref().is_some_and(|o| self.purge_counts(o, &dpk)));
         let mut policy_changed = false;
@@ -2293,6 +2465,9 @@ impl Engine {
         if is_device {
             self.refresh_registry(rep);
         }
+        if is_caps {
+            self.recompute_caps();
+        }
     }
 
     fn refresh_registry(&mut self, rep: &mut ReceiveReport) {
@@ -2308,6 +2483,7 @@ impl Engine {
         }
         self.registry = new;
         rep.registry_changed = true;
+        self.recompute_caps();
         self.retry_skipped(None, rep);
         let stale = self
             .log

@@ -4,6 +4,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod caps;
 mod codec;
 pub mod control;
 pub mod engine;
@@ -18,6 +19,7 @@ pub mod snapshot;
 pub mod state;
 pub mod vv;
 
+pub use caps::{Capability, DeviceCaps};
 pub use control::{Control, ControlState, SignedControl, WipedReport};
 pub use engine::{
     Candidate, ChangeKey, DeviceFlags, Download, Engine, Export, KeyActions, KeyView,
@@ -28,8 +30,8 @@ pub use error::Error;
 pub use hlc::{Clock, DRIFT_LIMIT_MS, Hlc};
 pub use mailbox::{HeldSegment, MailboxState};
 pub use op::{
-    DeviceRecord, MAX_PURGE_ITEMS, MAX_RECORD, Op, OpBody, OpKind, OpenError, OpenedRecord,
-    PurgeScope, open_record, open_record_ring,
+    DeviceRecord, MAX_PURGE_ITEMS, MAX_RECORD, Op, OpBody, OpKind, OpSig, OpenError, OpenedRecord,
+    PurgeScope, RecordExt, open_record, open_record_ring,
 };
 pub use persist::{Delta, Restore, SyncState};
 pub use registry::{Anchor, DeviceEntry, Registry};

@@ -57,4 +57,11 @@ pub enum Error {
     /// An Ed25519 signature or verifying key did not verify.
     #[error("bad signature")]
     BadSignature,
+    /// A signature block names an algorithm this build does not know or cannot verify.
+    #[error("unsupported signature algorithm {0:#04x}")]
+    UnsupportedAlgorithm(u8),
+    /// The verifier policy does not accept this signature's algorithm for this object
+    /// (ADR 0013 §4.7 rule 1).
+    #[error("signature algorithm refused by policy")]
+    PolicyRefused,
 }

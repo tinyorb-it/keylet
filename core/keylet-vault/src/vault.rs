@@ -120,6 +120,7 @@ pub fn device_record_with_meta(
         npk: keys.npk(),
         kdf: kdf_value(&params),
         meta: meta.map(DeviceMeta::encode).unwrap_or_default(),
+        ext: Default::default(),
     }
 }
 
@@ -416,6 +417,8 @@ impl Vault {
         // The header, the genesis and the first save go in as one transaction: a crash leaves
         // either nothing or a complete vault.
         let kwk = Kwk::derive(&vk, &vault_id, epoch);
+        // A new device publishes its protocol version and capabilities at once (ADR 0013 B3).
+        let _ = engine.publish_caps(engine_ms());
         engine.compact();
         let d = engine.delta();
         let olk = Olk::derive(&vk, &vault_id, epoch);
@@ -553,6 +556,8 @@ impl Vault {
             .map_err(|_| Error::InvalidWelcome)?;
         let export_vv = engine.version_vector().clone();
         engine.record_ack(sponsor_id, &export_vv);
+        // A new device publishes its protocol version and capabilities at once (ADR 0013 B3).
+        let _ = engine.publish_caps(engine_ms());
         engine.compact();
         let d = engine.delta();
         let olk = Olk::derive(&vk, &vault_id, epoch);
@@ -1455,6 +1460,9 @@ impl UnlockedVault {
         if self.engine.can_author() {
             // Never blocks saving: a failed maintenance is retried at the next commit.
             let _ = self.engine.maintain_keys(engine_ms());
+            // Publishes this build's protocol version and capabilities once, after an upgrade
+            // or a capability change (ADR 0013 §4.7 rule 3); a no-op otherwise.
+            let _ = self.engine.publish_caps(engine_ms());
         }
         self.engine.compact();
         let d = self.engine.delta();
@@ -1768,6 +1776,7 @@ impl UnlockedVault {
                         || self.engine.ack_of(id).is_some_and(|a| a.dominates(vv)),
                     wipe: self.engine.wipe_status(id),
                     receives_lock_all: *id == me || self.engine.understands_control(id),
+                    protocol: self.engine.device_caps().get(id).map(|c| c.protocol),
                 }
             })
             .collect();

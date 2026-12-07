@@ -140,8 +140,8 @@ fn engine_state_after_migration() {
     let reg = eng.registry();
     assert!(reg.is_active(&DEVICE_ID));
     assert_eq!(reg.dpk(&DEVICE_ID), Some(keys().dpk()));
-    assert_eq!(vv(&v), 6);
-    assert_eq!(eng.log_len(), 1);
+    assert_eq!(vv(&v), 7); // migration ops + the device_caps op (ADR 0013 B3)
+    assert_eq!(eng.log_len(), 2); // device_add + device_caps
 }
 
 #[test]
@@ -158,15 +158,15 @@ fn store_after_migration_and_second_unlock() {
         })
     );
     let ops = store.ops().unwrap();
-    assert_eq!(ops.len(), 1);
+    assert_eq!(ops.len(), 2); // device_add + device_caps (ADR 0013 B3)
     assert!(!ops[0].pending);
     assert_eq!(ops[0].seq, 1);
     assert!(store.sync_state().unwrap().is_some());
     drop(store);
     let v = unlock(&path);
     assert_items_intact(&v);
-    assert_eq!(vv(&v), 6);
-    assert_eq!(v.engine().log_len(), 1);
+    assert_eq!(vv(&v), 7);
+    assert_eq!(v.engine().log_len(), 2);
 }
 
 #[test]
@@ -241,7 +241,7 @@ fn recover_migrates() {
         .recover(KIT, "new pw", keys())
         .unwrap();
     assert_items_intact(&v);
-    assert_eq!(vv(&v), 6);
+    assert_eq!(vv(&v), 7); // + device_caps (ADR 0013 B3)
     let locked = v.lock();
     let v = locked.unlock("new pw", keys()).unwrap();
     assert_items_intact(&v);
@@ -293,11 +293,11 @@ fn other_keys_open_read_only() {
         v.delete_forever(&id, PASSWORD),
         Err(Error::ReadOnly)
     ));
-    assert_eq!(vv(&v), 6);
+    assert_eq!(vv(&v), 7); // + device_caps, authored at the first unlock (ADR 0013 B3)
     assert_items_intact(&v);
     drop(v);
     let ops = Store::open(&path).unwrap().ops().unwrap();
-    assert_eq!(ops.len(), 1);
+    assert_eq!(ops.len(), 2);
 }
 
 #[test]

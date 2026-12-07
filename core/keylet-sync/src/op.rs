@@ -8,14 +8,32 @@ use crate::{
 };
 use keylet_cbor::Value;
 use keylet_crypto::{
-    DeviceId, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, ItemId, Kind, MAX_DELIVERY_KEYS, Olk,
-    VaultId, aad, open, padding, peek_header, seal, verify_strict,
+    AlgKey, DeviceId, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, ItemId, Kind, MAX_DELIVERY_KEYS,
+    Olk, PolicyState, SigBlock, SigObject, VaultId, aad,
+    agility::{sign_ed25519_block, verify_block},
+    open, padding, peek_header, seal, verify_strict,
 };
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
-/// Op format version.
+/// Op format version 1: `Op_bytes ‖ Ed25519 sig[64]`, readable by every build.
 pub const OP_VERSION: u64 = 1;
+/// Op format version 2 (ADR 0013 §4.7): `Op_bytes ‖ signature block (alg ‖ sig)`. Written only
+/// once every active device has published protocol [`OP_V2_MIN_PROTOCOL`] or higher in its
+/// `device_caps`: a build from before Phase 2 splits off the last 64 bytes as an Ed25519
+/// signature, fails the check and stalls the author.
+pub const OP_VERSION_2: u64 = 2;
+/// Lowest published protocol that reads op v2 with a hybrid block (ADR 0013 §4.4 "Wire").
+pub const OP_V2_MIN_PROTOCOL: u16 = 3;
+/// Domain separation for op v2 signature blocks; the message is
+/// `"keylet/v2/op-sig" ‖ alg ‖ SHA-256(Op_bytes)`.
+pub const SIG_CONTEXT_V2: &[u8] = b"keylet/v2/op-sig";
+/// Most algorithm-tagged keys in a device record (body key 7).
+pub const MAX_RECORD_KEYS: usize = 8;
+/// Most unknown (newer) keys preserved in a device record or a `device_caps` body.
+pub const MAX_UNKNOWN_KEYS: usize = 16;
+/// Most suites or algorithms one `device_caps` may list.
+pub const MAX_CAPS_LIST: usize = 32;
 /// Padmé floor for the padded `SignedOp`.
 pub const PAD_FLOOR: usize = 256;
 /// Domain separation for op signatures.
@@ -57,6 +75,8 @@ pub enum OpKind {
     HistoryPurge,
     /// 0x18 wipe order for a removed device (ADR 0008 §3).
     DeviceWipe,
+    /// 0x1C a device's published protocol version and capabilities (ADR 0013 §4.7, B3).
+    DeviceCaps,
     /// Reserved or unknown: verified, kept, forwarded, no state effect.
     Other(u8),
 }
@@ -75,6 +95,7 @@ impl OpKind {
             Self::VkGrant => 0x16,
             Self::HistoryPurge => 0x17,
             Self::DeviceWipe => 0x18,
+            Self::DeviceCaps => 0x1C,
             Self::Other(c) => c,
         }
     }
@@ -92,6 +113,7 @@ impl OpKind {
             0x16 => Self::VkGrant,
             0x17 => Self::HistoryPurge,
             0x18 => Self::DeviceWipe,
+            0x1C => Self::DeviceCaps,
             o => Self::Other(o),
         }
     }
@@ -112,6 +134,74 @@ pub struct DeviceRecord {
     pub kdf: Value,
     /// Device metadata envelope (opaque here).
     pub meta: Vec<u8>,
+    /// Algorithm-tagged keys and newer keys this build does not know (ADR 0013 §4.7 rule 2).
+    pub ext: RecordExt,
+}
+
+/// The extensible part of a device record (ADR 0013 §4.7 rule 2, Phase 2): body key 7 holds
+/// algorithm-tagged keys `alg ‖ bytes`, ascending by `alg`, one per `alg`; integer keys 8 and
+/// up are a newer build's, kept and written back unchanged (they are covered by the admin
+/// signature like every other key).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct RecordExt {
+    /// Body key 7: extra keys, `alg` strictly ascending.
+    pub keys: Vec<AlgKey>,
+    /// Body keys 8 and up, as received.
+    pub unknown: Vec<(Value, Value)>,
+}
+
+impl RecordExt {
+    fn entries(&self) -> Vec<(Value, Value)> {
+        let mut m = Vec::new();
+        if !self.keys.is_empty() {
+            m.push((
+                Value::Int(7),
+                Value::Array(
+                    self.keys
+                        .iter()
+                        .map(|k| Value::Bytes(k.as_bytes().to_vec()))
+                        .collect(),
+                ),
+            ));
+        }
+        m.extend(self.unknown.iter().cloned());
+        m
+    }
+
+    /// Parses the pairs after the fixed keys: an optional key 7, then integer keys >= 8.
+    fn decode(rest: &[(Value, Value)]) -> Result<Self, Error> {
+        let mut ext = Self::default();
+        let mut rest = rest;
+        if let Some(((Value::Int(7), v), tail)) = rest.split_first() {
+            let list = codec::items(v)?;
+            if list.is_empty() || list.len() > MAX_RECORD_KEYS {
+                return Err(Error::Malformed("record keys"));
+            }
+            for k in list {
+                let k =
+                    AlgKey::parse(codec::bytes(k)?).map_err(|_| Error::Malformed("record key"))?;
+                if ext
+                    .keys
+                    .last()
+                    .is_some_and(|p| p.alg_code() >= k.alg_code())
+                {
+                    return Err(Error::Malformed("record key order"));
+                }
+                ext.keys.push(k);
+            }
+            rest = tail;
+        }
+        if rest.len() > MAX_UNKNOWN_KEYS {
+            return Err(Error::Malformed("record unknown keys"));
+        }
+        for (k, _) in rest {
+            if codec::int(k)? < 8 {
+                return Err(Error::Malformed("record keys"));
+            }
+        }
+        ext.unknown = rest.to_vec();
+        Ok(ext)
+    }
 }
 
 impl DeviceRecord {
@@ -138,6 +228,42 @@ impl DeviceRecord {
             (Value::Int(4), self.kdf.clone()),
             (Value::Int(5), Value::Bytes(self.meta.clone())),
         ]
+        .into_iter()
+        .chain(self.ext.entries())
+        .collect()
+    }
+
+    /// Decodes keys 0 to 5, then `admin_sig` at key 6 if `with_sig` allows it, then the
+    /// extension (key 7, keys >= 8).
+    fn decode_map(
+        v: &Value,
+        with_sig: bool,
+    ) -> Result<(Self, Option<[u8; ED25519_SIG_LEN]>), Error> {
+        let m = codec::pairs(v)?;
+        if m.len() < 6 {
+            return Err(Error::Malformed("map size"));
+        }
+        let (fixed, mut rest) = m.split_at(6);
+        let f = codec::exact_map(&Value::Map(fixed.to_vec()), 6)?
+            .into_iter()
+            .cloned()
+            .collect::<Vec<_>>();
+        let mut admin_sig = None;
+        if with_sig && let Some(((Value::Int(6), sig), tail)) = rest.split_first() {
+            admin_sig = Some(codec::array(sig)?);
+            rest = tail;
+        }
+        let r = Self {
+            device_id: codec::array(&f[0])?,
+            dpk: codec::array(&f[1])?,
+            dkpk: codec::bytes(&f[2])?.to_vec(),
+            npk: codec::array(&f[3])?,
+            kdf: f[4].clone(),
+            meta: codec::bytes(&f[5])?.to_vec(),
+            ext: RecordExt::decode(rest)?,
+        };
+        r.validate()?;
+        Ok((r, admin_sig))
     }
 
     /// Deterministic CBOR of a standalone record: the `device_add` body without a signature.
@@ -146,20 +272,11 @@ impl DeviceRecord {
         keylet_cbor::encode(&Value::Map(self.entries()))
     }
 
-    /// Strict inverse of [`DeviceRecord::encode`].
+    /// Strict inverse of [`DeviceRecord::encode`]: keys 0 to 5, then the extension (key 7 and
+    /// keys >= 8, preserved).
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
         let v = keylet_cbor::decode(bytes)?;
-        let f = codec::exact_map(&v, 6)?;
-        let r = Self {
-            device_id: codec::array(f[0])?,
-            dpk: codec::array(f[1])?,
-            dkpk: codec::bytes(f[2])?.to_vec(),
-            npk: codec::array(f[3])?,
-            kdf: f[4].clone(),
-            meta: codec::bytes(f[5])?.to_vec(),
-        };
-        r.validate()?;
-        Ok(r)
+        Ok(Self::decode_map(&v, false)?.0)
     }
 }
 
@@ -267,6 +384,19 @@ pub enum OpBody {
         /// Admin signature (body key 2); `None` if absent.
         admin_sig: Option<[u8; ED25519_SIG_LEN]>,
     },
+    /// The author's published protocol version and capabilities (ADR 0013 §4.7 rule 3, B3):
+    /// `{0: protocol u16, 1: [suite], 2: [alg]}`, lists strictly ascending and non-empty; keys
+    /// 3 and up are a newer build's and are kept. Always about the author itself.
+    DeviceCaps {
+        /// Protocol version (at least 1).
+        protocol: u16,
+        /// Suites the author can open (Envelope and Sealed `suite` bytes).
+        suites: Vec<u8>,
+        /// Signature algorithms the author can verify.
+        algs: Vec<u8>,
+        /// Body keys 3 and up, as received.
+        unknown: Vec<(Value, Value)>,
+    },
     /// Unknown kind with its raw body bytes.
     Other {
         /// Wire kind code.
@@ -290,6 +420,7 @@ impl OpBody {
             Self::VkGrant { .. } => OpKind::VkGrant,
             Self::HistoryPurge { .. } => OpKind::HistoryPurge,
             Self::DeviceWipe { .. } => OpKind::DeviceWipe,
+            Self::DeviceCaps { .. } => OpKind::DeviceCaps,
             Self::Other { kind, .. } => OpKind::Other(*kind),
         }
     }
@@ -493,6 +624,23 @@ impl OpBody {
                 }
                 Value::Map(m)
             }
+            Self::DeviceCaps {
+                protocol,
+                suites,
+                algs,
+                unknown,
+            } => {
+                let list = |l: &[u8]| {
+                    Value::Array(l.iter().map(|b| codec::int_value(u64::from(*b))).collect())
+                };
+                let mut m = vec![
+                    (Value::Int(0), codec::int_value(u64::from(*protocol))),
+                    (Value::Int(1), list(suites)),
+                    (Value::Int(2), list(algs)),
+                ];
+                m.extend(unknown.iter().cloned());
+                Value::Map(m)
+            }
             Self::Other { raw, .. } => return Zeroizing::new(raw.clone()),
         };
         let out = keylet_cbor::encode(&v);
@@ -535,21 +683,52 @@ impl OpBody {
                 })
             }
             OpKind::DeviceAdd => {
-                let n = if codec::pairs(&v)?.len() == 7 { 7 } else { 6 };
-                let f = codec::exact_map(&v, n)?;
-                let admin_sig = f.get(6).map(|x| codec::array(x)).transpose()?;
-                let r = DeviceRecord {
-                    device_id: codec::array(f[0])?,
-                    dpk: codec::array(f[1])?,
-                    dkpk: codec::bytes(f[2])?.to_vec(),
-                    npk: codec::array(f[3])?,
-                    kdf: f[4].clone(),
-                    meta: codec::bytes(f[5])?.to_vec(),
+                let (record, admin_sig) = DeviceRecord::decode_map(&v, true)?;
+                Ok(Self::DeviceAdd { record, admin_sig })
+            }
+            OpKind::DeviceCaps => {
+                let m = codec::pairs(&v)?;
+                if m.len() < 3 {
+                    return Err(Error::Malformed("device_caps"));
+                }
+                let (fixed, rest) = m.split_at(3);
+                let f = codec::exact_map(&v_prefix(fixed), 3)?
+                    .into_iter()
+                    .cloned()
+                    .collect::<Vec<_>>();
+                let protocol = u16::try_from(codec::int(&f[0])?)
+                    .ok()
+                    .filter(|p| *p >= 1)
+                    .ok_or(Error::Malformed("caps protocol"))?;
+                let list = |x: &Value| -> Result<Vec<u8>, Error> {
+                    let a = codec::items(x)?;
+                    if a.is_empty() || a.len() > MAX_CAPS_LIST {
+                        return Err(Error::Malformed("caps list"));
+                    }
+                    let mut out: Vec<u8> = Vec::with_capacity(a.len());
+                    for e in a {
+                        let b = u8::try_from(codec::int(e)?)
+                            .map_err(|_| Error::Malformed("caps list"))?;
+                        if out.last().is_some_and(|p| *p >= b) {
+                            return Err(Error::Malformed("caps list order"));
+                        }
+                        out.push(b);
+                    }
+                    Ok(out)
                 };
-                r.validate()?;
-                Ok(Self::DeviceAdd {
-                    record: r,
-                    admin_sig,
+                if rest.len() > MAX_UNKNOWN_KEYS {
+                    return Err(Error::Malformed("device_caps"));
+                }
+                for (k, _) in rest {
+                    if codec::int(k)? < 3 {
+                        return Err(Error::Malformed("device_caps"));
+                    }
+                }
+                Ok(Self::DeviceCaps {
+                    protocol,
+                    suites: list(&f[1])?,
+                    algs: list(&f[2])?,
+                    unknown: rest.to_vec(),
                 })
             }
             OpKind::DeviceRemove | OpKind::DeviceLost => {
@@ -656,6 +835,10 @@ impl OpBody {
             OpKind::Other(_) => Err(Error::Malformed("op kind")),
         }
     }
+}
+
+fn v_prefix(fixed: &[(Value, Value)]) -> Value {
+    Value::Map(fixed.to_vec())
 }
 
 /// Strict decode of a `history_purge` body: exact keys for its scope, with or without the
@@ -802,11 +985,16 @@ impl Op {
     }
 
     /// Deterministic CBOR `{0: v, 1: vault_id, 2: epoch, 3: device_id, 4: seq, 5: hlc, 6: kind,
-    /// 7: body}`.
+    /// 7: body}` with `v = 1`.
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        self.encode_v(OP_VERSION)
+    }
+
+    /// Like [`Op::encode`] with format version `version` (1 or 2).
+    pub fn encode_v(&self, version: u64) -> Zeroizing<Vec<u8>> {
         let body = self.body.encode();
         let mut v = Value::Map(vec![
-            (Value::Int(0), codec::int_value(OP_VERSION)),
+            (Value::Int(0), codec::int_value(version)),
             (Value::Int(1), Value::Bytes(self.vault_id.to_vec())),
             (Value::Int(2), codec::int_value(u64::from(self.epoch))),
             (Value::Int(3), Value::Bytes(self.device_id.to_vec())),
@@ -823,11 +1011,17 @@ impl Op {
         Zeroizing::new(out)
     }
 
-    /// Strict decode: exact keys and types, fixed lengths, `v == 1`, `seq >= 1`.
+    /// Strict decode: exact keys and types, fixed lengths, `v` 1 or 2, `seq >= 1`.
     pub fn decode(bytes: &[u8]) -> Result<Self, Error> {
+        Ok(Self::decode_versioned(bytes)?.0)
+    }
+
+    /// Like [`Op::decode`], also returning the format version.
+    pub fn decode_versioned(bytes: &[u8]) -> Result<(Self, u64), Error> {
         let v = Zeroizing::new(keylet_cbor::decode(bytes)?);
         let f = codec::exact_map(&v, 8)?;
-        if codec::int(f[0])? != OP_VERSION {
+        let version = codec::int(f[0])?;
+        if version != OP_VERSION && version != OP_VERSION_2 {
             return Err(Error::Malformed("op version"));
         }
         let seq = codec::int(f[4])?;
@@ -857,14 +1051,17 @@ impl Op {
                 return Err(Error::Malformed("purge floor"));
             }
         }
-        Ok(Self {
-            vault_id: codec::array(f[1])?,
-            epoch,
-            device_id,
-            seq,
-            hlc,
-            body,
-        })
+        Ok((
+            Self {
+                vault_id: codec::array(f[1])?,
+                epoch,
+                device_id,
+                seq,
+                hlc,
+                body,
+            },
+            version,
+        ))
     }
 }
 
@@ -883,9 +1080,33 @@ pub fn sign_op(keys: &DeviceKeys, op: &Op) -> Zeroizing<Vec<u8>> {
     b
 }
 
-/// Builds the stored/sent record: `device_id ‖ u64be(seq) ‖ Envelope(OpLog, OLK, pad(SignedOp))`.
+/// Op v2: `Op_bytes(v = 2) ‖ alg ‖ sig`, an Ed25519 block over
+/// `"keylet/v2/op-sig" ‖ 0x01 ‖ SHA-256(Op_bytes)` (ADR 0013 §4.7). Phase 3 adds the hybrid.
+pub fn sign_op_v2(keys: &DeviceKeys, op: &Op) -> Zeroizing<Vec<u8>> {
+    let mut b = op.encode_v(OP_VERSION_2);
+    let block = sign_ed25519_block(SIG_CONTEXT_V2, &b, |m| keys.sign(m));
+    b.extend_from_slice(&block.to_bytes());
+    b
+}
+
+/// Builds the stored/sent record: `device_id ‖ u64be(seq) ‖ Envelope(OpLog, OLK, pad(SignedOp))`
+/// in op format v1.
 pub fn seal_record(olk: &Olk, keys: &DeviceKeys, op: &Op) -> Result<Vec<u8>, Error> {
-    let signed = sign_op(keys, op);
+    seal_record_v(olk, keys, op, OP_VERSION)
+}
+
+/// Like [`seal_record`] in op format `version` (1, or 2 behind the capability gate).
+pub fn seal_record_v(
+    olk: &Olk,
+    keys: &DeviceKeys,
+    op: &Op,
+    version: u64,
+) -> Result<Vec<u8>, Error> {
+    let signed = if version == OP_VERSION_2 {
+        sign_op_v2(keys, op)
+    } else {
+        sign_op(keys, op)
+    };
     let padded = padding::pad(&signed, PAD_FLOOR);
     let env = seal(
         Kind::OpLog,
@@ -927,8 +1148,27 @@ pub struct OpenedRecord {
     pub epoch: u32,
     /// The exact signed bytes.
     pub op_bytes: Zeroizing<Vec<u8>>,
-    /// The signature over [`signing_message`].
-    pub sig: [u8; ED25519_SIG_LEN],
+    /// The signature, in the form the op's format version names.
+    pub sig: OpSig,
+}
+
+/// The signature of a `SignedOp`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpSig {
+    /// Op v1: raw Ed25519 over [`signing_message`].
+    V1([u8; ED25519_SIG_LEN]),
+    /// Op v2: a signature block over `"keylet/v2/op-sig" ‖ alg ‖ SHA-256(Op_bytes)`.
+    V2(SigBlock),
+}
+
+impl OpSig {
+    /// The op format version this signature belongs to.
+    pub fn version(&self) -> u64 {
+        match self {
+            Self::V1(_) => OP_VERSION,
+            Self::V2(_) => OP_VERSION_2,
+        }
+    }
 }
 
 impl core::fmt::Debug for OpenedRecord {
@@ -938,15 +1178,31 @@ impl core::fmt::Debug for OpenedRecord {
 }
 
 impl OpenedRecord {
-    /// True if the signature verifies under `dpk` (strict).
+    /// True if the signature verifies under `dpk` (strict). An op v2 block is checked against
+    /// the verifier policy table first (ADR 0013 §4.7 rule 1); this build has no `pq_required`
+    /// yet, so the state is always [`PolicyState::Classic`].
     pub fn verify(&self, dpk: &[u8; ED25519_PK_LEN]) -> bool {
-        verify_strict(dpk, &signing_message(&self.op_bytes), &self.sig).is_ok()
+        match &self.sig {
+            OpSig::V1(sig) => verify_strict(dpk, &signing_message(&self.op_bytes), sig).is_ok(),
+            OpSig::V2(block) => verify_block(
+                SigObject::Op,
+                PolicyState::Classic,
+                SIG_CONTEXT_V2,
+                &self.op_bytes,
+                dpk,
+                block,
+            )
+            .is_ok(),
+        }
     }
 
     /// Strict-decodes the op and checks it repeats the outer vault, epoch, device and seq.
     /// Call only after [`OpenedRecord::verify`].
     pub fn decode_op(&self, vault_id: &VaultId) -> Result<Op, Error> {
-        let op = Op::decode(&self.op_bytes)?;
+        let (op, version) = Op::decode_versioned(&self.op_bytes)?;
+        if version != self.sig.version() {
+            return Err(Error::Malformed("op version"));
+        }
         if op.vault_id != *vault_id
             || op.epoch != self.epoch
             || op.device_id != self.device_id
@@ -985,6 +1241,33 @@ fn finish_open(
     padded: &[u8],
 ) -> Result<OpenedRecord, Error> {
     let signed = padding::unpad(padded, PAD_FLOOR)?;
+    let (op_bytes, sig) = split_signed(signed)?;
+    Ok(OpenedRecord {
+        record: record.to_vec(),
+        device_id,
+        seq,
+        epoch,
+        op_bytes: Zeroizing::new(op_bytes.to_vec()),
+        sig,
+    })
+}
+
+/// Splits a `SignedOp`. It is op v2 only if it parses as one completely: a canonical map whose
+/// first key (0, the version) is 2, followed by a well-formed signature block. Anything else is
+/// split as v1 (the last 64 bytes are the Ed25519 signature), exactly as builds from before
+/// Phase 2 do, so a signed record whose op does not decode still verifies, counts and is
+/// forwarded without effect (ADR 0003 §2).
+pub fn split_signed(signed: &[u8]) -> Result<(&[u8], OpSig), Error> {
+    if let Ok((v, n)) = keylet_cbor::decode_prefix(signed) {
+        let v = Zeroizing::new(v);
+        let is_v2 = matches!(
+            codec::pairs(&v).ok().and_then(|m| m.first()),
+            Some((Value::Int(0), Value::Int(2)))
+        );
+        if is_v2 && let Ok(b) = SigBlock::parse(&signed[n..]) {
+            return Ok((&signed[..n], OpSig::V2(b)));
+        }
+    }
     let split = signed
         .len()
         .checked_sub(ED25519_SIG_LEN)
@@ -992,14 +1275,7 @@ fn finish_open(
     let (op_bytes, sig) = signed.split_at(split);
     let mut s = [0u8; ED25519_SIG_LEN];
     s.copy_from_slice(sig);
-    Ok(OpenedRecord {
-        record: record.to_vec(),
-        device_id,
-        seq,
-        epoch,
-        op_bytes: Zeroizing::new(op_bytes.to_vec()),
-        sig: s,
-    })
+    Ok((op_bytes, OpSig::V1(s)))
 }
 
 /// Why [`open_record_ring`] failed.
@@ -1061,6 +1337,7 @@ pub(crate) mod test_util {
             npk: k.npk(),
             kdf: Value::Map(vec![(Value::Int(0), Value::Int(1))]),
             meta: vec![1, 2, 3],
+            ext: Default::default(),
         }
     }
 }
@@ -1174,7 +1451,13 @@ mod tests {
             m2[idx].1 = nv;
             keylet_cbor::encode(&Value::Map(m2))
         };
-        assert!(Op::decode(&with(0, Value::Int(2))).is_err(), "version");
+        assert!(Op::decode(&with(0, Value::Int(3))).is_err(), "version");
+        assert!(Op::decode(&with(0, Value::Int(0))).is_err(), "version");
+        assert_eq!(
+            Op::decode_versioned(&with(0, Value::Int(2))).unwrap(),
+            (good.clone(), OP_VERSION_2),
+            "v2 is a known format"
+        );
         assert!(
             Op::decode(&with(1, Value::Bytes(vec![0; 15]))).is_err(),
             "vault len"
@@ -1950,5 +2233,167 @@ mod tests {
         .unwrap();
         // 24 prefix + 9 header + 24 nonce + 256 padded + 16 tag
         assert_eq!(rec.len(), 24 + 9 + 24 + 256 + 16);
+    }
+
+    fn caps_body(extra: Vec<(Value, Value)>) -> Vec<u8> {
+        let mut m = vec![
+            (Value::Int(0), Value::Int(2)),
+            (Value::Int(1), Value::Array(vec![Value::Int(1)])),
+            (Value::Int(2), Value::Array(vec![Value::Int(1)])),
+        ];
+        m.extend(extra);
+        keylet_cbor::encode(&Value::Map(m))
+    }
+
+    #[test]
+    fn device_caps_body() {
+        assert_eq!(OpKind::from_code(0x1C), OpKind::DeviceCaps);
+        assert_eq!(OpKind::DeviceCaps.code(), 0x1C);
+        let b = OpBody::DeviceCaps {
+            protocol: 2,
+            suites: vec![1],
+            algs: vec![1],
+            unknown: vec![],
+        };
+        let bytes = b.encode();
+        assert_eq!(bytes.as_slice(), caps_body(vec![]).as_slice());
+        assert_eq!(OpBody::decode(OpKind::DeviceCaps, &bytes).unwrap(), b);
+        // Newer keys (3 and up) are kept and written back unchanged.
+        let newer = caps_body(vec![(Value::Int(3), Value::Text("x".into()))]);
+        let d = OpBody::decode(OpKind::DeviceCaps, &newer).unwrap();
+        assert_eq!(d.encode().as_slice(), newer.as_slice());
+        let bad = |v: Value| OpBody::decode(OpKind::DeviceCaps, &keylet_cbor::encode(&v)).is_err();
+        let with = |i: usize, x: Value| {
+            let mut m = match keylet_cbor::decode(&caps_body(vec![])).unwrap() {
+                Value::Map(m) => m,
+                _ => unreachable!(),
+            };
+            m[i].1 = x;
+            Value::Map(m)
+        };
+        assert!(bad(with(0, Value::Int(0))), "protocol 0");
+        assert!(bad(with(0, Value::Int(65_536))), "protocol above u16");
+        assert!(bad(with(1, Value::Array(vec![]))), "empty suites");
+        assert!(
+            bad(with(1, Value::Array(vec![Value::Int(2), Value::Int(1)]))),
+            "unsorted"
+        );
+        assert!(
+            bad(with(2, Value::Array(vec![Value::Int(1), Value::Int(1)]))),
+            "duplicate"
+        );
+        assert!(
+            bad(with(2, Value::Array(vec![Value::Int(256)]))),
+            "not a byte"
+        );
+        assert!(
+            bad(Value::Map(vec![(Value::Int(0), Value::Int(2))])),
+            "missing keys"
+        );
+        let many = (0..=MAX_CAPS_LIST as i128).map(Value::Int).collect();
+        assert!(bad(with(1, Value::Array(many))), "too long");
+    }
+
+    #[test]
+    fn device_record_extension_round_trips_and_is_signed() {
+        let k = keys(4);
+        let mut r = record_for(&k, [4; 16]);
+        r.ext = RecordExt {
+            keys: vec![AlgKey::new(keylet_crypto::KeyAlg::Ed25519, &k.npk()).unwrap()],
+            unknown: vec![(Value::Int(12), Value::Bytes(vec![1, 2]))],
+        };
+        assert_eq!(DeviceRecord::decode(&r.encode()).unwrap(), r);
+        let add = OpBody::DeviceAdd {
+            record: r.clone(),
+            admin_sig: Some([5; 64]),
+        };
+        let bytes = add.encode();
+        assert_eq!(OpBody::decode(OpKind::DeviceAdd, &bytes).unwrap(), add);
+        // The admin signature covers the extension.
+        let op = |rec: DeviceRecord| Op {
+            vault_id: V,
+            epoch: 0,
+            device_id: D,
+            seq: 1,
+            hlc: Hlc(1),
+            body: OpBody::DeviceAdd {
+                record: rec,
+                admin_sig: None,
+            },
+        };
+        let mut r2 = r.clone();
+        r2.ext.unknown.clear();
+        assert_ne!(op(r).admin_message(), op(r2).admin_message());
+        // Strictness: key 6 is not a record key; key order and alg order are canonical.
+        let enc = |m: Vec<(Value, Value)>| keylet_cbor::encode(&Value::Map(m));
+        let Value::Map(base) = keylet_cbor::decode(&record_for(&k, [4; 16]).encode()).unwrap()
+        else {
+            unreachable!()
+        };
+        let mut m = base.clone();
+        m.push((Value::Int(6), Value::Bytes(vec![0; 64])));
+        assert!(
+            DeviceRecord::decode(&enc(m)).is_err(),
+            "admin sig in a record"
+        );
+        let key = |a: u8, n: usize| {
+            let mut b = vec![a];
+            b.resize(1 + n, 9);
+            Value::Bytes(b)
+        };
+        let mut m = base.clone();
+        m.push((
+            Value::Int(7),
+            Value::Array(vec![key(0x7f, 3), key(0x7e, 3)]),
+        ));
+        assert!(DeviceRecord::decode(&enc(m)).is_err(), "alg order");
+        let mut m = base.clone();
+        m.push((Value::Int(7), Value::Array(vec![])));
+        assert!(DeviceRecord::decode(&enc(m)).is_err(), "empty key list");
+        let mut m = base.clone();
+        m.push((Value::Int(7), Value::Array(vec![key(0x01, 31)])));
+        assert!(DeviceRecord::decode(&enc(m)).is_err(), "Ed25519 key length");
+        let mut m = base;
+        m.push((Value::Int(7), Value::Array(vec![key(0x7e, 3)])));
+        assert!(DeviceRecord::decode(&enc(m)).is_ok(), "unknown alg kept");
+    }
+
+    #[test]
+    fn op_v2_signs_with_an_alg_block_and_splits_cleanly() {
+        let k = keys(1);
+        let op = put_op(4);
+        let signed = sign_op_v2(&k, &op);
+        let (bytes, sig) = split_signed(&signed).unwrap();
+        assert_eq!(bytes, op.encode_v(OP_VERSION_2).as_slice());
+        let OpSig::V2(block) = &sig else { panic!("v2") };
+        assert_eq!(block.alg(), keylet_crypto::SigAlg::Ed25519);
+        let opened = OpenedRecord {
+            record: vec![],
+            device_id: op.device_id,
+            seq: op.seq,
+            epoch: op.epoch,
+            op_bytes: Zeroizing::new(bytes.to_vec()),
+            sig: sig.clone(),
+        };
+        assert!(opened.verify(&k.dpk()));
+        assert!(!opened.verify(&keys(2).dpk()));
+        assert_eq!(opened.decode_op(&V).unwrap(), op);
+        // A v2 body under a v1 signature form (or the reverse) doesn't decode.
+        let mixed = OpenedRecord {
+            sig: OpSig::V1([0; 64]),
+            ..opened
+        };
+        assert!(mixed.decode_op(&V).is_err());
+        // v1 is unchanged.
+        let s1 = sign_op(&k, &op);
+        let (b1, sig1) = split_signed(&s1).unwrap();
+        assert_eq!(b1, op.encode().as_slice());
+        assert!(matches!(sig1, OpSig::V1(_)));
+        // The v2 Ed25519 half doesn't verify as a v1 signature.
+        let OpSig::V2(block) = sig else {
+            unreachable!()
+        };
+        let raw: [u8; 64] = block.to_bytes()[1..].try_into().unwrap();
+        assert!(verify_strict(&k.dpk(), &signing_message(bytes), &raw).is_err());
     }
 }

@@ -526,6 +526,7 @@ mod tests {
             up_to_date: true,
             receives_lock_all: true,
             wipe: core::DeviceWipeRecord::None,
+            protocol: None,
         }
     }
 

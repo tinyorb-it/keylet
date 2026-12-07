@@ -37,6 +37,7 @@ fn record_for(n: u8) -> DeviceRecord {
         npk: k.npk(),
         kdf: Value::Map(vec![]),
         meta: vec![],
+        ext: Default::default(),
     }
 }
 

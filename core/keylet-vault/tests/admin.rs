@@ -26,6 +26,7 @@ fn record(k: &DeviceKeys) -> DeviceRecord {
         npk: k.npk(),
         kdf: Value::Map(vec![]),
         meta: vec![],
+        ext: Default::default(),
     }
 }
 

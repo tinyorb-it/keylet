@@ -35,6 +35,7 @@ fn plain_record(k: &DeviceKeys, m: Vec<u8>) -> DeviceRecord {
         npk: k.npk(),
         kdf: Value::Map(vec![]),
         meta: m,
+        ext: Default::default(),
     }
 }
 

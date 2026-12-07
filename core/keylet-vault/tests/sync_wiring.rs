@@ -162,7 +162,7 @@ fn persistence_roundtrip_with_purge() {
 }
 
 #[test]
-fn solo_vault_keeps_only_device_add_in_ops() {
+fn solo_vault_keeps_only_device_ops_in_ops() {
     let (_d, path, mut v) = new_vault();
     let id = v.add(full_login()).unwrap();
     let mut l = current(&v, &id);
@@ -172,9 +172,12 @@ fn solo_vault_keeps_only_device_add_in_ops() {
     drop(v.lock());
     let store = Store::open(&path).unwrap();
     let ops = store.ops().unwrap();
-    assert_eq!(ops.len(), 1);
+    // device_add (seq 1) and device_caps (ADR 0013 B3, authored at the first save after the
+    // item op): neither is compacted.
+    assert_eq!(ops.len(), 2);
     assert_eq!(ops[0].seq, 1);
-    assert!(!ops[0].pending);
+    assert!(ops[1].seq > 1);
+    assert!(ops.iter().all(|o| !o.pending));
     assert!(store.sync_state().unwrap().is_some());
 }
 

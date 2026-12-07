@@ -247,9 +247,28 @@ pub fn decode(buf: &[u8]) -> Result<Value, CborError> {
     Ok(v)
 }
 
+/// Decodes one canonical value at the start of `buf` and returns it with the number of bytes
+/// it took. Used to split `Op_bytes ‖ signature block` (ADR 0013 §4.7).
+pub fn decode_prefix(buf: &[u8]) -> Result<(Value, usize), CborError> {
+    let mut r = Reader { buf, pos: 0 };
+    let v = r.value(0)?;
+    Ok((v, r.pos))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn decode_prefix_reports_the_length() {
+        let mut b = encode(&Value::Map(vec![(Value::Int(0), Value::Int(2))]));
+        let n = b.len();
+        b.extend_from_slice(&[1, 2, 3]);
+        let (v, used) = decode_prefix(&b).unwrap();
+        assert_eq!(used, n);
+        assert_eq!(v, Value::Map(vec![(Value::Int(0), Value::Int(2))]));
+        assert!(decode(&b).is_err());
+    }
 
     #[test]
     fn rfc8949_examples() {

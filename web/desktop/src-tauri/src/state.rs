@@ -1332,6 +1332,35 @@ impl AppState {
         Ok(ItemDetail::from_record(&v.get(id)?))
     }
 
+    /// "Delete existing history…" (ADR 0010 C): every replaced value of every item goes; current
+    /// values stay. Needs the master password, which the core checks and counts toward the same
+    /// back-off as unlocking. The password stays in Rust. Other devices apply it on their next sync.
+    pub fn history_delete_all(&self, password: String) -> ApiResult<()> {
+        let password = Zeroizing::new(password);
+        let v = self.open_vault()?;
+        v.delete_account_history((*password).clone())?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    /// "Remove this and older values" (ADR 0010 D): the earlier value named by `key` and every
+    /// older value of the same field of this item. The current value, other fields and other
+    /// items stay. Needs the master password (same back-off as unlocking).
+    pub fn history_remove_older(&self, id: String, key: String, password: String) -> ApiResult<()> {
+        let password = Zeroizing::new(password);
+        let v = self.open_vault()?;
+        let e = Self::history_entry(&v, &id, &key)?;
+        v.remove_history_value_and_older(
+            (*password).clone(),
+            id,
+            e.field,
+            e.write_hlc,
+            e.device_id.clone(),
+        )?;
+        self.kick_sync();
+        Ok(())
+    }
+
     // ------------------------------------------------------------ generator history (#26)
 
     /// The values this device remembers, newest first. The values stay in Rust.
@@ -2889,6 +2918,95 @@ mod tests {
                 .code,
             "not_found"
         );
+    }
+
+    /// ADR 0010 C/D: both deletes sit behind the master password (a wrong one deletes nothing), keep
+    /// the current value, and the history card reads the smaller history afterwards.
+    #[test]
+    fn deleting_history_needs_the_master_password_and_keeps_current_values() {
+        let (_d, s) = state_with(Arc::new(NullShell));
+        s.create_vault("history pass".into()).unwrap();
+        let id = s.add_item(draft("Site", "pw-one")).unwrap().summary.id;
+        let other = s.add_item(draft("Other", "other-one")).unwrap().summary.id;
+        for (who, pw) in [
+            (&id, "pw-two"),
+            (&id, "pw-three"),
+            (&id, "pw-four"),
+            (&other, "other-two"),
+        ] {
+            std::thread::sleep(std::time::Duration::from_millis(3));
+            s.update_item(
+                who.clone(),
+                ItemDraft {
+                    title: "Site".into(),
+                    username: Some("sam".into()),
+                    password: Some(pw.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let revealed = |item: &str| -> Vec<String> {
+            s.item_history(item.to_owned())
+                .unwrap()
+                .rows
+                .iter()
+                .filter(|r| r.field == dto::HistoryField::Password)
+                .map(|r| s.history_reveal(item.to_owned(), r.key.clone()).unwrap())
+                .collect()
+        };
+        assert_eq!(
+            revealed(&id).len(),
+            3,
+            "pw-one, pw-two and pw-three are history"
+        );
+        let key_of = |item: &str, value: &str| -> String {
+            s.item_history(item.to_owned())
+                .unwrap()
+                .rows
+                .into_iter()
+                .filter(|r| r.field == dto::HistoryField::Password)
+                .find(|r| s.history_reveal(item.to_owned(), r.key.clone()).unwrap() == value)
+                .unwrap()
+                .key
+        };
+        // A wrong password deletes nothing and is `wrong_password`, for both calls.
+        let two = key_of(&id, "pw-two");
+        let e = s
+            .history_remove_older(id.clone(), two.clone(), "not it".into())
+            .unwrap_err();
+        assert_eq!(e.code, "wrong_password");
+        assert_eq!(
+            s.history_delete_all("not it".into()).unwrap_err().code,
+            "wrong_password"
+        );
+        assert_eq!(revealed(&id).len(), 3);
+        // A key that isn't there is `not_found`, even with the right password.
+        assert_eq!(
+            s.history_remove_older(
+                id.clone(),
+                "password:1:nobody".into(),
+                "history pass".into()
+            )
+            .unwrap_err()
+            .code,
+            "not_found"
+        );
+        // "Remove this and older values": pw-two and pw-one go; pw-three stays, and so does the other login.
+        s.history_remove_older(id.clone(), two, "history pass".into())
+            .unwrap();
+        assert_eq!(revealed(&id), vec!["pw-three".to_owned()]);
+        assert_eq!(revealed(&other), vec!["other-one".to_owned()]);
+        assert_eq!(
+            s.reveal_field(id.clone(), Field::Password).unwrap(),
+            "pw-four"
+        );
+        // "Delete existing history…": every login's history goes, current values stay.
+        s.history_delete_all("history pass".into()).unwrap();
+        assert!(s.item_history(id.clone()).unwrap().rows.is_empty());
+        assert!(s.item_history(other.clone()).unwrap().rows.is_empty());
+        assert_eq!(s.reveal_field(id, Field::Password).unwrap(), "pw-four");
+        assert_eq!(s.reveal_field(other, Field::Password).unwrap(), "other-two");
     }
 
     #[test]

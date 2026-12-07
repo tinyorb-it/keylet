@@ -35,6 +35,8 @@
     "allow-history-reveal",
     "allow-history-copy",
     "allow-history-restore",
+    "allow-history-delete-all",
+    "allow-history-remove-older",
     "allow-generator-history",
     "allow-generator-reveal",
     "allow-generator-copy",

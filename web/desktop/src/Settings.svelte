@@ -6,13 +6,14 @@
   // Keylet can't change: the browser's own password saving is shown as steps, not a switch.
   import { onMount } from "svelte";
   import {
-    accountHistoryGet, accountHistorySet, blockedSiteAdd, blockedSiteRemove, browserInstall, browserOpen, browsers as loadBrowsers,
+    accountHistoryGet, accountHistorySet, historyDeleteAll, blockedSiteAdd, blockedSiteRemove, browserInstall, browserOpen, browsers as loadBrowsers,
     copySecret, devices as loadSyncDevices, extList, extRemove, lock, quickDisable, quickEnable, quickMethods, settingsGet, settingsSet,
     syncStatus, verifyPassword,
     ApiError, type BrowserId, type BrowserRow, type ExtDevice, type QuickMethodId, type QuickMethodInfo, type Settings, type StayUnlocked,
     type SyncStatus,
   } from "./api.ts";
-  import { applyTheme, friendly, refreshStatus, resetIcons, status } from "./store.ts";
+  import { applyTheme, friendly, historyRevision, refreshStatus, resetIcons, status } from "./store.ts";
+  import { DELETED_NOTICE, DELETE_ALL_BODY, deleteAllTitle } from "./historyText.ts";
   import AgentsSettings from "./AgentsSettings.svelte";
   import Icon from "./Icon.svelte";
   import Morph from "./Morph.svelte";
@@ -29,6 +30,10 @@
   let s = $state<Settings | null>(null);
   /** "Save account history": null until the vault has answered. */
   let history = $state<boolean | null>(null);
+  /** "Delete existing history…" waits for the master password (ADR 0010 C). */
+  let deletingHistory = $state(false);
+  /** Shows the ADR's wording under the row once history was deleted. */
+  let historyDeleted = $state(false);
   let methods = $state<QuickMethodInfo[]>([]);
   let paired = $state<ExtDevice[]>([]);
   let rows = $state<BrowserRow[]>([]);
@@ -117,6 +122,12 @@
       history = await accountHistorySet(el.checked);
     });
     el.checked = history !== false;
+  }
+  /** Run by the master-password prompt: a wrong password throws and the prompt stays open. */
+  async function deleteHistory(password: string) {
+    await historyDeleteAll(password);
+    historyDeleted = true;
+    historyRevision.update((n) => n + 1);
   }
   async function saveShortcut(e: Event) {
     e.preventDefault();
@@ -367,6 +378,16 @@
             {/if}
           {/snippet}
         </SettingsRow>
+        <SettingsRow icon="trash" hue="rose" title="Delete existing history" detail="Removes earlier values from every login. Current values stay.">
+          {#snippet trailing()}
+            <button type="button" class="secondary small" onclick={() => { historyDeleted = false; deletingHistory = true; }}>Delete existing history…</button>
+          {/snippet}
+          {#snippet drawer()}
+            {#if historyDeleted}
+              <p class="sx-note" id="s-history-deleted" role="status">{DELETED_NOTICE}</p>
+            {/if}
+          {/snippet}
+        </SettingsRow>
         {#if $status?.keyringWarning}
           <SettingsRow icon="alert" hue="amber" title="No system keyring" detail="Device keys are kept in a private file." warn />
         {/if}
@@ -560,6 +581,9 @@
 
 {#if enabling}
   <Reauth title="Turn on {enabling.label}" body="Enter your master password to turn this on." action="Turn on" onclose={() => (enabling = null)} run={enable} />
+{/if}
+{#if deletingHistory}
+  <Reauth title={deleteAllTitle} body={DELETE_ALL_BODY} action="Delete history" onclose={() => (deletingHistory = false)} run={deleteHistory} />
 {/if}
 {#if removing}
   <Reauth title="Remove {removing.name}" body="That browser will have to connect again. Enter your master password to confirm." action="Remove" onclose={() => (removing = null)} run={removeDevice} />

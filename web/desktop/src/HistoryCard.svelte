@@ -6,11 +6,13 @@
   // Detail > History".
   import { onMount } from "svelte";
   import { fade } from "svelte/transition";
-  import { historyCopy, historyReveal, historyRestore, itemHistory, type HistoryField, type HistoryRow, type ItemDetail, type ItemHistory } from "./api.ts";
-  import { friendly } from "./store.ts";
+  import { historyCopy, historyRemoveOlder, historyReveal, historyRestore, itemHistory, type HistoryField, type HistoryRow, type ItemDetail, type ItemHistory } from "./api.ts";
+  import { friendly, historyRevision } from "./store.ts";
+  import { DELETED_NOTICE, REMOVE_VALUE_BODY, removeValueTitle } from "./historyText.ts";
   import { COPY_FLASH_MS, dur } from "./motion.ts";
   import Icon from "./Icon.svelte";
   import Morph from "./Morph.svelte";
+  import Reauth from "./Reauth.svelte";
 
   let { id, trashed, stamp, onrestored }: {
     id: string; trashed: boolean;
@@ -36,6 +38,10 @@
   let note = $state("");
   let error = $state("");
   let busy = $state(false);
+  /** "Remove this and older values" waits for the master password (ADR 0010 D). */
+  let removing = $state<{ row: HistoryRow; title: string } | null>(null);
+  /** Shows the ADR's wording under the card after a value and its older ones were removed. */
+  let removedNote = $state(false);
   let headEl = $state<HTMLButtonElement>();
   let copiedTimer: ReturnType<typeof setTimeout> | undefined;
   let seq = 0;
@@ -48,6 +54,8 @@
   const total = $derived(hist?.rows.length ?? 0);
   const summary = $derived(total === 1 ? "1 earlier value" : `${total} earlier values`);
   const canRestore = $derived(!!hist?.canRestore && !trashed);
+  /** Removing history needs only a device that may write (a trashed login keeps its history, and so can lose it). */
+  const canRemove = $derived(!!hist?.canRestore);
 
   async function load() {
     const mine = ++seq;
@@ -65,7 +73,13 @@
   $effect(() => {
     void id;
     void stamp;
+    void $historyRevision;
     void load();
+  });
+  // History was deleted somewhere else (Settings): this card's own notice is old news.
+  $effect(() => {
+    void $historyRevision;
+    removedNote = false;
   });
   // Another login: close, and forget what was showing.
   $effect(() => {
@@ -74,6 +88,8 @@
     shown = {};
     note = "";
     error = "";
+    removing = null;
+    removedNote = false;
   });
 
   function hide() {
@@ -126,6 +142,19 @@
     busy = false;
   }
 
+  /** Run by the master-password prompt: a wrong password throws and the prompt stays open. */
+  async function removeOlder(password: string) {
+    const r = removing;
+    if (!r) return;
+    await historyRemoveOlder(id, r.row.key, password);
+    removing = null;
+    hide();
+    removedNote = true;
+    note = "Removed";
+    await load();
+    headEl?.focus();
+  }
+
   const when = (ms: number) => new Date(ms).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
   const device = (r: HistoryRow) => (r.thisDevice ? "this device" : (r.deviceName?.trim() || "another device"));
   const meta = (r: HistoryRow) => `Set ${when(r.atMs)} · ${device(r)}`;
@@ -146,8 +175,9 @@
 </script>
 
 <!-- Hidden when the login has no earlier values (also when "Save account history" is off and nothing was kept). -->
-{#if hist && total > 0}
+{#if hist && (total > 0 || removedNote)}
   <section class="hist" aria-label="History">
+    {#if total > 0}
       <button bind:this={headEl} type="button" class="hist-head" aria-expanded={open} aria-controls="{uid}-body" onclick={toggle}>
         <span class="hist-label">History</span>
         <span class="hist-sum">{summary}</span>
@@ -179,6 +209,10 @@
                     {#if !r.empty}
                       <button type="button" class="icon-btn" class:done={copied === r.key} aria-label="Copy earlier {s.title.toLowerCase()}" title="Copy" onclick={() => copy(r)}><Morph a="copy" b="check" on={copied === r.key} /></button>
                     {/if}
+                    {#if canRemove}
+                      <button type="button" class="icon-btn" aria-label="Remove this {s.title.toLowerCase()} and older ones" title="Remove this and older values"
+                        onclick={() => (removing = { row: r, title: s.title })}><Icon name="trash" size={16} /></button>
+                    {/if}
                     {#if canRestore}
                       <button type="button" class="hist-restore" disabled={busy} aria-label="Restore {s.title.toLowerCase()} from {when(r.atMs)}"
                         title="Make this the current {s.title.toLowerCase()} again" onclick={() => restore(r, s.title)}>Restore</button>
@@ -190,7 +224,12 @@
           {/each}
         </div>
       {/if}
+    {/if}
+    {#if removedNote}<p class="hist-deleted" id="{uid}-deleted">{DELETED_NOTICE}</p>{/if}
     {#if error}<p class="notice hist-notice" role="alert">{error}</p>{/if}
     <span class="sr-only" role="status" aria-live="polite">{note}</span>
   </section>
+{/if}
+{#if removing}
+  <Reauth title={removeValueTitle(removing.title)} body={REMOVE_VALUE_BODY} action="Remove" onclose={() => (removing = null)} run={removeOlder} />
 {/if}

@@ -14,6 +14,8 @@ export const addAgentPrompt = (p: AgentPrompt) => agentPrompts.update((l) => (l.
 export const endAgentPrompt = (id: string) => agentPrompts.update((l) => l.filter((x) => x.id !== id));
 /** The tray's "Lock all devices…" asks the main window to show its question; the window clears it once it has. */
 export const lockAllAsk = writable(false);
+/** Bumped when history was deleted (ADR 0010 C/D): an open History card reads the vault again. */
+export const historyRevision = writable(0);
 
 let adminOpen = 0;
 /** A sheet that asks for the master password is open (remove, wipe, change password): a remote lock waits while one is

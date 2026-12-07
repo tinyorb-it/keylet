@@ -26,6 +26,8 @@ const COMMANDS: &[&str] = &[
     "history_reveal",
     "history_copy",
     "history_restore",
+    "history_delete_all",
+    "history_remove_older",
     "generator_history",
     "generator_reveal",
     "generator_copy",

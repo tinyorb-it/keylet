@@ -301,6 +301,8 @@ pub fn run() {
             commands::history_reveal,
             commands::history_copy,
             commands::history_restore,
+            commands::history_delete_all,
+            commands::history_remove_older,
             commands::generator_history,
             commands::generator_reveal,
             commands::generator_copy,

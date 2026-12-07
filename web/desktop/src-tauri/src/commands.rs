@@ -479,6 +479,26 @@ pub async fn history_restore(
     run(&state, move |s| s.history_restore(item_id, key)).await
 }
 
+/// "Delete existing history…" (ADR 0010 C). The password goes into Rust and is not returned.
+#[tauri::command]
+pub async fn history_delete_all(state: State<'_, AppState>, password: String) -> ApiResult<()> {
+    run(&state, move |s| s.history_delete_all(password)).await
+}
+
+/// "Remove this and older values" (ADR 0010 D).
+#[tauri::command]
+pub async fn history_remove_older(
+    state: State<'_, AppState>,
+    item_id: String,
+    key: String,
+    password: String,
+) -> ApiResult<()> {
+    run(&state, move |s| {
+        s.history_remove_older(item_id, key, password)
+    })
+    .await
+}
+
 #[tauri::command]
 pub async fn generator_history(state: State<'_, AppState>) -> ApiResult<Vec<GeneratorRow>> {
     run(&state, |s| s.generator_history()).await

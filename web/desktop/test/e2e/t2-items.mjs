@@ -153,7 +153,10 @@ await step("trash, restore, delete forever", async () => {
   await sleep(400);
   await m.locator(".row-main").first().click();
   await m.getByRole("button", { name: "Delete forever…" }).click();
+  // Since ADR 0010 R2 it asks for the master password.
+  await m.getByRole("dialog", { name: "Delete forever" }).getByLabel("Master password").fill(PW);
   await m.getByRole("button", { name: "Delete forever", exact: true }).click();
+  await m.getByRole("dialog", { name: "Delete forever" }).waitFor({ state: "detached", timeout: 30000 });
   await sleep(500);
   check("delete forever empties Trash", (await m.locator(".row-main").count()) === 0);
   await m.keyboard.press("Control+1");

@@ -305,6 +305,11 @@ export const historyReveal = (itemId: string, key: string) => call<string>("hist
 export const historyCopy = (itemId: string, key: string) => call<void>("history_copy", { itemId, key });
 /** Writes the earlier value back as the current one: a normal edit, so the value it replaces joins the history. */
 export const historyRestore = (itemId: string, key: string) => call<ItemDetail>("history_restore", { itemId, key });
+/** "Delete existing history…" (ADR 0010 C): every replaced value of every login goes; current values stay. Needs the
+ * master password: a wrong one is `wrong_password` and counts toward the unlock back-off (`rate_limited`). */
+export const historyDeleteAll = (password: string) => call<void>("history_delete_all", { password });
+/** "Remove this and older values" (ADR 0010 D): the earlier value `key` names and every older value of that field. Needs the master password. */
+export const historyRemoveOlder = (itemId: string, key: string, password: string) => call<void>("history_remove_older", { itemId, key, password });
 // ---- generator history (#26): local to this device, never synced, 50 at most (the core enforces it)
 export const generatorHistory = () => call<GeneratorRow[]>("generator_history");
 export const generatorReveal = (atMs: number) => call<string>("generator_reveal", { atMs });

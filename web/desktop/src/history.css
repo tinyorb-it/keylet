@@ -37,6 +37,8 @@ button.hist-head:active { background: var(--keylet-fill-2); }
 .hist-restore:disabled { color: var(--keylet-ink-2); }
 .hist-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 6px 8px 6px 12px; background: var(--keylet-fill); }
 .hist-notice { margin: 8px 0 0; }
+/* The wording after a purge (ADR 0010 section 5): a quiet plate under the card. */
+.hist-deleted { margin: 0; padding: 12px; background: var(--keylet-fill); color: var(--keylet-ink-2); font: var(--keylet-type-body-weight) var(--keylet-type-body-size) / 1.35 var(--keylet-font-ui); }
 html[data-input="key"] .hist-chev, html[data-input="key"] .hist-head, html[data-input="key"] .hist-restore { transition: none; }
 @media (prefers-reduced-motion: reduce) { .hist-chev, .hist-head, .hist-restore { transition: none; } .hist-restore:active:not(:disabled) { transform: none; } }
 @media (forced-colors: active) { .hist-head, .hist-sec, .hist-row, .hist-foot { background: Canvas; border: 1px solid CanvasText; } }

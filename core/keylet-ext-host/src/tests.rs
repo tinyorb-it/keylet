@@ -1941,6 +1941,257 @@ async fn site_sections_from_the_vault() {
     assert_eq!(rig.core.site_sections(&site), Err(BridgeError::Locked));
 }
 
+// ---------------------------------------------------------------------------- agent bridge (ADR 0009)
+
+type AgentCall = (ConnId, String, String, Vec<String>, i64);
+
+#[derive(Default)]
+struct FakeAgent {
+    released: Mutex<Vec<AgentCall>>,
+    results: Mutex<Vec<(ConnId, String, bool, String)>>,
+    refuse: Mutex<Option<String>>,
+}
+
+impl AgentHandler for FakeAgent {
+    fn release(
+        &self,
+        conn: ConnId,
+        call_id: &str,
+        origin: &str,
+        actions: &[String],
+        tab_id: i64,
+    ) -> AgentRelease {
+        self.released.lock().unwrap().push((
+            conn,
+            call_id.to_owned(),
+            origin.to_owned(),
+            actions.to_vec(),
+            tab_id,
+        ));
+        match self.refuse.lock().unwrap().clone() {
+            Some(code) => AgentRelease::Refused(code),
+            None => AgentRelease::Secret {
+                username: Zeroizing::new("ana".into()),
+                password: Zeroizing::new("agent-pw".into()),
+                totp: Zeroizing::new(String::new()),
+            },
+        }
+    }
+    fn result(&self, conn: ConnId, call_id: &str, filled: bool, reason: &str) {
+        self.results
+            .lock()
+            .unwrap()
+            .push((conn, call_id.to_owned(), filled, reason.to_owned()));
+    }
+}
+
+#[tokio::test]
+async fn agent_ops_are_refused_without_a_handler_and_forwarded_with_one() {
+    let rig = Rig::new(true);
+    let mut c = rig.client().await;
+    let ask = json!({"call_id": "c1", "origin": "https://github.com", "actions": ["https://github.com"], "tab_id": 12});
+    assert_eq!(c.err("agent_fill", ask.clone()).await, "bad_request");
+    assert_eq!(
+        c.err("agent_result", json!({"call_id": "c1", "filled": true}))
+            .await,
+        "bad_request"
+    );
+
+    let agent = Arc::new(FakeAgent::default());
+    rig.core.set_agent_handler(Some(agent.clone()));
+    let r = c.call("agent_fill", ask.clone()).await;
+    assert_eq!(r["ok"], true, "{r}");
+    assert_eq!(
+        (&r["username"], &r["password"], &r["totp"]),
+        (&json!("ana"), &json!("agent-pw"), &json!(""))
+    );
+    assert_eq!(
+        agent.released.lock().unwrap()[0],
+        (
+            c.id,
+            "c1".to_owned(),
+            "https://github.com".to_owned(),
+            vec!["https://github.com".to_owned()],
+            12
+        ),
+        "the handler hears which connection asked"
+    );
+    // `actions` is required: a build that doesn't report the form's targets can't skip the check.
+    let mut no_actions = ask.clone();
+    no_actions.as_object_mut().unwrap().remove("actions");
+    assert_eq!(c.err("agent_fill", no_actions).await, "bad_request");
+    let mut bad_actions = ask.clone();
+    bad_actions["actions"] = json!(["https://github.com", 7]);
+    assert_eq!(c.err("agent_fill", bad_actions).await, "bad_request");
+    let mut no_tab = ask.clone();
+    no_tab.as_object_mut().unwrap().remove("tab_id");
+    assert_eq!(c.err("agent_fill", no_tab).await, "bad_request");
+    assert_eq!(agent.released.lock().unwrap().len(), 1);
+
+    // A refusal's code reaches the extension; anything unexpected is plain `denied`.
+    for (code, shown) in [
+        ("form_refused", "form_refused"),
+        ("not_found", "not_found"),
+        ("locked", "locked"),
+        ("denied", "denied"),
+        ("refused", "denied"),
+        ("../../x", "denied"),
+    ] {
+        *agent.refuse.lock().unwrap() = Some(code.into());
+        assert_eq!(c.err("agent_fill", ask.clone()).await, shown, "{code}");
+    }
+
+    let r = c
+        .call(
+            "agent_result",
+            json!({"call_id": "c1", "filled": false, "reason": "no_tab"}),
+        )
+        .await;
+    assert_eq!(r["ok"], true);
+    assert_eq!(
+        agent.results.lock().unwrap()[0],
+        (c.id, "c1".to_owned(), false, "no_tab".to_owned())
+    );
+    assert_eq!(
+        c.err("agent_result", json!({"call_id": "c1"})).await,
+        "bad_request",
+        "`filled` is required"
+    );
+
+    // Locked: the app answers `locked` before any handler is asked.
+    let asked = agent.released.lock().unwrap().len();
+    rig.core.lock_changed(true);
+    let ev = c.ini.unframe(&c.sink.next().unwrap());
+    assert_eq!(ev["ev"], "locked");
+    assert!(c.sink.closed(), "a lock ends the sessions");
+    let mut c2 = rig.client().await;
+    assert_eq!(c2.err("agent_fill", ask).await, "locked");
+    assert_eq!(agent.released.lock().unwrap().len(), asked);
+    rig.core.set_agent_handler(None);
+}
+
+#[tokio::test]
+async fn agent_target_is_the_focused_confirmed_session_on_that_exact_origin() {
+    let rig = Rig::new(true);
+    let mut a = rig.client().await;
+    let mut b = rig.client().await;
+    assert!(rig.core.agent_target("https://github.com").is_none());
+
+    report(&mut a, json!("https://github.com/x"), false, "T").await;
+    let t = rig.core.agent_target("https://github.com").unwrap();
+    assert_eq!(t.connection, a.id);
+    assert!(!t.automated);
+
+    // The most recent report wins, a focused window beats an unfocused one.
+    rig.advance(1.0);
+    report(&mut b, json!("https://github.com/y"), true, "T").await;
+    assert_eq!(
+        rig.core
+            .agent_target("https://github.com")
+            .unwrap()
+            .connection,
+        b.id
+    );
+    rig.advance(1.0);
+    report(&mut a, json!("https://github.com/z"), false, "T").await;
+    assert_eq!(
+        rig.core
+            .agent_target("https://github.com")
+            .unwrap()
+            .connection,
+        b.id,
+        "focused first"
+    );
+
+    // Exact origin: no scheme, port or subdomain looseness.
+    for other in [
+        "http://github.com",
+        "https://gist.github.com",
+        "https://github.com:8443",
+        "https://www.github.com",
+    ] {
+        assert!(rig.core.agent_target(other).is_none(), "{other}");
+    }
+
+    // Only a confirmed session counts, and a gone one doesn't.
+    let ini = rig.paired_browser("Other").await;
+    let unconfirmed = rig.session(ini).await;
+    assert!(unconfirmed.sink.count() > 0);
+    assert_eq!(
+        rig.core
+            .agent_target("https://github.com")
+            .unwrap()
+            .connection,
+        b.id
+    );
+    rig.core.disconnect(b.id);
+    assert_eq!(
+        rig.core
+            .agent_target("https://github.com")
+            .unwrap()
+            .connection,
+        a.id
+    );
+    rig.core.disconnect(a.id);
+    assert!(rig.core.agent_target("https://github.com").is_none());
+}
+
+#[tokio::test]
+async fn agent_target_carries_the_hosts_automation_report() {
+    let rig = Rig::new(true);
+    let mut ini = rig.paired_browser("Chrome").await;
+    let sink = Arc::new(TestSink::default());
+    let id = rig.core.connect(sink.clone());
+    rig.core
+        .receive(id, br#"{"t":"host","v":1,"automation":true}"#)
+        .await;
+    let m = ini.open_message();
+    rig.core.receive(id, &m).await;
+    ini.finish_open(&sink.next_json().unwrap());
+    let mut c = Client {
+        core: rig.core.clone(),
+        ini,
+        sink,
+        id,
+        counter: 0,
+    };
+    report(&mut c, json!("https://github.com"), true, "T").await;
+    let t = rig.core.agent_target("https://github.com").unwrap();
+    assert_eq!(t.connection, id);
+    assert!(t.automated);
+}
+
+#[tokio::test]
+async fn send_agent_fill_is_a_sealed_event_for_a_confirmed_unlocked_session() {
+    let rig = Rig::new(true);
+    let mut c = rig.client().await;
+    report(&mut c, json!("https://github.com"), true, "T").await;
+    assert!(
+        rig.core
+            .send_agent_fill(c.id, "call-1", "https://github.com", "login")
+    );
+    let ev = c.ini.unframe(&c.sink.next().unwrap());
+    assert_eq!(
+        ev,
+        json!({"ev": "agent", "call": "fill", "call_id": "call-1", "origin": "https://github.com", "kind": "login"})
+    );
+    assert!(
+        !rig.core
+            .send_agent_fill(9999, "x", "https://github.com", "login")
+    );
+    let ini = rig.paired_browser("Other").await;
+    let unconfirmed = rig.session(ini).await;
+    assert!(
+        !rig.core
+            .send_agent_fill(unconfirmed.id, "x", "https://github.com", "login")
+    );
+    rig.core.lock_changed(true);
+    assert!(
+        !rig.core
+            .send_agent_fill(c.id, "x", "https://github.com", "login")
+    );
+}
+
 // ------------------------------------------------------------------------------------ transport
 
 mod transport {

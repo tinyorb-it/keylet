@@ -21,7 +21,9 @@ pub mod usage;
 pub mod vault;
 
 pub use address::{SocketName, agent_name, default_name};
-pub use core::{BridgeCore, BrowserSite, ConnId, ConnSink, format_sas};
+pub use core::{
+    AgentHandler, AgentRelease, AgentTarget, BridgeCore, BrowserSite, ConnId, ConnSink, format_sas,
+};
 pub use origin::ExtensionOrigin;
 pub use prefs::{ExtensionPreferences, blocked_sites};
 pub use ranking::{SiteRow, SiteSections};

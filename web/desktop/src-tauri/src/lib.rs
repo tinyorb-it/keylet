@@ -3,6 +3,8 @@
 //! - `state`: every command's logic over `keylet_ffi::KeyletVault`, with no window types.
 //! - `commands`: the thin Tauri wrappers (`web/desktop/API.md`).
 //! - `bridge`: the extension bridge's vault and UI plugs (`keylet-ext-host`).
+//! - `agents`, `agent_config`: the Agent Bridge (ADR 0009): `keylet-agent`'s pipe, the approval
+//!   prompts, the route of a fill to the browser, and the MCP config Connect writes.
 //! - `shell`: windows, Pocket placement, global shortcut, autostart.
 //! - `passkeys`, `plugin`: the Windows passkey plugin's vault backend and its registration calls.
 //! - `sync`, `pair`: the sync driver (reqwest over the core's sans-IO rounds) and adding a device
@@ -10,6 +12,8 @@
 //! - `quick`, `clip`, `files`: thin glue to `keylet-platform`.
 #![deny(unsafe_code)]
 
+pub mod agent_config;
+pub mod agents;
 pub mod boot;
 pub mod bridge;
 pub mod browsers;
@@ -334,6 +338,17 @@ pub fn run() {
             commands::pair_join,
             commands::pair_confirm,
             commands::pair_cancel,
+            commands::agents_overview,
+            commands::agents_audit,
+            commands::agent_connect,
+            commands::agent_connect_info,
+            commands::agent_config_write,
+            commands::agent_disconnect,
+            commands::agent_set_may_list_all,
+            commands::agent_resume,
+            commands::agent_revoke,
+            commands::agent_clear_log,
+            commands::agent_prompt_respond,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Keylet");

@@ -776,3 +776,36 @@ html[data-input="key"] .sx-drawer { animation: none; }
   .row-pick > *, .sx-fill, .sx-chev .ic, .s-seg button, .sx-prev { transition: none !important; }
   .sx-drawer { animation: none; }
 }
+
+/* ---- Agent Bridge (ADR 0009): the approval prompt, Settings > Agents, Connect. What the agent wrote is
+   quoted, one line and set apart from what Keylet knows. */
+.dialog.agent-prompt { width: min(440px, 100%); align-items: stretch; text-align: left; gap: 12px; }
+.ag-head { display: flex; align-items: center; gap: 10px; }
+.ag-head .dlg-title { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.ag-icon { flex: none; display: grid; place-items: center; color: var(--keylet-ink); }
+.ag-body { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.ag-fields { margin: 0; display: grid; grid-template-columns: 70px minmax(0, 1fr); gap: 6px 8px; align-items: baseline; }
+.ag-fields dt { font: var(--keylet-type-label-weight) 10.5px / 1.2 var(--keylet-font-ui); letter-spacing: var(--keylet-type-label-tracking); text-transform: uppercase; color: var(--keylet-ink-2); }
+.ag-fields dd { margin: 0; min-width: 0; font: var(--keylet-type-title-weight) var(--keylet-type-title-size) / 1.3 var(--keylet-font-ui); color: var(--keylet-ink); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; user-select: text; }
+.ag-fields dd .field-in { width: 100%; }
+.ag-scope { display: flex; }
+.ag-check { display: flex; align-items: center; gap: 8px; }
+.ag-quote { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.ag-q-label { font: var(--keylet-type-label-weight) 10.5px / 1.2 var(--keylet-font-ui); letter-spacing: var(--keylet-type-label-tracking); text-transform: uppercase; color: var(--keylet-ink-2); }
+/* Text from the agent: one line, contained so a direction override can't spill into Keylet's own text. */
+.ag-q { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--keylet-ink-2); unicode-bidi: isolate; quotes: "C" "D"; }
+.ag-notice { margin: 0; color: var(--keylet-warn); }
+.ag-plain { margin: 0; }
+.ag-pw { display: flex; flex-direction: column; gap: 4px; }
+.ag-pw label { font: var(--keylet-type-label-weight) 10.5px / 1.2 var(--keylet-font-ui); letter-spacing: var(--keylet-type-label-tracking); text-transform: uppercase; color: var(--keylet-ink-2); }
+.agent-prompt .notice { margin: 0; }
+.ag-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.ag-count { font-variant-numeric: tabular-nums; }
+.ag-actions { display: flex; gap: 8px; }
+.ag-trail { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.ag-may { display: inline-flex; align-items: center; gap: 6px; color: var(--keylet-ink-2); }
+.ag-log { list-style: none; margin: 0 0 8px; padding: 0; display: flex; flex-direction: column; gap: 4px; max-height: 240px; overflow: auto; }
+.ag-log li { display: flex; gap: 10px; align-items: baseline; min-width: 0; }
+.ag-when { flex: none; width: 112px; color: var(--keylet-ink-2); font-variant-numeric: tabular-nums; }
+.ag-snippet { margin: 0; padding: 10px 12px; border-radius: var(--keylet-radius-chip); background: var(--keylet-fill); box-shadow: inset 0 0 0 1px var(--keylet-hairline); font: 12px / 1.45 ui-monospace, "Cascadia Mono", Consolas, monospace; overflow: auto; max-height: 180px; user-select: text; white-space: pre; }
+.notice-plain { margin: 0; color: var(--keylet-ink); }

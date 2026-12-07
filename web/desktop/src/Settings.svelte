@@ -13,6 +13,7 @@
     type SyncStatus,
   } from "./api.ts";
   import { applyTheme, friendly, refreshStatus, resetIcons, status } from "./store.ts";
+  import AgentsSettings from "./AgentsSettings.svelte";
   import Icon from "./Icon.svelte";
   import Morph from "./Morph.svelte";
   import Reauth from "./Reauth.svelte";
@@ -459,6 +460,8 @@
           {/snippet}
         </SettingsRow>
       </SettingsCard>
+
+      <AgentsSettings onerror={(m) => (error = m)} />
 
       <SettingsCard title="Devices">
         <SettingsRow icon="devices" hue="green" title="Your devices" detail="{deviceCount > 0 ? `${deviceCount} ${deviceCount === 1 ? 'device' : 'devices'}. ` : ''}Add one, or remove a lost one.">

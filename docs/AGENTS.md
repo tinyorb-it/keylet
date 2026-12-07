@@ -18,6 +18,14 @@ The Agent Bridge (ADR 0009) lets an AI agent sign in to a website with one of yo
 
 The agent needs a browser with the Keylet extension paired. The sign-in page must be the active tab.
 
+## Connect an agent (Windows)
+The same steps in Keylet › Settings › Agents. The helper is `keylet-agent.exe`, next to Keylet.exe, and Keylet shows these config files:
+- Claude Code: `%USERPROFILE%\.claude.json` (or run the `claude mcp add` command Keylet shows)
+- Claude Desktop: `%APPDATA%\Claude\claude_desktop_config.json`
+- Cursor: `%USERPROFILE%\.cursor\mcp.json`
+
+On Windows, "Touch ID" below is Windows Hello. Keylet asks Windows Hello, or your master password when Hello isn't set up or you decline it.
+
 ## What the agent can do
 - **`list_credentials`**
   - With `site`, it lists the logins for that site.

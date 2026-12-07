@@ -104,6 +104,17 @@
     "allow-pair-start",
     "allow-pair-join",
     "allow-pair-confirm",
-    "allow-pair-cancel"
+    "allow-pair-cancel",
+    "allow-agents-overview",
+    "allow-agents-audit",
+    "allow-agent-connect",
+    "allow-agent-connect-info",
+    "allow-agent-config-write",
+    "allow-agent-disconnect",
+    "allow-agent-set-may-list-all",
+    "allow-agent-resume",
+    "allow-agent-revoke",
+    "allow-agent-clear-log",
+    "allow-agent-prompt-respond"
   ]
 }

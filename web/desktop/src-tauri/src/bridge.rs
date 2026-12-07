@@ -352,7 +352,7 @@ impl Hub {
     }
 
     /// Records a prompt, then sends it to the windows that are already loaded.
-    fn post(&self, id: &str, event: &'static str, payload: serde_json::Value) {
+    pub(crate) fn post(&self, id: &str, event: &'static str, payload: serde_json::Value) {
         self.prompts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -360,7 +360,7 @@ impl Hub {
         self.shell.emit(event, payload);
     }
 
-    fn unpost(&self, id: &str) {
+    pub(crate) fn unpost(&self, id: &str) {
         self.prompts
             .lock()
             .unwrap_or_else(|e| e.into_inner())

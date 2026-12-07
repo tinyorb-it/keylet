@@ -1,11 +1,12 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import {
-    extPairRespond, onLockAllRequest, onPairRequest, onPasskeyChoose, onPasskeyConfirm, onTrayHint, onVaultLocked, onVaultRemoved, onVaultUnlocked, passkeyChooseRespond, passkeyConfirmRespond,
-    pendingPrompts, trayHintDone, windowMaterial, type PairRequest, type PasskeyChoose, type PasskeyConfirm,
+    extPairRespond, onAgentPrompt, onAgentPromptEnd, onLockAllRequest, onPairRequest, onPasskeyChoose, onPasskeyConfirm, onTrayHint, onVaultLocked, onVaultRemoved, onVaultUnlocked, passkeyChooseRespond, passkeyConfirmRespond,
+    pendingPrompts, trayHintDone, windowMaterial, type AgentPrompt as AgentPromptData, type PairRequest, type PasskeyChoose, type PasskeyConfirm,
   } from "./api.ts";
   import Icon from "./Icon.svelte";
-  import { lockAllAsk, pairRequest, passkeyChoose, passkeyConfirm, refreshStatus, status } from "./store.ts";
+  import { addAgentPrompt, agentPrompts, endAgentPrompt, lockAllAsk, pairRequest, passkeyChoose, passkeyConfirm, refreshStatus, status } from "./store.ts";
+  import AgentPrompt from "./AgentPrompt.svelte";
   import Main from "./Main.svelte";
   import Pocket from "./Pocket.svelte";
 
@@ -51,7 +52,7 @@
     window.addEventListener("hashchange", onHash);
     void refreshStatus();
     const offs = [
-      onVaultLocked(() => { lockAllAsk.set(false); void refreshStatus(); }),
+      onVaultLocked(() => { lockAllAsk.set(false); agentPrompts.set([]); void refreshStatus(); }),
       onVaultUnlocked(() => void refreshStatus()),
       onVaultRemoved(() => void refreshStatus()),
       // The tray's "Lock all devices…": the main window asks the question (the Pocket has no such dialog).
@@ -59,6 +60,8 @@
       onPairRequest((r) => pairRequest.set(r)),
       onPasskeyConfirm((r) => passkeyConfirm.set(r)),
       onPasskeyChoose((r) => passkeyChoose.set(r)),
+      onAgentPrompt((p) => addAgentPrompt(p)),
+      onAgentPromptEnd((id) => endAgentPrompt(id)),
       onTrayHint(() => { if (route === "main") trayHint = true; }),
     ];
     // This window may have been created for a prompt sent before it loaded: replay what's open.
@@ -69,6 +72,7 @@
           if (event === "pair-request") pairRequest.set(payload as PairRequest);
           else if (event === "passkey-confirm") passkeyConfirm.set(payload as PasskeyConfirm);
           else if (event === "passkey-choose") passkeyChoose.set(payload as PasskeyChoose);
+          else if (event === "agent-prompt") addAgentPrompt(payload as AgentPromptData);
           else if (event === "lock-all-request" && route === "main") lockAllAsk.set(true);
         }
       })
@@ -98,6 +102,13 @@
       </div>
     </div>
   </div>
+{/if}
+
+{#if route === "main"}
+  <!-- One prompt at a time, the oldest first; keyed so a new one starts with fresh choices. -->
+  {#each $agentPrompts.slice(0, 1) as p (p.id)}
+    <AgentPrompt prompt={p} />
+  {/each}
 {/if}
 
 {#if $passkeyConfirm && route === "pocket"}

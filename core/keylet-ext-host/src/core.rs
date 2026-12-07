@@ -32,6 +32,41 @@ pub const FOCUS_GRACE_MS: i64 = 2_000;
 /// Logins per `list` page.
 pub const PAGE_SIZE: usize = 50;
 
+/// What the Agent Bridge (ADR 0009) answers to the extension's `agent_fill`: the granted fields
+/// only, or a refusal code (letters, digits and `_`). Owner-initiated fills never come through
+/// here.
+pub enum AgentRelease {
+    Secret {
+        username: Zeroizing<String>,
+        password: Zeroizing<String>,
+        totp: Zeroizing<String>,
+    },
+    Refused(String),
+}
+
+/// The Agent Bridge's side of the extension channel. The core forwards `agent_fill` and
+/// `agent_result` with the connection they came on; the handler checks that it routed that call to
+/// that connection. Both methods run on the connection's frame task and must not block for long.
+pub trait AgentHandler: Send + Sync {
+    fn release(
+        &self,
+        conn: ConnId,
+        call_id: &str,
+        origin: &str,
+        actions: &[String],
+        tab_id: i64,
+    ) -> AgentRelease;
+    fn result(&self, conn: ConnId, call_id: &str, filled: bool, reason: &str);
+}
+
+/// The browser an agent fill goes to (see [`BridgeCore::agent_target`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct AgentTarget {
+    pub connection: ConnId,
+    /// The browser runs under automation (strict mode: the app asks for Windows Hello each time).
+    pub automated: bool,
+}
+
 /// The site the user is on, as the Pocket sees it: one browser's current tab (ADR 0006 section 8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowserSite {
@@ -86,6 +121,8 @@ struct State {
     last_prune_ms: i64,
     /// Settings > Autofill, answered by the `prefs` op (section 9), also while locked.
     prefs: ExtensionPreferences,
+    /// The Agent Bridge, when it runs (ADR 0009). Without one `agent_fill` is a bad request.
+    agent: Option<Arc<dyn AgentHandler>>,
 }
 
 struct Inner<V, U> {
@@ -256,6 +293,7 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
                     locked: true,
                     last_prune_ms: i64::MIN / 2,
                     prefs: ExtensionPreferences::default(),
+                    agent: None,
                 }),
             }),
         }
@@ -312,6 +350,60 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
     /// host reported (ADR 0009 strict mode). False for an unknown connection.
     pub fn is_automated(&self, id: ConnId) -> bool {
         self.inner.st().conns.get(&id).is_some_and(|c| c.automation)
+    }
+
+    /// Plugs in the Agent Bridge (ADR 0009); `None` takes it out.
+    pub fn set_agent_handler(&self, handler: Option<Arc<dyn AgentHandler>>) {
+        self.inner.st().agent = handler;
+    }
+
+    /// The confirmed session whose latest `active_site` is exactly `origin`: focused first, then the
+    /// most recently reported. `None` when no browser is on that origin.
+    pub fn agent_target(&self, origin: &str) -> Option<AgentTarget> {
+        let st = self.inner.st();
+        let mut best: Option<(ConnId, (bool, i64, ConnId))> = None;
+        for (id, c) in &st.conns {
+            let Stage::Session {
+                confirmed: true, ..
+            } = c.stage
+            else {
+                continue;
+            };
+            let Some(s) = c.site.as_ref() else { continue };
+            if s.origin.as_ref().map(ExtensionOrigin::string).as_deref() != Some(origin) {
+                continue;
+            }
+            let key = (s.focused, s.reported_ms, *id);
+            if best.as_ref().is_none_or(|(_, k)| key > *k) {
+                best = Some((*id, key));
+            }
+        }
+        let (id, _) = best?;
+        Some(AgentTarget {
+            connection: id,
+            automated: st.conns.get(&id).is_some_and(|c| c.automation),
+        })
+    }
+
+    /// Sends an agent fill to one browser (sealed `{"ev":"agent","call":"fill",...}`). The extension
+    /// finds the tab on `origin`, checks the form, then asks for the secret with `agent_fill`. False
+    /// when the session is gone or the app is locked.
+    pub fn send_agent_fill(&self, conn: ConnId, call_id: &str, origin: &str, kind: &str) -> bool {
+        let confirmed = matches!(
+            self.inner.st().conns.get(&conn).map(|c| &c.stage),
+            Some(Stage::Session {
+                confirmed: true,
+                ..
+            })
+        );
+        if !confirmed || self.is_locked() {
+            return false;
+        }
+        self.send_sealed(
+            conn,
+            &json!({"ev": "agent", "call": "fill", "call_id": call_id, "origin": origin, "kind": kind}),
+        );
+        true
     }
 
     /// The transport saw the connection end. Does not call `close` on the sink.
@@ -995,6 +1087,56 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
                     c.site = Some(site);
                 }
                 self.inner.ui.active_site_changed();
+            }
+            // The Agent Bridge (ADR 0009): the secret for one routed agent call, only the granted
+            // fields. The handler checks that this call went to this connection and that `origin`
+            // is the granted one.
+            "agent_fill" => {
+                let handler = self.inner.st().agent.clone().ok_or(Fail::BAD)?;
+                let call_id = str_of(req, "call_id")?;
+                let origin = str_of(req, "origin")?;
+                let tab = req.get("tab_id").and_then(Value::as_i64).ok_or(Fail::BAD)?;
+                // Every submit target of the page's form. Required, so a build that doesn't report
+                // them can't skip the same-site check: the app decides it with the public suffix
+                // list (ADR 0012 review S5).
+                let actions: Vec<String> = req
+                    .get("actions")
+                    .and_then(Value::as_array)
+                    .ok_or(Fail::BAD)?
+                    .iter()
+                    .map(|a| a.as_str().map(str::to_owned).ok_or(Fail::BAD))
+                    .collect::<Result<_, _>>()?;
+                match handler.release(conn, call_id, origin, &actions, tab) {
+                    AgentRelease::Secret {
+                        username,
+                        password,
+                        totp,
+                    } => {
+                        out.insert("username".into(), username.as_str().into());
+                        out.insert("password".into(), password.as_str().into());
+                        out.insert("totp".into(), totp.as_str().into());
+                    }
+                    AgentRelease::Refused(code) => {
+                        // Letters, digits and `_` only: the code reaches the extension verbatim.
+                        let code: &'static str = match code.as_str() {
+                            "not_found" => "not_found",
+                            "locked" => "locked",
+                            "form_refused" => "form_refused",
+                            _ => "denied",
+                        };
+                        return Err(Fail::code(code));
+                    }
+                }
+            }
+            "agent_result" => {
+                let handler = self.inner.st().agent.clone().ok_or(Fail::BAD)?;
+                let call_id = str_of(req, "call_id")?;
+                let filled = req
+                    .get("filled")
+                    .and_then(Value::as_bool)
+                    .ok_or(Fail::BAD)?;
+                let reason = req.get("reason").and_then(Value::as_str).unwrap_or("");
+                handler.result(conn, call_id, filled, reason);
             }
             "passkey_candidates" => {
                 let caller = Self::passkey_caller(req)?;

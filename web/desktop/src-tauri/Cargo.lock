@@ -2918,9 +2918,13 @@ name = "keylet-desktop"
 version = "0.0.0"
 dependencies = [
  "chacha20poly1305",
+ "getrandom 0.4.3",
  "hkdf",
  "hmac",
+ "interprocess",
+ "keylet-agent-host",
  "keylet-crypto",
+ "keylet-ext",
  "keylet-ext-host",
  "keylet-ffi",
  "keylet-pair",

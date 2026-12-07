@@ -403,6 +403,47 @@ export const trayHintDone = () => call<void>("tray_hint_done");
 /** True when the main window has a Mica backdrop (Windows 11) for the sidebar to show. */
 export const windowMaterial = () => call<boolean>("window_material");
 
+// ---------------------------------------------------------------- agents (ADR 0009)
+export type AgentClientId = "claude_code" | "claude_desktop" | "cursor" | "other";
+export interface AgentInfo { id: string; label: string; client: AgentClientId; createdMs: number; mayListAll: boolean; paused: boolean; connected: boolean }
+export type AgentScopeId = "one_use" | "fifteen_minutes" | "session";
+export interface AgentGrant {
+  id: string; agentId: string; agentLabel: string; itemTitle: string; origin: string; scope: AgentScopeId;
+  createdMs: number; expiresMs: number | null; password: boolean; totp: boolean;
+}
+export interface AgentsOverview { agents: AgentInfo[]; grants: AgentGrant[]; running: boolean; promise: string; strictPromise: string }
+export interface AgentAudit { atMs: number; agentLabel: string; action: string; itemTitle: string; origin: string; detail: string }
+/** What Connect shows: the exact config, and where it goes. Nothing is written until `agentConfigWrite`. */
+export interface AgentConnect {
+  agent: AgentInfo; clientName: string; snippet: string; claudeCommand: string | null; configPath: string; helper: string;
+}
+export interface AgentWritten { name: string; path: string }
+/** The approval prompt. `purpose` and `clientName` are what the agent wrote: show them quoted, below the trusted fields. */
+export interface AgentAccessPrompt {
+  kind: "access"; id: string; agentLabel: string; clientName: string; itemTitle: string; username: string; origins: string[];
+  purpose: string; wantsTotp: boolean; hasTotp: boolean; notices: Record<string, string>; deadlineMs: number;
+}
+export interface AgentConsentPrompt { kind: "consent"; id: string; agentLabel: string; clientName: string; deadlineMs: number }
+/** Strict mode: the browser runs under automation, so every agent fill asks again. */
+export interface AgentPresencePrompt { kind: "presence"; id: string; agentLabel: string; itemTitle: string; origin: string; strictPromise: string; deadlineMs: number }
+export type AgentPrompt = AgentAccessPrompt | AgentConsentPrompt | AgentPresencePrompt;
+export const agentsOverview = () => call<AgentsOverview>("agents_overview");
+/** The encrypted activity log, newest first. */
+export const agentsAudit = () => call<AgentAudit[]>("agents_audit");
+export const agentConnect = (label: string, client: Exclude<AgentClientId, "other">) => call<AgentConnect>("agent_connect", { label, client });
+export const agentConnectInfo = (agentId: string, client: Exclude<AgentClientId, "other">) => call<AgentConnect>("agent_connect_info", { agentId, client });
+/** Adds the entry to the config file the person picked in the save dialog; the rest of the file is kept. */
+export const agentConfigWrite = (agentId: string, client: Exclude<AgentClientId, "other">, path: string) => call<AgentWritten>("agent_config_write", { agentId, client, path });
+export const agentDisconnect = (agentId: string) => call<void>("agent_disconnect", { agentId });
+export const agentSetMayListAll = (agentId: string, allow: boolean) => call<void>("agent_set_may_list_all", { agentId, allow });
+export const agentResume = (agentId: string) => call<void>("agent_resume", { agentId });
+export const agentRevoke = (grantId: string) => call<void>("agent_revoke", { grantId });
+export const agentClearLog = () => call<void>("agent_clear_log");
+/** Answers an `agent-prompt`. An allow is confirmed with Windows Hello; `password_required` means ask for the master password
+ * and send it as `password`. `wrong_password` leaves the prompt open. */
+export const agentPromptRespond = (id: string, allow: boolean, choice: { origin?: string; scope?: AgentScopeId; totp?: boolean; password?: string } = {}) =>
+  call<void>("agent_prompt_respond", { id, allow, ...choice });
+
 // ---------------------------------------------------------------- events
 export interface PairRequest { name: string; sas: string; id: string }
 export interface PasskeyConfirm { id: string; rpId: string; userName: string }
@@ -425,3 +466,9 @@ export const onPairProgress = (fn: (p: PairProgress) => void): Promise<UnlistenF
 /** The person closed the main window for the first time: show the hint, then call trayHintDone. */
 export const onTrayHint = (fn: () => void): Promise<UnlistenFn> => listen("tray-hint", () => fn());
 export const onPocketShown = (fn: () => void): Promise<UnlistenFn> => listen("pocket-shown", () => fn());
+/** An agent asks the person (ADR 0009). The window that shows it answers with `agentPromptRespond`. */
+export const onAgentPrompt = (fn: (p: AgentPrompt) => void): Promise<UnlistenFn> => listen<AgentPrompt>("agent-prompt", (e) => fn(e.payload));
+/** A prompt went away without the person: answered elsewhere, timed out, the agent left or Keylet locked. */
+export const onAgentPromptEnd = (fn: (id: string) => void): Promise<UnlistenFn> => listen<{ id: string }>("agent-prompt-end", (e) => fn(e.payload.id));
+/** Agents, grants, connections or the activity log changed. */
+export const onAgentsChanged = (fn: () => void): Promise<UnlistenFn> => listen("agents-changed", () => fn());

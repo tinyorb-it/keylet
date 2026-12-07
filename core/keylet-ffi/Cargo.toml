@@ -27,6 +27,7 @@ uniffi = "=0.32.2"
 [dev-dependencies]
 serde_json = "=1.0.154"
 keylet-ext = { path = "../keylet-ext", features = ["test-util"] }
+keylet-pair = { path = "../keylet-pair", features = ["test-util"] }
 # Fast KDF for tests only; ignored in release builds (CRYPTO §5.1).
 keylet-crypto = { path = "../keylet-crypto", features = ["insecure-test-kdf"] }
 tempfile = "=3.27.0"

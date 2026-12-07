@@ -107,7 +107,30 @@ fn network_error() -> ApiError {
     ApiError::new("network", "Couldn't reach the sync server.")
 }
 
-/// reqwest over rustls: no cookies, no cache, 30 s timeout, redirects are never followed (a 3xx
+/// The TLS provider of every HTTPS client in the desktop app (ADR 0013 section 4.5): aws-lc-rs,
+/// offering the hybrid X25519MLKEM768 first and keeping the classical groups for self-hosted
+/// proxies that don't speak it yet. Payloads are end-to-end encrypted anyway; this protects the
+/// metadata (mailbox ids, bearer tokens) against record-now-decrypt-later.
+pub fn tls_provider() -> rustls::crypto::CryptoProvider {
+    use rustls::crypto::aws_lc_rs::{self, kx_group};
+    rustls::crypto::CryptoProvider {
+        kx_groups: vec![
+            kx_group::X25519MLKEM768,
+            kx_group::X25519,
+            kx_group::SECP256R1,
+            kx_group::SECP384R1,
+        ],
+        ..aws_lc_rs::default_provider()
+    }
+}
+
+/// Installs [`tls_provider`] as the process default (reqwest picks it up). Idempotent.
+pub fn install_tls_provider() {
+    let _ = tls_provider().install_default();
+}
+
+/// reqwest over rustls: TLS 1.3 only (TLS 1.2 has no hybrid group, so a 1.2-only server would be
+/// silently classical), no cookies, no cache, 30 s timeout, redirects are never followed (a 3xx
 /// reaches the core as that status).
 pub struct ReqwestTransport {
     client: reqwest::blocking::Client,
@@ -116,8 +139,9 @@ pub struct ReqwestTransport {
 impl ReqwestTransport {
     pub fn new() -> Result<Self, ApiError> {
         // Idempotent: also covers tests and any caller that skips `run`.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_tls_provider();
         let client = reqwest::blocking::Client::builder()
+            .tls_version_min(reqwest::tls::Version::TLS_1_3)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .build()
@@ -384,6 +408,78 @@ impl Driver {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// ADR 0013 P1-6 (config and wire level): the provider offers X25519MLKEM768 first, and the
+    /// ClientHello the sync client's settings produce carries the hybrid share first and offers
+    /// TLS 1.3 only. (Negotiation against a real Caddy is checked by hand; see SELF_HOSTING.md.)
+    #[test]
+    fn tls_offers_the_hybrid_group_first_and_only_tls13() {
+        use rustls::NamedGroup;
+        let names: Vec<NamedGroup> = tls_provider().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(
+            names,
+            [
+                NamedGroup::X25519MLKEM768,
+                NamedGroup::X25519,
+                NamedGroup::secp256r1,
+                NamedGroup::secp384r1
+            ]
+        );
+        install_tls_provider();
+        let installed = rustls::crypto::CryptoProvider::get_default().unwrap();
+        assert_eq!(installed.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
+        assert!(ReqwestTransport::new().is_ok(), "TLS 1.3 minimum builds");
+
+        // The ClientHello for the same settings (TLS 1.3 only, this provider).
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(tls_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        let name = rustls::pki_types::ServerName::try_from("sync.example").unwrap();
+        let mut conn = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut rec = Vec::new();
+        conn.write_tls(&mut rec).unwrap();
+        assert_eq!(
+            (rec[0], rec[5]),
+            (0x16, 0x01),
+            "a handshake record with a ClientHello"
+        );
+        let u16_at = |i: usize| usize::from(u16::from_be_bytes([rec[i], rec[i + 1]]));
+        // record(5) handshake header(4) legacy_version(2) random(32)
+        let mut i = 5 + 4 + 2 + 32;
+        i += 1 + usize::from(rec[i]); // session id
+        i += 2 + u16_at(i); // cipher suites
+        i += 1 + usize::from(rec[i]); // compression
+        let end = i + 2 + u16_at(i);
+        i += 2;
+        let (mut groups, mut shares, mut versions) = (vec![], vec![], vec![]);
+        while i < end {
+            let (ty, len) = (u16_at(i), u16_at(i + 2));
+            let d = i + 4;
+            match ty {
+                0x000a => groups = (0..u16_at(d) / 2).map(|k| u16_at(d + 2 + 2 * k)).collect(),
+                0x0033 => {
+                    let (mut j, stop) = (d + 2, d + 2 + u16_at(d));
+                    while j < stop {
+                        shares.push((u16_at(j), u16_at(j + 2)));
+                        j += 4 + u16_at(j + 2);
+                    }
+                }
+                0x002b => {
+                    versions = (0..usize::from(rec[d]) / 2)
+                        .map(|k| u16_at(d + 1 + 2 * k))
+                        .collect();
+                }
+                _ => {}
+            }
+            i = d + len;
+        }
+        assert_eq!(groups.first(), Some(&0x11ec), "{groups:x?}");
+        // X25519MLKEM768 client share: ML-KEM-768 encapsulation key (1184) || X25519 (32).
+        assert_eq!(shares.first(), Some(&(0x11ec, 1216)), "{shares:x?}");
+        assert_eq!(versions, [0x0304], "TLS 1.3 only");
+    }
     use keylet_ffi::{self as core, DeviceMetaRecord, KdfClass};
     use std::sync::Mutex as StdMutex;
 

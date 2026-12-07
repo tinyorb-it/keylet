@@ -46,6 +46,8 @@ sync.example.com {
 
 Point the DNS name at your server and open ports 80 and 443. Caddy appends the client address that the server uses for rate limiting. Other proxies must do the same (append to `X-Forwarded-For`).
 
+**Post-quantum TLS.** Keylet's payloads are end-to-end encrypted, so TLS only protects metadata (mailbox ids, bearer tokens, sizes). The desktop app on Windows and Linux offers the hybrid X25519MLKEM768 group first and speaks only TLS 1.3 to the sync server; Apple's OS 26 networking offers it too. Caddy built with Go 1.24 or later negotiates it with no configuration. nginx and HAProxy need OpenSSL 3.5 or later (or another TLS library with ML-KEM) and the group in their curve list, for example `ssl_ecdh_curve X25519MLKEM768:X25519:prime256v1;` in nginx. An older proxy still works: the apps fall back to X25519, and only the metadata loses its post-quantum protection. The proxy must speak TLS 1.3.
+
 ## Backups
 
 The database holds only ciphertext, but treat it as private: it still shows who talks to whom and when. Back it up if you want the mailboxes to survive a lost disk. Copy it while the server is stopped, or copy it from the volume:

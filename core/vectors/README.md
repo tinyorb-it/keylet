@@ -26,6 +26,17 @@ cargo test -p keylet-ext -- --ignored generate_vectors
 
 `tests::checked_in_vectors_match` in `keylet-ext` fails if the file differs from what the code generates.
 
+## `pairing-v2.json` (written by `keylet-pair`)
+
+Pairing protocol v2 (ADR 0013 §4.1, ADR 0003 §9): from fixed `K`, `T`, device ids and two byte-pattern Hellos, the Hello `commit`, `T_final`, the four SAS indices and the `ctx_aad` of sealed kinds 0x16 (Welcome) and 0x17 (joiner record). The `description` gives each construction.
+
+```
+cd core
+cargo test -p keylet-pair -- --ignored generate_vectors
+```
+
+`handshake::tests::checked_in_vectors_match` fails if the file differs from what the code generates.
+
 ## Who checks what
 
 - **Rust:** `keylet-crypto` (`vectors::tests`), `keylet-pair` (CPace) and the recovery and X-Wing tests.

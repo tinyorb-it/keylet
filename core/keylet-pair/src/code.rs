@@ -16,7 +16,11 @@ pub const CODE_WORDS: usize = 6;
 pub const FLAG_DISPLAYER_SPONSOR: u8 = 0b01;
 /// Flag bit 1: the displayer accepts the LAN fallback.
 pub const FLAG_LAN_FALLBACK: u8 = 0b10;
-const KNOWN_FLAGS: u8 = FLAG_DISPLAYER_SPONSOR | FLAG_LAN_FALLBACK;
+/// Flag bit 2: the displayer speaks pairing protocol v2 (ADR 0013 section 4.1). Always set by this
+/// version. It only saves a round trip: a QR without it is refused up front, and having it relaxes
+/// nothing (the version is enforced again inside the authenticated Hello).
+pub const FLAG_PAIRING_V2: u8 = 0b100;
+const KNOWN_FLAGS: u8 = FLAG_DISPLAYER_SPONSOR | FLAG_LAN_FALLBACK | FLAG_PAIRING_V2;
 
 /// Why a code failed to parse. Carries no content.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -45,6 +49,9 @@ pub enum CodeError {
     /// The OS random number generator failed.
     #[error("random number generator failure")]
     Random,
+    /// The QR comes from a device that speaks an older pairing protocol (no v2 flag).
+    #[error("Update Keylet on the other device first.")]
+    PeerOutdated,
 }
 
 /// CRC-16/CCITT-FALSE (poly 0x1021, init 0xFFFF, no reflection, no xorout).
@@ -108,7 +115,7 @@ fn b32_decode(s: &str, n: usize) -> Result<Zeroizing<Vec<u8>>, CodeError> {
 pub struct QrPayload {
     /// 16 random bytes: the CPace `PRS` and the source of the BLE UUID.
     pub secret: [u8; SECRET_LEN],
-    /// Flag bits ([`FLAG_DISPLAYER_SPONSOR`], [`FLAG_LAN_FALLBACK`]).
+    /// Flag bits ([`FLAG_DISPLAYER_SPONSOR`], [`FLAG_LAN_FALLBACK`], [`FLAG_PAIRING_V2`]).
     pub flags: u8,
 }
 
@@ -131,7 +138,7 @@ impl QrPayload {
 
     /// A payload from a given secret.
     pub fn new(secret: [u8; SECRET_LEN], displayer_is_sponsor: bool, lan_fallback: bool) -> Self {
-        let mut flags = 0;
+        let mut flags = FLAG_PAIRING_V2;
         if displayer_is_sponsor {
             flags |= FLAG_DISPLAYER_SPONSOR;
         }
@@ -163,7 +170,8 @@ impl QrPayload {
         s
     }
 
-    /// Parses a QR text; rejects bad prefix, character, length, CRC and unknown flag bits.
+    /// Parses a QR text; rejects bad prefix, character, length, CRC and unknown flag bits, and a
+    /// QR without the pairing-v2 flag ([`CodeError::PeerOutdated`]).
     pub fn decode(text: &str) -> Result<Self, CodeError> {
         let body = text.strip_prefix(QR_PREFIX).ok_or(CodeError::BadPrefix)?;
         let data = b32_decode(body, SECRET_LEN + 3)?;
@@ -174,6 +182,9 @@ impl QrPayload {
         let flags = data[SECRET_LEN];
         if flags & !KNOWN_FLAGS != 0 {
             return Err(CodeError::UnknownFlags);
+        }
+        if flags & FLAG_PAIRING_V2 == 0 {
+            return Err(CodeError::PeerOutdated);
         }
         let mut secret = [0u8; SECRET_LEN];
         secret.copy_from_slice(&data[..SECRET_LEN]);
@@ -325,12 +336,25 @@ mod tests {
             Err(CodeError::BadChecksum)
         );
         // Unknown flag bit with a valid CRC.
-        let mut data = vec![7u8; 16];
-        data.push(0b100);
-        let crc = crc16(&data);
-        data.extend_from_slice(&crc.to_be_bytes());
-        let t = format!("KEYLET1:{}", b32_encode(&data));
-        assert_eq!(QrPayload::decode(&t), Err(CodeError::UnknownFlags));
+        let qr = |flags: u8| {
+            let mut data = vec![7u8; 16];
+            data.push(flags);
+            let crc = crc16(&data);
+            data.extend_from_slice(&crc.to_be_bytes());
+            format!("KEYLET1:{}", b32_encode(&data))
+        };
+        assert_eq!(QrPayload::decode(&qr(0b1100)), Err(CodeError::UnknownFlags));
+        // A v1 displayer's QR (no bit 2), whatever its other flags: refused up front.
+        for f in 0..4 {
+            assert_eq!(QrPayload::decode(&qr(f)), Err(CodeError::PeerOutdated));
+            assert_eq!(
+                CodeError::PeerOutdated.to_string(),
+                "Update Keylet on the other device first."
+            );
+        }
+        // With bit 2 it parses; the bit is set on every QR this version makes.
+        assert!(QrPayload::decode(&qr(0b111)).is_ok());
+        assert_ne!(p.flags & FLAG_PAIRING_V2, 0);
         // Non-zero trailing padding bits (last char changed to one with low bits set).
         let ok = p.encode().to_string();
         let last = ok.chars().last().unwrap();

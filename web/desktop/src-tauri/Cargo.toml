@@ -50,10 +50,14 @@ hkdf = "=0.13.0"
 hmac = "=0.13.0"
 chacha20poly1305 = "=0.11.0"
 keylet-sync = { path = "../../../core/keylet-sync" }
-# Sync transport (ADR 0007 section 9): rustls with the ring provider (no aws-lc, which needs cmake
-# and NASM on Windows) and the platform certificate verifier; no native-tls.
+# Sync transport (ADR 0007 section 9, ADR 0013 section 4.5): rustls with the aws-lc-rs provider,
+# which has the hybrid X25519MLKEM768 group (ring has no ML-KEM), and the platform certificate
+# verifier; no native-tls. aws-lc-sys builds with the cc crate (no cmake) and, on Windows, a
+# prebuilt NASM. `tls12` stays only for the website-icon client (sites that still speak TLS 1.2
+# only); the sync client sets TLS 1.3 as its minimum, so it always offers the hybrid group.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "blocking"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 
 [target.'cfg(windows)'.dependencies]
 window-vibrancy = "=0.8.1"
@@ -67,6 +71,8 @@ windows = { version = "=0.62.2", features = ["Foundation", "Security_Credentials
 tempfile = "=3.27.0"
 # The extension's side of the sealed channel, to play a browser in tests/agent_e2e.rs.
 keylet-ext = { path = "../../../core/keylet-ext", features = ["test-util"] }
+# Plays a pairing-v1 joiner in the old-peer test.
+keylet-pair = { path = "../../../core/keylet-pair", features = ["test-util"] }
 getrandom = "=0.4.3"
 
 # Argon2 is unusably slow at opt-level 0 (same as the core workspace).

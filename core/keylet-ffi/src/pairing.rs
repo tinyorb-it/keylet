@@ -11,15 +11,21 @@
 //!
 //! - **Discovery:** the joiner sends a UDP probe naming `lan_instance_name(code)` (it leaks only
 //!   the first word, ADR 0003 §9) to the broadcast address; the sponsor answers with its TCP port.
+//!   Pairing v2 (ADR 0013 §4.1) probes with `KEYLETPAIR2` and also `KEYLETPAIR1`; a sponsor answers
+//!   each in kind. A joiner that hears only v1 answers for a few rounds stops with "Update Keylet
+//!   on the other device first". That answer is a shortcut, never a switch: a v2 answer relaxes
+//!   nothing, and the version is enforced again inside the authenticated Hello.
 //! - **Channel:** TCP, frames are `u32 BE length || bytes`. Before the emoji check a frame is at
 //!   most [`PRE_AUTH_MAX`] bytes.
 //! - **Joiner record:** `sponsor` needs the joiner's `DeviceRecord` (KDF class, name), which the
-//!   handshake's Hello does not carry. The joiner sends it as one extra frame right after the
-//!   emoji appear, and the sponsor accepts it only if its device id and three public keys equal
-//!   the signed Hello that the user is about to confirm.
+//!   handshake's Hello does not carry. The joiner sends it right after the emoji appear, through
+//!   the handshake (`send_record`: sealed to the sponsor's X-Wing key, kind 0x17, inside the
+//!   channel), and the sponsor accepts it only if its device id and three public keys equal the
+//!   signed Hello that the user is about to confirm.
 //! - **Delivery:** after "They match" and the master password (checked by `KeyletVault::sponsor`),
-//!   the sponsor sends the Welcome as the handshake's sealed frame, then the export (pinned by
-//!   length and hash in the Welcome) as one more frame.
+//!   the sponsor sends the Welcome through the handshake (sealed to the joiner's X-Wing key, kind
+//!   0x16, inside the channel; there is no unsealed path), then the export (pinned by length and
+//!   hash in the Welcome, encrypted under OLK) as one more frame.
 //!
 //! One wrong code ends the handshake for good (CPace gives one guess), so a failed attempt ends
 //! the session and the user starts again with a new code.
@@ -34,7 +40,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use keylet_pair::code::{WordCode, lan_instance_name};
-use keylet_pair::{Handshake, HelloFields, State};
+use keylet_pair::{Handshake, HelloFields, PairError, State};
 use keylet_vault::DeviceKeys;
 use keylet_vault::keylet_sync::DeviceRecord;
 use zeroize::Zeroizing;
@@ -43,8 +49,16 @@ use crate::{KeyletError, KeyletVault, SponsorBundle};
 
 /// The UDP port a sponsor answers probes on (the desktop app uses the same one).
 pub const DISCOVERY_PORT: u16 = 47831;
-const MAGIC: &[u8] = b"KEYLETPAIR1";
-/// Largest frame accepted before the emoji are confirmed.
+/// Probe magic of pairing v1 peers. Still answered, so an old joiner reaches the handshake and the
+/// sponsor can tell the user to update it.
+const MAGIC_V1: &[u8] = b"KEYLETPAIR1";
+/// Probe magic of pairing v2.
+const MAGIC_V2: &[u8] = b"KEYLETPAIR2";
+/// Probe rounds with only v1 answers before a joiner gives up on an old sponsor.
+const OUTDATED_ROUNDS: u32 = 3;
+/// Largest frame accepted before the emoji are confirmed. The largest pre-auth frames of pairing
+/// v2 (the Hello, the sealed joiner record, the sealed Welcome with an RPK) are under 3 KiB, so
+/// the v1 cap still fits them with room to spare (ADR 0013 P1-7; checked in the tests).
 const PRE_AUTH_MAX: usize = 8 * 1024;
 /// Largest Welcome or export frame (`MAX_EXPORT_LEN` is 256 MiB).
 const BULK_MAX: usize = 257 * 1024 * 1024;
@@ -101,6 +115,20 @@ enum PairFailure {
     Cancelled,
     #[error("Pairing took too long.")]
     Timeout,
+    #[error("Update Keylet on the other device first.")]
+    PeerOutdated,
+    #[error("Update Keylet on this device first.")]
+    PeerNewer,
+}
+
+/// What the user is told about a handshake failure: an old or new peer gets its own message, any
+/// other failure the generic one (it gives an attacker nothing to tell apart).
+fn failure(e: PairError) -> PairFailure {
+    match e {
+        PairError::PeerOutdated => PairFailure::PeerOutdated,
+        PairError::PeerNewer => PairFailure::PeerNewer,
+        _ => PairFailure::Failed,
+    }
 }
 
 impl From<PairFailure> for KeyletError {
@@ -246,11 +274,7 @@ impl Session {
                 return Ok(());
             }
             let frame = read_frame(stream, PRE_AUTH_MAX).map_err(|_| PairFailure::Failed)?;
-            let out = self
-                .lock()
-                .hs
-                .handle(&frame)
-                .map_err(|_| PairFailure::Failed)?;
+            let out = self.lock().hs.handle(&frame).map_err(failure)?;
             for f in out {
                 write_frame(stream, &f).map_err(|_| PairFailure::Failed)?;
             }
@@ -335,24 +359,29 @@ impl Session {
 fn respond_to_probes(sock: UdpSocket, name: String, tcp_port: u16, stop: Arc<AtomicBool>) {
     let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
     let mut buf = [0u8; 128];
-    let mut last_answer: HashMap<IpAddr, Instant> = HashMap::new();
+    let mut last_answer: HashMap<(IpAddr, bool), Instant> = HashMap::new();
     while !stop.load(Ordering::SeqCst) {
         let Ok((n, from)) = sock.recv_from(&mut buf) else {
             continue;
         };
-        let want = [MAGIC, name.as_bytes()].concat();
-        if buf[..n] == want[..] {
+        // Each probe is answered in its own version's format.
+        for magic in [MAGIC_V2, MAGIC_V1] {
+            let want = [magic, name.as_bytes()].concat();
+            if buf[..n] != want[..] {
+                continue;
+            }
             let now = Instant::now();
             if last_answer.len() > 1024 {
                 last_answer.retain(|_, t| now.duration_since(*t) < PROBE_INTERVAL);
             }
+            let key = (from.ip(), magic == MAGIC_V2);
             if last_answer
-                .get(&from.ip())
+                .get(&key)
                 .is_some_and(|t| now.duration_since(*t) < PROBE_INTERVAL)
             {
                 continue;
             }
-            last_answer.insert(from.ip(), now);
+            last_answer.insert(key, now);
             let mut reply = want;
             reply.extend_from_slice(&tcp_port.to_be_bytes());
             let _ = sock.send_to(&reply, from);
@@ -360,7 +389,8 @@ fn respond_to_probes(sock: UdpSocket, name: String, tcp_port: u16, stop: Arc<Ato
     }
 }
 
-/// Joiner side: asks the `targets` until a sponsor answers; returns its address.
+/// Joiner side: asks the `targets` until a v2 sponsor answers; returns its address. Only v1
+/// answers for [`OUTDATED_ROUNDS`] rounds means the sponsor needs an update.
 fn find_sponsor(
     name: &str,
     targets: &[SocketAddr],
@@ -369,16 +399,20 @@ fn find_sponsor(
     let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|_| PairFailure::NotFound)?;
     let _ = sock.set_broadcast(true);
     let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
-    let probe = [MAGIC, name.as_bytes()].concat();
+    let probe = [MAGIC_V2, name.as_bytes()].concat();
+    let probe_v1 = [MAGIC_V1, name.as_bytes()].concat();
     let deadline = Instant::now() + WAIT;
     let mut buf = [0u8; 128];
+    let mut v1_rounds = 0;
     while Instant::now() < deadline {
         if cancelled.load(Ordering::SeqCst) {
             return Err(PairFailure::Cancelled);
         }
         for t in targets {
             let _ = sock.send_to(&probe, t);
+            let _ = sock.send_to(&probe_v1, t);
         }
+        let mut v1_seen = false;
         // Collect answers for a moment, then probe again.
         let round_end = Instant::now() + Duration::from_secs(1);
         while Instant::now() < round_end {
@@ -391,6 +425,15 @@ fn find_sponsor(
             if n == probe.len() + 2 && buf[..probe.len()] == probe[..] {
                 let port = u16::from_be_bytes([buf[probe.len()], buf[probe.len() + 1]]);
                 return Ok(SocketAddr::new(from.ip(), port));
+            }
+            if n == probe_v1.len() + 2 && buf[..probe_v1.len()] == probe_v1[..] {
+                v1_seen = true;
+            }
+        }
+        if v1_seen {
+            v1_rounds += 1;
+            if v1_rounds >= OUTDATED_ROUNDS {
+                return Err(PairFailure::PeerOutdated);
             }
         }
     }
@@ -504,10 +547,16 @@ fn sponsor_thread(
     };
     s.run_handshake(&mut stream, None)?;
 
-    // The joiner's record, checked against the signed Hello the emoji were derived from.
-    let record = read_frame(&mut stream, PRE_AUTH_MAX).map_err(|_| PairFailure::Failed)?;
+    // The joiner's record (sealed to us, kind 0x17), checked against the signed Hello the emoji
+    // were derived from.
+    let frame = read_frame(&mut stream, PRE_AUTH_MAX).map_err(|_| PairFailure::Failed)?;
     {
         let mut g = s.lock();
+        g.hs.handle(&frame).map_err(failure)?;
+        let record =
+            g.hs.joiner_record()
+                .map(<[u8]>::to_vec)
+                .ok_or(PairFailure::Failed)?;
         let peer = g.hs.peer_hello().cloned().ok_or(PairFailure::Failed)?;
         let rec = DeviceRecord::decode(&record).map_err(|_| PairFailure::Failed)?;
         if rec.device_id != peer.device_id
@@ -563,15 +612,13 @@ fn joiner_thread(
         .map_err(|_| PairFailure::Failed)?;
     s.lock().stream = stream.try_clone().ok();
     s.run_handshake(&mut stream, Some(msg1))?;
-    write_frame(&mut stream, record).map_err(|_| PairFailure::Failed)?;
+    let frame = s.lock().hs.send_record(record).map_err(failure)?;
+    write_frame(&mut stream, &frame).map_err(|_| PairFailure::Failed)?;
     s.show_sas();
 
     // The Welcome arrives after the sponsor's "They match" and password.
     let welcome = read_frame(&mut stream, PRE_AUTH_MAX).map_err(|_| PairFailure::Failed)?;
-    s.lock()
-        .hs
-        .handle(&welcome)
-        .map_err(|_| PairFailure::Failed)?;
+    s.lock().hs.handle(&welcome).map_err(failure)?;
     s.lock().welcome_in = true;
     let export = read_frame(&mut stream, BULK_MAX).map_err(|_| PairFailure::Failed)?;
     s.lock().export = Some(export);
@@ -885,6 +932,15 @@ mod tests {
             .vault
             .sponsor(PASSWORD.into(), sponsor.joiner_record().unwrap())
             .unwrap();
+        // P1-7: the sealed record and the sealed Welcome (Sealed overhead 5 + 1120 + 16, channel
+        // tag 16) fit the pre-auth cap with room to spare.
+        let sealed = |n: usize| n + 5 + keylet_crypto::XWING_ENC_LEN + 16 + 16;
+        assert!(
+            sealed(j.record.len()) < PRE_AUTH_MAX / 2,
+            "{}",
+            j.record.len()
+        );
+        assert!(sealed(bundle.welcome.len()) < PRE_AUTH_MAX / 2);
         sponsor.deliver(bundle).unwrap();
         assert_eq!(sponsor.status().phase, PairPhase::Done);
 
@@ -1026,6 +1082,98 @@ mod tests {
             ),
             Err(KeyletError::InvalidInput { .. })
         ));
+    }
+
+    /// Owner answer Q1 / P1-2: a v1 sponsor (it answers only `KEYLETPAIR1` probes) is refused
+    /// before connecting, with the update message.
+    #[test]
+    fn an_old_sponsor_is_refused_with_the_update_message() {
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = udp.local_addr().unwrap().port();
+        let code = WordCode::generate().unwrap();
+        let name = lan_instance_name(&code);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop2 = Arc::clone(&stop);
+        std::thread::spawn(move || {
+            let _ = udp.set_read_timeout(Some(Duration::from_millis(100)));
+            let mut buf = [0u8; 128];
+            while !stop2.load(Ordering::SeqCst) {
+                if let Ok((n, from)) = udp.recv_from(&mut buf) {
+                    let want = [MAGIC_V1, name.as_bytes()].concat();
+                    if buf[..n] == want[..] {
+                        let mut reply = want;
+                        reply.extend_from_slice(&1u16.to_be_bytes());
+                        let _ = udp.send_to(&reply, from);
+                    }
+                }
+            }
+        });
+        let j = joiner();
+        let joining = start_joiner_on(
+            code.as_str().to_owned(),
+            j.keys,
+            j.record,
+            "macOS".into(),
+            loopback(port),
+        )
+        .unwrap();
+        let st = wait_for(&joining, PairPhase::Confirm);
+        stop.store(true, Ordering::SeqCst);
+        assert_eq!(st.phase, PairPhase::Failed);
+        assert_eq!(
+            st.error.as_deref(),
+            Some("Update Keylet on the other device first.")
+        );
+        assert!(st.sas.is_empty());
+    }
+
+    /// Owner answer Q1 / P1-2: a v1 joiner (probes `KEYLETPAIR1`, sends msg3 and its v1 Hello
+    /// back to back) reaches the handshake, and the v2 sponsor refuses it with the update
+    /// message and shows no emoji.
+    #[test]
+    fn an_old_joiner_is_refused_by_the_sponsor_with_the_update_message() {
+        let a = sponsor_vault();
+        let (sponsor, port) =
+            start_sponsor_on(&a.vault, a.keys.clone(), "macOS".into(), 0).unwrap();
+        let code = WordCode::parse(&sponsor.code().unwrap()).unwrap();
+
+        // Discovery the v1 way.
+        let udp = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        udp.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let probe = [MAGIC_V1, lan_instance_name(&code).as_bytes()].concat();
+        udp.send_to(&probe, (Ipv4Addr::LOCALHOST, port)).unwrap();
+        let mut buf = [0u8; 128];
+        let (n, _) = udp.recv_from(&mut buf).unwrap();
+        assert_eq!(n, probe.len() + 2, "a v2 sponsor still answers v1 probes");
+        let tcp = u16::from_be_bytes([buf[n - 2], buf[n - 1]]);
+
+        // The handshake the v1 way.
+        let j = joiner();
+        let dk = keys_from_blob(&j.keys).unwrap();
+        let id = DeviceRecord::decode(&j.record).unwrap().device_id;
+        let (mut hs, msg1) = Handshake::scanner(
+            code.prs(),
+            false,
+            &dk,
+            HelloFields::from_keys(&dk, id, "macOS"),
+        )
+        .unwrap();
+        let mut stream = TcpStream::connect((Ipv4Addr::LOCALHOST, tcp)).unwrap();
+        write_frame(&mut stream, &msg1).unwrap();
+        let msg2 = read_frame(&mut stream, PRE_AUTH_MAX).unwrap();
+        let msg3 = hs.handle(&msg2).unwrap().remove(0);
+        let hello_v1 = hs.v1_hello_frame_for_tests().unwrap();
+        write_frame(&mut stream, &msg3).unwrap();
+        write_frame(&mut stream, &hello_v1).unwrap();
+
+        let st = wait_for(&sponsor, PairPhase::Confirm);
+        assert_eq!(st.phase, PairPhase::Failed, "{st:?}");
+        assert_eq!(
+            st.error.as_deref(),
+            Some("Update Keylet on the other device first.")
+        );
+        assert!(st.sas.is_empty());
+        assert!(sponsor.joiner_record().is_none());
     }
 
     #[test]

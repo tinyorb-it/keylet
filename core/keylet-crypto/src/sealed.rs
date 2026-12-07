@@ -49,6 +49,10 @@ pub enum SealedKind {
     Share = 0x14,
     /// Admin key sealed to the recovery key.
     RecoveryAdmin = 0x15,
+    /// Pairing v2: the Welcome sealed to the joiner's device KEM key (ADR 0013 §4.1).
+    PairingWelcome = 0x16,
+    /// Pairing v2: the joiner's device record sealed to the sponsor's device KEM key.
+    PairingJoinerRecord = 0x17,
 }
 
 impl SealedKind {
@@ -60,6 +64,8 @@ impl SealedKind {
             0x13 => Self::RecoveryVk,
             0x14 => Self::Share,
             0x15 => Self::RecoveryAdmin,
+            0x16 => Self::PairingWelcome,
+            0x17 => Self::PairingJoinerRecord,
             other => return Err(Error::UnknownKind(other)),
         })
     }

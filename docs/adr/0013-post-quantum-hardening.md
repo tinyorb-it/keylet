@@ -1,6 +1,6 @@
 # ADR 0013 — Post-quantum hardening
 
-Status: **Proposed — needs owner decisions and an independent security review** (2026-12-07). Design only, no product code. Builds on CRYPTO §3–§10 and §14 Q1 (why X-Wing), ADR 0003 (§5 admin key, §9 pairing, §11 Welcome, §12 rotation, §14 mailbox), ADR 0006/0007 (extension channel), ADR 0008 (device ops, control messages) and ADR 0009 (Agent Bridge).
+Status: **Accepted with changes, per phase (independent review 2026-12-07, see the last section).** Phase 1: **approved to build** with fixes B1–B2. Phase 2: **approved to build** with fix B3. Phase 3: **spike approved; build not yet**, it needs the spike results and a short re-check of §4.4 as amended (fixes B4–B7, owner questions O1–O3). Phase 4: **approved to build** after its spike, with fix B8. Phase 5: **approved to build**. Design only, no product code. Builds on CRYPTO §3–§10 and §14 Q1 (why X-Wing), ADR 0003 (§5 admin key, §9 pairing, §11 Welcome, §12 rotation, §14 mailbox), ADR 0006/0007 (extension channel), ADR 0008 (device ops, control messages) and ADR 0009 (Agent Bridge).
 
 ## 1. Goal and the two kinds of quantum threat
 The owner wants Keylet to be as safe as it can be against future quantum computers, and above all against **"record now, decrypt later"**: someone stores Keylet traffic or server data today and opens it once a large quantum computer exists. Vault data must stay secret for decades.
@@ -43,25 +43,32 @@ Symmetric parts are already fine: every vault, op, item, mailbox and local wrap 
 
 **Correction to the lead's premise.** "Solve the discrete logs, then brute-force the code offline" is not how CPace falls. Because the generator is a hash of the code, every guessed code needs **its own** quantum discrete log (quantum-annoying, §2). So:
 - QR path (128-bit secret): about 2^127 quantum discrete logs. Never.
-- 6-word code over BLE: up to 2^62. 6-word code over the LAN fallback: the mDNS name leaks the first word, leaving about 2^51.7.
-- At an optimistic one discrete log per second per machine, 2^51.7 is about 10^8 machine-years.
+- 6-word code: it always runs over the home network (the only pairing transport built, `keylet-ffi::pairing`; BLE takes the QR secret only), and the discovery probe leaks the first word, leaving about 2^51.7. *(Review: the earlier "6-word code over BLE: up to 2^62" describes a path that doesn't exist.)*
+- At an optimistic one discrete log per second per machine, 2^51.7 is about 10^8 machine-years **for an attacker who runs one classical-style discrete log per guess**. The generator includes the per-session `sid` (checked in `keylet-pair::cpace::calculate_generator`), so nothing is shared between recorded sessions.
+- *(Review.)* A fully quantum attacker can run Grover's search over the five unknown words with Shor's discrete log inside each step: about 2^26 *sequential* runs of a coherent discrete-log circuit. Far beyond any projection, but much less than 10^8 machine-years, and not covered by the Eaton–Stebila proof (classical queries).
 
-That is a cost estimate, not a guarantee for decades: the proof is in the generic group model, discrete-log costs keep falling, and an implementation slip could remove the per-guess cost. Fixing it is cheap and closes the only path by which VK and ASK cross devices without a post-quantum KEM. So it stays priority 1, framed as defence in depth.
+That is a cost estimate, not a guarantee for decades: the proof is in the generic group model with classical queries, discrete-log costs keep falling, and an implementation slip could remove the per-guess cost. Fixing it is cheap and closes the only path by which VK and ASK cross devices without a post-quantum KEM. So it stays priority 1, framed as defence in depth.
 
 **Record now, decrypt later:** yes.
 
 **Fix: seal the Welcome to the joiner's X-Wing key.** The joiner's `DKPK` (1216 bytes) is already in its Hello. The sponsor sends Welcome frame 1 as
 ```
 frame1 = Sealed(kind 0x16, suite 0x01, to DKPK_joiner, plaintext = Welcome CBOR (ADR 0003 §11),
-                ctx_aad = "keylet/v2/welcome" ‖ vault_id ‖ joiner device_id ‖ T_final)
+                ctx_aad = "keylet/v2/welcome" ‖ sponsor device_id ‖ joiner device_id ‖ T_final)
 ```
-inside the CPace channel as today, so the two layers stack: a recorder needs to break CPace **and** X-Wing. `T_final` binds it to this one session, so a Welcome can't be replayed into another pairing.
+inside the CPace channel as today, so the two layers stack: a recorder needs to break CPace **and** X-Wing. `T_final` binds it to this one session, so a Welcome can't be replayed into another pairing. *(Review fix B1: the draft put `vault_id` in `ctx_aad`, but the joiner doesn't know the vault id until it has opened the Welcome, so it could never rebuild the AAD. Both device ids come from the Hellos. After opening, the joiner checks the Welcome's `vault_id` against the export as today.)*
 
-**How the joiner's key is authenticated.** The Hello travels inside the CPace channel, so changing it needs the code (one online guess, then the code burns). Both users then compare the emoji SAS, which covers `T_final` and so both Hellos in full. A passive recorder can't change anything. A real-time attacker, even with a quantum computer, gets one online guess and must answer within the protocol timeout, which no discrete-log budget fits. So `DKPK_joiner` is as authentic as the pairing itself. The Hello's Ed25519 signature adds nothing here and isn't relied on.
+**How the joiner's key is authenticated.** The Hello travels inside the CPace channel, so changing it needs the code (one online guess, then the code burns). A passive recorder can't change anything. A real-time attacker, even with a quantum computer, gets one online guess and must answer within the protocol timeout, which no discrete-log budget fits. So against anyone who doesn't know the code, `DKPK_joiner` is as authentic as the pairing itself. The Hello's Ed25519 signature adds nothing here and isn't relied on.
+
+**The SAS, fixed (review fix B2).** The emoji are meant to stop someone who *saw the code* (ADR 0003 §9). Today they don't: the displayer sends its Hello after it has seen the scanner's, so a man in the middle who knows the code can try about 2^24 Hellos of its own (new keys, or a different platform string) until both sessions show the same four emoji. That takes seconds. Pairing v2 makes the SAS a commit-then-reveal exchange:
+- Every Hello gains key 8 = `rand(32)`, a fresh nonce.
+- Channel frames become: displayer → scanner `commit = SHA-256("keylet/v2/pair/hello-commit" ‖ helloB)`; scanner → displayer `helloA`; displayer → scanner `helloB`. The scanner aborts unless `helloB` matches `commit`. The Welcome follows as before (frame numbers shift by one).
+- So the side that speaks last committed before it saw the other's Hello, and the side that speaks first can't predict the reply. A code-holding attacker then matches the emoji with probability 2^-24 per attempt, and each attempt burns a code.
+- `T_final` and the SAS derivation are unchanged, with labels moved to `keylet/v2/pair/…`.
 
 **BLE and QR.** BLE is only a transport; nothing changes. `svc_uuid` is derived from the 128-bit QR secret only (checked in `keylet-pair::code`), so it isn't a guessing oracle. The LAN fallback uses the same handshake. QR flag bit 2 = "displayer speaks pairing v2", so the scanner knows before connecting.
 
-**Also sealed:** the joiner's metadata (name, platform, model, now plaintext inside the channel) is sealed to the sponsor's `DKPK`, kind 0x17 with the same `ctx_aad` shape. Low value, nearly free.
+**Also sealed:** the joiner's record frame (name, platform, model and KDF parameters, now plaintext inside the channel) is sealed to the sponsor's `DKPK`, kind 0x17, `ctx_aad = "keylet/v2/joiner-record" ‖ joiner device_id ‖ sponsor device_id ‖ T_final`. Low value, nearly free. The sponsor still accepts it only if its device id and public keys (now four, with `DPK_pq`) equal the joiner's Hello.
 
 **Wire changes.** The Hello gets key 6 = pairing protocol version (2). Welcome frame 1 becomes a Sealed box (about 1.1 KB more; a Welcome with RPK goes from about 1.5 KB to about 2.7 KB, still small for BLE). New sealed kinds 0x16 and 0x17. Export and bulk transfer are unchanged (under OLK, from VK).
 
@@ -101,27 +108,40 @@ Removal is undone, silently, forever. The same works for `device_remove` (denial
 
 **Fix A: hybrid device signing keys (Ed25519 + ML-DSA-65).**
 - `ξ = HKDF(DSK_seed, salt = vault_id, info = "keylet/v2/dsk-mldsa65", 32)`, then FIPS 204 `ML-DSA.KeyGen_internal(ξ)`. `DPK_pq` is 1952 bytes. The 96-byte device-key blob doesn't change, so no platform keystore migration.
-- **Hybrid signature** (AND, both must verify): `HSig := alg u8 ‖ sig_ed25519[64] ‖ sig_mldsa65[3309]`, both over `M = label_v2 ‖ alg ‖ SHA-256(content)`, with `label_v2` (e.g. `"keylet/v2/op-sig"`) also passed as ML-DSA's context string. v2 labels differ from v1, so stripping the ML-DSA half never yields a valid v1 signature (no downgrade).
-- **Registration:** at its first unlock after the upgrade, each existing device authors `device_pq_bind` (op kind 0x19): `{0: device_id, 1: DPK_pq}`, signed with `HSig`, which proves possession of both halves. New devices carry `DPK_pq` in `device_add` (new body key 7) and in the Hello (key 7). **Two different binds for one device** void each other, and that device must be paired again. A forger can deny service that way but never wins a key.
-- **Where `HSig` replaces Ed25519:** every op (`SignedOp`), the export/snapshot signature, the pairing Hello, the §9.2 membership proof, and the ADR 0008 control messages (LockAll, `wiped`).
-- **Cost.** 3 373 B per op instead of 64. A typical op grows about tenfold. A day of edits is a few tens of KB. A 5 000-login import, if written as one op per login, is about 16.5 MB more upload. Compaction folds stable ops into the base, so storage stays bounded, and the base is covered by one export signature. ML-DSA-65 signing and verifying take well under a millisecond on current phones (to be measured in the Phase 3 spike). Q3 asks whether item ops should carry it too (recommended) or only ops that give power.
+- **Hybrid signature** (AND, both must verify): `HSig := alg u8 ‖ sig_ed25519[64] ‖ sig_mldsa65[3309]` (3 374 B), both over `M = label_v2 ‖ alg ‖ SHA-256(content)`, with `label_v2` (e.g. `"keylet/v2/op-sig"`) also passed as ML-DSA's context string. ML-DSA is the pure (not HashML-DSA), hedged (randomized) variant of FIPS 204. Ed25519 stays `verify_strict`. v2 labels differ from v1, so stripping the ML-DSA half never yields a valid v1 signature (no downgrade).
+- **Registration (review fix B4):** at its first unlock after the upgrade, each existing device authors `device_pq_bind` (op kind 0x19). Until every device is v3 this is a **v1 op** (old decoders must still verify its Ed25519 signature, or they would drop it and stall that author's sequence). Body `{0: device_id, 1: DPK_pq, 2: pop}`, where `pop` = ML-DSA-65 over `"keylet/v2/pq-bind" ‖ vault_id ‖ device_id ‖ DPK ‖ DPK_pq` (proof of possession). The op's own Ed25519 signature binds it to DSK. New devices carry `DPK_pq` in `device_add` (new body key 7) and in the Hello (key 7). **Two different binds for one device** void each other, and that device must be paired again. A forger can deny service that way but never wins a key.
+- **Where `HSig` replaces Ed25519:** every op (`SignedOp`), the export/snapshot signature, the pairing Hello, the §9.2 membership proof, the ADR 0008 control messages (LockAll, `wiped`) and **the mailbox segment signature** (`"keylet/v1/mb-seg-sig"`, ADR 0003 §14; review fix B5: segments carry the writer's version vector, which feeds acknowledgements and so compaction, and they are the only "published version" signal today).
+- **Equivocation (review):** once HSig is in use, two records for one `(device, seq)` count as equivocation only if their *Op bytes* differ. A quantum forger can re-sign a real op (new Ed25519 bytes), and that must not get an honest device flagged.
+- **Cost.** 3 374 B per op instead of 64. A typical op grows about tenfold. A day of edits is a few tens of KB. A 5 000-login import, if written as one op per login, is about 16.5 MB more upload. Compaction folds stable ops into the base, so storage stays bounded, and the base is covered by one export signature. ML-DSA-65 signing and verifying take well under a millisecond on current phones (to be measured in the Phase 3 spike). Q3 asks whether item ops should carry it too (recommended) or only ops that give power.
 
 **Fix B: a fresh hybrid admin key (Ed25519 + SLH-DSA).**
 - **Why fresh:** the old ASK seed went through every past Welcome, so a key derived from it inherits that exposure.
 - **Why SLH-DSA:** admin ops are rare (a few a year), the admin key is the vault's root of trust for decades, and SLH-DSA rests only on hash functions, so the lattice news doesn't touch it. SLH-DSA-SHA2-128s: public key 32 B, signature 7 856 B. Signing is slow (expected hundreds of ms on a phone); verifying is fast. If the spike measures over 2 s on the slowest supported phone, use 128f (17 088 B, fast signing). Q4 offers ML-DSA-65 or both.
-- **`ASK2`** = `rand(32)`. Ed25519 and SLH-DSA keys come from it by HKDF with separate labels. `APK2 = ed_pk ‖ slh_pk` (64 B).
-- **`admin_rotate` op (kind 0x1A),** authored at a master-password unlock. It reuses the ADR 0003 §13 machinery: the author already runs each device's Argon2 for a password change. It carries `APK2`, a signature by the old ASK (Ed25519), a signature by ASK2 (hybrid), and per active device `Sealed(0x11-style, to DKPK_B, admin_wrap_B(ASK2))` plus that device's `admin_rk_wrap` to RPK.
-- **A device starts trusting `APK2` only after it has opened its own wrap of ASK2 at a password unlock and the key matches.** A quantum forger can sign a fake rotate but can't produce a wrap that opens under the device's password-derived key, so a forged rotate never takes effect. Devices pin `APK2` in their header (like the genesis anchor), and joiners get it inside the sealed Welcome.
-- **Bonus:** removed devices never receive ASK2. Once the switch below is on, this also closes ADR 0003 §5's accepted limit (a removed device that knows the password can keep removing devices).
+- **`ASK2`** = `rand(32)`. Ed25519 and SLH-DSA keys come from it by HKDF with separate labels: `HKDF(ASK2, salt = vault_id, info = "keylet/v2/admin-ed25519", 32)` and `HKDF(ASK2, salt = vault_id, info = "keylet/v2/admin-slh128s", 48)` split into `SK.seed ‖ SK.prf ‖ PK.seed` for FIPS 205 `slh_keygen_internal`. `APK2 = ed_pk ‖ slh_pk` (64 B).
+- **`admin_rotate` op (kind 0x1A) is a password change to the same password (review fix B6).** It is authored at a master-password unlock and reuses ADR 0003 §13 entirely: per recipient a fresh `salt_pw'`, `LUK_B'`, `admin_wrap_B'(ASK)` **and** `admin_wrap2_B'(ASK2)`, all in one `Sealed(0x11, to DKPK_B)` delivery; the same applied marker `(hlc, author, seq)`; the same "counts" rule (admin signature under the old APK, author trusted, seq ≤ `cut_all(author)`). It also carries `APK2` and a hybrid signature by ASK2 over the op. It does **not** carry `admin_rk_wrap`: each device seals ASK2 to RPK itself once it has opened its wrap, so no extra RPK-sealed copy of ASK2 sits on the server.
+  - *Why one family:* a later password change that wraps only the old ASK would otherwise replace B's header under a new password, leaving B's ASK2 wrap under a password nobody types again.
+  - From the first `admin_rotate` that counts, **every password change must carry both wraps**; a device that has accepted APK2 refuses to apply a change without the ASK2 wrap (it moves its marker and keeps its password, as for a bad payload today).
+  - **Gate:** `admin_rotate` is authored only when every active device has published v3 (§4.7 rule 3). A v2 device would treat it as `Other`, keep the old ASK and could later clobber the others' ASK2 wraps.
+  - **Concurrent rotates:** the one with the highest `(hlc, author, seq)` among those that count is *the* APK2, as for password changes; every device ends up with that winner's wrap. A later rotation (APK3…) must be signed by the current APK2, so the admin keys form a chain from the genesis APK that a joiner checks from the export.
+- **A device starts trusting `APK2` only after it has opened its own wrap of ASK2 at a password unlock and the key matches.** A quantum forger *who doesn't know the master password* can sign a fake rotate but can't produce a wrap that opens under the device's password-derived key, so such a rotate never takes effect. (Someone who knows the password and holds the old ASK could, which is why the "counts" rule above is the key-op rule: a removed device's rotate is void.) A wrap that opens but doesn't match APK2 is shown as an alert, and that device never publishes "accepted". Devices pin `APK2` in their header (like the genesis anchor), and joiners get it inside the sealed Welcome. Note that the pin gates only what this device *authors*: whether an admin op *counts* is computed from the log (the winning APK2), the same on every replica.
+- **Bonus, corrected by the review:** devices removed **before** the rotation never receive ASK2, so once the switch is on they lose ADR 0003 §5's removal power. A device removed **after** the rotation holds ASK2 in its own `admin_wrap2`, so the accepted limit comes back for it until the next `admin_rotate` (see the review's owner question O3).
+- **After the switch, the Welcome carries ASK2 only** (key 9 holds ASK2, plus the APK chain in the export); the old ASK is never sent again.
 
-**Fix C: the switch that retires Ed25519-only signatures (`pq_required`, op kind 0x1B).** Signed with `HSig` under APK2 once every active device has (a) published protocol v3, (b) bound `DPK_pq` and (c) accepted APK2. It lists, per device, `s_X` = its highest seq at that point. After it:
+**Fix C: the switch that retires Ed25519-only signatures (`pq_required`, op kind 0x1B).** Signed with `HSig` under APK2 once every active device has (a) published protocol v3, (b) bound `DPK_pq` and (c) accepted APK2, each as a signed record in the log (§4.7 rule 3). Body: `{0: H(APK2), 1: {device_id: s_X}}`. After it:
 - an Ed25519-only signature (op or admin) counts only for records with `seq ≤ s_X` of their author;
 - everything newer must carry `HSig` and the APK2 admin signature.
 
-It is order-free (a per-author seq, no clock). It is safe against forged "old" records because the switch is only authored once every active device has acknowledged everything up to `s_X` (ADR 0003 §6 causal stability), and a record at or below a device's version vector is a duplicate and ignored. Joiners after the switch get a base signed with `HSig`.
+It is order-free (a per-author seq, no clock). Review fix B7 makes the cutoffs exact:
+- **Which devices.** The map lists **every device the registry knows** (active, removed, lost), not only active ones. A device not in the map has `s_X = 0`. *Why:* otherwise a quantum forger writes Ed25519-only records for a removed device's DPK at seqs some replica hasn't seen yet.
+- **Which seq.** `s_X = f_X − 1`, where `f_X` is the first HSig-signed record of X (a v3 device signs HSig from the moment it sees every active device at v3, and never goes back). For a removed device, `s_X` = the lowest version-vector entry for X among active devices. The switch is authored only when every active device has acknowledged every X up to `s_X`, and each active X has an HSig record the author holds. *Why:* a plain "highest seq now" voids an honest device's Ed25519-only edits written before it heard of the switch.
+- **Late records.** After the switch, an Ed25519-only record arriving from sync is **dropped without flagging**, whatever its seq: at or below `s_X` it is already held (or compacted, which counts as held: seq ≤ VV), above it it is void. Ed25519-only records are accepted only from this device's own store or inside an HSig-signed export.
+- **Two switches.** `pq_required` is valid only if `H(APK2)` names the winning APK2. If several are valid, `s_X` is the **maximum** per device (every listed value was held by everyone when it was authored, so the maximum is safe; the minimum would void records already applied).
+- **Effect on arrival.** Applying the switch re-runs validation like a retraction (ADR 0003 §5). Side effects already taken before the switch arrived (a `vk_grant` to a device whose forged add counted) can't be undone; see the review's accepted risk R2.
+
+Joiners after the switch get a base signed with `HSig`.
 
 **Migration and old devices.**
-- **Wire.** Op `v = 2` (key 0) with `HSig`. Old decoders reject it, so v2 ops are written only once every active device's published protocol version (the ADR 0008 mechanism) is ≥ 3. Until then devices write v1 ops, and admin ops are signed by **both** the old ASK (for old readers) and ASK2.
+- **Wire.** Op `v = 2` (key 0) with `HSig`. Old devices don't merely fail to decode it: they split off the last 64 bytes as an Ed25519 signature, the check fails, and the record is **dropped and never counted**, which stalls that author's sequence on the old device for good. So v2 ops are written only once every active device's published protocol version is ≥ 3. *(Review: the "ADR 0008 mechanism" is not a published version; ADR 0008 S5 and ADR 0010 §4 say none exists. Phase 2 must add one, §4.7 rule 3.)* Until then devices write v1 ops, and admin ops are signed by **both** the old ASK (for old readers) and ASK2.
 - **Old devices** ignore `device_pq_bind`, `admin_rotate` and `pq_required` as `OpKind::Other` (kept and forwarded, as ADR 0010 relies on), so nothing breaks before the switch. The switch can't be turned on while one is active. The Devices list shows "Needs an update for quantum-safe signatures", and the owner either updates or removes it (Q5).
 - **Existing signed state** (the log, compacted bases, exports) stays valid under the per-seq grandfather rule.
 
@@ -129,7 +149,7 @@ It is order-free (a per-author seq, no clock). It is safe against forged "old" r
 - `ml-dsa =0.1.2` (RustCrypto, 2026-10-31; already in `Cargo.lock` through `ssh-key 0.7.0`). **Unaudited** by its own README.
 - `slh-dsa =0.2.0` (RustCrypto, released 2026-12-03, four days ago; re-check before pinning). **Unaudited.**
 - Cross-check vectors in tests against `libcrux-ml-dsa =0.0.12` (Cryspen; field arithmetic, NTT and serialisation formally verified with hax; pre-1.0) and the NIST ACVP vectors.
-- Ed25519 stays `ed25519-dalek` (audited), so the hybrid is never weaker than today.
+- Ed25519 stays `ed25519-dalek` (audited), so the hybrid is never weaker than today. *(Review:)* bump `curve25519-dalek` to `=5.1.0` (RUSTSEC-2026-0620, wrong results in the AVX-512 backend; the tree is on 5.0.0, and is affected only if built with that backend or `target-cpu=native` on AVX-512, which no build script here does) and add a CI check that the backend cfg is never `avx512`.
 
 ### 4.5 Sync transport TLS — corrected: two transports, both classical today
 - **Mailbox HTTPS (built).** Windows/Linux use rustls with the ring provider, which has no ML-KEM (`ALL_KX_GROUPS = X25519, SECP256R1, SECP384R1` in rustls 0.23.46). The aws-lc-rs provider has `X25519MLKEM768` (first in the list with the `prefer-post-quantum` feature). Apple's URLSession on OS 26 offers X25519MLKEM768 by default; Android's stack is to be checked. The server end is the operator's proxy: Caddy built with Go 1.24+ already negotiates X25519MLKEM768.
@@ -144,7 +164,7 @@ It is order-free (a per-author seq, no clock). It is safe against forged "old" r
 None of that opens a vault. Worth doing because it is configuration, not protocol work. Priority: low but cheap.
 
 **Fix.**
-- Desktop: switch to `rustls =0.23.46` with `aws_lc_rs` and prefer `X25519MLKEM768`, keeping classical groups for self-hosted servers whose proxy is older. The earlier reason for ring was aws-lc's build tooling (cmake); re-check, Q7.
+- Desktop: switch to `rustls` (≥ 0.23.46, which fixes RUSTSEC-2026-0349, a ServerHello downgrade to classical key exchange; 0.23.48 is current) with `aws_lc_rs` and prefer `X25519MLKEM768`, keeping classical groups for self-hosted servers whose proxy is older. The earlier reason for ring was aws-lc's build tooling (cmake); re-check, Q7. *(Review:)* the desktop also enables rustls `tls12`; TLS 1.2 has no hybrid group, so a server that only speaks 1.2 is silently classical. Drop `tls12` unless a supported proxy needs it, and log the negotiated group in diagnostics.
 - iroh, when built: PQ-only between Keylet peers. Both ends are Keylet, so there is nothing to stay compatible with.
 - SELF_HOSTING.md: say which proxies negotiate PQ.
 - Wire and format: none.
@@ -163,7 +183,11 @@ Sealed2 := "TS" ‖ 0x01 ‖ kind ‖ suite 0x02 ‖ ct_f[15744] ‖ enc_xwing[1
 ```
 RFC 9180's key schedule holds if either the KEM or the PSK is secure, so the box opens only for someone who breaks X25519, ML-KEM **and** plain LWE. The key pair `(FSK, FPK)` comes from RK through HKDF, like RSK today. So the Recovery Kit stays 29 characters and the same 128-bit secret.
 
-**Cost.** FPK 15 632 B in synced vault state, once. Each backup gains 15.7 KB against a 50 MB cap. Encapsulation takes a few ms. Restore runs one more decapsulation.
+**Publishing FPK (review fix B8).** FPK (and RPK, whose `recovery_rotate` op 0x15 is still a reserved no-op) reaches other devices in an op that carries an **admin signature** (APK2 once it exists), authored at the Kit commit, which already needs the master password. *Why:* whoever can replace FPK/RPK in synced state redirects every later backup to a key they hold; with only a device signature, a quantum forger with a past vault key could do that. FPK travels in the export (pinned by hash in the Welcome), not in the Welcome itself, which stays small for BLE.
+
+**Which FrodoKEM (review).** For a long-lived key that receives many encapsulations, it must be the salted **FrodoKEM** of ISO/IEC 18033-2 and the current FrodoKEM spec, not **eFrodoKEM** (ephemeral keys only). The sizes in this section are the round-3 ones; the spike takes the exact sizes from the crate and the ISO text and fixes the length checks from them.
+
+**Cost.** FPK 15 632 B in synced vault state, once. Each backup gains about 15.7 KB against a 50 MB cap. Encapsulation takes a few ms. Restore runs one more decapsulation.
 
 **Why not more.**
 - **Device keys stay X-Wing.** Their seals (0x10, 0x11, 0x16) either sit under OLK as well, or travel once over a pairing channel. Adding 15.6 KB to every device record and Hello isn't worth it (Q6).
@@ -190,7 +214,7 @@ RFC 9180's key schedule holds if either the KEM or the PSK is secure, so the box
 **Rules from here on.**
 1. **Every signature is an `HSig`-style block** starting with an `alg` byte (0x01 Ed25519, 0x02 Ed25519+ML-DSA-65, 0x03 Ed25519+SLH-DSA-128s). The verifier's policy says which `alg` it accepts for which object, and it accepts no less than that.
 2. **Every key in a device record or anchor is `alg ‖ bytes`.** A device can hold several, so the record can gain keys without becoming a new format.
-3. **No in-band negotiation.** What a writer uses comes from the readers' signed device records (published protocol version and supported suites, the ADR 0008 mechanism), never from a message an attacker could edit. Writers use the newest suite every active reader supports. Readers keep every old suite decrypt-only, forever (backups are long-lived).
+3. **No in-band negotiation.** What a writer uses comes from the readers' signed device records (published protocol version and supported suites), never from a message an attacker could edit. *Review fix B3:* no such record exists today (ADR 0008's v2 hello is an ephemeral mailbox segment; ADR 0010 §4 notes the gap). Phase 2 adds a `device_caps` op (kind 0x1C, authored by the device about itself, `{0: protocol u16, 1: [suite], 2: [alg]}`, latest by seq wins, monotone: a lower version than one already published is ignored). It lives in the log, so `pq_required`'s conditions can be checked by every replica, and it is what ADR 0008 S5 and ADR 0010 §4 were missing. Writers use the newest suite every active reader supports. Readers keep every old suite decrypt-only, forever (backups are long-lived).
 4. **A suite or algorithm switch rolls out the same way each time:** ship read support → wait until every active device publishes it → write it → a signed policy op (like `pq_required`) retires the old one for new records.
 5. **Re-keying a vault.**
    - VK rotation (ADR 0003 §12) already re-keys everything symmetric going forward.
@@ -210,12 +234,13 @@ RFC 9180's key schedule holds if either the KEM or the PSK is secure, so the box
   - The vault is also wrapped under the master password (Argon2id), which a quantum computer doesn't help with.
 
   Stated plainly in THREAT_MODEL: "A stolen, powered-off disk image whose OS encryption is broken could, with a future quantum computer, unlock quick-unlock wraps; the master-password wrap is unaffected." The Android Keystore wrap is AES: unaffected.
+- **SSH keys (ADR 0011; added by the review).** Ed25519, ECDSA and RSA keys the person stores or generates (`keylet-vault::ssh`). Same reasoning as passkeys: the servers that trust them decide the algorithm, and the private keys sit inside the vault under symmetric keys. OpenSSH's PQ work so far is in key exchange (`mlkem768x25519-sha256`), not in user keys.
 - **TOTP, HMAC, Argon2id:** symmetric, unaffected.
 
 ## 5. Threat table
 | # | Asset / path | Attacker needs | HNDL? | Today | After | Phase |
 |---|---|---|---|---|---|---|
-| 1 | Welcome (VK, ASK, `pw_verify`) | recorded pairing + ~2^52–2^62 quantum DLs (6 words), 2^127 (QR) | Yes | CPace only | CPace **and** X-Wing | 1 |
+| 1 | Welcome (VK, ASK, `pw_verify`) | recorded pairing + ~2^52 quantum DLs, or ~2^26 sequential Grover-over-Shor steps (6 words); 2^127 (QR) | Yes | CPace only | CPace **and** X-Wing | 1 |
 | 2 | Extension traffic (passwords) | a capture of local IPC + a QC | Only for leaked captures | X25519 | + ML-KEM-768 | 5 |
 | 3 | Agent Bridge | — | — | no secrets on it | unchanged | — |
 | 4a | Forged `device_add`, `password_change`, `wipe` | a past vault key + a QC **at attack time** | No | Ed25519, irrevocable ASK | Ed25519 + SLH-DSA, fresh ASK2, `pq_required` | 3 |
@@ -263,3 +288,102 @@ Each phase gets its own security review before release. The independent review t
 - Crates checked on crates.io 2026-12-07: `ml-dsa 0.1.2`, `slh-dsa 0.2.0`, `frodo-kem 0.1.0`, `frodo-kem-rs 0.10.0`, `libcrux-ml-dsa 0.0.12`, `hpke 0.15.1/0.15.2`, `rustls 0.23.46`, `iroh 1.6.0` (default `tls-ring`; `pq-only-key-exchange` example); npm `@noble/post-quantum 0.7.1`.
 
 **Owner answers, 2026-12-07:** all nine questions answered as recommended above. Next: an independent security review before any code.
+
+## Review, 2026-12-07
+Independent adversarial review of this ADR before any code, by a reviewer who did not write it. Read with CRYPTO (all), ADR 0003 (§2, §5, §6, §9, §11–§14), 0006, 0007, 0008, 0009, 0010, 0011, the code in `keylet-crypto`, `keylet-pair`, `keylet-sync`, `keylet-vault`, `keylet-ext`, `keylet-ffi::pairing`, `keylet-platform::quick`, and `core/Cargo.lock` / `web/desktop/src-tauri/Cargo.lock`. Crate versions and advisories were checked live on crates.io, npm and the RustSec database on 2026-12-07.
+
+**Verdict.** The direction is right and the priorities are right: seal the Welcome first, then hybrid signatures with a fresh admin key, then FrodoKEM for the long-lived backup. Eight issues block, all now written into the design text above (marked "review fix Bn"). The owner's nine answers stand, with two refinements (Q2 and Q8 below) and three new questions (O1–O3).
+
+### What was checked, point by point
+1. **Pairing.**
+   - *Key binding:* against anyone without the code, `DKPK_joiner` is bound by CPace key confirmation: the Hello is inside the AEAD channel keyed from `K` with `aad` over `T`. Holds for the QR (BLE) and 6-word (LAN) paths, which share the state machine. **The SAS did not bind it** against someone who saw the code: the displayer's Hello is chosen after the scanner's, so a man in the middle grinds 2^24 Hellos in seconds (pre-existing in ADR 0003 §9, but this ADR relied on it). Fixed by B2.
+   - *AAD:* the draft's `ctx_aad` held `vault_id`, which the joiner can't know before opening (`welcome_vault_id` reads it from the Welcome). Fixed by B1.
+   - *Cost of breaking CPace:* "one discrete log per guess" is right, and per session (the generator hashes `sid`), so recorded sessions don't share work. The LAN leak of the first word is right (2^51.7 left). Two corrections, now in §4.1: the 6-word code never runs over BLE, and a Grover-over-Shor attacker needs about 2^26 sequential coherent discrete logs, not 10^8 machine-years. Still far out of reach; the fix stays priority 1 for exactly this reason.
+   - *Downgrade:* safe if enforced locally. The version (Hello key 6) is inside the authenticated channel and covered by `T_final`; the QR bit only saves a round trip. An attacker without the code can't change either. Rules P1-1 to P1-4 below make it testable.
+2. **Hybrid signatures.**
+   - *Seed-derived ML-DSA:* sound. Shor gives the Ed25519 scalar (`SHA-512(seed)[0..32]`, clamped), not the seed; HKDF-SHA-256 with its own label and `vault_id` salt is properly separated from Ed25519's SHA-512 use of the seed. **But** it inherits every past *classical* exposure of the seed. The Apple development stopgap kept the 96-byte blob in a `0600` file next to the vault (ADR 0003 §1), which Time Machine or a folder copy can carry. A fresh random ML-DSA seed would heal such an undetected exposure once the switch is on; a derived one can't. Owner question O1.
+   - *Combiner:* a proper AND. Both halves sign the same labelled message including `alg`; v2 labels differ from v1; policy, not the `alg` byte, decides what is required. No stripping path.
+   - *Fresh admin key:* the reasoning (old ASK seed went through every Welcome) is right. The delivery had three holes: a later old-style password change could orphan the ASK2 wraps, concurrent rotates had no winner rule, and a not-updated device would ignore the rotate. Fixed by B6. The claim that a forged rotate "never takes effect" holds only against forgers who don't know the password; with the key-op "counts" rule that leaves only active devices, which already hold ASK. Corrected in §4.4.
+   - *Cutoff:* the draft's `s_X` ("highest seq at that point", active devices only) was unsafe in two ways: removed devices had no cutoff, and honest Ed25519-only edits written before a device heard of the switch were voided. Fixed by B7. After B7, old mailboxes, old epochs and records before the cutoff give a forger nothing new: validity depends on the author's seq and signature, never on which mailbox or epoch carried it, and Ed25519-only records from sync are dropped.
+   - *Missing object:* mailbox segments are Ed25519-signed and carry version vectors; added to the HSig list (B5).
+3. **Crypto-agility.** No path lets an attacker choose the suite: Sealed and Envelope bind `suite` in the AAD header, and HSig's `alg` is inside the signed message and checked against policy. "Old suites readable forever" is safe for *decryption* (backups). For *signatures*, "readable forever" is safe only with B7's per-author cutoff covering every device ever known, plus the drop rule; that is now the rule. The published capability record the rules depend on did not exist (B3).
+4. **FrodoKEM via HPKE PSK mode.** Correct as a triple hybrid. RFC 9180's schedule computes `secret = LabeledExtract(shared_secret_xwing, "secret", psk)`; with HMAC as a dual PRF (the assumption of the HPKE analysis by Alwen et al., Eurocrypt 2021), the key is secure if either the X-Wing secret or the PSK is. `psk_id = SHA-256(ct_f)` enters `key_schedule_context`, and `psk` binds `ct_f` and FPK, so the Frodo ciphertext can't be swapped; `suite 0x02` is in the AAD header. Frodo's own FO transform makes `ct_f` non-malleable. Cost figures are right for round-3 FrodoKEM-976. Two gaps: who may publish FPK (B8), and which Frodo variant (§4.6, spike rule P4-2).
+5. **Extension channel and TLS.**
+   - *ML-KEM add-on:* correct. `th` is already the HKDF salt (`keylet-ext::schedule`), so adding `kem_pk`/`kem_ct` to `th` and `ss` to `ikm` binds them, and `open2.conf` confirms the whole key. Authentication is unchanged (statics + SAS), as stated.
+   - *Overstated:* Q8's "every key exchange in Keylet is hybrid" is not true after Phase 5 either: CPace stays classical (quantum-annoying only), quick unlock uses ECIES/RSA, TLS keeps classical fallback groups for old proxies. Say instead: "every key exchange that carries vault secrets over a network is hybrid or behind a hybrid seal."
+   - *TLS:* correct that only metadata is at stake. rustls 0.23.46 already contains the RUSTSEC-2026-0349 downgrade fix; the `tls12` feature undercuts the gain (§4.5). aws-lc-sys 0.47 (via aws-lc-rs 1.19.0) is past every listed aws-lc advisory.
+6. **What can't change.** Honest. Passkeys: right, the site's algorithm. Secure Enclave and Windows Hello: right that a symmetric, hardware- or credential-bound layer sits in front (the DPAPI layer exists, `keylet-platform::quick`). Two precisions for THREAT_MODEL: name exactly which file holds the ciphertext and which store holds the public key, since the argument needs at least one of them inside OS protection; and on Windows the DPAPI layer is only as strong as the Windows sign-in secret. SSH keys were missing; added to §4.8.
+7. **Crates.** All pinned versions exist: `ml-dsa 0.1.2` (2026-10-31), `slh-dsa 0.2.0` (2026-12-03, after rc.1–rc.5 since Nov 2025), `frodo-kem 0.1.0` (2026-04-28), `frodo-kem-rs 0.10.0`, `libcrux-ml-dsa 0.0.12`, `hpke 0.15.1` (0.15.2 out 2026-11-26), `rustls 0.23.46` (0.23.48 current), `aws-lc-rs 1.19.0`, `iroh 1.6.0`, `@noble/post-quantum 0.7.1` (README: self-audited at 0.6.1, no independent audit). The RustCrypto `slh-dsa` and `frodo-kem` READMEs say "never been independently audited". `ml-dsa` had a timing advisory (RUSTSEC-2025-0144, decomposition) fixed in rc.3, which shows the class of bug to test for. **Constant time:** the ADR makes no constant-time claim, and none can be made for these crates without measurement. SLH-DSA is naturally safe (secret data only goes through hashes; tree indices come from the public message). ML-DSA (rejection loop, decomposition) and FrodoKEM (error sampling, the FO comparison) are where timing leaks live: rules P3-6 and P4-3. JavaScript can't promise constant time at all; acceptable for a local-only channel. New finding: `curve25519-dalek 5.0.0` is under RUSTSEC-2026-0620 (AVX-512 backend); not triggered by any build here, bump anyway (§4.4 crates).
+8. **What the ADR missed.**
+   - Mailbox segment signatures (B5). The published version record (B3). RPK/FPK publication (B8). SSH keys (§4.8).
+   - `p256` in `keylet-import` and `keylet-ffi` is test-only (passkey verification in `#[cfg(test)]`).
+   - The `.keylet` export and Bitwarden imports are symmetric (Argon2id, XChaCha20, AES-CBC+HMAC): unaffected.
+   - The agent channel has no cryptography (confirmed in `keylet-agent`, `keylet-agent-host`); §4.3 is right that ADR 0009 §2's "paired session key" is wrong.
+   - The server sees only opaque blobs and token hashes; its exposure is §4.5's metadata.
+   - Backups have no sender authentication (HPKE base or PSK mode): any current member can write one with BWT. Pre-existing and not quantum-specific; noted, not changed.
+
+### Blocking fixes (each written into the design text above)
+- **B1** (§4.1) Welcome and joiner-record `ctx_aad` use only values both sides know: device ids from the Hellos and `T_final`. No `vault_id`.
+- **B2** (§4.1) Commit-then-reveal Hellos with a fresh nonce, so the SAS can't be ground.
+- **B3** (§4.7 rule 3) A signed, durable, monotone `device_caps` op (0x1C) as the only source of "published protocol version and suites".
+- **B4** (§4.4 A) `device_pq_bind` is a v1 op with an ML-DSA proof of possession in its body, until every device is v3.
+- **B5** (§4.4 A) Mailbox segments are HSig-signed after the switch; equivocation compares Op bytes, not signature bytes.
+- **B6** (§4.4 B) `admin_rotate` is a password change to the same password carrying both admin wraps; gated on all devices at v3; highest-key winner; admin key chain; no `admin_rk_wrap` in the op.
+- **B7** (§4.4 C) `pq_required` lists every known device (absent = 0), `s_X = f_X − 1`, names `H(APK2)`, maximum over several, Ed25519-only records from sync dropped without flagging.
+- **B8** (§4.6) FPK/RPK published only by an admin-signed op; FPK in the export; salted FrodoKEM, not eFrodoKEM.
+
+### Accepted risks
+- **R1. Pre-quantum window.** Before `pq_required` reaches a device, a quantum forger holding a past vault key can still forge device ops. The design is safe only if the switch lands everywhere before such a machine exists. That is the ADR's premise, and the reason Phase 3 should not slip.
+- **R2. Irreversible side effects.** A forged `device_add` that counted before the switch arrived can already have received a `vk_grant`. Retraction voids the add but can't recall the key. Same window as R1.
+- **R3. Bind race.** A forger who binds a device's `DPK_pq` first forces that device to re-pair (DoS, never a key). Same window as R1.
+- **R4. Old recorded pairings** (Q2): breaking one gives that epoch's VK, the old ASK and `pw_verify` (an offline Argon2 test of the master password). The old ASK dies with Phase 3; the VK lives until the next rotation, which Phase 3 rule P3-9 now provides.
+- **R5. Unaudited PQ crates.** Each sits under an audited classical half, so a bug costs PQ protection only, never today's security. Exception to watch: a *panic* or memory-safety bug in a PQ decoder would hurt everyone; fuzz rules below.
+- **R6. Recovery Key at 128 bits** (Q9): agreed. Multi-target Grover over many harvested backups lowers the work to about 2^64 / √(number of targets), still far out of reach.
+
+### Rules and tests the build must have
+**Phase 1 (pairing v2, TLS).**
+- P1-1. A v2 device never sends an unsealed Welcome and never accepts one. The sealing happens in `keylet-pair` or `keylet-vault`, not in the platform glue. Test: a v1 frame 1 (raw Welcome CBOR) is refused by a v2 joiner; a v2 sponsor has no API that sends a raw Welcome.
+- P1-2. A peer Hello without key 6 = 2, or without the nonce (key 8), aborts with "Update Keylet on the other device". Tests both roles, both directions.
+- P1-3. Commit check (B2): a `helloB` that doesn't match `commit` aborts. Test: a MITM harness that knows the code and tries to match the SAS succeeds only at the expected 2^-24 rate (statistical test on a shortened SAS), and the old order is shown grindable in a regression test.
+- P1-4. The sponsor validates `DKPK_joiner` (X-Wing public key length, and the ML-KEM encapsulation-key modulus check of FIPS 203) before sealing. Test with an invalid key.
+- P1-5. `ctx_aad` vectors for 0x16 and 0x17 in `core/vectors/`; a Welcome sealed for session A doesn't open with session B's `T_final`, or with the device ids swapped.
+- P1-6. Desktop TLS: X25519MLKEM768 negotiated against Caddy (integration test logs the group); `tls12` removed or justified; `rustls ≥ 0.23.46`. Android TLS checked and the result written into §4.5.
+- P1-7. The pre-auth frame cap (`PRE_AUTH_MAX`) is raised to fit the sealed record frame (about 1.2 KB more), and nothing else.
+
+**Phase 2 (agility groundwork).**
+- P2-1. `device_caps` (B3): authored only by the device about itself, monotone, last-by-seq wins. Tests: a lower version is ignored; caps from a removed device past its cutoff are void; every replica computes the same "all active devices ≥ v" answer.
+- P2-2. `alg ‖ bytes` keys and multi-key device records decode on old devices as preserved unknown keys (round-trip test with today's decoder).
+- P2-3. Op `v = 2` is never written while any active device lacks caps ≥ 3. Test: a mixed-version vault keeps writing v1; a v1 replica fed one v2 record shows the stall, proving the gate is needed.
+- P2-4. Verifier policy is a table (object type × state → required `alg`), never read from the signature. Test: every object type with a downgraded `alg` byte is refused once policy requires more.
+
+**Phase 3 (signatures).** Spike first: ML-DSA-65 and SLH-DSA-128s/128f sign and verify times on the slowest supported phone, op-size growth on a 5 000-login import, and timing-variance checks.
+- P3-1. ML-DSA keys: FIPS 204 ACVP vectors plus a cross-check against `libcrux-ml-dsa` on random seeds; SLH-DSA: FIPS 205 ACVP vectors plus a cross-check against a second implementation (`fips205 0.5.0`); vectors for the HKDF derivations of `ξ`, ASK2's halves and every HSig label.
+- P3-2. HSig: both halves required; stripped, swapped, truncated or `alg`-changed signatures refused; the Ed25519 half of an HSig doesn't verify as a v1 signature for any v1 label.
+- P3-3. Bind (B4): a bind without a valid proof of possession is void; two binds void each other and the device shows "Pair this device again".
+- P3-4. `admin_rotate` (B6): a later password change without the ASK2 wrap is not applied by a device holding APK2; concurrent rotates converge on one APK2; a rotate by a removed device is void; a rotate whose wrap opens to another key raises the alert; a v2 device in the vault blocks authoring.
+- P3-5. `pq_required` (B7): a property test with a quantum-forger model (it may sign any Ed25519 message): forged device ops, key ops, password changes, purges, wipes and segments at every seq, for active, removed and unknown devices, in old and new mailboxes and epochs, before and after the switch arrives. After the switch, no forged record counts on any replica, honest Ed25519-only edits written before the switch all survive, and every replica converges.
+- P3-6. Timing: dudect-style tests on ML-DSA signing (secret-dependent rejection paths) on the release build of each target.
+- P3-7. Fuzz the HSig, bind, rotate and `pq_required` decoders (no panic, no allocation bigger than the input allows).
+- P3-8. Every switch is authored only at a master-password unlock (it needs ASK2); "automatic" in Q5 means "at the next such unlock".
+- P3-9. The device that authors `admin_rotate` also rotates VK in the same transaction (ADR 0003 §12), so the VK delivered in any pre-Phase-1 Welcome stops covering new data. No extra prompt: the password is already typed. This refines Q2's answer without changing it.
+
+**Phase 4 (Recovery backup).** Spike first.
+- P4-1. FrodoKEM KATs from the reference implementation; deterministic key generation from an HKDF seed of RK, with vectors.
+- P4-2. The variant is salted FrodoKEM-976-SHAKE (B8); length checks use the crate's constants and are tested with one byte more and less.
+- P4-3. Decapsulation's FO comparison and error sampling are constant time (code read plus a timing test).
+- P4-4. Suite 0x02 vectors in `core/vectors/` (Frodo ct, X-Wing enc, PSK and `psk_id`, final ciphertext). Opening tests: swapped `ct_f` between two boxes, `suite` byte changed to 0x01, truncated `ct_f`: all refused.
+- P4-5. FPK publication needs an admin signature; a device-signed one has no effect.
+- P4-6. A v3 device refuses suite 0x02 cleanly ("update to restore"), and never writes a 0x01 backup once FPK is published.
+
+**Phase 5 (extension channel v2).**
+- P5-1. Vectors shared by Rust and the TypeScript side for `open` v2 / `open2` with `kem_pk`/`kem_ct`; `th` includes both and the `keylet/v2/ext` labels.
+- P5-2. Tampering with `kem_pk` or `kem_ct` fails `open2.conf`.
+- P5-3. After the one-cycle window the app refuses `v: 1`; the extension never falls back to v1 on its own.
+- P5-4. `@noble/post-quantum` pinned exactly, its ML-KEM checked against FIPS 203 vectors in the extension's test suite.
+
+**iroh (with 3.3).** PQ-only `kx_groups`; a test that a classical-only peer is refused; the membership proof is HSig.
+
+### Questions only the owner can answer
+- **O1. ML-DSA device key: derived or fresh?** Derived from the Ed25519 seed (as accepted) needs no keystore change, but carries over any past exposure of the seed, such as the Mac development stopgap file. A fresh random seed costs one keystore write per device and heals such exposure once the switch is on. *Reviewer recommends fresh.* If you keep derived, any device whose keys ever lived in the stopgap file must be paired again before the switch.
+- **O2. Bundle a VK rotation with `admin_rotate` (P3-9)?** *Reviewer recommends yes;* it is the one step that actually retires what old recorded pairings could reveal, and it needs no extra prompt.
+- **O3. Rotate the admin key again after every device removal?** Without it, a device removed after the first rotation keeps ASK2 and the ADR 0003 §5 removal-DoS limit returns for it. With it, each removal costs the remover one Argon2 run per remaining device (about 0.5 s each). *Reviewer recommends yes, once Phase 3 is built.*

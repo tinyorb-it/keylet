@@ -195,6 +195,11 @@ fn p3_13_ablation_report() {
     off!("without M19", rules.m19_pin_consistent);
     off!("without M20", m20_keep_f);
     off!("without C9", c9_wipe_rules);
+    // P3_13_ABLATION="M5,M6" runs only the variants whose name ends with one of these.
+    if let Ok(only) = std::env::var("P3_13_ABLATION") {
+        let only: Vec<String> = only.split(',').map(|x| x.trim().to_string()).collect();
+        variants.retain(|(name, _)| only.iter().any(|o| name.ends_with(&format!(" {o}")) || (o == "written" && name.starts_with("as written"))));
+    }
     for (name, cfg) in variants {
         let mut runner = proptest::test_runner::TestRunner::deterministic();
         let mut tally: BTreeMap<String, u64> = BTreeMap::new();

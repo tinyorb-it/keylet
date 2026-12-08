@@ -21,4 +21,5 @@ fixes M1–M20 found with it (M16 and M21 tried and rejected). Own Cargo workspa
 ```
 P3_13_CASES=10000 P3_13_SEED=2 cargo test --release --test p3_13 p3_13_fixed -- --nocapture
 P3_13_CASES=3000 cargo test --release --test p3_13 p3_13_ablation -- --nocapture
+P3_13_CASES=20000 P3_13_ABLATION="M5,M6" cargo test --release --test p3_13 p3_13_ablation -- --nocapture   # a subset
 ```

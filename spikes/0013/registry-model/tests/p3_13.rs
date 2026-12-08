@@ -331,3 +331,64 @@ fn m20_compaction_keeps_first_hsig() {
 }
 
 
+
+
+/// M21 (rejected), minimal (seed 2, case 58 400 under M1–M20): the insider (1) writes a
+/// gate-skipping first rotate and then a switch under the new key. M13 voids the rotate (0
+/// never upgraded), but M4 counts the switch with no chain position: 0's later Ed25519-only
+/// password change is dropped everywhere but on 0 itself (stranded: R13, a note).
+fn r13_case() -> Case {
+    Case {
+        n: 2,
+        skews: vec![-46800000, 86400000, -64800000, -43200000],
+        prologue: 0,
+        steps: vec![
+            Step::Honest { dev: 35, act: 1, arg: 49 },
+            Step::Insider { kind: 73, arg: 176, big_hlc: false },
+            Step::Insider { kind: 15, arg: 251, big_hlc: false },
+            Step::Honest { dev: 44, act: 3, arg: 137 },
+            Step::Honest { dev: 247, act: 5, arg: 18 },
+        ],
+        seed: 50775640625606921,
+    }
+}
+
+/// With M21 on, the same member equivocates its own removes of the never-updated device
+/// (M17 voids the `HSig` slot), the device is active and unbound again, and the switch stops
+/// counting on the replica that had it: a downgrade (seed 13, case 9 647).
+fn m21_downgrade_case() -> Case {
+    Case {
+        n: 2,
+        skews: vec![21600000, -28800000, -46800000, 10800000],
+        prologue: 0,
+        steps: vec![
+            Step::Insider { kind: 150, arg: 58, big_hlc: true },
+            Step::Forge { kind: 141, victim: 223, target: 238, to: 48, slot: 175 },
+            Step::Honest { dev: 213, act: 1, arg: 67 },
+            Step::Insider { kind: 219, arg: 239, big_hlc: true },
+            Step::Honest { dev: 17, act: 4, arg: 202 },
+            Step::Insider { kind: 18, arg: 244, big_hlc: true },
+            Step::Deliver { to: 13, n: 227, seed: 1629216379 },
+            Step::Insider { kind: 195, arg: 85, big_hlc: false },
+            Step::Honest { dev: 215, act: 5, arg: 140 },
+        ],
+        seed: 17347062308762217484,
+    }
+}
+
+#[test]
+fn r13_member_strands_a_v2_device_and_m21_is_worse() {
+    let w = run(Cfg::fixed(), &r13_case());
+    assert!(w.violations.is_empty(), "{:#?}", w.violations);
+    assert!(w.notes.iter().any(|n| n.starts_with("R13-")), "{:#?}", w.notes);
+    let mut m21 = Cfg::fixed();
+    m21.rules.m21_switch_gate = true;
+    let w = run(m21, &r13_case());
+    assert!(w.violations.is_empty() && w.reps.values().all(|r| !r.reg.pq_on));
+    let w = run(m21, &m21_downgrade_case());
+    assert!(w.violations.iter().any(|v| v.starts_with("DOWNGRADE")), "{:#?}", w.violations);
+    let w = run(Cfg::fixed(), &m21_downgrade_case());
+    assert!(w.violations.is_empty(), "{:#?}", w.violations);
+}
+
+

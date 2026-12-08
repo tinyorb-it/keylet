@@ -345,6 +345,11 @@ impl World {
                 // Compacted counts as held (seq ≤ VV): nothing to compare, nothing to keep.
                 return;
             }
+            if rec.sig == RSig::Ed && rep.reg.pq_on && rep.slots.contains_key(&(rec.author, rec.seq)) {
+                // §4.4 "Late records": after the switch an Ed25519-only record from sync is
+                // dropped without flagging (at a held slot, too: no equivocation evidence).
+                return;
+            }
             if let Some(held) = rep.slots.get(&(rec.author, rec.seq)) {
                 if held.uid == rec.uid && held.sig == rec.sig {
                     return;
@@ -397,6 +402,9 @@ impl World {
                 if rep.slots.contains_key(&(r.author, r.seq)) {
                     // Slot filled meanwhile: equivocation (or a copy).
                     rep.pending.remove(i);
+                    if r.sig == RSig::Ed && rep.reg.pq_on {
+                        continue; // "Late records": dropped without flagging after the switch
+                    }
                     let held = rep.slots[&(r.author, r.seq)].clone();
                     if held.uid != r.uid {
                         if matches!(r.sig, RSig::Hyb(_)) && !rep.hsig_valid(&r) {
@@ -1115,10 +1123,26 @@ impl World {
         let digests: BTreeMap<Dev, String> = honest.iter().map(|d| (*d, self.reps[d].reg.digest())).collect();
         let first = digests.values().next().cloned().unwrap_or_default();
         let equivocation = self.reps.values().any(|r| !r.flagged.is_empty());
+        // R13: the insider turned the switch on early (gate-skipping first rotate + switch, M4
+        // counts it); a never-updated device's own Ed25519-only records above its `s_X` then
+        // count only on itself (stranded until updated or removed). M21 would stop this but
+        // lets the same member turn the switch off again (rejected).
+        // Widened: with only the insider's switch (no gate met), a replica that gets it before
+        // another device's Ed25519-only bind drops that bind for good; replicas then disagree on
+        // that device's key. An honest switch is written only once everyone holds those records.
+        let insider_switch = self.pool.iter().any(|r| r.author == self.insider && matches!(r.op, Op::PqRequired { .. }));
+        let honest_switch = self.pool.iter().any(|r| r.author != self.insider && !r.forged && matches!(r.op, Op::PqRequired { .. }));
+        let stranded = insider_switch && !honest_switch;
         for (d, g) in &digests {
             if *g != first {
-                let sink = if equivocation { &mut self.notes } else { &mut v };
-                sink.push(format!("CONVERGENCE: replica {d} differs:\n  {g}\n  vs {first}"));
+                let msg = format!("CONVERGENCE: replica {d} differs:\n  {g}\n  vs {first}");
+                if equivocation {
+                    self.notes.push(msg);
+                } else if stranded {
+                    self.notes.push(format!("R13-{msg}"));
+                } else {
+                    v.push(msg);
+                }
                 break;
             }
         }
@@ -1145,14 +1169,20 @@ impl World {
             if !active.iter().any(|a| self.reps.contains_key(a) && *a != self.insider) {
                 continue;
             }
-            let holder = |x: &Dev| self.reps.get(x).is_some_and(|r| r.keys.contains(&tip)) || (*x == 8 && self.insider_keys.contains(&tip));
+            // Device 8 is the insider's own extra device: it holds a key the insider made, or
+            // one it was added under (the Welcome carries it).
+            let added_under = self.pool.iter().any(|r| matches!(r.op, Op::Add { target: 8, adm, .. } if adm.key == tip));
+            let holder = |x: &Dev| self.reps.get(x).is_some_and(|r| r.keys.contains(&tip)) || (*x == 8 && (self.insider_keys.contains(&tip) || added_under));
+            // O8: the only active holders are the insider and its own device; the owner sees
+            // "Admin key held only by <device>" and removes them (M1 + M8).
+            let o8 = active.iter().any(holder) && active.iter().filter(|a| holder(a)).all(|a| *a == 8 || *a == self.insider);
             if !active.is_empty() && !active.iter().any(holder) {
                 v.push(format!("HOLDER: no active device holds the tip key {tip} (replica {d})"));
             }
             // A rotate by the insider (a member with the password) may wrap for itself only:
             // a member's power; the owner's remedy is removing it (M1 + M8).
             let insider_chain = reg.chain.iter().any(|id| id.0 == self.insider);
-            for a in active.iter().filter(|_| !insider_chain) {
+            for a in active.iter().filter(|_| !insider_chain && !o8) {
                 if let Some(ra) = self.reps.get(a) {
                     if *a != self.insider && reg.dpk_pq.get(a).copied().flatten().is_some() && !ra.keys.contains(&tip) {
                         v.push(format!("HOLDER: active device {a} lacks the tip key {tip} (replica {d})"));
@@ -1162,7 +1192,7 @@ impl World {
             for x in &reg.tip.removed {
                 if holder(x) && self.reps.get(x).is_some() {
                     let msg = format!("REMOVED-KEY: removed device {x} holds the tip key {tip} (replica {d})");
-                    if *x == self.insider && self.insider_keys.contains(&tip) {
+                    if o8 || (*x == self.insider && self.insider_keys.contains(&tip)) {
                         // O8: the insider made this key for itself and its own device 8 (added
                         // under it) still holds it; the remedy is removing every holder.
                         self.notes.push(format!("O8-{msg}"));

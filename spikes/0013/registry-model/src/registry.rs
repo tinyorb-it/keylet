@@ -48,15 +48,20 @@ pub struct Rules {
     /// it not the chain's first rotate (M13 fails on the pinned keys: an active device is left
     /// without a `DPK_pq`) is void as a first rotate, and its pin never applies.
     pub m19_pin_consistent: bool,
+    /// M21 (tried and **rejected**, off in `fixed()`): readers check the log-visible part of C3
+    /// for the switch too: `pq_required` counts only while every device active in era 0 has a
+    /// `DPK_pq`. It stops a member stranding a never-updated device (R13), but the same member
+    /// can then turn the switch off by equivocating its own removes (a downgrade).
+    pub m21_switch_gate: bool,
 }
 // M15 (known never shrinks) rides on m1_removes_whoever: it is what "whoever" needs.
 
 impl Rules {
     pub const fn as_written() -> Self {
-        Rules { m1_removes_whoever: false, m2_final_judgement: false, m3_carry_by_content: false, m4_switch_whoever: false, m8_live_holder: false, m9_ratchet_from_add: false, m10_pre_f_removes: false, m12_pq_without_cutoffs: false, m13_reader_gate: false, m7_pin_pq: false, m18_pin_transitive: false, m19_pin_consistent: false }
+        Rules { m1_removes_whoever: false, m2_final_judgement: false, m3_carry_by_content: false, m4_switch_whoever: false, m8_live_holder: false, m9_ratchet_from_add: false, m10_pre_f_removes: false, m12_pq_without_cutoffs: false, m13_reader_gate: false, m7_pin_pq: false, m18_pin_transitive: false, m19_pin_consistent: false, m21_switch_gate: false }
     }
     pub const fn fixed() -> Self {
-        Rules { m1_removes_whoever: true, m2_final_judgement: true, m3_carry_by_content: true, m4_switch_whoever: true, m8_live_holder: true, m9_ratchet_from_add: true, m10_pre_f_removes: true, m12_pq_without_cutoffs: true, m13_reader_gate: true, m7_pin_pq: true, m18_pin_transitive: true, m19_pin_consistent: true }
+        Rules { m1_removes_whoever: true, m2_final_judgement: true, m3_carry_by_content: true, m4_switch_whoever: true, m8_live_holder: true, m9_ratchet_from_add: true, m10_pre_f_removes: true, m12_pq_without_cutoffs: true, m13_reader_gate: true, m7_pin_pq: true, m18_pin_transitive: true, m19_pin_consistent: true, m21_switch_gate: false }
     }
 }
 
@@ -441,6 +446,10 @@ pub fn registry(log: &[&Rec], rules: Rules) -> Reg {
     // pq_required (C5): signed by any key a counting rotate introduced, counted in the tip era.
     let mut pq_on = false;
     let mut s: BTreeMap<Dev, Seq> = BTreeMap::new();
+    let switch_gate = !rules.m21_switch_gate || {
+        let e0 = era(&cx, K0, 0, None, None);
+        e0.trusted.iter().filter(|d| !e0.removed.contains(d)).all(|d| cx.dpk_pq.get(d).copied().flatten().is_some())
+    };
     let first_hsig = |d: Dev| cx.first_hsig(d);
     let all_adds: Vec<&Rec> = cx.recs.iter().copied().filter(|r| matches!(&r.op, Op::Add { adm, .. } if adm_ok(adm))).collect();
     let ever_known = admit(&all_adds, &|_| None);
@@ -448,7 +457,7 @@ pub fn registry(log: &[&Rec], rules: Rules) -> Reg {
         if let Op::PqRequired { adm, cut, .. } = &r.op {
             let counts = if rules.m4_switch_whoever {
                 // Monotone in the log: no cutoff, no chain position, no counting rotate needed.
-                adm_ok(adm) && adm.key != K0 && cx.hsig_ok(r) && ever_known.contains(&r.author)
+                switch_gate && adm_ok(adm) && adm.key != K0 && cx.hsig_ok(r) && ever_known.contains(&r.author)
             } else {
                 rot_keys.contains(&adm.key) && tip.counted.contains(&r.id())
             };

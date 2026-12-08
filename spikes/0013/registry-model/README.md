@@ -1,7 +1,7 @@
 # ADR 0013 P3-13: registry model (spike, never shipped)
 
 Executable model of the Phase 3 device-registry rules (ADR 0013 §4.4, C1–C9) and the model
-fixes M1–M20 found with it (M16 rejected). Own Cargo workspace; not a member of `core/`.
+fixes M1–M20 found with it (M16 and M21 tried and rejected). Own Cargo workspace; not a member of `core/`.
 
 - `src/types.rs`: abstract records. The quantum forger can make any Ed25519 record signature
   and any genesis-key (`Ed01`) admin signature; ML-DSA and SLH-DSA only by their holders.

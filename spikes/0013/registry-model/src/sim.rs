@@ -30,14 +30,23 @@ pub struct Cfg {
     /// M17: two valid `HSig` records at one slot, either an admin op: the slot is void on
     /// every replica that sees both (only the author can make them; evidence is forwarded).
     pub m17_void_hsig_equivocation: bool,
+    /// Compaction (ADR 0003 §6): a device folds causally stable item ops into its base and
+    /// drops their records. Item ops only; device and admin ops are never compacted.
+    pub compaction: bool,
+    /// M20: compaction never folds an author's first `HSig` record (the base keeps `f_X`).
+    pub m20_keep_f: bool,
+    /// C9: the wipe path (log + pending device ops) uses the Phase 3 registry and, once
+    /// `pq_required` applies, only `HSig` pending records (plus C7 where `f_X` is known).
+    /// Off: every pending record is taken as it comes (the Phase 2 path).
+    pub c9_wipe_rules: bool,
 }
 
 impl Cfg {
     pub const fn as_written() -> Self {
-        Cfg { rules: Rules::as_written(), m5_hsig_wins_slot: false, m6_rerotate_missing: false, m7_pin_pq: false, m11_follow_tip: false, m14_taint_joiners: false, m16_bind_equivocation: false, m17_void_hsig_equivocation: false }
+        Cfg { rules: Rules::as_written(), m5_hsig_wins_slot: false, m6_rerotate_missing: false, m7_pin_pq: false, m11_follow_tip: false, m14_taint_joiners: false, m16_bind_equivocation: false, m17_void_hsig_equivocation: false, compaction: true, m20_keep_f: false, c9_wipe_rules: false }
     }
     pub const fn fixed() -> Self {
-        Cfg { rules: Rules::fixed(), m5_hsig_wins_slot: true, m6_rerotate_missing: true, m7_pin_pq: true, m11_follow_tip: true, m14_taint_joiners: true, m16_bind_equivocation: false, m17_void_hsig_equivocation: true }
+        Cfg { rules: Rules::fixed(), m5_hsig_wins_slot: true, m6_rerotate_missing: true, m7_pin_pq: true, m11_follow_tip: true, m14_taint_joiners: true, m16_bind_equivocation: false, m17_void_hsig_equivocation: true, compaction: true, m20_keep_f: true, c9_wipe_rules: true }
     }
 }
 
@@ -54,13 +63,16 @@ pub struct Replica {
     pub bind_evidence: Vec<Rec>,
     /// M17: slots voided by an author's own HSig equivocation of an admin op.
     pub void_slots: BTreeSet<(Dev, Seq)>,
+    /// Compacted item slots: held (they count in the VV) but no longer in the log.
+    pub folded: BTreeSet<(Dev, Seq)>,
     pub contested: BTreeSet<(Dev, Seq)>,
     pub marker: Option<(u32, u64, Dev, Seq)>,
     pub pw: Pw,
     pub keys: BTreeSet<Key>,
     pub hsig: bool,
     pub skew: i64,
-    pub seen_removed: BTreeSet<Dev>,
+    /// Devices seen removed, with the removes (Ed25519-only?, author) that showed it.
+    pub seen_removed: BTreeMap<Dev, BTreeSet<(bool, Dev)>>,
     pub seen_pq_on: bool,
     pub m17: bool,
 }
@@ -76,13 +88,14 @@ impl Replica {
             reg: Reg::default(),
             bind_evidence: Vec::new(),
             void_slots: BTreeSet::new(),
+            folded: BTreeSet::new(),
             contested: BTreeSet::new(),
             marker: None,
             pw: 0,
             keys: BTreeSet::from([K0]),
             hsig: false,
             skew,
-            seen_removed: BTreeSet::new(),
+            seen_removed: BTreeMap::new(),
             seen_pq_on: false,
             m17: false,
         }
@@ -91,6 +104,7 @@ impl Replica {
         self.slots
             .values()
             .filter(|r| !self.void_slots.contains(&(r.author, r.seq)))
+            .filter(|r| !self.folded.contains(&(r.author, r.seq)))
             .filter(|r| !(r.sig == RSig::Ed && matches!(r.op, Op::Remove { .. }) && self.contested.contains(&(r.author, r.seq))))
             .chain(self.bind_evidence.iter()).collect()
     }
@@ -135,7 +149,7 @@ impl Replica {
         matches!(r.sig, RSig::Hyb(pq) if self.reg.dpk_pq.get(&r.author).copied().flatten() == Some(pq))
     }
     fn first_hsig(&self, d: Dev) -> Option<Seq> {
-        self.slots.range((d, 0)..=(d, Seq::MAX)).find(|(_, r)| self.hsig_valid(r)).map(|((_, s), _)| *s)
+        self.slots.range((d, 0)..=(d, Seq::MAX)).filter(|(k, _)| !self.folded.contains(k)).find(|(_, r)| self.hsig_valid(r)).map(|((_, s), _)| *s)
     }
     fn caps_of(&self, d: Dev) -> Option<(Vv, Key)> {
         self.slots
@@ -169,6 +183,8 @@ pub struct Stats {
     pub switches: u32,
     pub pw_changes: u32,
     pub joins: u32,
+    pub folded: u32,
+    pub forged_wipes: u32,
 }
 
 pub struct World {
@@ -325,6 +341,15 @@ impl World {
                 }
                 return;
             }
+            if rep.folded.contains(&(rec.author, rec.seq)) {
+                // Compacted counts as held (seq ≤ VV): nothing to compare, nothing to keep.
+                return;
+            }
+            if rec.sig == RSig::Ed && rep.reg.pq_on && rep.slots.contains_key(&(rec.author, rec.seq)) {
+                // §4.4 "Late records": after the switch an Ed25519-only record from sync is
+                // dropped without flagging (at a held slot, too: no equivocation evidence).
+                return;
+            }
             if let Some(held) = rep.slots.get(&(rec.author, rec.seq)) {
                 if held.uid == rec.uid && held.sig == rec.sig {
                     return;
@@ -342,6 +367,10 @@ impl World {
                     for k in above {
                         rep.slots.remove(&k);
                     }
+                    // The upgrade can establish keys (an add's `DPK_pq`): re-derive before the
+                    // pending records waiting on them are re-checked.
+                    let rules = self.cfg.rules;
+                    rep.reg = registry(&rep.log(), rules);
                 } else if held.uid != rec.uid {
                     if matches!(rec.sig, RSig::Hyb(_)) && !rep.hsig_valid(&rec) {
                         rep.evidence.insert(rec.author);
@@ -373,6 +402,9 @@ impl World {
                 if rep.slots.contains_key(&(r.author, r.seq)) {
                     // Slot filled meanwhile: equivocation (or a copy).
                     rep.pending.remove(i);
+                    if r.sig == RSig::Ed && rep.reg.pq_on {
+                        continue; // "Late records": dropped without flagging after the switch
+                    }
                     let held = rep.slots[&(r.author, r.seq)].clone();
                     if held.uid != r.uid {
                         if matches!(r.sig, RSig::Hyb(_)) && !rep.hsig_valid(&r) {
@@ -384,6 +416,12 @@ impl World {
                     continue;
                 }
                 if r.seq != next {
+                    i += 1;
+                    continue;
+                }
+                // ADR 0003 §6: a record whose author's key isn't known yet waits in pending
+                // (re-checked when the key arrives); only a failure under a known key drops it.
+                if matches!(r.sig, RSig::Hyb(_)) && !rep.reg.dpk_pq.contains_key(&r.author) {
                     i += 1;
                     continue;
                 }
@@ -517,6 +555,7 @@ impl World {
         match act {
             0 if active => {
                 self.author(d, Op::Item);
+                self.compact(d);
             }
             1 if active => {
                 if !self.reps[&d].hsig {
@@ -530,10 +569,25 @@ impl World {
                         }
                     }
                     self.reps.get_mut(&d).unwrap().hsig = true;
+                    if arg & 1 != 0 {
+                        // The first HSig record can be an item edit (f_X is then compactable).
+                        self.author(d, Op::Item);
+                    }
                 }
                 let rep = &self.reps[&d];
                 let caps = Op::Caps { vv: rep.vv(), accepted: if self.holds_tip(d) { rep.reg.tip_key() } else { K0 } };
                 self.author(d, caps);
+            }
+            // O8's remedy: a bound device that doesn't hold the tip key (a thief seized the
+            // chain) still removes, under the genesis key in an `HSig` record (M1 counts it).
+            2 if active && !self.holds_tip(d) && first_done && self.reps[&d].hsig && !others.is_empty() => {
+                let target = others[arg as usize % others.len()];
+                if reg.tip.removed.contains(&target) {
+                    return;
+                }
+                let cutoff = self.reps[&d].vv().get(&target).copied().unwrap_or(0);
+                self.stats.removals += 1;
+                self.author(d, Op::Remove { target, cutoff, adm: Adm { key: K0, alg: AdmAlg::Ed01 } });
             }
             2 if active && self.holds_tip(d) && !others.is_empty() => {
                 let target = others[arg as usize % others.len()];
@@ -544,7 +598,11 @@ impl World {
                 let alg = if key == K0 { AdmAlg::Ed01 } else { AdmAlg::Slh03 };
                 let cutoff = self.reps[&d].vv().get(&target).copied().unwrap_or(0);
                 self.stats.removals += 1;
-                self.author(d, Op::Remove { target, cutoff, adm: Adm { key, alg } });
+                let adm = Adm { key, alg };
+                self.author(d, Op::Remove { target, cutoff, adm });
+                if arg & 0x40 != 0 {
+                    self.author(d, Op::Wipe { target, adm });
+                }
                 if first_done && self.reps[&d].hsig {
                     let recips: BTreeSet<Dev> = self.reps[&d].reg.active().into_iter().filter(|x| *x != d).collect();
                     let pw = self.reps[&d].pw;
@@ -586,7 +644,7 @@ impl World {
                 j.hsig = true;
                 j.skew = ((arg as i64 % 49) - 24) * HOUR;
                 j.keys = BTreeSet::from([key]);
-                j.seen_removed = BTreeSet::new();
+                j.seen_removed = BTreeMap::new();
                 j.seen_pq_on = false;
                 self.reps.insert(new, j);
                 self.stats.joins += 1;
@@ -616,6 +674,7 @@ impl World {
     /// At a password unlock: taint re-rotation (S7) and, with M6, re-rotation for an active
     /// device that doesn't hold the tip key.
     fn maintain(&mut self, d: Dev) -> bool {
+        self.compact(d);
         self.refresh(d);
         let reg = self.reps[&d].reg.clone();
         if reg.chain.is_empty() || !reg.active().contains(&d) || !self.holds_tip(d) || !self.reps[&d].hsig {
@@ -645,6 +704,113 @@ impl World {
         false
     }
 
+    /// ADR 0003 §6 compaction at `d`: fold item ops stable for every trusted Y ≠ d (Y acked
+    /// them in its `HSig` caps and we hold Y's ops up to its own ack, or Y is removed and we
+    /// hold Y's ops up to `cut_all(Y)`).
+    fn compact(&mut self, d: Dev) {
+        if !self.cfg.compaction {
+            return;
+        }
+        let keep_f = self.cfg.m20_keep_f;
+        let rep = &self.reps[&d];
+        let reg = &rep.reg;
+        let vv = rep.vv();
+        let mut acks: Vec<Option<Vv>> = Vec::new();
+        for y in reg.tip.trusted.iter().filter(|y| **y != d) {
+            if reg.tip.removed.contains(y) {
+                let c = reg.tip.cut_all.get(y).copied().unwrap_or(0);
+                if vv.get(y).copied().unwrap_or(0) < c {
+                    return;
+                }
+                acks.push(None);
+            } else {
+                let Some((ack, _)) = rep.caps_of(*y) else { return };
+                if vv.get(y).copied().unwrap_or(0) < ack.get(y).copied().unwrap_or(0) {
+                    return;
+                }
+                acks.push(Some(ack));
+            }
+        }
+        let fold: Vec<(Dev, Seq)> = rep
+            .slots
+            .iter()
+            .filter(|(k, r)| matches!(r.op, Op::Item) && !rep.folded.contains(k) && vv.get(&k.0).is_some_and(|s| k.1 <= *s))
+            .filter(|(k, _)| acks.iter().all(|a| a.as_ref().is_none_or(|a| a.get(&k.0).is_some_and(|s| k.1 <= *s))))
+            .filter(|(k, _)| !(keep_f && rep.first_hsig(k.0) == Some(k.1)))
+            .map(|(k, _)| *k)
+            .collect();
+        if fold.is_empty() {
+            return;
+        }
+        self.stats.folded += fold.len() as u32;
+        self.reps.get_mut(&d).unwrap().folded.extend(fold);
+        self.refresh(d);
+    }
+
+    /// C9: the wipe path at `d`: the registry over the log plus pending device ops (out of
+    /// seq order). Returns the counting wipe of `d`, if any.
+    pub fn wipe_path(&self, d: Dev) -> Option<Rec> {
+        let rep = &self.reps[&d];
+        let c9 = self.cfg.c9_wipe_rules;
+        let mut log = rep.log();
+        for r in &rep.pending {
+            if r.op.adm().is_none() || rep.slots.contains_key(&(r.author, r.seq)) || rep.folded.contains(&(r.author, r.seq)) {
+                continue;
+            }
+            let ok = if !c9 {
+                true
+            } else {
+                match r.sig {
+                    RSig::Hyb(_) => rep.hsig_valid(r),
+                    RSig::Ed => {
+                        let switched = rep.reg.pq_on && r.seq > rep.reg.s.get(&r.author).copied().unwrap_or(0);
+                        let ratchet = rep.first_hsig(r.author).is_some_and(|f| f < r.seq);
+                        !switched && !ratchet
+                    }
+                }
+            };
+            if ok {
+                log.push(r);
+            }
+        }
+        if !c9 {
+            // Phase 2's path reads only the genesis APK: no rotates, so era 0 decides.
+            log.retain(|r| !matches!(r.op, Op::Rotate { .. }));
+        }
+        let reg = registry(&log, self.cfg.rules);
+        let after_first = !rep.reg.chain.is_empty() || !reg.chain.is_empty();
+        if !reg.tip.removed.contains(&d) {
+            return None;
+        }
+        log.iter()
+            .find(|r| matches!(r.op, Op::Wipe { target, .. } if target == d) && reg.tip.counted.contains(&r.id()))
+            .map(|r| (*r).clone())
+            .map(|mut r| {
+                // Report whether this path ran past the switch (for the property).
+                r.t = u32::from(reg.pq_on || rep.reg.pq_on) | if after_first { 2 } else { 0 };
+                r
+            })
+    }
+
+    /// R8 check: replica `d`'s registry with every slot it took from a forger first (a real
+    /// record exists at that slot) replaced by the real record. `None` if no such slot.
+    fn healed(&self, d: Dev) -> Option<Reg> {
+        let rep = &self.reps[&d];
+        let mut log: Vec<&Rec> = Vec::new();
+        let mut healed = false;
+        for r in rep.log() {
+            if r.forged && r.sig == RSig::Ed {
+                if let Some(real) = self.pool.iter().find(|q| q.author == r.author && q.seq == r.seq && !q.forged) {
+                    log.push(real);
+                    healed = true;
+                    continue;
+                }
+            }
+            log.push(r);
+        }
+        healed.then(|| registry(&log, self.cfg.rules))
+    }
+
     fn is_forged(&self, id: OpId) -> bool {
         // A stripped copy (same op bytes, Ed25519-only signature) carries a real op.
         self.pool.iter().any(|r| r.id() == id && r.forged) && !self.pool.iter().any(|r| r.id() == id && !r.forged)
@@ -666,7 +832,7 @@ impl World {
         let top = self.reps.values().map(|r| r.next_seq(v)).max().unwrap_or(1);
         let seq = if slot % 3 == 0 { top } else { 1 + slot as Seq % top };
         let k0 = Adm { key: K0, alg: AdmAlg::Ed01 };
-        let op = match kind % 9 {
+        let op = match kind % 10 {
             0 => Op::Remove { target: tg, cutoff: 0, adm: k0 },
             1 => Op::Add { target: F, pq: Some(forged_pq(F)), adm: k0 },
             2 => Op::Bind { pq: forged_pq(v) },
@@ -704,6 +870,19 @@ impl World {
                 }
                 Op::Caps { vv, accepted: K0 }
             }
+            9 => {
+                // C9: a forged remove + wipe of the target, Ed25519-only, ahead of a gap in the
+                // victim's seqs, sent to the target only (its wipe path reads pending records).
+                let gap = top + 1 + (slot as Seq % 3);
+                self.stats.forged_wipes += 1;
+                for (i, op) in [Op::Remove { target: tg, cutoff: 0, adm: k0 }, Op::Wipe { target: tg, adm: k0 }].into_iter().enumerate() {
+                    let r = Rec { author: v, seq: gap + i as Seq, hlc: self.now, sig: RSig::Ed, op, uid: self.fresh(), forged: true, t: self.step };
+                    self.stats.forged += 1;
+                    self.pool.push(r.clone());
+                    self.receive(tg, r);
+                }
+                return;
+            }
             _ => {
                 // The forger's own device F, signing HSig with its own key.
                 let r = Rec {
@@ -719,7 +898,7 @@ impl World {
                 return self.inject(r, to);
             }
         };
-        let hlc = if kind % 9 == 3 { u64::MAX / 2 } else { self.now };
+        let hlc = if kind % 10 == 3 { u64::MAX / 2 } else { self.now };
         let r = Rec { author: v, seq, hlc, sig: RSig::Ed, op, uid: self.fresh(), forged: true, t: self.step };
         self.inject(r, to);
     }
@@ -784,10 +963,23 @@ impl World {
         for d in honest {
             let rep = self.reps.get(&d).unwrap();
             let active = rep.reg.active();
-            for x in &rep.seen_removed {
+            let healed = self.healed(d);
+            for (x, by) in &rep.seen_removed {
                 if active.contains(x) {
                     let msg = format!("PERMANENCE: device {x} removed earlier is active again on replica {d}");
-                    if rep.reg.chain.is_empty() {
+                    // R12 (widened): every remove that showed it is by an author with no
+                    // `DPK_pq` now (never bound, or a key the first rotator never saw, from an
+                    // Ed25519-only add or bind; M19 keeps every active device's key, so such an
+                    // author is not active): once the first rotate counts, its records are
+                    // indistinguishable from a forger's.
+                    let r12 = !rep.reg.chain.is_empty() && by.iter().all(|(_, a)| rep.reg.dpk_pq.get(a).copied().flatten().is_none());
+                    if r12 {
+                        r1_notes.push(format!("R12-{msg}"));
+                    } else if healed.as_ref().is_some_and(|h| !h.active().contains(x)) {
+                        // A forgery this lagging replica took first at a real slot (R8); it
+                        // goes when the real record arrives.
+                        r1_notes.push(format!("R8-{msg}"));
+                    } else if rep.reg.chain.is_empty() {
                         // Before any first rotate a quantum forger can do anything (R1).
                         r1_notes.push(format!("R1-{msg}"));
                     } else {
@@ -798,7 +990,7 @@ impl World {
             // Removals backed by at least one real counting remove that a forger couldn't have
             // made: not an Ed25519-only record of an author that never wrote HSig (R12).
             let pool = &self.pool;
-            let real: Vec<Dev> = rep
+            let real: Vec<(Dev, (bool, Dev))> = rep
                 .reg
                 .tip
                 .counted
@@ -806,16 +998,19 @@ impl World {
                 .filter_map(|id| rep.find(*id))
                 .filter(|r| !r.forged)
                 .filter(|r| r.sig != RSig::Ed || pool.iter().any(|q| q.author == r.author && !q.forged && matches!(q.sig, RSig::Hyb(_))))
-                .filter_map(|r| if let Op::Remove { target, .. } = r.op { Some(target) } else { None })
+                .filter_map(|r| if let Op::Remove { target, .. } = r.op { Some((target, (r.sig == RSig::Ed, r.author))) } else { None })
                 .collect();
             let rep = self.reps.get_mut(&d).unwrap();
-            rep.seen_removed.extend(real);
+            for (x, by) in real {
+                rep.seen_removed.entry(x).or_default().insert(by);
+            }
             if rep.seen_pq_on && !rep.reg.pq_on {
                 v.push(format!("DOWNGRADE: pq_required stopped counting on replica {d}"));
             }
             rep.seen_pq_on |= rep.reg.pq_on;
         }
         v.extend(self.check_forgery());
+        v.extend(self.check_wipe());
         for n in r1_notes {
             if !self.notes.contains(&n) {
                 self.notes.push(n);
@@ -840,6 +1035,26 @@ impl World {
         }
     }
 
+    /// C9 / P3-18: once the switch applies at `d` (or after the first rotate on its wipe path),
+    /// a forged wipe never makes honest `d` wipe itself, nor does a forged remove alone.
+    fn check_wipe(&self) -> Vec<String> {
+        let mut v = Vec::new();
+        for d in self.honest() {
+            let Some(w) = self.wipe_path(d) else { continue };
+            let after_first = w.t & 2 != 0;
+            if !after_first {
+                continue; // R1: before any first rotate the forger can do anything
+            }
+            let id = w.id();
+            let first = self.reps[&d].reg.chain.first().copied();
+            let dmg = first.and_then(|f| self.damage.get(&f.2).cloned()).unwrap_or_default();
+            if self.is_forged(id) && !dmg.contains(&id) {
+                v.push(format!("WIPE: forged wipe {id:?} makes device {d} wipe itself (switch={})", w.t & 1));
+            }
+        }
+        v
+    }
+
     /// Once a replica counts a first rotate, the forged ops it counts are only the ones that
     /// rotate's author counted (accepted R1 damage); no device carries a forger's ML-DSA key.
     fn check_forgery(&self) -> Vec<String> {
@@ -848,8 +1063,9 @@ impl World {
             let rep = &self.reps[&d];
             let Some(first) = rep.reg.chain.first() else { continue };
             let dmg = self.damage.get(&first.2).cloned().unwrap_or_default();
+            let healed = self.healed(d);
             for id in &rep.reg.tip.counted {
-                if self.is_forged(*id) && !dmg.contains(id) {
+                if self.is_forged(*id) && !dmg.contains(id) && !healed.as_ref().is_some_and(|h| !h.tip.counted.contains(id)) {
                     let name = rep.find(*id).map(|r| r.op.name()).unwrap_or("?");
                     v.push(format!("FORGERY: forged {name} {id:?} counts on replica {d} after the first rotate"));
                 }
@@ -907,10 +1123,26 @@ impl World {
         let digests: BTreeMap<Dev, String> = honest.iter().map(|d| (*d, self.reps[d].reg.digest())).collect();
         let first = digests.values().next().cloned().unwrap_or_default();
         let equivocation = self.reps.values().any(|r| !r.flagged.is_empty());
+        // R13: the insider turned the switch on early (gate-skipping first rotate + switch, M4
+        // counts it); a never-updated device's own Ed25519-only records above its `s_X` then
+        // count only on itself (stranded until updated or removed). M21 would stop this but
+        // lets the same member turn the switch off again (rejected).
+        // Widened: with only the insider's switch (no gate met), a replica that gets it before
+        // another device's Ed25519-only bind drops that bind for good; replicas then disagree on
+        // that device's key. An honest switch is written only once everyone holds those records.
+        let insider_switch = self.pool.iter().any(|r| r.author == self.insider && matches!(r.op, Op::PqRequired { .. }));
+        let honest_switch = self.pool.iter().any(|r| r.author != self.insider && !r.forged && matches!(r.op, Op::PqRequired { .. }));
+        let stranded = insider_switch && !honest_switch;
         for (d, g) in &digests {
             if *g != first {
-                let sink = if equivocation { &mut self.notes } else { &mut v };
-                sink.push(format!("CONVERGENCE: replica {d} differs:\n  {g}\n  vs {first}"));
+                let msg = format!("CONVERGENCE: replica {d} differs:\n  {g}\n  vs {first}");
+                if equivocation {
+                    self.notes.push(msg);
+                } else if stranded {
+                    self.notes.push(format!("R13-{msg}"));
+                } else {
+                    v.push(msg);
+                }
                 break;
             }
         }
@@ -937,14 +1169,20 @@ impl World {
             if !active.iter().any(|a| self.reps.contains_key(a) && *a != self.insider) {
                 continue;
             }
-            let holder = |x: &Dev| self.reps.get(x).is_some_and(|r| r.keys.contains(&tip)) || (*x == 8 && self.insider_keys.contains(&tip));
+            // Device 8 is the insider's own extra device: it holds a key the insider made, or
+            // one it was added under (the Welcome carries it).
+            let added_under = self.pool.iter().any(|r| matches!(r.op, Op::Add { target: 8, adm, .. } if adm.key == tip));
+            let holder = |x: &Dev| self.reps.get(x).is_some_and(|r| r.keys.contains(&tip)) || (*x == 8 && (self.insider_keys.contains(&tip) || added_under));
+            // O8: the only active holders are the insider and its own device; the owner sees
+            // "Admin key held only by <device>" and removes them (M1 + M8).
+            let o8 = active.iter().any(holder) && active.iter().filter(|a| holder(a)).all(|a| *a == 8 || *a == self.insider);
             if !active.is_empty() && !active.iter().any(holder) {
                 v.push(format!("HOLDER: no active device holds the tip key {tip} (replica {d})"));
             }
             // A rotate by the insider (a member with the password) may wrap for itself only:
             // a member's power; the owner's remedy is removing it (M1 + M8).
             let insider_chain = reg.chain.iter().any(|id| id.0 == self.insider);
-            for a in active.iter().filter(|_| !insider_chain) {
+            for a in active.iter().filter(|_| !insider_chain && !o8) {
                 if let Some(ra) = self.reps.get(a) {
                     if *a != self.insider && reg.dpk_pq.get(a).copied().flatten().is_some() && !ra.keys.contains(&tip) {
                         v.push(format!("HOLDER: active device {a} lacks the tip key {tip} (replica {d})"));
@@ -953,7 +1191,14 @@ impl World {
             }
             for x in &reg.tip.removed {
                 if holder(x) && self.reps.get(x).is_some() {
-                    v.push(format!("REMOVED-KEY: removed device {x} holds the tip key {tip} (replica {d})"));
+                    let msg = format!("REMOVED-KEY: removed device {x} holds the tip key {tip} (replica {d})");
+                    if o8 || (*x == self.insider && self.insider_keys.contains(&tip)) {
+                        // O8: the insider made this key for itself and its own device 8 (added
+                        // under it) still holds it; the remedy is removing every holder.
+                        self.notes.push(format!("O8-{msg}"));
+                    } else {
+                        v.push(msg);
+                    }
                 }
             }
         }

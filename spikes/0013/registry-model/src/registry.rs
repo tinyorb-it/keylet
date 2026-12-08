@@ -53,15 +53,44 @@ pub struct Rules {
     /// `DPK_pq`. It stops a member stranding a never-updated device (R13), but the same member
     /// can then turn the switch off by equivocating its own removes (a downgrade).
     pub m21_switch_gate: bool,
+    /// R13 alternative (final re-check, 2026-12-08): in `pq_required`'s cap, a device that is
+    /// not removed and has no known `HSig` record takes the switch's own cutoff instead of 0.
+    pub r13_switch_cut_unbound: bool,
+    /// M22 (final re-check): after the pin, an add gives a `DPK_pq` claim only from an `HSig`
+    /// record whose author's ML-DSA key is already claimed (M18's chain); "an add signed by a
+    /// rotated key" alone is dropped. A forger can introduce an SLH-DSA key of its own with a
+    /// forged first rotate that never counts (C2), so "rotated" proves nothing.
+    pub m22_pin_claims_need_hsig: bool,
+    /// M22 (second half): every era from 1 on is judged under the pin of its own chain's first
+    /// rotate. Each candidate first rotate (a genesis-key rotate) is tried with its pin applied
+    /// (it must count, and pass M13, under that pin: M19), and the longest chain wins as in C5.
+    /// Pre-pin claims (anything the forger could write before the first rotate, R1) never judge
+    /// a rotated era, so they can't void the first rotate that would have pinned them away.
+    pub m22_pin_first: bool,
+    /// M23 (final re-check): a candidate first rotate is judged in **its own view of era 0**:
+    /// the genesis-key ops it carries (by content, M3), plus genesis-key ops in valid `HSig`
+    /// records under its pin, plus M10's pre-upgrade removes. A genesis-key op in an Ed25519-only
+    /// record that the first rotate didn't carry never counts once that rotate does, not even for
+    /// judging the rotate itself (else a forger voids the first rotate with one forged remove of
+    /// its author "by" a device that never upgraded). And M9 takes only adds in valid `HSig`
+    /// records (else a forged genesis-key re-add of an existing device deletes its records).
+    pub m23_first_rotate_view: bool,
+    /// C8 as written (final re-check; the model had drifted from the text): an add of the
+    /// genesis never claims a `DPK_pq` (the anchor fixed its DPK), and an add **without**
+    /// `DPK_pq` is a claim of "none", so a later add carrying one disagrees and voids it (C8)
+    /// instead of installing it. M9 then covers only a device every add of which carries the
+    /// same key. Without this a forged genesis-key re-add of an existing device installs the
+    /// forger's `DPK_pq` over the device's own bind (S2: the add wins).
+    pub c8_as_written: bool,
 }
 // M15 (known never shrinks) rides on m1_removes_whoever: it is what "whoever" needs.
 
 impl Rules {
     pub const fn as_written() -> Self {
-        Rules { m1_removes_whoever: false, m2_final_judgement: false, m3_carry_by_content: false, m4_switch_whoever: false, m8_live_holder: false, m9_ratchet_from_add: false, m10_pre_f_removes: false, m12_pq_without_cutoffs: false, m13_reader_gate: false, m7_pin_pq: false, m18_pin_transitive: false, m19_pin_consistent: false, m21_switch_gate: false }
+        Rules { m1_removes_whoever: false, m2_final_judgement: false, m3_carry_by_content: false, m4_switch_whoever: false, m8_live_holder: false, m9_ratchet_from_add: false, m10_pre_f_removes: false, m12_pq_without_cutoffs: false, m13_reader_gate: false, m7_pin_pq: false, m18_pin_transitive: false, m19_pin_consistent: false, m21_switch_gate: false, r13_switch_cut_unbound: false, m22_pin_claims_need_hsig: false, m22_pin_first: false, m23_first_rotate_view: false, c8_as_written: false }
     }
     pub const fn fixed() -> Self {
-        Rules { m1_removes_whoever: true, m2_final_judgement: true, m3_carry_by_content: true, m4_switch_whoever: true, m8_live_holder: true, m9_ratchet_from_add: true, m10_pre_f_removes: true, m12_pq_without_cutoffs: true, m13_reader_gate: true, m7_pin_pq: true, m18_pin_transitive: true, m19_pin_consistent: true, m21_switch_gate: false }
+        Rules { m1_removes_whoever: true, m2_final_judgement: true, m3_carry_by_content: true, m4_switch_whoever: true, m8_live_holder: true, m9_ratchet_from_add: true, m10_pre_f_removes: true, m12_pq_without_cutoffs: true, m13_reader_gate: true, m7_pin_pq: true, m18_pin_transitive: true, m19_pin_consistent: true, m21_switch_gate: false, r13_switch_cut_unbound: false, m22_pin_claims_need_hsig: true, m22_pin_first: true, m23_first_rotate_view: true, c8_as_written: true }
     }
 }
 
@@ -133,6 +162,10 @@ struct Ctx<'a> {
     depth: BTreeMap<Key, u32>,
     /// M19: first rotates whose pin is inconsistent (never first).
     excluded: BTreeSet<OpId>,
+    /// M22: while trying one candidate first rotate, the only child allowed at depth 0.
+    only_first: Option<OpId>,
+    /// M23: the candidate first rotate whose view of era 0 is being judged.
+    first_view: Option<&'a Rec>,
 }
 
 impl<'a> Ctx<'a> {
@@ -189,7 +222,29 @@ fn key_op_ok(r: &Rec, trusted: &BTreeSet<Dev>, cut_all: &BTreeMap<Dev, Seq>) -> 
 /// `prev`: era n−1.
 fn era(cx: &Ctx, k: Key, depth: u32, rot: Option<&Rec>, prev: Option<&EraOut>) -> EraOut {
     let rules = cx.rules;
-    let admin: Vec<&Rec> = cx.recs.iter().copied().filter(|r| r.op.adm().is_some_and(adm_ok)).collect();
+    let mut admin: Vec<&Rec> = cx.recs.iter().copied().filter(|r| r.op.adm().is_some_and(adm_ok)).collect();
+    // Knownness (whose records verify) comes from every add, cutoffs and M23's view aside (M15).
+    let known_adds: Vec<&Rec> = admin.iter().copied().filter(|r| matches!(r.op, Op::Add { .. })).collect();
+    if let (0, Some(r1)) = (depth, cx.first_view) {
+        // M23: era 0 as the first rotate saw it, plus what only members could have added since.
+        if let Op::Rotate { carry, .. } = &r1.op {
+            let carried: BTreeSet<OpId> = carry.iter().map(|c| c.id()).collect();
+            admin.retain(|r| {
+                r.id() == r1.id()
+                    || carried.contains(&r.id())
+                    || cx.hsig_ok(r)
+                    || (rules.m10_pre_f_removes
+                        && matches!(r.op, Op::Remove { .. })
+                        && r.op.adm().unwrap().key == K0
+                        && cx.first_hsig(r.author).is_some_and(|f| r.seq < f))
+            });
+            for c in carry {
+                if !admin.iter().any(|r| r.id() == c.id()) && c.op.adm().is_some_and(adm_ok) {
+                    admin.push(c);
+                }
+            }
+        }
+    }
     // Step 1: base set U_n.
     let carried: BTreeSet<OpId> = match (rot, prev) {
         (Some(rot), Some(prev)) => {
@@ -221,7 +276,7 @@ fn era(cx: &Ctx, k: Key, depth: u32, rot: Option<&Rec>, prev: Option<&EraOut>) -
     let u: Vec<&Rec> = admin.iter().copied().chain(embedded.iter().copied()).filter(|r| in_u(r)).collect();
     // Step 2: ADR 0003 §5 on U_n alone.
     // "Whoever" still means a device whose record verifies: known by the adds chain (no cutoffs).
-    let all_known = admit(&admin.iter().copied().chain(embedded.iter().copied()).filter(|r| matches!(r.op, Op::Add { .. })).collect::<Vec<_>>(), &|_| None);
+    let all_known = admit(&admin.iter().copied().chain(embedded.iter().copied()).chain(known_adds.iter().copied()).filter(|r| matches!(r.op, Op::Add { .. })).collect::<Vec<_>>(), &|_| None);
     let u_removes: Vec<&Rec> = u.iter().copied().filter(|r| matches!(r.op, Op::Remove { .. }) && all_known.contains(&r.author)).collect();
     let (u_removed, cut_u) = cut_map(&u_removes);
     let u_adds: Vec<&Rec> = u.iter().copied().filter(|r| matches!(r.op, Op::Add { .. })).collect();
@@ -257,6 +312,9 @@ fn era(cx: &Ctx, k: Key, depth: u32, rot: Option<&Rec>, prev: Option<&EraOut>) -
         let mut k = admit_from(start, &all, &|_| None);
         // Era 0: every genesis-key add is in U_0, cutoffs ignored.
         k.extend(admit(&all, &|_| None));
+        if depth == 0 {
+            k.extend(admit(&known_adds, &|_| None));
+        }
         k
     } else {
         admit(&u_adds, &|_| None)
@@ -325,15 +383,18 @@ fn era(cx: &Ctx, k: Key, depth: u32, rot: Option<&Rec>, prev: Option<&EraOut>) -
 
 /// C8 / S2: one `DPK_pq` per device, from the counting claims of era 0 (plus adds signed by
 /// rotated keys, which only key holders can make).
-fn dpk_pq_of(recs: &[&Rec], era0: &EraOut, m12: bool) -> BTreeMap<Dev, Option<Pq>> {
+fn dpk_pq_of(recs: &[&Rec], era0: &EraOut, m12: bool, c8: bool) -> BTreeMap<Dev, Option<Pq>> {
     let all_adds: Vec<&Rec> = recs.iter().copied().filter(|r| matches!(&r.op, Op::Add { adm, .. } if adm_ok(adm))).collect();
     let known = admit(&all_adds, &|_| None);
-    let mut add_claims: BTreeMap<Dev, BTreeSet<Pq>> = BTreeMap::new();
+    let mut add_claims: BTreeMap<Dev, BTreeSet<Option<Pq>>> = BTreeMap::new();
     let mut bind_claims: BTreeMap<Dev, BTreeSet<Pq>> = BTreeMap::new();
     for r in recs {
         match &r.op {
-            Op::Add { target, pq: Some(pq), adm }
-                if adm_ok(adm) && if m12 { known.contains(&r.author) } else { adm.key != K0 || era0.counted.contains(&r.id()) } =>
+            Op::Add { target, pq, adm }
+                if (pq.is_some() || c8)
+                    && !(c8 && *target == G)
+                    && adm_ok(adm)
+                    && if m12 { known.contains(&r.author) } else { adm.key != K0 || era0.counted.contains(&r.id()) } =>
             {
                 add_claims.entry(*target).or_default().insert(*pq);
             }
@@ -346,17 +407,65 @@ fn dpk_pq_of(recs: &[&Rec], era0: &EraOut, m12: bool) -> BTreeMap<Dev, Option<Pq
     let mut out = BTreeMap::new();
     let devs: BTreeSet<Dev> = add_claims.keys().chain(bind_claims.keys()).copied().collect();
     for d in devs {
-        let claims = add_claims.get(&d).or(bind_claims.get(&d)).unwrap();
-        out.insert(d, if claims.len() == 1 { claims.iter().next().copied() } else { None });
+        let key = match add_claims.get(&d) {
+            // Every add says "no key": the key comes from the device's own bind.
+            Some(a) if a.len() == 1 && a.contains(&None) => match bind_claims.get(&d) {
+                Some(b) if b.len() == 1 => b.iter().next().copied(),
+                Some(_) => None,
+                None => continue,
+            },
+            Some(a) => if a.len() == 1 { *a.iter().next().unwrap() } else { None },
+            None => {
+                let b = &bind_claims[&d];
+                if b.len() == 1 { b.iter().next().copied() } else { None }
+            }
+        };
+        out.insert(d, key);
     }
     out
+}
+
+/// M9 under C8 as written: devices every add of which carries one and the same `DPK_pq`.
+fn born_with_pq(recs: &[&Rec], hsig_only: &dyn Fn(&Rec) -> bool) -> BTreeSet<Dev> {
+    let mut by: BTreeMap<Dev, BTreeSet<Option<Pq>>> = BTreeMap::new();
+    for r in recs {
+        if let Op::Add { target, pq, adm } = &r.op {
+            if adm_ok(adm) && *target != G && (pq.is_none() || hsig_only(r)) {
+                by.entry(*target).or_default().insert(*pq);
+            }
+        }
+    }
+    by.into_iter().filter(|(_, s)| s.len() == 1 && !s.contains(&None)).map(|(d, _)| d).collect()
+}
+
+/// M7 with M18 (and M22's first half): the `DPK_pq` map under a first rotate's pins.
+fn pin_claims(recs: &[&Rec], pins: &BTreeMap<Dev, Pq>, rules: Rules) -> BTreeMap<Dev, Option<Pq>> {
+    let mut claims: BTreeMap<Dev, BTreeSet<Pq>> = pins.iter().map(|(d, p)| (*d, BTreeSet::from([*p]))).collect();
+    let mut grew = true;
+    while grew {
+        grew = false;
+        for r in recs {
+            if let Op::Add { target, pq: Some(pq), adm } = &r.op {
+                let hsig_by_pinned = match r.sig {
+                    RSig::Hyb(p) if rules.m18_pin_transitive => claims.get(&r.author).is_some_and(|c| c.contains(&p)),
+                    RSig::Hyb(p) => pins.get(&r.author) == Some(&p),
+                    RSig::Ed => false,
+                };
+                let rotated = adm.key != K0 && !rules.m22_pin_claims_need_hsig;
+                if (rotated || hsig_by_pinned) && adm_ok(adm) && !pins.contains_key(target) && !(rules.c8_as_written && *target == G) {
+                    grew |= claims.entry(*target).or_default().insert(*pq);
+                }
+            }
+        }
+    }
+    claims.into_iter().map(|(d, c)| (d, if c.len() == 1 { c.into_iter().next() } else { None })).collect()
 }
 
 pub fn registry(log: &[&Rec], rules: Rules) -> Reg {
     // Deduplicate by op id (a log never holds two records for one slot; inputs may).
     let mut seen = BTreeSet::new();
     let recs: Vec<&Rec> = log.iter().copied().filter(|r| seen.insert((r.id(), r.sig))).collect();
-    let mut cx = Ctx { rules, recs, dpk_pq: BTreeMap::new(), depth: BTreeMap::from([(K0, 0)]), excluded: BTreeSet::new() };
+    let mut cx = Ctx { rules, recs, dpk_pq: BTreeMap::new(), depth: BTreeMap::from([(K0, 0)]), excluded: BTreeSet::new(), only_first: None, first_view: None };
     // The rotate tree by signing key (well-formed rotates only; counting is decided per era).
     let mut changed = true;
     while changed {
@@ -374,19 +483,22 @@ pub fn registry(log: &[&Rec], rules: Rules) -> Reg {
     }
     // Era 0 needs no HSig: it is ADR 0003 over genesis-key ops.
     let era0 = era(&cx, K0, 0, None, None);
-    cx.dpk_pq = dpk_pq_of(&cx.recs, &era0, rules.m12_pq_without_cutoffs);
+    cx.dpk_pq = dpk_pq_of(&cx.recs, &era0, rules.m12_pq_without_cutoffs, rules.c8_as_written);
     if rules.m9_ratchet_from_add {
+        let m23 = rules.m23_first_rotate_view;
+        let strict: Option<BTreeSet<Dev>> = rules.c8_as_written.then(|| born_with_pq(&cx.recs, &|r| !m23 || cx.hsig_ok(r)));
         let from_add: BTreeSet<Dev> = cx
             .recs
             .iter()
             .filter_map(|r| match &r.op {
-                Op::Add { target, pq: Some(_), adm } if adm_ok(adm) => Some(*target),
+                Op::Add { target, pq: Some(_), adm } if adm_ok(adm) && (!m23 || cx.hsig_ok(r)) => Some(*target),
                 _ => None,
             })
+            .filter(|d| strict.as_ref().is_none_or(|s| s.contains(d)))
             .collect();
         cx.recs.retain(|r| !(r.sig == RSig::Ed && from_add.contains(&r.author)));
         let era0 = era(&cx, K0, 0, None, None);
-        cx.dpk_pq = dpk_pq_of(&cx.recs, &era0, rules.m12_pq_without_cutoffs);
+        cx.dpk_pq = dpk_pq_of(&cx.recs, &era0, rules.m12_pq_without_cutoffs, rules.c8_as_written);
     }
     // Again with the keys known: only C2's rotates and switches need them, and those don't
     // feed era 0's adds, removes or binds, so the keys are unchanged.
@@ -395,7 +507,43 @@ pub fn registry(log: &[&Rec], rules: Rules) -> Reg {
     let mut rot_keys = BTreeSet::new();
     let (mut chain, mut tip) = best(&cx, era0.clone(), None, &mut rot_keys, 0);
     let pre_pin = cx.dpk_pq.clone();
-    while rules.m7_pin_pq {
+    if rules.m7_pin_pq && rules.m22_pin_first {
+        // M22: every candidate first rotate is judged under its own pin.
+        let cands: Vec<&Rec> = cx.recs.iter().copied().filter(|r| matches!(&r.op, Op::Rotate { adm, .. } if adm.key == K0 && adm_ok(adm))).collect();
+        let mut win: Option<((usize, u64, Dev, Seq), Vec<OpId>, EraOut, BTreeMap<Dev, Option<Pq>>)> = None;
+        rot_keys.clear();
+        for r1 in cands {
+            let Op::Rotate { pins, .. } = &r1.op else { unreachable!() };
+            cx.dpk_pq = pin_claims(&cx.recs, pins, rules);
+            cx.first_view = rules.m23_first_rotate_view.then_some(r1);
+            let e0 = era(&cx, K0, 0, None, None);
+            cx.only_first = Some(r1.id());
+            let (ch, tp) = best(&cx, e0, None, &mut rot_keys, 0);
+            cx.only_first = None;
+            cx.first_view = None;
+            if ch.first() != Some(&r1.id()) {
+                continue;
+            }
+            let last = cx.recs.iter().find(|r| r.id() == *ch.last().unwrap()).unwrap();
+            let rank = (ch.len(), last.hlc, last.author, last.seq);
+            if win.as_ref().is_none_or(|w| rank > w.0) {
+                win = Some((rank, ch, tp, cx.dpk_pq.clone()));
+            }
+        }
+        match win {
+            Some((_, ch, tp, keys)) => {
+                chain = ch;
+                tip = tp;
+                cx.dpk_pq = keys;
+            }
+            None => {
+                chain = Vec::new();
+                tip = era0.clone();
+                cx.dpk_pq = pre_pin.clone();
+            }
+        }
+    }
+    while rules.m7_pin_pq && !rules.m22_pin_first {
         let r1 = chain.first().and_then(|id| cx.recs.iter().find(|r| r.id() == *id).copied());
         let Some(r1) = r1 else { break };
         if let Rec { op: Op::Rotate { pins, .. }, .. } = r1 {
@@ -416,7 +564,8 @@ pub fn registry(log: &[&Rec], rules: Rules) -> Reg {
                             RSig::Hyb(p) => pins.get(&r.author) == Some(&p),
                             RSig::Ed => false,
                         };
-                        if (adm.key != K0 || hsig_by_pinned) && adm_ok(adm) && !pins.contains_key(target) {
+                        let rotated = adm.key != K0 && !rules.m22_pin_claims_need_hsig;
+                        if (rotated || hsig_by_pinned) && adm_ok(adm) && !pins.contains_key(target) && !(rules.c8_as_written && *target == G) {
                             grew |= claims.entry(*target).or_default().insert(*pq);
                         }
                     }
@@ -467,6 +616,7 @@ pub fn registry(log: &[&Rec], rules: Rules) -> Reg {
                     let v = if rules.m4_switch_whoever {
                         match first_hsig(*d) {
                             Some(f) => (*v).min(f - 1),
+                            None if rules.r13_switch_cut_unbound && !tip.removed.contains(d) => *v,
                             None => (*v).min(tip.cut_all.get(d).copied().unwrap_or(0)),
                         }
                     } else {
@@ -510,6 +660,7 @@ fn best(cx: &Ctx, cur: EraOut, _rot: Option<&Rec>, rot_keys: &mut BTreeSet<Key>,
         .copied()
         .filter(|r| matches!(&r.op, Op::Rotate { adm, .. } if adm.key == cur.key && adm_ok(adm)) && cur.counted.contains(&r.id()))
         .filter(|r| cur.depth != 0 || !cx.excluded.contains(&r.id()))
+        .filter(|r| cur.depth != 0 || cx.only_first.is_none_or(|f| f == r.id()))
         .collect();
     if cx.rules.m13_reader_gate && cur.depth == 0 {
         let all_bound = cur.trusted.iter().filter(|d| !cur.removed.contains(d)).all(|d| cx.dpk_pq.get(d).copied().flatten().is_some());

@@ -39,6 +39,34 @@ fn case() -> impl Strategy<Value = Case> {
         .prop_map(|(n, sk, prologue, steps, seed)| Case { n, skews: sk.iter().map(|h| h * HOUR).collect(), prologue, steps, seed })
 }
 
+/// `P3_13_VARIANT` (comma list) changes `Cfg::fixed()` for the final re-check:
+/// `r13` (the R13 alternative), `cut0` / `cutmax` (the insider's switch cutoff), `readd`
+/// (forged genesis-key re-add of an existing device with a forger `DPK_pq`), `ownkey` (the
+/// forger signs with SLH-DSA keys its own forged rotates introduced, and `HSig` as a device
+/// whose forger key a replica took), `m22` (fix M22).
+fn variant() -> Cfg {
+    let mut c = Cfg::fixed();
+    for v in std::env::var("P3_13_VARIANT").unwrap_or_default().split(',').map(str::trim) {
+        match v {
+            "r13" => c.rules.r13_switch_cut_unbound = true,
+            "cut0" => c.insider_switch_cut = 0,
+            "cutmax" => c.insider_switch_cut = u32::MAX / 2,
+            "readd" => c.forge_readd = true,
+            "ownkey" => c.forge_own_key = true,
+            "m22" => {
+                c.rules.m22_pin_claims_need_hsig = true;
+                c.rules.m22_pin_first = true;
+            }
+            "m22a" => c.rules.m22_pin_claims_need_hsig = true,
+            "m23" => c.rules.m23_first_rotate_view = true,
+            "m22b" => c.rules.m22_pin_first = true,
+            "" => {}
+            o => panic!("unknown variant {o}"),
+        }
+    }
+    c
+}
+
 fn sync_all(w: &mut World) {
     let idx: Vec<usize> = (0..w.pool.len()).collect();
     let devs: Vec<u8> = w.reps.keys().copied().collect();
@@ -110,11 +138,12 @@ fn p3_13_fixed_rules_hold() {
         b[..8].copy_from_slice(&s.to_le_bytes());
         runner = proptest::test_runner::TestRunner::new_with_rng(ProptestConfig::default(), proptest::test_runner::TestRng::from_seed(proptest::test_runner::RngAlgorithm::ChaCha, &b));
     }
+    let cfg = variant();
     let mut tally: BTreeMap<&str, u64> = BTreeMap::new();
     let mut notes: BTreeMap<String, u64> = BTreeMap::new();
     for _ in 0..cases() {
         let c = case().new_tree(&mut runner).unwrap().current();
-        let w = run(Cfg::fixed(), &c);
+        let w = run(cfg, &c);
         *tally.entry("cases").or_default() += 1;
         if w.reps.values().any(|r| !r.reg.chain.is_empty()) {
             *tally.entry("cases reaching a first rotate").or_default() += 1;
@@ -154,8 +183,8 @@ fn p3_13_fixed_rules_hold() {
         }
         if !w.violations.is_empty() {
             let k = kind(&w.violations[0]);
-            let m = minimize(Cfg::fixed(), &c, &k);
-            let wm = run(Cfg::fixed(), &m);
+            let m = minimize(cfg, &c, &k);
+            let wm = run(cfg, &m);
             panic!("MINIMAL ({k}) after {} cases: {m:?}\n{}\n{:#?}", tally["cases"], wm.dump(), wm.violations);
         }
     }
@@ -194,6 +223,9 @@ fn p3_13_ablation_report() {
     off!("without M18", rules.m18_pin_transitive);
     off!("without M19", rules.m19_pin_consistent);
     off!("without M20", m20_keep_f);
+    off!("without M22a", rules.m22_pin_claims_need_hsig);
+    off!("without M22b", rules.m22_pin_first);
+    off!("without M23", rules.m23_first_rotate_view);
     off!("without C9", c9_wipe_rules);
     // P3_13_ABLATION="M5,M6" runs only the variants whose name ends with one of these.
     if let Ok(only) = std::env::var("P3_13_ABLATION") {
@@ -247,7 +279,11 @@ fn x1_joiner_of_joiner_keeps_its_pq_key() {
     }
     // M18 off, M19 on: no divergence, but the first rotate is void everywhere (its pin
     // would leave 6 keyless), so the upgrade waits for another first rotate.
+    // (The fix-off variants below run the M7/M19 loop: M22b's pin-first evaluation, which
+    // contains M19, is switched off with M23, which builds on it.)
     let mut off = Cfg::fixed();
+    off.rules.m22_pin_first = false;
+    off.rules.m23_first_rotate_view = false;
     off.rules.m18_pin_transitive = false;
     let w = run(off, &x1_case());
     assert!(w.violations.is_empty(), "{:#?}", w.violations);
@@ -287,6 +323,8 @@ fn m19_a_pin_that_unseats_its_rotate_never_applies() {
         assert!(r.reg.dpk_pq.get(&0).copied().flatten().is_some(), "{}", w.dump());
     }
     let mut off = Cfg::fixed();
+    off.rules.m22_pin_first = false;
+    off.rules.m23_first_rotate_view = false;
     off.rules.m19_pin_consistent = false;
     let w = run(off, &m19_case());
     assert!(!w.violations.is_empty());
@@ -397,3 +435,148 @@ fn r13_member_strands_a_v2_device_and_m21_is_worse() {
 }
 
 
+
+/// Final re-check, X2 → M22 (targeted). After the first rotate, a quantum forger alone:
+/// (1) forges a genesis-key `admin_rotate` in an Ed25519-only record of a device removed before
+/// it upgraded (3); C2 makes it count for nothing, but it introduces an SLH-DSA key the forger holds;
+/// (2) signs, under that key, an add of another removed, never-bound device (2) carrying a forger
+/// `DPK_pq`; M7 as written takes "an add signed by a rotated key" as a key claim, and the device
+/// has no pin; (3) signs an `HSig` remove of the first rotator as that device. M1 counts removes
+/// whoever, so an honest active device is removed by a forger after the first rotate.
+fn x2_world(cfg: Cfg) -> World {
+    let mut w = World::new(cfg, 4, &[0, 0, 0, 0]);
+    w.run(&Step::Honest { dev: 0, act: 2, arg: 1 }); // 0 removes 2 and 3 before they upgrade
+    w.run(&Step::Honest { dev: 0, act: 2, arg: 2 });
+    sync_all(&mut w);
+    for _ in 0..2 {
+        for d in 0..2 {
+            w.run(&Step::Honest { dev: d, act: 1, arg: 0 });
+        }
+        sync_all(&mut w);
+    }
+    w.run(&Step::Honest { dev: 0, act: 4, arg: 0 }); // the first rotate
+    sync_all(&mut w);
+    assert!(w.reps[&0].reg.chain.len() == 1, "first rotate counts");
+    // Ed25519-only records in the name of removed 3 (no `HSig` record, so no ratchet).
+    w.run(&Step::Forge { kind: 3, victim: 3, target: 2, to: 0, slot: 0 }); // own key
+    w.run(&Step::Forge { kind: 1, victim: 3, target: 2, to: 0, slot: 6 }); // add 2 under it
+    w.run(&Step::Forge { kind: 8, victim: 2, target: 0, to: 0, slot: 3 }); // HSig remove of 0 as 2
+    sync_all(&mut w);
+    w
+}
+
+#[test]
+fn x2_forger_key_from_a_void_rotate_gives_no_pq_claim() {
+    let mut c = Cfg::fixed();
+    c.forge_own_key = true;
+    c.rules.m22_pin_claims_need_hsig = false;
+    let w = x2_world(c);
+    assert!(w.violations.iter().any(|v| v.starts_with("FORGERY")), "M7 as written: {:#?}", w.violations);
+    let mut c = Cfg::fixed();
+    c.forge_own_key = true;
+    let w = x2_world(c);
+    assert!(w.violations.is_empty(), "with M22: {:#?}\n{}", w.violations, w.dump());
+}
+
+/// X3 (targeted; M22's second half). As X2, but the forger needs no key of its own: a forged
+/// genesis-key add of removed, never-bound 2 carrying a forger `DPK_pq`, and an `HSig` remove of
+/// the genesis as 2, both sent to honest replica 4 before the first rotate reaches it. Pre-pin, that
+/// claim is 2's key (R1), so the remove sits in 4's log. Once the rotate arrives, era 1 was judged
+/// with pre-pin keys: the remove counts there, the first rotate's chain dies (M8), and its pin,
+/// which would have voided 2's key, is never applied. Replica 0, which pinned first, keeps the
+/// remove pending: the replicas disagree for good, and a forgery decided it.
+fn x3_world(cfg: Cfg) -> World {
+    let mut w = World::new(cfg, 5, &[0, 0, 0, 0, 0]);
+    w.run(&Step::Honest { dev: 0, act: 2, arg: 1 }); // 0 removes 2 and 3 before they upgrade
+    w.run(&Step::Honest { dev: 0, act: 2, arg: 2 });
+    sync_all(&mut w);
+    for _ in 0..2 {
+        for d in [0, 1, 4] {
+            w.run(&Step::Honest { dev: d, act: 1, arg: 0 });
+        }
+        sync_all(&mut w);
+    }
+    w.run(&Step::Honest { dev: 0, act: 4, arg: 0 }); // the first rotate, not yet sent anywhere
+    w.run(&Step::Forge { kind: 1, victim: 3, target: 2, to: 4, slot: 9 }); // genesis-key add of 2
+    w.run(&Step::Forge { kind: 8, victim: 2, target: 0, to: 4, slot: 3 }); // HSig remove of 0 as 2
+    w.quiesce(7);
+    w
+}
+
+#[test]
+fn x3_pre_pin_claims_never_judge_a_rotated_era() {
+    let mut c = Cfg::fixed();
+    c.forge_readd = true;
+    c.forge_own_key = true;
+    c.rules.m22_pin_first = false;
+    c.rules.m23_first_rotate_view = false;
+    c.rules.c8_as_written = false; // C8 as written alone also refuses this forged re-add's key
+    let w = x3_world(c);
+    assert!(w.violations.iter().any(|v| v.starts_with("CONVERGENCE")), "without M22's pin-first and M23: {:#?}", w.violations);
+    let mut c = Cfg::fixed();
+    c.forge_readd = true;
+    c.forge_own_key = true;
+    let w = x3_world(c);
+    assert!(w.violations.is_empty(), "with M22 + M23: {:#?}\n{}", w.violations, w.dump());
+}
+
+/// X4 → M23 (targeted; also found at random once the forgery property kept checking after a
+/// first rotate stopped counting: seeds 1, 2, 3 at cases 43 721, 11 445, 2 445). After the first
+/// rotate, one Ed25519-only genesis-key remove of the first rotator (cutoff 0) "by" a device
+/// removed before it upgraded (no `HSig` record, so no ratchet). Era 0 counts removes whoever and
+/// whenever and needs no `HSig`, so the remove cuts the rotator at 0, the first rotate no longer
+/// counts in era 0, and every replica falls back to era 0 with the genesis removed: no device is
+/// active. M23 judges the first rotate in its own view of era 0.
+fn x4_world(cfg: Cfg) -> World {
+    let mut w = World::new(cfg, 5, &[0, 0, 0, 0, 0]);
+    w.run(&Step::Honest { dev: 0, act: 2, arg: 1 });
+    w.run(&Step::Honest { dev: 0, act: 2, arg: 2 });
+    sync_all(&mut w);
+    for _ in 0..2 {
+        for d in [0, 1, 4] {
+            w.run(&Step::Honest { dev: d, act: 1, arg: 0 });
+        }
+        sync_all(&mut w);
+    }
+    w.run(&Step::Honest { dev: 0, act: 4, arg: 0 });
+    sync_all(&mut w);
+    w.run(&Step::Forge { kind: 0, victim: 3, target: 0, to: 4, slot: 0 });
+    w.quiesce(7);
+    w
+}
+
+#[test]
+fn x4_forged_genesis_remove_after_the_first_rotate() {
+    let mut c = Cfg::fixed();
+    c.rules.m23_first_rotate_view = false;
+    let w = x4_world(c);
+    assert!(w.violations.iter().any(|v| v.starts_with("FORGERY")), "without M23: {:#?}", w.violations);
+    assert!(w.reps[&0].reg.active().is_empty(), "the vault is dead without M23");
+    let w = x4_world(Cfg::fixed());
+    assert!(w.violations.is_empty(), "with M23: {:#?}\n{}", w.violations, w.dump());
+    assert_eq!(w.reps[&0].reg.chain.len(), 1);
+}
+
+/// X5 (seed 2, case 15 530 under M22/M23): the downgrade left open by the final re-check.
+fn x5_case() -> Case {
+    Case { n: 3, skews: vec![-79200000, -32400000, 68400000, -21600000], prologue: 0, steps: vec![Step::Honest { dev: 109, act: 1, arg: 2 }, Step::Honest { dev: 32, act: 1, arg: 128 }, Step::Honest { dev: 104, act: 2, arg: 12 }, Step::Honest { dev: 62, act: 2, arg: 47 }, Step::Honest { dev: 21, act: 5, arg: 191 }, Step::Insider { kind: 151, arg: 86, big_hlc: true }, Step::Insider { kind: 222, arg: 136, big_hlc: false }, Step::Insider { kind: 213, arg: 163, big_hlc: true }, Step::Honest { dev: 174, act: 4, arg: 248 }, Step::Honest { dev: 121, act: 5, arg: 206 }], seed: 655441691768874395 }
+}
+
+#[test]
+#[ignore = "X5: open counterexample (see ADR 0013, final re-check)"]
+fn x5_switch_survives_a_pin_without_its_author() {
+    let variants: [(&str, fn(&mut Cfg)); 4] = [
+        ("fixed", |_| {}),
+        ("without C8 as written", |c| c.rules.c8_as_written = false),
+        ("without M23", |c| c.rules.m23_first_rotate_view = false),
+        ("without M22b and M23", |c| { c.rules.m22_pin_first = false; c.rules.m23_first_rotate_view = false }),
+    ];
+    for (name, f) in variants {
+        let mut c = Cfg::fixed();
+        f(&mut c);
+        let w = run(c, &x5_case());
+        eprintln!("X5 {name}: {:?}", w.violations.iter().map(|v| kind(v)).collect::<Vec<_>>());
+    }
+    let w = run(Cfg::fixed(), &x5_case());
+    assert!(w.violations.is_empty(), "{:#?}\n{}", w.violations, w.dump());
+}

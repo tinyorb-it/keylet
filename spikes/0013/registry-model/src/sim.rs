@@ -39,14 +39,25 @@ pub struct Cfg {
     /// `pq_required` applies, only `HSig` pending records (plus C7 where `f_X` is known).
     /// Off: every pending record is taken as it comes (the Phase 2 path).
     pub c9_wipe_rules: bool,
+    /// Final re-check: the cutoff the insider writes for every device in its own switch
+    /// (10 000 = generous, the first model's value; 0 = strand everyone it can).
+    pub insider_switch_cut: Seq,
+    /// Final re-check: the forger may also write a genesis-key add of an *existing* device
+    /// carrying a forger-made `DPK_pq` (forge kind 1 with an odd slot).
+    pub forge_readd: bool,
+    /// Final re-check: the forger keeps the SLH-DSA keys its forged (never-counting) rotates
+    /// introduce and signs admin ops with them (forge kind 1, slot & 2: an add of an existing
+    /// device with a forger `DPK_pq`), and signs `HSig` records as any device whose `DPK_pq` a
+    /// replica believes is the forger's (forge kind 8, odd slot: a remove).
+    pub forge_own_key: bool,
 }
 
 impl Cfg {
     pub const fn as_written() -> Self {
-        Cfg { rules: Rules::as_written(), m5_hsig_wins_slot: false, m6_rerotate_missing: false, m7_pin_pq: false, m11_follow_tip: false, m14_taint_joiners: false, m16_bind_equivocation: false, m17_void_hsig_equivocation: false, compaction: true, m20_keep_f: false, c9_wipe_rules: false }
+        Cfg { rules: Rules::as_written(), m5_hsig_wins_slot: false, m6_rerotate_missing: false, m7_pin_pq: false, m11_follow_tip: false, m14_taint_joiners: false, m16_bind_equivocation: false, m17_void_hsig_equivocation: false, compaction: true, m20_keep_f: false, c9_wipe_rules: false, insider_switch_cut: 10_000, forge_readd: false, forge_own_key: false }
     }
     pub const fn fixed() -> Self {
-        Cfg { rules: Rules::fixed(), m5_hsig_wins_slot: true, m6_rerotate_missing: true, m7_pin_pq: true, m11_follow_tip: true, m14_taint_joiners: true, m16_bind_equivocation: false, m17_void_hsig_equivocation: true, compaction: true, m20_keep_f: true, c9_wipe_rules: true }
+        Cfg { rules: Rules::fixed(), m5_hsig_wins_slot: true, m6_rerotate_missing: true, m7_pin_pq: true, m11_follow_tip: true, m14_taint_joiners: true, m16_bind_equivocation: false, m17_void_hsig_equivocation: true, compaction: true, m20_keep_f: true, c9_wipe_rules: true, insider_switch_cut: 10_000, forge_readd: false, forge_own_key: false }
     }
 }
 
@@ -75,6 +86,12 @@ pub struct Replica {
     pub seen_removed: BTreeMap<Dev, BTreeSet<(bool, Dev)>>,
     pub seen_pq_on: bool,
     pub m17: bool,
+    /// The first rotate this replica once counted (final re-check: the forgery property must
+    /// keep holding if a later forgery voids that rotate).
+    pub seen_first: Option<OpId>,
+    /// Authors seen equivocating (two versions of one slot), as opposed to `flagged`, which
+    /// also holds this device itself when a forged record in its own name arrives.
+    pub equivocated: BTreeSet<Dev>,
 }
 
 impl Replica {
@@ -98,6 +115,8 @@ impl Replica {
             seen_removed: BTreeMap::new(),
             seen_pq_on: false,
             m17: false,
+            seen_first: None,
+            equivocated: BTreeSet::new(),
         }
     }
     pub fn log(&self) -> Vec<&Rec> {
@@ -110,6 +129,7 @@ impl Replica {
     }
     fn note_equivocation(&mut self, m16: bool, held: &Rec, new: &Rec) {
         self.flagged.insert(new.author);
+        self.equivocated.insert(new.author);
         if held.sig == RSig::Ed && new.sig == RSig::Ed {
             // M10's guard: an Ed25519-only remove at a contested slot never counts (one version
             // may be a forgery a lagging replica took first, R8).
@@ -205,6 +225,8 @@ pub struct World {
     pub stats: Stats,
     /// Keys held by the insider's own extra device (8) and the forger: never "honest".
     pub insider_keys: BTreeSet<Key>,
+    /// SLH-DSA keys the forger introduced with its own forged rotates.
+    pub forger_keys: Vec<Key>,
 }
 
 pub const HOUR: i64 = 3_600_000;
@@ -238,6 +260,7 @@ impl World {
             notes: Vec::new(),
             stats: Stats::default(),
             insider_keys: BTreeSet::new(),
+            forger_keys: Vec::new(),
         };
         for d in 0..n {
             let mut r = Replica::new(d, skews.get(d as usize).copied().unwrap_or(0));
@@ -834,11 +857,19 @@ impl World {
         let k0 = Adm { key: K0, alg: AdmAlg::Ed01 };
         let op = match kind % 10 {
             0 => Op::Remove { target: tg, cutoff: 0, adm: k0 },
+            1 if self.cfg.forge_own_key && slot & 2 == 2 && !self.forger_keys.is_empty() => {
+                let fk = self.forger_keys[slot as usize % self.forger_keys.len()];
+                Op::Add { target: tg, pq: Some(forged_pq(tg)), adm: Adm { key: fk, alg: AdmAlg::Slh03 } }
+            }
+            1 if self.cfg.forge_readd && slot & 1 == 1 => Op::Add { target: tg, pq: Some(forged_pq(tg)), adm: k0 },
             1 => Op::Add { target: F, pq: Some(forged_pq(F)), adm: k0 },
             2 => Op::Bind { pq: forged_pq(v) },
             3 => {
                 let new = self.next_key;
                 self.next_key += 1;
+                if self.cfg.forge_own_key {
+                    self.forger_keys.push(new);
+                }
                 let rec: BTreeSet<Dev> = all.iter().copied().collect();
                 Op::Rotate { new, pw: 999, recipients: rec, vv: Vv::new(), carry: vec![], pins: BTreeMap::new(), adm: k0 }
             }
@@ -883,6 +914,12 @@ impl World {
                 }
                 return;
             }
+            _ if self.cfg.forge_own_key && slot & 1 == 1 => {
+                // HSig as the victim, under a forger-made ML-DSA key (valid only where a
+                // replica took that key for the victim).
+                let r = Rec { author: v, seq: top, hlc: self.now, sig: RSig::Hyb(forged_pq(v)), op: Op::Remove { target: tg, cutoff: 0, adm: k0 }, uid: self.fresh(), forged: true, t: self.step };
+                return self.inject(r, to);
+            }
             _ => {
                 // The forger's own device F, signing HSig with its own key.
                 let r = Rec {
@@ -926,7 +963,8 @@ impl World {
             }
             2 => Op::Add { target: 8, pq: Some(real_pq(8)), adm },
             3 => {
-                let cut: BTreeMap<Dev, Seq> = self.reps.keys().map(|d| (*d, 10_000)).collect();
+                let c = self.cfg.insider_switch_cut;
+                let cut: BTreeMap<Dev, Seq> = self.reps.keys().map(|d| (*d, c)).collect();
                 Op::PqRequired { key, cut, adm }
             }
             4 => Op::PwChange { pw: 777, recipients: devs.iter().copied().collect(), adm },
@@ -1008,8 +1046,13 @@ impl World {
                 v.push(format!("DOWNGRADE: pq_required stopped counting on replica {d}"));
             }
             rep.seen_pq_on |= rep.reg.pq_on;
+            if rep.seen_first.is_none() {
+                rep.seen_first = rep.reg.chain.first().copied();
+            }
         }
-        v.extend(self.check_forgery());
+        let (r14, rest): (Vec<String>, Vec<String>) = self.check_forgery().into_iter().partition(|s| s.starts_with("R14"));
+        r1_notes.extend(r14);
+        v.extend(rest);
         v.extend(self.check_wipe());
         for n in r1_notes {
             if !self.notes.contains(&n) {
@@ -1018,7 +1061,7 @@ impl World {
         }
         // ADR 0003's trust limit: a member equivocating its own admin ops can make replicas
         // disagree on removes; recorded as notes, not failures.
-        let insider_equivocated = self.reps.values().any(|r| r.flagged.contains(&self.insider));
+        let insider_equivocated = self.reps.values().any(|r| r.equivocated.contains(&self.insider));
         if insider_equivocated {
             let (perm, rest): (Vec<String>, Vec<String>) = v.into_iter().partition(|s| s.starts_with("PERMANENCE"));
             for p in perm {
@@ -1061,11 +1104,24 @@ impl World {
         let mut v = Vec::new();
         for d in self.honest() {
             let rep = &self.reps[&d];
-            let Some(first) = rep.reg.chain.first() else { continue };
+            let Some(first) = rep.reg.chain.first().or(rep.seen_first.as_ref()) else { continue };
+            if rep.reg.chain.is_empty() {
+                // The first rotate this replica counted no longer counts. If it doesn't count
+                // with every forged record taken out either, a member did it (R14, a note);
+                // otherwise a forgery did, and every forged op it now counts is checked.
+                let clean: Vec<&Rec> = rep.log().into_iter().filter(|r| !r.forged).collect();
+                if registry(&clean, self.cfg.rules).chain.is_empty() {
+                    v.push(format!("R14: replica {d} is back in era 0 (no first rotate counts) by members' ops alone"));
+                    continue;
+                }
+            }
             let dmg = self.damage.get(&first.2).cloned().unwrap_or_default();
             let healed = self.healed(d);
+            let pins: BTreeMap<Dev, Pq> = rep.find(*first).and_then(|r| if let Op::Rotate { pins, .. } = r.op { Some(pins) } else { None }).unwrap_or_default();
             for id in &rep.reg.tip.counted {
-                if self.is_forged(*id) && !dmg.contains(id) && !healed.as_ref().is_some_and(|h| !h.tip.counted.contains(id)) {
+                // R11: an HSig record under a forger key the first rotate pinned for a silent device.
+                let r11 = rep.find(*id).is_some_and(|r| matches!(r.sig, RSig::Hyb(p) if p >= 200 && pins.get(&r.author) == Some(&p)));
+                if self.is_forged(*id) && !dmg.contains(id) && !r11 && !healed.as_ref().is_some_and(|h| !h.tip.counted.contains(id)) {
                     let name = rep.find(*id).map(|r| r.op.name()).unwrap_or("?");
                     v.push(format!("FORGERY: forged {name} {id:?} counts on replica {d} after the first rotate"));
                 }
@@ -1122,7 +1178,7 @@ impl World {
         // Convergence over honest replicas.
         let digests: BTreeMap<Dev, String> = honest.iter().map(|d| (*d, self.reps[d].reg.digest())).collect();
         let first = digests.values().next().cloned().unwrap_or_default();
-        let equivocation = self.reps.values().any(|r| !r.flagged.is_empty());
+        let equivocation = self.reps.values().any(|r| !r.equivocated.is_empty());
         // R13: the insider turned the switch on early (gate-skipping first rotate + switch, M4
         // counts it); a never-updated device's own Ed25519-only records above its `s_X` then
         // count only on itself (stranded until updated or removed). M21 would stop this but
@@ -1133,11 +1189,35 @@ impl World {
         let insider_switch = self.pool.iter().any(|r| r.author == self.insider && matches!(r.op, Op::PqRequired { .. }));
         let honest_switch = self.pool.iter().any(|r| r.author != self.insider && !r.forged && matches!(r.op, Op::PqRequired { .. }));
         let stranded = insider_switch && !honest_switch;
+        // A device refuses records in its own name it didn't write (and must alert: R11, or R1
+        // before the first rotate). Its peer view takes the ones its peers hold.
+        let peer_view = |d: Dev| -> String {
+            let rep = &self.reps[&d];
+            let mut log = rep.log();
+            for y in honest.iter().filter(|y| **y != d) {
+                for ((a, sq), r) in &self.reps[y].slots {
+                    if *a == d && r.forged && rep.slots.get(&(*a, *sq)).is_none_or(|h| h.uid != r.uid) && !log.iter().any(|q| q.uid == r.uid) {
+                        log.push(r);
+                    }
+                }
+            }
+            registry(&log, self.cfg.rules).digest()
+        };
+        let own_name = honest.len() > 1 && {
+            let pv: BTreeSet<String> = honest.iter().map(|d| peer_view(*d)).collect();
+            pv.len() == 1
+        };
         for (d, g) in &digests {
             if *g != first {
                 let msg = format!("CONVERGENCE: replica {d} differs:\n  {g}\n  vs {first}");
+                let no_first = self.reps.values().all(|r| r.reg.chain.is_empty() && r.seen_first.is_none());
                 if equivocation {
                     self.notes.push(msg);
+                } else if no_first && self.pool.iter().any(|r| r.forged) {
+                    // R1: no first rotate has ever counted anywhere; the forger can do anything.
+                    self.notes.push(format!("R1-{msg}"));
+                } else if own_name {
+                    self.notes.push(format!("OWN-NAME-{msg}"));
                 } else if stranded {
                     self.notes.push(format!("R13-{msg}"));
                 } else {
@@ -1198,6 +1278,25 @@ impl World {
                         self.notes.push(format!("O8-{msg}"));
                     } else {
                         v.push(msg);
+                    }
+                }
+            }
+        }
+        // R13, measured directly: an honest device's own record that another honest replica,
+        // with the switch on and the device active, neither holds nor folded at quiescence.
+        for x in &honest {
+            for ((a, sq), r) in &self.reps[x].slots {
+                if *a != *x || r.forged {
+                    continue;
+                }
+                for y in honest.iter().filter(|y| *y != x) {
+                    let ry = &self.reps[y];
+                    if ry.reg.pq_on && ry.reg.active().contains(x) && !ry.slots.contains_key(&(*a, *sq)) && !ry.folded.contains(&(*a, *sq)) {
+                        let tag = if stranded { "R13S" } else { "STRAND-OTHER" };
+                        let n = format!("{tag}: {} of device {x} seq {sq} missing on replica {y}", r.op.name());
+                        if !self.notes.contains(&n) {
+                            self.notes.push(n);
+                        }
                     }
                 }
             }

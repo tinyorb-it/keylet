@@ -6,7 +6,7 @@ use crate::types::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Which rules are in force. `as_written()` is §4.4 after the re-check (C1–C10);
-/// `fixed()` adds the model fixes M1–M5.
+/// `fixed()` adds the registry model fixes (M1–M4, M7–M10, M12, M13, M18, M19).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rules {
     /// M1: a remove in an `HSig` record (or carried) counts whoever and whenever, under the
@@ -41,15 +41,22 @@ pub struct Rules {
     /// M7: the first rotate pins every device's `DPK_pq` as its author saw it; from then on
     /// the pin wins over the claims a replica holds (a forged bind it took first, say).
     pub m7_pin_pq: bool,
+    /// M18: after the pin, an `HSig` add counts as a `DPK_pq` claim if its author's key is
+    /// itself pinned **or established by such an add** (transitively), not only if pinned.
+    pub m18_pin_transitive: bool,
+    /// M19: the pin must be self-consistent. A first rotate whose pin, once applied, leaves
+    /// it not the chain's first rotate (M13 fails on the pinned keys: an active device is left
+    /// without a `DPK_pq`) is void as a first rotate, and its pin never applies.
+    pub m19_pin_consistent: bool,
 }
 // M15 (known never shrinks) rides on m1_removes_whoever: it is what "whoever" needs.
 
 impl Rules {
     pub const fn as_written() -> Self {
-        Rules { m1_removes_whoever: false, m2_final_judgement: false, m3_carry_by_content: false, m4_switch_whoever: false, m8_live_holder: false, m9_ratchet_from_add: false, m10_pre_f_removes: false, m12_pq_without_cutoffs: false, m13_reader_gate: false, m7_pin_pq: false }
+        Rules { m1_removes_whoever: false, m2_final_judgement: false, m3_carry_by_content: false, m4_switch_whoever: false, m8_live_holder: false, m9_ratchet_from_add: false, m10_pre_f_removes: false, m12_pq_without_cutoffs: false, m13_reader_gate: false, m7_pin_pq: false, m18_pin_transitive: false, m19_pin_consistent: false }
     }
     pub const fn fixed() -> Self {
-        Rules { m1_removes_whoever: true, m2_final_judgement: true, m3_carry_by_content: true, m4_switch_whoever: true, m8_live_holder: true, m9_ratchet_from_add: true, m10_pre_f_removes: true, m12_pq_without_cutoffs: true, m13_reader_gate: true, m7_pin_pq: true }
+        Rules { m1_removes_whoever: true, m2_final_judgement: true, m3_carry_by_content: true, m4_switch_whoever: true, m8_live_holder: true, m9_ratchet_from_add: true, m10_pre_f_removes: true, m12_pq_without_cutoffs: true, m13_reader_gate: true, m7_pin_pq: true, m18_pin_transitive: true, m19_pin_consistent: true }
     }
 }
 
@@ -119,6 +126,8 @@ struct Ctx<'a> {
     dpk_pq: BTreeMap<Dev, Option<Pq>>,
     /// depth of each key introduced by a well-formed rotate (tree by signing key).
     depth: BTreeMap<Key, u32>,
+    /// M19: first rotates whose pin is inconsistent (never first).
+    excluded: BTreeSet<OpId>,
 }
 
 impl<'a> Ctx<'a> {
@@ -342,7 +351,7 @@ pub fn registry(log: &[&Rec], rules: Rules) -> Reg {
     // Deduplicate by op id (a log never holds two records for one slot; inputs may).
     let mut seen = BTreeSet::new();
     let recs: Vec<&Rec> = log.iter().copied().filter(|r| seen.insert((r.id(), r.sig))).collect();
-    let mut cx = Ctx { rules, recs, dpk_pq: BTreeMap::new(), depth: BTreeMap::from([(K0, 0)]) };
+    let mut cx = Ctx { rules, recs, dpk_pq: BTreeMap::new(), depth: BTreeMap::from([(K0, 0)]), excluded: BTreeSet::new() };
     // The rotate tree by signing key (well-formed rotates only; counting is decided per era).
     let mut changed = true;
     while changed {
@@ -380,29 +389,53 @@ pub fn registry(log: &[&Rec], rules: Rules) -> Reg {
     // C5: longest chain of counting rotates; ties by the tip's (hlc, author, seq).
     let mut rot_keys = BTreeSet::new();
     let (mut chain, mut tip) = best(&cx, era0.clone(), None, &mut rot_keys, 0);
-    if rules.m7_pin_pq {
+    let pre_pin = cx.dpk_pq.clone();
+    while rules.m7_pin_pq {
         let r1 = chain.first().and_then(|id| cx.recs.iter().find(|r| r.id() == *id).copied());
-        if let Some(Rec { op: Op::Rotate { pins, .. }, .. }) = r1 {
+        let Some(r1) = r1 else { break };
+        if let Rec { op: Op::Rotate { pins, .. }, .. } = r1 {
             // After the pin: a device's key is its pin, or the key in an add signed by a
             // rotated key (unforgeable); any later bind is void.
-            let mut pinned: BTreeMap<Dev, Option<Pq>> = pins.iter().map(|(d, p)| (*d, Some(*p))).collect();
-            for r in &cx.recs {
-                if let Op::Add { target, pq: Some(pq), adm } = &r.op {
-                    let hsig_by_pinned = matches!(r.sig, RSig::Hyb(p) if pins.get(&r.author) == Some(&p));
-                    if (adm.key != K0 || hsig_by_pinned) && adm_ok(adm) && !pins.contains_key(target) {
-                        let e = pinned.entry(*target).or_insert(Some(*pq));
-                        if *e != Some(*pq) {
-                            *e = None;
+            // Claims per device: the pin, then adds signed by a rotated key, then `HSig` adds
+            // whose ML-DSA key is one this map already holds for the author (M18: transitively,
+            // so a joiner added by a joiner the first rotator hadn't seen is covered). Monotone
+            // fixpoint over claim sets, so the result is order-free; one claim → the key.
+            let mut claims: BTreeMap<Dev, BTreeSet<Pq>> = pins.iter().map(|(d, p)| (*d, BTreeSet::from([*p]))).collect();
+            let mut grew = true;
+            while grew {
+                grew = false;
+                for r in &cx.recs {
+                    if let Op::Add { target, pq: Some(pq), adm } = &r.op {
+                        let hsig_by_pinned = match r.sig {
+                            RSig::Hyb(p) if rules.m18_pin_transitive => claims.get(&r.author).is_some_and(|c| c.contains(&p)),
+                            RSig::Hyb(p) => pins.get(&r.author) == Some(&p),
+                            RSig::Ed => false,
+                        };
+                        if (adm.key != K0 || hsig_by_pinned) && adm_ok(adm) && !pins.contains_key(target) {
+                            grew |= claims.entry(*target).or_default().insert(*pq);
                         }
                     }
                 }
             }
-            if pinned != cx.dpk_pq {
-                cx.dpk_pq = pinned;
-                let era0 = era(&cx, K0, 0, None, None);
-                rot_keys.clear();
-                (chain, tip) = best(&cx, era0, None, &mut rot_keys, 0);
+            let pinned: BTreeMap<Dev, Option<Pq>> =
+                claims.into_iter().map(|(d, c)| (d, if c.len() == 1 { c.into_iter().next() } else { None })).collect();
+            if pinned == cx.dpk_pq {
+                break;
             }
+            cx.dpk_pq = pinned;
+            let era0 = era(&cx, K0, 0, None, None);
+            rot_keys.clear();
+            (chain, tip) = best(&cx, era0, None, &mut rot_keys, 0);
+            if !rules.m19_pin_consistent || chain.first() == Some(&r1.id()) {
+                break;
+            }
+            // M19: the pin unseats its own rotate; that rotate is never first, and its pin
+            // never applies. Back to the claims, and try the next candidate.
+            cx.excluded.insert(r1.id());
+            cx.dpk_pq = pre_pin.clone();
+            let era0 = era(&cx, K0, 0, None, None);
+            rot_keys.clear();
+            (chain, tip) = best(&cx, era0, None, &mut rot_keys, 0);
         }
     }
     // pq_required (C5): signed by any key a counting rotate introduced, counted in the tip era.
@@ -467,6 +500,7 @@ fn best(cx: &Ctx, cur: EraOut, _rot: Option<&Rec>, rot_keys: &mut BTreeSet<Key>,
         .iter()
         .copied()
         .filter(|r| matches!(&r.op, Op::Rotate { adm, .. } if adm.key == cur.key && adm_ok(adm)) && cur.counted.contains(&r.id()))
+        .filter(|r| cur.depth != 0 || !cx.excluded.contains(&r.id()))
         .collect();
     if cx.rules.m13_reader_gate && cur.depth == 0 {
         let all_bound = cur.trusted.iter().filter(|d| !cur.removed.contains(d)).all(|d| cx.dpk_pq.get(d).copied().flatten().is_some());

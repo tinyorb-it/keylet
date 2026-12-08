@@ -664,3 +664,5 @@ Each is written into §4.4 as "Model fix Mn".
 
 ### Verdict
 Not yet passing: P3-13 holds for 20 000 cases on two seeds and fails on a third (X1, open). C4 and C5 as written fail five of the six properties; with M1–M15 and M17 (16 fixes; M16 rejected) all six hold apart from X1 and the accepted limits above. Phase 3 stays **not approved**: it needs X1 diagnosed, a long run (≥ 100 000 cases on several seeds), the focused C4–C5 re-check covering M1–M17, and the owner's answers to O6–O8.
+
+**Owner answers O6–O8, 2026-12-08:** O6 accept M1 (removal permanent; a removed device with the password can still issue removals, remedy is a password change). O7 accept (a password change can be reverted by a longer admin chain; the app says so). O8 yes, Devices shows "Admin key held only by <device>".

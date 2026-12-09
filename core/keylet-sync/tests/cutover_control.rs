@@ -83,6 +83,7 @@ macro_rules! signer {
             keys: &$d.keys,
             pq: &$d.pq,
             qkeys: &$d.qkeys,
+            qdk: &XWingKeyPair::from_seed(&[$d.n.wrapping_add(200); 32]),
         }
     };
 }
@@ -492,7 +493,8 @@ fn kinds_sent_to(
 fn a_joined_device_removed_on_the_chain_gets_its_wipe_and_reports() {
     let (mut g, mut s, c, t) = crossed(&[1, 2]);
     let out = g[0].rw(&[3], false, t).unwrap();
-    assert_eq!(out.q_written, 2);
+    // The removal, the wipe and the vault-key rotation it triggers (QK6).
+    assert_eq!(out.q_written, 3);
     assert!(out.left_behind.is_empty() && out.old_records.is_empty());
     let seen = rounds(&mut g, &mut s, 3, t + SEC);
     // Only device ops went to 3 after its removal: never content.
@@ -571,7 +573,8 @@ fn a_device_that_never_joined_is_wiped_through_the_old_chain() {
     let out = g[0].rw(&[4], true, t).unwrap();
     assert_eq!(out.left_behind, vec![id(4)]);
     assert!(!out.old_records.is_empty());
-    assert_eq!(out.q_written, 2);
+    // The removal, the wipe and the vault-key rotation it triggers (QK6).
+    assert_eq!(out.q_written, 3);
     rounds(&mut g, &mut s, 3, t + SEC);
     // It still obeys the old chain (V4: it hasn't crossed).
     let order = g[3].e().wipe_order().expect("4 sees its old wipe order");
@@ -767,4 +770,253 @@ fn end_to_end_pair_lock_all_and_wipe_after_a_cutover() {
         assert_eq!(a, [id(1), id(2), id(6)].into_iter().collect(), "device {i}");
         assert_eq!(g[i].live(), g[0].live());
     }
+}
+
+// ---- new-chain VK rotation on removal (ADR 0013 QK1–QK9) -------------------------------------
+
+fn put(d: &mut Dev, c: &ChainId, n: u8, now: u64) {
+    d.write(
+        c,
+        &[QBody::ItemPut {
+            item_id: item(n),
+            writes: vec![(16, keylet_sync::SecretValue::new(Value::Int(n.into())))],
+        }],
+        now,
+    );
+}
+
+/// Every segment the server ever took, acked or not (fresh ids above any ack).
+fn every_segment(s: &Server) -> Vec<(u64, Vec<u8>)> {
+    s.log
+        .iter()
+        .enumerate()
+        .map(|(i, x)| (1_000_000 + i as u64, x.clone()))
+        .collect()
+}
+
+/// A malicious server: hands `d` every segment of every mailbox under every key it reads.
+fn feed_everything(d: &mut Dev, s: &Server, now: u64) {
+    let all = every_segment(s);
+    let downs: Vec<Download> =
+        d.q.reads()
+            .iter()
+            .map(|r| Download {
+                key: r.key,
+                held: vec![],
+                segments: all.clone(),
+            })
+            .collect();
+    d.q.receive_q(&downs, now);
+}
+
+/// The items of every record any segment the server ever took opens to under the keys of chain `c`
+/// that `q` holds (its VKq and its ring): what a holder of those keys can read, whatever the
+/// server does.
+fn items_openable(q: &QSync, c: &ChainId, s: &Server) -> BTreeSet<ItemId> {
+    let mut keys: Vec<(KeyId, VaultKey)> = q.chain_ring(c);
+    if let Some((cc, vkq, _)) = q.chain_keys()
+        && cc == *c
+    {
+        keys.push(((0, *c), vkq));
+    }
+    let mut out = BTreeSet::new();
+    for (k, vk) in &keys {
+        let (olk, _, _) = q_mailbox_keys(vk, &V, c, k.0);
+        {
+            for seg in &s.log {
+                let Ok(o) = open_segment_v3(&olk, &V, c, *k, seg) else {
+                    continue;
+                };
+                for r in &o.segment.records {
+                    let (op, _, _) = split_qop(r).unwrap();
+                    if let Ok((QBody::ItemPut { item_id, .. }, _)) = QBody::decode(&op) {
+                        out.insert(item_id);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The targeted QK test: a removed device that gets every segment of every mailbox from a
+/// malicious server can't decrypt anything written after its removal; the members still share
+/// everything.
+#[test]
+fn qk_a_removed_device_given_every_segment_reads_nothing_written_after_its_removal() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    put(&mut g[0], &c, 30, t);
+    rounds(&mut g, &mut s, 3, t + SEC);
+    assert!(g[2].live().contains(&item(30)), "3 reads while a member");
+    let before = g[0].q.write_key(&c).expect("the genesis key is clean");
+    assert_eq!(before, (0, c));
+    // 1 removes 3: the same action rotates the vault key (QK6).
+    g[0].rw(&[3], false, t + 5 * SEC).unwrap();
+    let k = g[0]
+        .q
+        .write_key(&c)
+        .expect("a clean key after the rotation");
+    assert_eq!(k.0, 1);
+    put(&mut g[0], &c, 31, t + 6 * SEC);
+    rounds(&mut g[..2], &mut s, 3, t + 7 * SEC);
+    assert!(g[1].live().contains(&item(31)), "2 got the new key");
+    assert_eq!(g[1].q.write_key(&c), Some(k));
+    put(&mut g[1], &c, 32, t + 10 * SEC);
+    rounds(&mut g[..2], &mut s, 3, t + 11 * SEC);
+    assert!(g[0].live().contains(&item(32)));
+    // 3 holds no new key, and no record says it does.
+    assert!(!g[2].q.chain_ring(&c).iter().any(|(x, _)| *x == k));
+    assert!(!g[0].q.cutover().chain(&c).unwrap().keys().holds(&id(3), &k));
+    // The malicious server: 3's engine gets everything, and nothing new opens.
+    feed_everything(&mut g[2], &s, t + 20 * SEC);
+    assert!(g[2].q.chain_ring(&c).is_empty(), "no delivery to 3 opens");
+    let live3 = g[2].q.cutover().chain(&c).unwrap().content().live_items();
+    assert!(!live3.contains(&item(31)) && !live3.contains(&item(32)));
+    // The raw crypto: 3's keys open the old content, never the new; a member's open both.
+    let open3 = items_openable(&g[2].q, &c, &s);
+    assert!(open3.contains(&item(30)));
+    assert!(!open3.contains(&item(31)) && !open3.contains(&item(32)));
+    let open1 = items_openable(&g[0].q, &c, &s);
+    assert!(open1.contains(&item(31)) && open1.contains(&item(32)));
+}
+
+/// Concurrent removals: 1 removes 3 while 2 removes 4. Each rotation went to a device the other
+/// removed, so both keys are exposed once the removals meet and the chain rotates again; no key
+/// a member then writes with is held by 3 or 4.
+#[test]
+fn qk_concurrent_removals_rotate_again_and_end_clean() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2, 3]);
+    put(&mut g[0], &c, 40, t);
+    rounds(&mut g, &mut s, 3, t + SEC);
+    g[0].rw(&[3], false, t + 5 * SEC).unwrap();
+    g[1].rw(&[4], false, t + 5 * SEC).unwrap();
+    let (k1, k2) = (g[0].q.write_key(&c).unwrap(), g[1].q.write_key(&c).unwrap());
+    assert_eq!((k1.0, k2.0), (1, 1));
+    assert_ne!(k1, k2);
+    rounds(&mut g[..2], &mut s, 4, t + 6 * SEC);
+    let k = g[0].q.write_key(&c).expect("a clean key");
+    assert!(k.0 >= 2, "both epoch-1 keys are exposed: {k:?}");
+    assert_eq!(g[1].q.write_key(&c), Some(k), "the members agree");
+    put(&mut g[0], &c, 41, t + 20 * SEC);
+    put(&mut g[1], &c, 42, t + 20 * SEC);
+    rounds(&mut g[..2], &mut s, 3, t + 21 * SEC);
+    for d in &g[..2] {
+        assert!(d.live().contains(&item(41)) && d.live().contains(&item(42)));
+    }
+    let view = g[0].q.cutover().chain(&c).unwrap().keys();
+    assert!(!view.holds(&id(3), &k) && !view.holds(&id(4), &k));
+    for x in [2, 3] {
+        feed_everything(&mut g[x], &s, t + 30 * SEC);
+        let open = items_openable(&g[x].q, &c, &s);
+        assert!(open.contains(&item(40)));
+        assert!(
+            !open.contains(&item(41)) && !open.contains(&item(42)),
+            "removed {} reads new content",
+            g[x].n
+        );
+    }
+}
+
+/// An offline member catches up: the rotation waits for it in the genesis mailbox, its delivery
+/// opens, and it then reads the new key's mailbox from the start.
+#[test]
+fn qk_an_offline_member_catches_up_through_the_rotation() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    rounds(&mut g, &mut s, 2, t);
+    g[0].rw(&[3], false, t + SEC).unwrap();
+    put(&mut g[0], &c, 50, t + 2 * SEC);
+    rounds(&mut g[..1], &mut s, 3, t + 3 * SEC);
+    assert!(!g[1].live().contains(&item(50)));
+    rounds(&mut g[..2], &mut s, 3, t + DAY);
+    assert!(g[1].live().contains(&item(50)));
+    assert_eq!(g[1].q.write_key(&c), g[0].q.write_key(&c));
+    assert_eq!(g[1].q.chain_ring(&c).len(), 1);
+}
+
+/// A device that enrols after a rotation wasn't in its deliveries: a member grants it the key
+/// (QK7) and it reads the content written under it.
+#[test]
+fn qk_a_late_enrolment_is_granted_the_new_key() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    g[0].rw(&[3], false, t).unwrap();
+    put(&mut g[0], &c, 60, t + SEC);
+    rounds(&mut g[..2], &mut s, 3, t + 2 * SEC);
+    // 4 held an invite and enrols now.
+    round(&mut g[3], &mut s, t + 3 * SEC);
+    g[3].entry(t + 4 * SEC);
+    assert_eq!(g[3].current(), Some(c));
+    for i in 0..4 {
+        rounds(&mut g[..2], &mut s, 1, t + 5 * SEC + i);
+        round(&mut g[3], &mut s, t + 5 * SEC + i);
+    }
+    let granted = g[0]
+        .q
+        .cutover()
+        .chain(&c)
+        .unwrap()
+        .records()
+        .values()
+        .any(|r| matches!(&r.body, QBody::Grant { device_id, .. } if *device_id == id(4)));
+    assert!(granted, "a member granted 4 the key");
+    assert!(g[3].live().contains(&item(60)));
+    assert_eq!(g[3].q.write_key(&c), g[0].q.write_key(&c));
+}
+
+/// V10 after a rotation: the sponsor's export carries the ring, so the joiner reads content
+/// under the new key at once and writes with it.
+#[test]
+fn qk_a_device_paired_after_a_rotation_gets_the_ring() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    g[0].rw(&[3], false, t).unwrap();
+    put(&mut g[0], &c, 70, t + SEC);
+    rounds(&mut g[..2], &mut s, 3, t + 2 * SEC);
+    let sp = g[0].sponsor(6, t + 3 * SEC).unwrap();
+    let q6 = QSync::join_sponsored(
+        V,
+        id(6),
+        &c,
+        VaultKey::from_bytes(*sp.vkq.expose()),
+        AdminKeyQ::from_bytes(sp.ask.expose(), &V),
+        &qkeys(6),
+        &sp.export,
+        t + 3 * SEC,
+    )
+    .unwrap();
+    let mut d6 = Dev::new(6, None, q6);
+    assert!(d6.live().contains(&item(70)), "the export carries the ring");
+    assert_eq!(d6.q.chain_ring(&c).len(), 1);
+    put(&mut d6, &c, 71, t + 4 * SEC);
+    for i in 0..3 {
+        round(&mut d6, &mut s, t + 5 * SEC + i);
+        rounds(&mut g[..2], &mut s, 1, t + 5 * SEC + i);
+    }
+    assert!(g[0].live().contains(&item(71)) && g[1].live().contains(&item(71)));
+}
+
+/// The ring survives the sealed cutover state (version 3), and keys under it are checked.
+#[test]
+fn qk_the_ring_round_trips_in_the_state() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    g[0].rw(&[3], false, t).unwrap();
+    put(&mut g[0], &c, 80, t + SEC);
+    rounds(&mut g[..2], &mut s, 3, t + 2 * SEC);
+    for d in &g[..2] {
+        let bytes = d.q.encode();
+        let mut back = QSync::decode(V, id(d.n), &bytes).unwrap();
+        assert_eq!(*back.encode(), *bytes);
+        let ring: Vec<KeyId> = back.chain_ring(&c).into_iter().map(|x| x.0).collect();
+        let want: Vec<KeyId> = d.q.chain_ring(&c).into_iter().map(|x| x.0).collect();
+        assert_eq!(ring, want);
+        assert_eq!(ring.len(), 1);
+        let (_, vkq, ask) = d.q.chain_keys().unwrap();
+        back.set_chain_keys(&c, vkq, Some(ask));
+        assert_eq!(back.write_key(&c), d.q.write_key(&c));
+    }
+    // A key learned out of band must match a rotation's commit.
+    let mut q2 = QSync::decode(V, id(2), &g[1].q.encode()).unwrap();
+    let e = g[1].q.chain_ring(&c)[0].0.0;
+    assert_eq!(
+        q2.add_ring_keys(&c, vec![(e, VaultKey::from_bytes([1; 32]))]),
+        0
+    );
 }

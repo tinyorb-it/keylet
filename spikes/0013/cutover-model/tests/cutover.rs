@@ -41,7 +41,11 @@ fn cutover_ablation_report() {
     let cases = env("CUT_CASES", 2_000);
     let seed = env("CUT_SEED", 1);
     let f = Rules::fixed();
-    let variants: [(&str, Rules); 13] = [
+    let variants: [(&str, Rules); 17] = [
+        ("QK VK rotation off (step 3d: one key per chain)", Rules { vk_rotation: false, ..f }),
+        ("QK5 strict write key off (old chain: best held key)", Rules { strict_write: false, ..f }),
+        ("QK5 deps taint off (only seen holders taint)", Rules { deps_taint: false, ..f }),
+        ("QK7 deps gate on grants off", Rules { deps_gate: false, ..f }),
         ("as designed before review (V1, V2, V4, V6, V7 off)", Rules::as_designed()),
         ("V1 invite keys from enrolments off", Rules { enrol_keys: false, ..f }),
         ("V2 frozen old view off", Rules { frozen_view: false, ..f }),
@@ -62,5 +66,24 @@ fn cutover_ablation_report() {
             Some((i, m, f, _)) => println!("{name}: FAILS at case {i} ({} steps minimal): {f}", m.steps.len()),
             None => println!("{name}: no failure in {} cases", st.cases),
         }
+    }
+}
+
+/// One rule switch on one seed (`CUT_SWITCH`: `deps_taint`, `deps_gate`, `strict_write`, `vk_rotation`).
+#[test]
+fn cutover_one_switch() {
+    let cases = env("CUT_CASES", 2_000);
+    let seed = env("CUT_SEED", 1);
+    let f = Rules::fixed();
+    let r = match std::env::var("CUT_SWITCH").unwrap_or_default().as_str() {
+        "deps_taint" => Rules { deps_taint: false, ..f },
+        "deps_gate" => Rules { deps_gate: false, ..f },
+        "strict_write" => Rules { strict_write: false, ..f },
+        "vk_rotation" => Rules { vk_rotation: false, ..f },
+        _ => f,
+    };
+    match run(r, cases, seed).1 {
+        Some((i, m, f, _)) => println!("seed {seed}: FAILS at case {i} ({} steps minimal): {f}", m.steps.len()),
+        None => println!("seed {seed}: no failure in {cases} cases"),
     }
 }

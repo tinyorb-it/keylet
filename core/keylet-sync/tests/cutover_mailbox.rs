@@ -89,6 +89,7 @@ impl Dev {
             keys: &self.keys,
             pq: &self.pq,
             qkeys: &self.qkeys,
+            qdk: &XWingKeyPair::from_seed(&[self.n.wrapping_add(200); 32]),
         };
         let (rep, _keys) = self
             .q
@@ -103,6 +104,7 @@ impl Dev {
             keys: &self.keys,
             pq: &self.pq,
             qkeys: &self.qkeys,
+            qdk: &XWingKeyPair::from_seed(&[self.n.wrapping_add(200); 32]),
         };
         let old = self.e.old_view();
         let plan = self
@@ -225,6 +227,7 @@ fn round(d: &mut Dev, s: &mut Server, now: u64) -> Vec<PlannedUpload> {
         keys: &d.keys,
         pq: &d.pq,
         qkeys: &d.qkeys,
+        qdk: &XWingKeyPair::from_seed(&[d.n.wrapping_add(200); 32]),
     };
     for p in d.q.plan(&d.e, &signer).unwrap() {
         let id = s.post_upload(&p);
@@ -426,6 +429,7 @@ fn bt9_retired_old_mailbox_keeps_wipe_delivery_and_deletion_reads_new_records_on
         keys: &d0.keys,
         pq: &d0.pq,
         qkeys: &d0.qkeys,
+        qdk: &XWingKeyPair::from_seed(&[d0.n.wrapping_add(200); 32]),
     };
     let bodies: Vec<_> = [3, 4, 5]
         .iter()
@@ -617,6 +621,7 @@ fn an_unchanged_vault_round_trips_with_identical_mailbox_traffic() {
             keys: &k1,
             pq: &pq1,
             qkeys: &qk,
+            qdk: &XWingKeyPair::from_seed(&[201; 32]),
         };
         assert!(q.plan(&with_q, &signer).unwrap().is_empty());
         assert!(q.is_idle());

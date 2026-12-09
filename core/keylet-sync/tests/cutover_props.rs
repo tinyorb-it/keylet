@@ -1,5 +1,12 @@
-//! ADR 0013 clean cutover, step 3b: the cutover model's properties P1–P9 as property tests over
-//! the real chain-choice code ([`Cutover`], [`QReg`], [`QBody`]).
+//! ADR 0013 clean cutover, step 3b: the cutover model's properties P1–P10 as property tests over
+//! the real chain-choice code ([`Cutover`], [`QReg`], [`QBody`]) and, for P10 (new-chain VK
+//! rotation on removal), the real key rules ([`keylet_sync::qring::QKeyView`]).
+//!
+//! P10: a removed device never holds the key of item content an honest device wrote after it
+//! counted that device removed, even when the server hands it every record and segment. Keys are
+//! abstract here (a commit names one); which key a record travels under, who holds which key,
+//! when a device rotates and what it grants are the real code's rules (`QSync::content_key`,
+//! `QSync::maintain_keys`). A replica adds a record only once it holds the record's key.
 //!
 //! This is `spikes/0013/cutover-model` with its rules replaced by the product code: the world,
 //! its actors (the quantum forger, device 9; the thief, the last device, with its accomplice,
@@ -26,6 +33,8 @@ use keylet_sync::hlc::Hlc;
 use keylet_sync::qbody::{CarryWrite, QBody, QRec, QSnapshot, RemoveOrigin};
 use keylet_sync::qchain::{ChainId, QKeys};
 use keylet_sync::qreg::{ChainInfo, InviteeKeys, QReg};
+use keylet_sync::qring::genesis_key;
+use keylet_sync::ring::KeyId;
 use keylet_sync::state::SecretValue;
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
@@ -247,6 +256,9 @@ enum Step {
     },
 }
 
+/// A P10 entry: (chain, key, content slot, devices the honest writer counted removed).
+type ContentWrite = (usize, KeyId, (DeviceId, u64), BTreeSet<Dev>);
+
 struct World {
     n: u8,
     thief: Option<Dev>,
@@ -265,6 +277,11 @@ struct World {
     notes: BTreeMap<&'static str, u32>,
     fail: Option<String>,
     trace: bool,
+    /// The commit of every record written under a key above epoch 0, by (chain, author, seq,
+    /// epoch): which mailbox it travels in (QK4).
+    rkey: BTreeMap<(usize, DeviceId, u64, u32), [u8; 32]>,
+    /// P10 entries: (chain, key, content seq slot, devices the honest writer counted removed).
+    content_writes: Vec<ContentWrite>,
 }
 
 fn cid(i: usize) -> ChainId {
@@ -310,6 +327,8 @@ impl World {
             notes: BTreeMap::new(),
             fail: None,
             trace: false,
+            rkey: BTreeMap::new(),
+            content_writes: vec![],
         }
     }
     fn now_ms(&self) -> u64 {
@@ -436,14 +455,84 @@ impl World {
             }
         }
     }
+    /// The key record `r` of chain `c` travels under (QK4).
+    fn key_of(&self, c: usize, r: &QRec) -> KeyId {
+        if r.epoch == 0 {
+            return genesis_key(&cid(c));
+        }
+        match self.rkey.get(&(c, r.author, r.seq, r.epoch)) {
+            Some(k) => (r.epoch, *k),
+            None => (r.epoch, [0xee; 32]),
+        }
+    }
+    /// The keys of chain `c` replica `d` holds: the genesis key (it opened the chain with the
+    /// invite's VKq), every key it rotated to or was delivered in a rotation, and every key granted
+    /// to it, as its verified records say. Records are what the real code opens the deliveries of.
+    fn held(&self, d: Dev, c: usize) -> BTreeSet<KeyId> {
+        let mut h = BTreeSet::from([genesis_key(&cid(c))]);
+        let Some(ch) = self.reps[&d].cut.chain(&cid(c)) else {
+            return h;
+        };
+        for r in ch.records().values() {
+            match &r.body {
+                QBody::Rotate {
+                    epoch,
+                    commit,
+                    deliveries,
+                    ..
+                } if r.author == id(d) || deliveries.iter().any(|(x, _)| *x == id(d)) => {
+                    h.insert((*epoch, *commit));
+                }
+                QBody::Grant {
+                    device_id, keys, ..
+                } if *device_id == id(d) => h.extend(keys.iter().copied()),
+                _ => {}
+            }
+        }
+        h
+    }
+    /// Adds every record `d` holds of chain `c` whose key it now holds (a record under a key it
+    /// doesn't hold stays on the server, sealed: it can't open the segment, QK8).
+    fn flush(&mut self, d: Dev, c: usize) {
+        loop {
+            let held = self.held(d, c);
+            let recs: Vec<QRec> = self.reps[&d]
+                .q
+                .get(&c)
+                .map(|m| m.values().cloned().collect())
+                .unwrap_or_default();
+            let mut key_op = false;
+            for r in recs {
+                if held.contains(&self.key_of(c, &r)) {
+                    let is_key = matches!(r.body, QBody::Rotate { .. } | QBody::Grant { .. });
+                    if self.reps.get_mut(&d).unwrap().cut.insert(&cid(c), r) && is_key {
+                        key_op = true;
+                    }
+                }
+            }
+            if !key_op || self.held(d, c) == held {
+                return;
+            }
+        }
+    }
     fn take_q(&mut self, to: Dev, c: usize, r: QRec) {
+        let k = self.key_of(c, &r);
         if let Some(rep) = self.reps.get_mut(&to) {
             let slot = (r.author, r.seq);
             if rep.q.entry(c).or_default().contains_key(&slot) {
                 return;
             }
             rep.q.get_mut(&c).unwrap().insert(slot, r.clone());
-            rep.cut.insert(&cid(c), r);
+        } else {
+            return;
+        }
+        if !self.held(to, c).contains(&k) {
+            return;
+        }
+        let is_key = matches!(r.body, QBody::Rotate { .. } | QBody::Grant { .. });
+        let rep = self.reps.get_mut(&to).unwrap();
+        if rep.cut.insert(&cid(c), r) && is_key {
+            self.flush(to, c);
         }
     }
     fn old_seq(&self, d: Dev) -> u32 {
@@ -491,11 +580,31 @@ impl World {
             seq,
             hlc: Hlc::from_ms(BASE_MS + self.t as u64 * 8 + d as u64),
             key,
+            epoch: 0,
             body,
         }
     }
     fn write_q(&mut self, d: Dev, c: usize, body: QBody) -> QRec {
-        let r = self.mk_q(d, c, self.q_seq(c, d), body);
+        let mut key = genesis_key(&cid(c));
+        if body.is_content() && d != ACC && self.reps.contains_key(&d) {
+            key = self.content_key(d, c);
+        }
+        let mut r = self.mk_q(d, c, self.q_seq(c, d), body);
+        r.epoch = key.0;
+        if key.0 > 0 {
+            self.rkey.insert((c, r.author, r.seq, key.0), key.1);
+        }
+        if r.body.is_content() && self.is_honest(d) {
+            let reg = self.reg(d, c);
+            if !reg.cut.contains_key(&id(d)) {
+                let removed: BTreeSet<Dev> = reg.cut.keys().map(dev).filter(|x| *x != d).collect();
+                if !removed.is_empty() {
+                    self.note("P10: content written after a removal (checked)");
+                    self.content_writes
+                        .push((c, key, (r.author, r.seq), removed));
+                }
+            }
+        }
         if self.trace {
             let short = match &r.body {
                 QBody::Remove {
@@ -722,14 +831,152 @@ impl World {
         let snap = self.chains[c].snapshot.clone();
         let rep = self.reps.get_mut(&d).unwrap();
         rep.cut.put_snapshot(&cid(c), snap);
-        for r in rep
-            .q
-            .get(&c)
-            .map(|m| m.values().cloned().collect::<Vec<_>>())
-            .unwrap_or_default()
-        {
-            rep.cut.insert(&cid(c), r);
+        self.flush(d, c);
+    }
+
+    // ---------- vault keys (QK1-QK8, through the real `QKeyView`) ----------
+    /// QK5: the key `d` writes item content with on `c`: `QSync::content_key`'s rule.
+    fn content_key(&mut self, d: Dev, c: usize) -> KeyId {
+        let g = genesis_key(&cid(c));
+        let Some(ch) = self.reps[&d].cut.chain(&cid(c)) else {
+            return g;
+        };
+        let (reg, view) = (ch.reg(), ch.keys());
+        let held = self.held(d, c);
+        if let Some(k) = view.write_key(&reg, &id(d), |k| held.contains(k)) {
+            return k;
         }
+        if reg.active.contains(&id(d)) {
+            return self.rotate(d, c);
+        }
+        view.fallback_key(|k| held.contains(k)).unwrap_or(g)
+    }
+    /// QK6: `QSync::rotate` with an abstract key: the commit names it, deliveries go to every
+    /// other active device with a DKPK here (keyed).
+    fn rotate(&mut self, d: Dev, c: usize) -> KeyId {
+        let ch = self.reps[&d].cut.chain(&cid(c)).expect("opened");
+        let (reg, view) = (ch.reg(), ch.keys());
+        let epoch = view.next_epoch();
+        let (to, excluded) = view.rotation_parties(&reg, &id(d));
+        let seq = self.q_seq(c, d);
+        let mut h = Sha256::new();
+        h.update(b"vk");
+        h.update(cid(c));
+        h.update(id(d));
+        h.update(seq.to_be_bytes());
+        let commit: [u8; 32] = h.finalize().into();
+        let deliveries = to
+            .into_iter()
+            .filter(|x| reg.keyed.contains_key(x))
+            .map(|x| (x, vec![1]))
+            .collect();
+        self.note("vk rotation");
+        self.write_q(
+            d,
+            c,
+            QBody::Rotate {
+                epoch,
+                commit,
+                excluded: excluded.into_iter().collect(),
+                deliveries,
+            },
+        );
+        (epoch, commit)
+    }
+    /// `QSync::maintain_keys`: rotate if no clean key is held, then grant what is owed (QK7).
+    fn maintain_keys(&mut self, d: Dev) {
+        for c in self.opened(d) {
+            let me = id(d);
+            if !self.reg(d, c).active.contains(&me) {
+                continue;
+            }
+            let held = self.held(d, c);
+            let ch = self.reps[&d].cut.chain(&cid(c)).expect("opened");
+            if ch
+                .keys()
+                .write_key(&ch.reg(), &me, |k| held.contains(k))
+                .is_none()
+            {
+                self.rotate(d, c);
+            }
+            let held = self.held(d, c);
+            let ch = self.reps[&d].cut.chain(&cid(c)).expect("opened");
+            let (reg, view) = (ch.reg(), ch.keys());
+            for (x, keys) in view.grants(&reg, &me, |k| held.contains(k)) {
+                if !reg.keyed.contains_key(&x) {
+                    continue;
+                }
+                self.note("vk grant");
+                self.write_q(
+                    d,
+                    c,
+                    QBody::Grant {
+                        device_id: x,
+                        keys,
+                        delivery: vec![1],
+                    },
+                );
+            }
+        }
+    }
+    /// Ground truth for P10: who holds key `k` of chain `c`, whatever the server hands out: the
+    /// genesis key's invitees and added devices; a rotation's author and recipients; grantees.
+    fn truth_holders(&self, c: usize, k: &KeyId) -> BTreeSet<Dev> {
+        let mut h = BTreeSet::new();
+        if k.0 == 0 {
+            h.extend(self.chains[c].invited.iter().copied());
+            h.insert(self.chains[c].author);
+        }
+        for (x, r) in &self.q_all {
+            if *x != c {
+                continue;
+            }
+            match &r.body {
+                QBody::Add { device_id, .. } if k.0 == 0 => {
+                    h.insert(dev(device_id));
+                }
+                QBody::Rotate {
+                    epoch,
+                    commit,
+                    deliveries,
+                    ..
+                } if (*epoch, *commit) == *k => {
+                    h.insert(dev(&r.author));
+                    h.extend(deliveries.iter().map(|(x, _)| dev(x)));
+                }
+                QBody::Grant {
+                    device_id, keys, ..
+                } if keys.contains(k) => {
+                    h.insert(dev(device_id));
+                }
+                _ => {}
+            }
+        }
+        h
+    }
+    /// P10: a removed device never holds the key of item content an honest device wrote after it
+    /// counted that device removed, even if the server hands it every record and segment.
+    fn check_p10(&mut self) {
+        let writes = std::mem::take(&mut self.content_writes);
+        for (c, k, slot, removed) in &writes {
+            let h = self.truth_holders(*c, k);
+            for x in removed {
+                if h.contains(x) {
+                    self.fail(format!(
+                        "P10 rotation: removed {x} holds key e{} of chain {c}, which content \
+                         {}#{} was written under after its removal",
+                        k.0,
+                        dev(&slot.0),
+                        slot.1
+                    ));
+                } else if Some(*x) == self.thief && h.contains(&ACC) && !removed.contains(&ACC) {
+                    self.note(
+                        "insider: removed thief reads through its accomplice, still a member",
+                    );
+                }
+            }
+        }
+        self.content_writes = writes;
     }
 
     /// V1 oracle: which invitees' payloads went to a DKPK the forger planted, and whether any was
@@ -845,6 +1092,7 @@ impl World {
             let c = self.by_id[&c];
             self.write_all(d, c, bodies);
         }
+        self.maintain_keys(d);
     }
 
     fn open_invites(&mut self, d: Dev, check_thief: bool) {
@@ -1379,6 +1627,7 @@ impl World {
     // ---------- properties ----------
     fn check_step(&mut self) {
         self.run_wipes();
+        self.check_p10();
         for d in self.honest() {
             // P4 no downgrade: once enrolled, always on a chain, never a fake one.
             if self.reps[&d].frozen_old.is_some() && self.cur(d).is_none() {
@@ -1898,7 +2147,7 @@ impl World {
                 self.fail(format!("P3: {h} holds chain {c}'s key without an invite"));
             }
             if reg.cut.contains_key(&id(h)) {
-                self.note("removed device holds the final chain's key (ADR 0003 limit, O6)");
+                self.note("removed device holds the final chain's genesis key (device ops only; content is under rotated keys, P10)");
             }
         }
         if let Some(x) = self.thief
@@ -2041,6 +2290,19 @@ impl World {
                 QBody::Add { device_id, .. } => format!("Add {}", dev(device_id)),
                 QBody::Kit { .. } => "Kit".into(),
                 QBody::HistoryPurge { .. } => "HPurge".into(),
+                QBody::Rotate {
+                    epoch, excluded, ..
+                } => format!(
+                    "Rotate e{epoch} excl {:?}",
+                    excluded.iter().map(dev).collect::<Vec<_>>()
+                ),
+                QBody::Grant {
+                    device_id, keys, ..
+                } => format!(
+                    "Grant {} {:?}",
+                    dev(device_id),
+                    keys.iter().map(|k| k.0).collect::<Vec<_>>()
+                ),
             };
             s += &format!(
                 "  q c{c} by {} seq {} t {}: {b}\n",

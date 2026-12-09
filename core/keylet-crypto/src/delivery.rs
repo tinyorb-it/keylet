@@ -21,6 +21,17 @@ pub fn vk_commit(vk: &VaultKey, vault_id: &VaultId, epoch: u32) -> [u8; 32] {
     mac.finalize().into_bytes().into()
 }
 
+/// `HMAC-SHA256(key = VKq, "keylet/v3/q-vk-commit" ‖ vault_id ‖ chain_id ‖ u32(epoch))`: names a
+/// q-chain key without revealing it (ADR 0013 "New-chain VK rotation on removal", QK1).
+pub fn q_vk_commit(vk: &VaultKey, vault_id: &VaultId, chain_id: &[u8; 32], epoch: u32) -> [u8; 32] {
+    let mut mac = <Hmac<Sha256> as KeyInit>::new_from_slice(vk.expose()).expect("hmac key length");
+    mac.update(b"keylet/v3/q-vk-commit");
+    mac.update(vault_id);
+    mac.update(chain_id);
+    mac.update(&epoch.to_be_bytes());
+    mac.finalize().into_bytes().into()
+}
+
 /// Seals `(epoch, VK)` entries to a device's DKPK as a `VkDelivery` box. `ctx_aad` comes from
 /// [`crate::aad::vk_delivery`].
 pub fn seal_vk_delivery(
@@ -75,6 +86,38 @@ mod tests {
         VaultKey::from_bytes([b; 32])
     }
     const V: VaultId = [7; 16];
+
+    #[test]
+    fn q_commit_and_delivery_ctx_are_bound_and_separate() {
+        let c = [3u8; 32];
+        let a = q_vk_commit(&vk(1), &V, &c, 1);
+        assert_eq!(a, q_vk_commit(&vk(1), &V, &c, 1));
+        assert_ne!(a, q_vk_commit(&vk(1), &V, &c, 2));
+        assert_ne!(a, q_vk_commit(&vk(1), &V, &[4; 32], 1));
+        assert_ne!(a, q_vk_commit(&vk(2), &V, &c, 1));
+        assert_ne!(a, q_vk_commit(&vk(1), &[8; 16], &c, 1));
+        assert_ne!(
+            a,
+            vk_commit(&vk(1), &V, 1),
+            "separate from the old chain's commit"
+        );
+        let ctx = aad::q_vk_delivery(&c, &[1; 16], &[2; 16], 9);
+        assert_ne!(ctx, aad::vk_delivery(&V, &[1; 16], &[2; 16], 9));
+        let k = kp(1);
+        let s = seal_vk_delivery(k.public(), &[(1, &vk(5))], &ctx).unwrap();
+        assert_eq!(open_vk_delivery(&k, &s, &ctx).unwrap()[0].0, 1);
+        for other in [
+            aad::q_vk_delivery(&[4; 32], &[1; 16], &[2; 16], 9),
+            aad::q_vk_delivery(&c, &[5; 16], &[2; 16], 9),
+            aad::q_vk_delivery(&c, &[1; 16], &[5; 16], 9),
+            aad::q_vk_delivery(&c, &[1; 16], &[2; 16], 10),
+        ] {
+            assert_eq!(
+                open_vk_delivery(&k, &s, &other).unwrap_err(),
+                Error::Decrypt
+            );
+        }
+    }
 
     #[test]
     fn roundtrip_one_and_three() {

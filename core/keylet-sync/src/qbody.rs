@@ -14,6 +14,8 @@
 //! | 0x1E `kit_set` | (3a) `{0: RPK, 1: HSig}` | yes |
 //! | 0x1F `q_taint` | `{0: target, 1: HSig}` | yes |
 //! | 0x20 `q_carry` | `{0: [carry write]}` | no |
+//! | 0x21 `q_vk_rotate` | `{0: epoch, 1: commit, 2: [excluded device_id], 3: [[device_id, delivery]]}` | no |
+//! | 0x22 `q_vk_grant` | `{0: device_id, 1: [[epoch, commit]], 2: delivery}` | no |
 //!
 //! `origin` of a removal is `0` (the remover's own old-chain removal re-issued at enrolment, CU4)
 //! or the 32-byte `chain_id` of the chain the removal was first made on (native, or relayed from
@@ -42,6 +44,12 @@ pub type KeyFp = [u8; 32];
 
 /// Most writes in one carry record or snapshot.
 pub const MAX_CARRY_WRITES: usize = 65_536;
+/// Most deliveries in one `q_vk_rotate`, and most excluded devices it lists.
+pub const MAX_ROTATE_DELIVERIES: usize = 1024;
+/// Most keys one `q_vk_grant` gives.
+pub const MAX_GRANT_KEYS: usize = 4096;
+/// Largest delivery accepted in a key op (a Sealed 0x10 of [`MAX_GRANT_KEYS`] entries).
+const MAX_DELIVERY_LEN: usize = 5 + 1120 + 16 + 36 * MAX_GRANT_KEYS;
 /// Snapshot object format version.
 pub const SNAPSHOT_VERSION: u64 = 1;
 
@@ -197,6 +205,28 @@ pub enum QBody {
         /// The writes.
         writes: Vec<CarryWrite>,
     },
+    /// `q_vk_rotate` (0x21, ADR 0013 QK2): a new vault key at `epoch`, named by `commit`,
+    /// delivered to each listed device. `excluded` is every device the author counted removed on
+    /// the chain when it made the key (QK5: a removed device not listed may still hold it).
+    Rotate {
+        /// The new key's epoch (≥ 1).
+        epoch: u32,
+        /// `q_vk_commit` of the new key.
+        commit: [u8; 32],
+        /// Devices counted removed by the author, ascending, unique.
+        excluded: Vec<DeviceId>,
+        /// `(recipient, Sealed 0x10)`, ascending by recipient, unique.
+        deliveries: Vec<(DeviceId, Vec<u8>)>,
+    },
+    /// `q_vk_grant` (0x22, QK7): existing keys of the chain delivered to one device.
+    Grant {
+        /// The recipient.
+        device_id: DeviceId,
+        /// `(epoch, commit)` of each key, strictly ascending, not empty.
+        keys: Vec<(u32, [u8; 32])>,
+        /// Sealed 0x10 with the keys in that order.
+        delivery: Vec<u8>,
+    },
 }
 
 impl QBody {
@@ -214,7 +244,17 @@ impl QBody {
             Self::HistoryPurge { .. } => OpKind::HistoryPurge.code(),
             Self::Kit { .. } => qkind::KIT_SET,
             Self::Carry { .. } => qkind::Q_CARRY,
+            Self::Rotate { .. } => qkind::Q_VK_ROTATE,
+            Self::Grant { .. } => qkind::Q_VK_GRANT,
         }
+    }
+
+    /// QK4: item content (edits and carries) is written under the writer's current key; every
+    /// other record (membership, removals, taints, wipes, purges, the Kit, key ops: ids and public
+    /// keys only) under the chain's genesis key, which every device that opened the chain holds,
+    /// so removals, purges and wipes can still be relayed between chains (CU8, V7).
+    pub fn is_content(&self) -> bool {
+        matches!(self, Self::ItemPut { .. } | Self::Carry { .. })
     }
 
     /// True if the body carries an 0x03 block by ASKq (every membership, removal, purge, wipe
@@ -222,7 +262,11 @@ impl QBody {
     pub fn is_admin(&self) -> bool {
         !matches!(
             self,
-            Self::ItemPut { .. } | Self::ItemPurge { .. } | Self::Carry { .. }
+            Self::ItemPut { .. }
+                | Self::ItemPurge { .. }
+                | Self::Carry { .. }
+                | Self::Rotate { .. }
+                | Self::Grant { .. }
         )
     }
 
@@ -288,6 +332,41 @@ impl QBody {
                 }
             }
             Self::ItemPurge { item_id } => vec![p(0, bytes(item_id))],
+            Self::Rotate {
+                epoch,
+                commit,
+                excluded,
+                deliveries,
+            } => vec![
+                p(0, int(u64::from(*epoch))),
+                p(1, bytes(commit)),
+                p(2, Value::Array(excluded.iter().map(|d| bytes(d)).collect())),
+                p(
+                    3,
+                    Value::Array(
+                        deliveries
+                            .iter()
+                            .map(|(d, b)| Value::Array(vec![bytes(d), bytes(b)]))
+                            .collect(),
+                    ),
+                ),
+            ],
+            Self::Grant {
+                device_id,
+                keys,
+                delivery,
+            } => vec![
+                p(0, bytes(device_id)),
+                p(
+                    1,
+                    Value::Array(
+                        keys.iter()
+                            .map(|(e, c)| Value::Array(vec![int(u64::from(*e)), bytes(c)]))
+                            .collect(),
+                    ),
+                ),
+                p(2, bytes(delivery)),
+            ],
         }
     }
 
@@ -387,6 +466,80 @@ impl QBody {
                 }
                 Self::Carry { writes }
             }
+            qkind::Q_VK_ROTATE => {
+                let v = canonical(&op.body)?;
+                let f = codec::exact_map(&v, 4)?;
+                let epoch = u32::try_from(codec::int(f[0])?)
+                    .map_err(|_| Error::Malformed("rotate epoch"))?;
+                if epoch == 0 {
+                    return Err(Error::Malformed("rotate epoch"));
+                }
+                let mut excluded: Vec<DeviceId> = Vec::new();
+                let ex = codec::items(f[2])?;
+                if ex.len() > MAX_ROTATE_DELIVERIES {
+                    return Err(Error::Malformed("rotate excluded"));
+                }
+                for d in ex {
+                    let d: DeviceId = id(d)?;
+                    if excluded.last().is_some_and(|l| *l >= d) {
+                        return Err(Error::Malformed("rotate excluded order"));
+                    }
+                    excluded.push(d);
+                }
+                let dl = codec::items(f[3])?;
+                if dl.len() > MAX_ROTATE_DELIVERIES {
+                    return Err(Error::Malformed("rotate deliveries"));
+                }
+                let mut deliveries: Vec<(DeviceId, Vec<u8>)> = Vec::new();
+                for e in dl {
+                    let [d, b] = codec::items(e)? else {
+                        return Err(Error::Malformed("rotate delivery"));
+                    };
+                    let d: DeviceId = id(d)?;
+                    let b = codec::bytes(b)?;
+                    if deliveries.last().is_some_and(|(l, _)| *l >= d) || b.len() > MAX_DELIVERY_LEN
+                    {
+                        return Err(Error::Malformed("rotate delivery"));
+                    }
+                    deliveries.push((d, b.to_vec()));
+                }
+                Self::Rotate {
+                    epoch,
+                    commit: codec::array(f[1])?,
+                    excluded,
+                    deliveries,
+                }
+            }
+            qkind::Q_VK_GRANT => {
+                let v = canonical(&op.body)?;
+                let f = codec::exact_map(&v, 3)?;
+                let ks = codec::items(f[1])?;
+                if ks.is_empty() || ks.len() > MAX_GRANT_KEYS {
+                    return Err(Error::Malformed("grant keys"));
+                }
+                let mut keys: Vec<(u32, [u8; 32])> = Vec::new();
+                for k in ks {
+                    let [e, c] = codec::items(k)? else {
+                        return Err(Error::Malformed("grant key"));
+                    };
+                    let e = u32::try_from(codec::int(e)?)
+                        .map_err(|_| Error::Malformed("grant epoch"))?;
+                    let k = (e, codec::array::<32>(c)?);
+                    if e == 0 || keys.last().is_some_and(|l| *l >= k) {
+                        return Err(Error::Malformed("grant key order"));
+                    }
+                    keys.push(k);
+                }
+                let delivery = codec::bytes(f[2])?;
+                if delivery.len() > MAX_DELIVERY_LEN {
+                    return Err(Error::Malformed("grant delivery"));
+                }
+                Self::Grant {
+                    device_id: id(f[0])?,
+                    keys,
+                    delivery: delivery.to_vec(),
+                }
+            }
             0x01 => match OpBody::decode(OpKind::ItemPut, &op.body)? {
                 OpBody::ItemPut { item_id, writes } => Self::ItemPut { item_id, writes },
                 _ => unreachable!(),
@@ -434,6 +587,8 @@ pub struct QRec {
     pub hlc: Hlc,
     /// The ML-DSA key the op block verified under.
     pub key: KeyFp,
+    /// The op's key epoch (QK4: 0 for everything but item content).
+    pub epoch: u32,
     /// The body.
     pub body: QBody,
 }
@@ -455,6 +610,11 @@ pub fn verify_qrecord(
         return Err(Error::Malformed("op seq"));
     }
     let (body, admin) = QBody::decode(&op)?;
+    if !body.is_content() && op.epoch != 0 {
+        return Err(Error::Malformed(
+            "only item content is written at an epoch above 0",
+        ));
+    }
     if let Some((block, content)) = admin {
         verify_admin_block(genesis, &content, &block)?;
     }
@@ -463,6 +623,7 @@ pub fn verify_qrecord(
         seq: op.seq,
         hlc: op.hlc,
         key: Sha256::digest(*signer.mldsa).into(),
+        epoch: op.epoch,
         body,
     })
 }

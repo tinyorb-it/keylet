@@ -18,6 +18,7 @@ use crate::qbody::{
 };
 use crate::qchain::{ChainId, GenesisBody, QKeys, QSignerKeys};
 use crate::qreg::{ChainInfo, InviteeKeys, QContent, QRecords, QReg};
+use crate::qring::QKeyView;
 use crate::{Error, hlc::DRIFT_LIMIT_MS};
 use keylet_crypto::{DeviceId, ItemId};
 use std::collections::{BTreeMap, BTreeSet};
@@ -121,6 +122,7 @@ pub struct QChain {
     /// Signed records whose author's key isn't known yet.
     pending: Vec<Vec<u8>>,
     reg: Mutex<Option<Arc<QReg>>>,
+    keys: Mutex<Option<Arc<QKeyView>>>,
 }
 
 impl QChain {
@@ -151,6 +153,13 @@ impl QChain {
             .clone()
     }
 
+    /// The chain's keys (QK1–QK8, cached until the next record).
+    pub fn keys(&self) -> Arc<QKeyView> {
+        let mut g = self.keys.lock().expect("key view cache");
+        g.get_or_insert_with(|| Arc::new(QKeyView::build(&self.info, &self.reg(), &self.recs)))
+            .clone()
+    }
+
     /// The content.
     pub fn content(&self) -> QContent {
         self.reg().content(self.snapshot.as_ref(), &self.recs)
@@ -163,6 +172,7 @@ impl QChain {
         }
         self.recs.insert(slot, r);
         *self.reg.lock().expect("registry cache") = None;
+        *self.keys.lock().expect("key view cache") = None;
         true
     }
 
@@ -300,6 +310,7 @@ impl Cutover {
             recs: BTreeMap::new(),
             pending: Vec::new(),
             reg: Mutex::new(None),
+            keys: Mutex::new(None),
         });
     }
 
@@ -391,6 +402,7 @@ impl Cutover {
                 recs: BTreeMap::new(),
                 pending: Vec::new(),
                 reg: Mutex::new(None),
+                keys: Mutex::new(None),
             },
         );
         Ok(())

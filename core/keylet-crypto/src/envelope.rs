@@ -132,6 +132,22 @@ pub mod aad {
             &seq.to_be_bytes(),
         ])
     }
+    /// Sealed kind 0x10 on a q-chain (ADR 0013 QK2): `"keylet/v3/q-vk-delivery" ‖ chain_id ‖
+    /// recipient ‖ author ‖ u64(seq)`.
+    pub fn q_vk_delivery(
+        chain_id: &[u8; 32],
+        recipient: &DeviceId,
+        author: &DeviceId,
+        seq: u64,
+    ) -> Vec<u8> {
+        cat(&[
+            b"keylet/v3/q-vk-delivery",
+            chain_id,
+            recipient,
+            author,
+            &seq.to_be_bytes(),
+        ])
+    }
     /// Kind 0x09: `"keylet/v1/mb-seg" ‖ vault_id ‖ u32(epoch)`.
     pub fn mailbox_segment(vault_id: &VaultId, epoch: u32) -> Vec<u8> {
         cat(&[b"keylet/v1/mb-seg", vault_id, &epoch.to_be_bytes()])

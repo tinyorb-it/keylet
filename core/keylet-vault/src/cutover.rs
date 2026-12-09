@@ -112,6 +112,7 @@ impl UnlockedVault {
     /// Seals and saves the cutover state, after applying its archive state to the engine.
     pub fn save_cutover(&mut self, q: &mut QSync) -> Result<(), Error> {
         self.apply_cutover(q)?;
+        self.reseal_q_kit(q)?;
         let (epoch, _) = self.engine.write_key();
         let k = Lrk::derive(self.engine.write_vk(), &self.meta.vault_id, epoch);
         let padded = Zeroizing::new(padding::pad(&q.encode(), FLOOR));
@@ -223,9 +224,7 @@ impl UnlockedVault {
         let rpk = rk.public_key();
         q.set_kit(rpk.as_bytes(), signer, engine_ms())?;
         let (vid, did) = (self.meta.vault_id, self.meta.device_id);
-        let mut pt = Zeroizing::new(Vec::with_capacity(36));
-        pt.extend_from_slice(vkq.expose());
-        pt.extend_from_slice(&0u32.to_be_bytes());
+        let pt = kit_plain(&vkq, &q.chain_ring(&c));
         let row = QRecoveryRow {
             chain_id: c,
             rpk: rpk.as_bytes().to_vec(),
@@ -284,7 +283,10 @@ impl UnlockedVault {
             &aad_rk_wrap_q(&vid, &c, &did),
         )
         .map_err(|_| Error::WrongRecoveryKey)?;
-        let (vk, epoch) = pt.split_at(32);
+        if pt.len() < 36 || pt.len() % 36 != 0 {
+            return Err(Error::Corrupt);
+        }
+        let (vk, epoch) = pt[..36].split_at(32);
         if epoch != 0u32.to_be_bytes() {
             return Err(Error::Corrupt);
         }
@@ -308,4 +310,88 @@ impl UnlockedVault {
         let vk: [u8; 32] = vk.try_into().map_err(|_| Error::Corrupt)?;
         Ok((c, VaultKey::from_bytes(vk), ask))
     }
+
+    /// The chain keys above epoch 0 the q-chain Recovery seal holds (ADR 0013 QK9: a new epoch
+    /// reaches the Kit). Same checks as [`Self::open_q_recovery`].
+    pub fn open_q_recovery_ring(
+        &self,
+        q: &QSync,
+        rk: &RecoveryKey,
+    ) -> Result<Vec<(u32, VaultKey)>, Error> {
+        let (c, _, _) = self.open_q_recovery(q, rk)?;
+        let row = self
+            .store
+            .q_recovery()?
+            .into_iter()
+            .find(|r| r.chain_id == c)
+            .ok_or(Error::NoRecovery)?;
+        let (vid, did) = (self.meta.vault_id, self.meta.device_id);
+        let pt = open_sealed(
+            SealedKind::RecoveryVk,
+            &rk.keypair(),
+            &row.recovery_wrap,
+            &aad_rk_wrap_q(&vid, &c, &did),
+        )
+        .map_err(|_| Error::WrongRecoveryKey)?;
+        Ok(pt[36..]
+            .as_chunks::<36>()
+            .0
+            .iter()
+            .map(|e| {
+                let epoch = u32::from_be_bytes([e[0], e[1], e[2], e[3]]);
+                let mut k = [0u8; 32];
+                k.copy_from_slice(&e[4..]);
+                (epoch, VaultKey::from_bytes(k))
+            })
+            .collect())
+    }
+
+    /// QK9: re-seals the q-chain Recovery seal of VKq with every chain key this device now holds,
+    /// while the Kit it sealed to still counts (a removed setter's Kit gets no new keys, V6).
+    fn reseal_q_kit(&mut self, q: &QSync) -> Result<(), Error> {
+        let Some(c) = q.cutover().current() else {
+            return Ok(());
+        };
+        let Some((_, counting)) = q.kit() else {
+            return Ok(());
+        };
+        let ring = q.chain_ring(&c);
+        if ring.is_empty() {
+            return Ok(());
+        }
+        let Some(mut row) = self
+            .store
+            .q_recovery()?
+            .into_iter()
+            .find(|r| r.chain_id == c && r.rpk == counting)
+        else {
+            return Ok(());
+        };
+        let Some((_, vkq, _)) = q.chain_keys() else {
+            return Ok(());
+        };
+        let rpk = XWingPublicKey::from_bytes(&row.rpk)?;
+        let (vid, did) = (self.meta.vault_id, self.meta.device_id);
+        row.recovery_wrap = seal_to(
+            SealedKind::RecoveryVk,
+            &rpk,
+            &kit_plain(&vkq, &ring),
+            &aad_rk_wrap_q(&vid, &c, &did),
+        )?;
+        self.store.put_q_recovery(&row)?;
+        Ok(())
+    }
+}
+
+/// The q-chain Recovery seal's plaintext: `VKq ‖ u32(0)`, then `u32(epoch) ‖ VK` for every
+/// chain key above epoch 0 (QK9).
+fn kit_plain(vkq: &VaultKey, ring: &[(keylet_sync::ring::KeyId, VaultKey)]) -> Zeroizing<Vec<u8>> {
+    let mut pt = Zeroizing::new(Vec::with_capacity(36 * (1 + ring.len())));
+    pt.extend_from_slice(vkq.expose());
+    pt.extend_from_slice(&0u32.to_be_bytes());
+    for ((e, _), vk) in ring {
+        pt.extend_from_slice(&e.to_be_bytes());
+        pt.extend_from_slice(vk.expose());
+    }
+    pt
 }

@@ -18,6 +18,7 @@ pub mod qbody;
 pub mod qchain;
 pub mod qcontrol;
 pub mod qreg;
+pub mod qring;
 pub mod qsync;
 pub mod registry;
 pub mod ring;

@@ -42,3 +42,14 @@ V1/V2 checks inside P6. New rule switches: `enrol_keys` (V1), `frozen_view` (V2)
 `wipe_until_cross` (V4), `kit_owner` (V6), `purge_relay` (V7); `Rules::as_designed()` is the
 design before the review. Fixed rules: 100,000 cases with no failure on each of seeds 1–4; every
 switch fails a property within 100,000 cases on seeds 1 and 2.
+
+New-chain VK rotation, 2026-12-10 (ADR 0013 "New-chain VK rotation on removal", QK1–QK9): key ops
+(`Rotate`, `Grant`), per-key visibility, the write key and maintenance, and property **P10** (a
+removed device never holds the key of content an honest device wrote after it counted that device
+removed, checked against every key op ever written). New rule switches: `vk_rotation`,
+`strict_write`, `deps_gate`, `deps_taint`; `cutover_one_switch` runs one of them
+(`CUT_SWITCH=deps_taint`). Fixed rules: 100,000 cases with no failure on each of seeds 1–3. Rotation
+off and the old-chain write rule fail P10 on seed 1, the grant gate off fails quiescence on seed 1,
+and the excluded-list exposure off fails P10 on seed 2 (case 163,242). Past 100,000 cases a P1
+convergence failure with a thief appears on seeds 3 and 4 (cases 134,629 and 170,332); the 3d model
+fails at the same cases, so it predates this change.

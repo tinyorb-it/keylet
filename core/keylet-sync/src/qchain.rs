@@ -61,6 +61,10 @@ pub mod kind {
     pub const Q_TAINT: u8 = 0x1F;
     /// CU5: a device's own content carried into a chain, writes keeping their ids (step 3b).
     pub const Q_CARRY: u8 = 0x20;
+    /// QK2: a new vault key on the chain, delivered to its active members.
+    pub const Q_VK_ROTATE: u8 = 0x21;
+    /// QK2: existing vault keys of the chain delivered to one member.
+    pub const Q_VK_GRANT: u8 = 0x22;
 }
 
 /// A chain's id: `SHA-256(genesis body)` (V3).

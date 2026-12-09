@@ -1,6 +1,6 @@
 # ADR 0013 — Post-quantum hardening
 
-Status: **Accepted with changes, per phase (independent review 2026-12-07, see the last section).** Phase 1: **built 2026-12-07** with fixes B1–B2 (see "Phase 1 build notes" at the end). Phase 2: **built 2026-12-07** with fix B3 (see "Phase 2 build notes" at the end). Phase 3: **not approved to build** (independent re-check of §4.4, 2026-12-07, see "Re-check of §4.4" at the end): the spike's S5–S7 admin-chain rules were circular and let admin forgeries continue past the first rotation; blocking fixes C1–C10 are written into §4.4, and the build waits for the registry model test P3-13 in the spike, a focused re-check of C4–C5, and the owner's answer to O5. *(2026-12-07: O5 answered. The P3-13 model is built, see "Registry model results (P3-13)" at the end: it forced fixes M1–M17 into §4.4, two counterexample classes are still open, and Phase 3 still needs the focused C4–C5 re-check, now covering M1–M17, and the owner's answers to O6–O8.)* *(2026-12-08: O6–O8 answered; P3-13 passes 400 000 cases on four seeds after X1 was fixed (M18, M19) and compaction and the C9 wipe path were modelled (M20). Phase 3 still needs only the focused re-check of C4–C5 and M1–M20, and the owner's call on the new residual risk R13.)* **2026-12-08, final re-check: Phase 3 is still not approved to build.** A quantum forger alone could undo the first rotation (X2–X4); blocking fixes M22, M23 and "C8 as written" are in §4.4 and the model, but they open a downgrade (X5) that is not fixed yet. The build waits for an X5 rule, ≥ 100 000 cases on three seeds with the stronger forger, a short re-check of M22–M23, and the owner's answer to O9; the owner's R13 rule was tested and not adopted (see "Final re-check, 2026-12-08" at the end). **2026-12-09: two options for Phase 3.** (a) The gradual migration above, still blocked on X5. (b) A **clean cutover**: one master-password step starts a new post-quantum-only chain; see "Phase 3 alternative: clean cutover" at the end, with its model passing 100,000 cases on each of three seeds. The design recommends (b). **2026-12-09, independent review of the cutover: the clean cutover is approved to build, with blocking fixes V1–V10 written into its design text and model (see "Review of the clean cutover, 2026-12-09" at the end); the gradual Phase 3 (§4.4 with C1–C10, M1–M23) is superseded and will not be built.** Timings on a real phone are still owed (P3-10). Phase 4: **approved to build** after its spike, with fix B8. Phase 5: **approved to build**. Design only, no product code. Builds on CRYPTO §3–§10 and §14 Q1 (why X-Wing), ADR 0003 (§5 admin key, §9 pairing, §11 Welcome, §12 rotation, §14 mailbox), ADR 0006/0007 (extension channel), ADR 0008 (device ops, control messages) and ADR 0009 (Agent Bridge).
+Status: **Accepted with changes, per phase (independent review 2026-12-07, see the last section).** Phase 1: **built 2026-12-07** with fixes B1–B2 (see "Phase 1 build notes" at the end). Phase 2: **built 2026-12-07** with fix B3 (see "Phase 2 build notes" at the end). Phase 3: **not approved to build** (independent re-check of §4.4, 2026-12-07, see "Re-check of §4.4" at the end): the spike's S5–S7 admin-chain rules were circular and let admin forgeries continue past the first rotation; blocking fixes C1–C10 are written into §4.4, and the build waits for the registry model test P3-13 in the spike, a focused re-check of C4–C5, and the owner's answer to O5. *(2026-12-07: O5 answered. The P3-13 model is built, see "Registry model results (P3-13)" at the end: it forced fixes M1–M17 into §4.4, two counterexample classes are still open, and Phase 3 still needs the focused C4–C5 re-check, now covering M1–M17, and the owner's answers to O6–O8.)* *(2026-12-08: O6–O8 answered; P3-13 passes 400 000 cases on four seeds after X1 was fixed (M18, M19) and compaction and the C9 wipe path were modelled (M20). Phase 3 still needs only the focused re-check of C4–C5 and M1–M20, and the owner's call on the new residual risk R13.)* **2026-12-08, final re-check: Phase 3 is still not approved to build.** A quantum forger alone could undo the first rotation (X2–X4); blocking fixes M22, M23 and "C8 as written" are in §4.4 and the model, but they open a downgrade (X5) that is not fixed yet. The build waits for an X5 rule, ≥ 100 000 cases on three seeds with the stronger forger, a short re-check of M22–M23, and the owner's answer to O9; the owner's R13 rule was tested and not adopted (see "Final re-check, 2026-12-08" at the end). **2026-12-09: two options for Phase 3.** (a) The gradual migration above, still blocked on X5. (b) A **clean cutover**: one master-password step starts a new post-quantum-only chain; see "Phase 3 alternative: clean cutover" at the end, with its model passing 100,000 cases on each of three seeds. The design recommends (b). **2026-12-09, independent review of the cutover: the clean cutover is approved to build, with blocking fixes V1–V10 written into its design text and model (see "Review of the clean cutover, 2026-12-09" at the end); the gradual Phase 3 (§4.4 with C1–C10, M1–M23) is superseded and will not be built.** Timings on a real phone are still owed (P3-10). **2026-12-10: new-chain VK rotation on removal** (owner answer after 3d) is designed, modelled and built (see "New-chain VK rotation on removal" and its build notes at the end); it **needs a short independent check, folded into the 3f review**, before 3e ships. Phase 4: **approved to build** after its spike, with fix B8. Phase 5: **approved to build**. Design only, no product code. Builds on CRYPTO §3–§10 and §14 Q1 (why X-Wing), ADR 0003 (§5 admin key, §9 pairing, §11 Welcome, §12 rotation, §14 mailbox), ADR 0006/0007 (extension channel), ADR 0008 (device ops, control messages) and ADR 0009 (Agent Bridge).
 
 ## 1. Goal and the two kinds of quantum threat
 The owner wants Keylet to be as safe as it can be against future quantum computers, and above all against **"record now, decrypt later"**: someone stores Keylet traffic or server data today and opens it once a large quantum computer exists. Vault data must stay secret for decades.
@@ -1309,3 +1309,89 @@ Built as the build plan's step 3d lists it: V4, q-chain LockAll and `wiped`, wip
 - Offer "Reset vault keys" after a remove-and-wipe on a q-chain (the residual risk above), or build a q-chain VK rotation.
 
 **Owner answer, 2026-12-10 (after 3d):** the new chain must rotate the vault key automatically on every removal, as the old chain does, so a removed device can never read later content. Design note and review before build; this lands before 3e ships.
+
+## New-chain VK rotation on removal (design, 2026-12-10)
+The owner's answer after 3d: a q-chain rotates its vault key automatically on every removal, as the old chain does, so a removed device can't read anything written after its removal, even through a malicious server. The design stays as close as it can to the old chain's (ADR 0003 §12, CRYPTO §6.6) and changes only what a q-chain needs. Rules QK1–QK9:
+
+- **QK1. Keys.** A q-chain key is named `(epoch, commit)`, `commit = HMAC-SHA256(VK, "keylet/v3/q-vk-commit" ‖ vault_id ‖ chain_id ‖ u32 epoch)`. The genesis key is the invite's VKq, named `(0, chain_id)` (the 3c mailbox key id). Each key has its own mailbox: `q_mailbox_keys(VK, vault_id, chain_id, epoch)`, as 3c already derived with the epoch in the info. So a new key means a new OLK, MBID and MBT: a removed device can't even find, let alone read, the new mailbox.
+- **QK2. Key ops.** Two new kinds, op block only (no admin block, as the old chain's): `q_vk_rotate` (0x21) `{0: epoch, 1: commit, 2: [excluded device_id], 3: [[device_id, delivery]]}` and `q_vk_grant` (0x22) `{0: device_id, 1: [[epoch, commit]], 2: delivery}`. A delivery is `Sealed(0x10)` of `n × (u32 epoch ‖ VK)` to the recipient's q-chain DKPK (the one its enrolment, its `device_add` or the genesis `author_keys` bound to its one ML-DSA key), `ctx = "keylet/v3/q-vk-delivery" ‖ chain_id ‖ recipient ‖ author ‖ u64 seq`. A receiver takes a key only if its commit matches a verified rotation's name. Key ops travel under the genesis key, which every member holds.
+- **QK3. Validity**, as the old chain: a rotation counts under the strict rule (author trusted, under its one key, `seq ≤ cut(author)`); epoch ≥ 1 and dense (epoch 1, or a valid key at the epoch below). Concurrent rotations at one epoch are all valid.
+- **QK4. What is written under which key.** Only item content (`item_put`, `q_carry`) is written under the writer's write key; the op's `epoch` is that key's. Every other record (device ops, removals, taints, wipes, purges, `kit_set`, key ops) stays under the genesis key, so a member that only opened a chain (CU8 relays, V7 purges) and a removed member awaiting its wipe (3d) still read them. Each record travels only in segments sealed under its own key; a relaying device keeps the key the record came with.
+- **QK5. Exposure and the write key.** In a device's view, key K is *exposed* if some device X removed there (other than itself) holds K by a counting key op, or is K's author, or *may have been keyed* (an invitee, an added device, or a device a chain-origin removal names) and K's counting rotations don't all list X as excluded (the genesis key: always exposed once any such X is removed). The *write key* is the best held, valid, unexposed key by `(epoch, hlc, author, commit)`. A device active on the chain that holds none **rotates first**. This is stricter than the old chain (which only rotated when the top epoch was tainted and otherwise kept writing at an older epoch).
+- **QK6. Rotation.** `VK' = rand(32)` at one above the highest valid epoch, delivered to every other device active here with a DKPK, listing every device removed here as excluded. Written in the same action as `remove_and_wipe` (one action, as the old chain), and by maintenance whenever the device holds no clean key (a removal it learned from others, a concurrent rotation that went to a removed device).
+- **QK7. Grants.** Maintenance grants every held key (not the genesis key) to every active device that doesn't hold it, but only once every device that *any* verified rotation naming the key lists as excluded is removed in the granter's view too: a grant never hands a key to a device its author meant to keep out, and a granter that hasn't seen a removal yet waits.
+- **QK8. Mailboxes.** A device reads the mailbox of every key it holds and acks per key. It sends a record under key K to a peer only if the peer holds K by a counting key op (else maintenance grants it first). What was sent is tracked per peer and key.
+- **QK9. Interactions.**
+  - *Snapshot and old records.* The genesis snapshot and everything written before a removal stay under their key. The removed device keeps what it had: no system can prevent that (CRYPTO §6.6 step 5). The ring is never pruned, so members keep reading old records.
+  - *Concurrent removals.* Two removers each rotate. Once the removals meet, each key went to a device the other removed, so both keys are exposed and the chain rotates again until a key is clean. Excluded lists make this end: a key that excludes every removed device and went to no removed device is clean everywhere.
+  - *Re-cut / "Reset vault keys"* starts a new chain with a fresh genesis key. A removal relayed onto it exposes that key, so the new chain rotates as above.
+  - *Offline devices.* The rotation waits in the genesis mailbox. An offline member opens its delivery when it returns and reads the new mailbox from the start. A device that enrols after a rotation is granted the key (QK7).
+  - *Malicious server.* It can hand a removed device every segment of every mailbox. The removed device holds no key written after its removal: no delivery is sealed to it (no rotation lists it, grants are gated), and the mailbox keys derive from the VK, so a key's segments open only for its holders.
+  - *V5 retirement* is unchanged (decided by genesis-key records).
+  - *Wipe delivery (3d)* is unchanged. The removed member still reads the genesis mailbox, which now carries no content written after its removal.
+  - *Kit (V6).* The Kit seals VKq. Every new epoch must reach it: while the Kit counts, the setter's `q_recovery` seal is re-sealed to the RPK with the whole ring after every change.
+  - *Pairing (V10).* The sponsor grants the joiner by maintenance after the add, and the export carries each record's key and the sponsor's ring.
+
+**Accepted limits (for the owner).**
+- Removed devices keep reading genesis-key records: device ids in removals, wipes, purges (item ids only) and `kit_set` (the RPK). No item content.
+- An insider limit stays: a removed thief can read through an accomplice that is still a member.
+- More rotations than the old chain: a writer with no clean key rotates first, and each concurrent removal costs one extra rotation per remover.
+
+### Model results (`spikes/0013/cutover-model`, 2026-12-10)
+The model has key ops, per-key visibility (a device sees a record only if it holds its key), the write key, maintenance, and a new property **P10: a removed device never holds the key of item content an honest device wrote after it counted that device removed.** The check uses ground truth: every key op ever written, whether delivered or not, i.e. what a server that hands out everything gives.
+
+- **Fixed rules:** 100,000 cases with no failure on each of seeds 1, 2 and 3. P10 was checked in 17,231 / 17,197 / 17,259 cases, and rotations ran in 41,447 / 41,779 / 41,459 cases.
+- **Ablation (seed 1 unless noted):**
+  - Rotation off fails P10 at case 8.
+  - Old-chain write rule instead of QK5's strict one fails P10 at case 1,019.
+  - No grant gate (QK7): no quiescence at case 4,450 (grants and rotations loop).
+  - No excluded-list exposure (QK5 "may have been keyed"): P10 at case 163,242 on seed 2. No failure in 100,000 cases on seed 1 (300,000 cases were run on seeds 2–4).
+  - Every earlier switch still fails as before.
+- **What the model changed in the design:**
+  - Purges first went under the write key. That broke P9 (a device that only opened a chain missed a purge, seed 3 case 94,842), so only content uses the write key (QK4).
+  - A version-vector "deps" list on rotations never closed, because records a device can't open leave holes, and the chain looped rotating. It was replaced by an explicit excluded list.
+- **Older limit, found again:** past 100,000 cases the model fails P1 convergence with a thief at seed 3 case 134,629 and seed 4 case 170,332. The committed 3d model fails at the same cases without any of this work, so it is not from VK rotation. It is for the 3f review.
+
+## New-chain VK rotation build notes (2026-12-10)
+Built as designed above. Code:
+- `keylet-crypto`: `q_vk_commit`, `aad::q_vk_delivery`.
+- `keylet-sync`: `qchain` (kinds 0x21/0x22), `qbody` (`Rotate`, `Grant`; strict decode; a record's `epoch`; a non-content record at an epoch other than 0 is refused), the new `qring` (`QKeyView`: candidates, validity, exposure, write key, rotation parties, grants; pure), `cutover` (a cached `QKeyView` per chain), `qsync` (the ring, per-key mailboxes, tags, acks and sends, `content_key`, `rotate`, `absorb_keys`, `maintain_keys`; maintenance in `plan`, `remove_and_wipe`, `password_entry` and after a sponsor's add; export and join with tags and ring; state version 3).
+- `keylet-vault`: the Kit seal carries the ring and is re-sealed on save; `open_q_recovery_ring`.
+
+A vault that never cut over is untouched: every path starts from a cutover state. Formats are in CRYPTO §6.7.
+
+**Deviations and clarifications:**
+- **The ring is in the sealed cutover state.** 3c said the cutover state never holds VKq, and it still doesn't: VKq stays in `q_keys` under the password wraps. Keys above epoch 0 are kept in the cutover state (an Envelope 0x0B local record under the write key's LRK, as the old chain keeps its ring in its encrypted sync state). Each is checked against its commit on load. State version 3; versions 1 and 2 still load.
+- **`QSigner` gains `qdk`,** the X-Wing key pair of the device's q DKPK, to open deliveries. No product code builds a `QSigner` yet (3e). The platform must store this key beside ξ; that is for 3e.
+- **The grant gate reads every verified rotation naming the key,** counting or not, as the model does. The real-code harness found two failures when the build used only counting rotations: P10, and a grant/rotate loop, both with a thief equivocating a removal. An extra "grant only valid keys" rule was tried and dropped: it starved members of a key that carried content written before its author's removal (P1).
+- **The 3d wipe delivery sends nothing new.** Rotations and grants aren't device ops, so the removed member's delivery stays as in 3d.
+
+**Tests.**
+- **P10 as a property test over the real code** (`keylet-sync/tests/cutover_props.rs`). Replicas track the keys they hold through `Rotate`/`Grant` records and take a record only once they hold its key. The write key, rotation, maintenance and grants are `QKeyView`'s. Ground truth is every key op written. 10,000 cases in the normal debug run. In release, 100,000 cases on each of seeds 1–3 with no failure: P10 was checked in 17,489 / 17,348 / 17,297 cases, with rotations in 40,932 / 41,320 / 40,982 and grants in 18,416 / 18,411 / 18,300. A mutation (writes always under the genesis key) fails P10 at case 8.
+- **Targeted tests** (`keylet-sync/tests/cutover_control.rs`, real crypto, in-memory server that now logs every segment it ever took):
+  - A removed device that a malicious server hands every segment of every mailbox, under every key it reads, can't open any content written after its removal. Its keys open only the earlier content; a member's keys open the new content. With writes forced under the genesis key, this test fails.
+  - Concurrent removals (1 removes 3 while 2 removes 4): both epoch-1 keys become exposed, the chain rotates to epoch 2, the members agree, and neither removed device reads new content.
+  - An offline member catches up through the rotation.
+  - A late enrolment is granted the key.
+  - A device paired after a rotation gets the ring.
+  - The ring survives the state round trip, and a wrong key is refused.
+- `keylet-vault/tests/cutover_pairing.rs`: the Kit carries a rotated key after a save.
+- `keylet-crypto`: the commit and delivery context are bound and separate from the old chain's.
+- Every 3b/3c/3d test stays green; the two 3d tests that counted records written by remove-and-wipe now count the rotation too.
+
+**What 3e needs from this.**
+- Store the q DKPK's X-Wing secret beside ξ and pass it as `QSigner::qdk`.
+- Call `save_cutover` after each round (it re-seals the Kit).
+- A recovered device feeds `open_q_recovery_ring` into `QSync::add_ring_keys`.
+- Nothing in the UI: rotation is automatic.
+
+**For the 3f check.**
+- QK5's exposure rule and QK7's gate (the two rules the ablation and the harness show matter).
+- The older P1 limit past 100,000 cases.
+- The owner questions below.
+
+**Questions only the owner can answer.**
+1. Accept that genesis-key records (device ids, purged item ids, the Kit's RPK) stay readable to removed devices?
+2. Accept the extra rotations?
+3. Accept chain keys above epoch 0 in the sealed cutover state?
+4. Accept the accomplice limit as on the old chain?

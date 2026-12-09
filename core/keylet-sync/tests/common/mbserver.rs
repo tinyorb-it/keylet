@@ -25,6 +25,8 @@ pub struct Mb {
 pub struct Server {
     pub boxes: BTreeMap<[u8; 16], Mb>,
     pub posts: usize,
+    /// Every segment ever accepted, kept after acks (what a malicious server could hand out).
+    pub log: Vec<Vec<u8>>,
 }
 
 impl Server {
@@ -44,8 +46,9 @@ impl Server {
             id,
             readers: readers.into_iter().collect(),
             writer,
-            bytes: seg,
+            bytes: seg.clone(),
         });
+        self.log.push(seg);
         self.posts += 1;
         Some(id)
     }

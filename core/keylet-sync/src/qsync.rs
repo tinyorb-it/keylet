@@ -28,7 +28,7 @@ use crate::mailbox::{
     open_segment_v3_any, seal_segment_v3,
 };
 use crate::op::{OpBody, OpKind};
-use crate::qbody::{QBody, RemoveOrigin, peek_slot};
+use crate::qbody::{QBody, RemoveOrigin};
 use crate::qchain::{
     ChainId, GenesisBody, Invitee, QGenesis, QInvite, QKeys, QSlot, kind as qkind, verify_enrolment,
 };
@@ -38,7 +38,8 @@ use crate::vv::VersionVector;
 use keylet_cbor::Value;
 use keylet_crypto::{
     AdminKey, AdminKeyQ, DeviceId, DeviceKeys, DevicePqKey, ED25519_PK_LEN, KdfParams,
-    OpenedInvite, VaultId, VaultKey, XWingKeyPair, mailbox_reader_id, q_mailbox_keys, random_bytes,
+    OpenedInvite, VaultId, VaultKey, XWingKeyPair, XWingPublicKey, aad, mailbox_reader_id,
+    open_vk_delivery, q_mailbox_keys, q_vk_commit, random_bytes, seal_vk_delivery,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -49,9 +50,13 @@ use zeroize::Zeroizing;
 pub const JOIN_WINDOW_MS: u64 = 90 * 24 * 3600 * 1000;
 /// Owner answer 5: the archive is deleted this long after every invitee has settled.
 pub const ARCHIVE_KEEP_MS: u64 = 90 * 24 * 3600 * 1000;
-/// Format version of the persisted state (2 adds the control and wipe state of step 3d; a
-/// version 1 state still loads).
-const STATE_VERSION: u64 = 2;
+/// Format version of the persisted state (2 adds the control and wipe state of step 3d, 3 the
+/// chain key rings, record keys and per-key cursors of the VK rotation; versions 1 and 2 still
+/// load).
+const STATE_VERSION: u64 = 3;
+
+/// A key op's delivery to this device: its slot, the keys it names, the sealed box.
+type KeyOpDelivery = ((DeviceId, u64), Vec<KeyId>, Vec<u8>);
 /// A queued q `LockAll` not uploaded within this long is dropped (as the engine's).
 const OUTBOX_TTL_MS: u64 = 10 * 60 * 1000;
 /// Most records per wipe-delivery segment (admin records are at most ~11.5 KB each).
@@ -69,6 +74,8 @@ pub struct QSigner<'a> {
     pub pq: &'a DevicePqKey,
     /// Its new-chain public keys (`DPK_pq` and a fresh DKPK, Q4).
     pub qkeys: &'a QKeys,
+    /// The key pair of the fresh DKPK in `qkeys` (opens the chain's key deliveries, QK2).
+    pub qdk: &'a XWingKeyPair,
 }
 
 /// Where a device is, as this device sees it (B-T12, N4).
@@ -199,14 +206,24 @@ struct Side {
     snapshot: Option<Vec<u8>>,
     parts: BTreeMap<u64, Vec<u8>>,
     signed: BTreeMap<(DeviceId, u64), Vec<u8>>,
-    after: u64,
     acks: BTreeMap<DeviceId, VersionVector>,
-    sent: BTreeMap<DeviceId, VersionVector>,
+    /// Per peer and key: the records at that key sent to it (QK8: each key is its own stream).
+    sent: BTreeMap<(DeviceId, KeyId), VersionVector>,
     snap_sent: BTreeSet<DeviceId>,
-    /// In memory only: the chain's keys, from its invite (or the author's own), never persisted
-    /// here (the local re-wraps are the caller's, [`OpenedInvite::into_local`]).
+    /// In memory only: the chain's genesis key VKq, from its invite (or the author's own), never
+    /// persisted here (the local re-wraps are the caller's, [`OpenedInvite::into_local`]).
     vkq: Option<VaultKey>,
     ask: Option<AdminKeyQ>,
+    /// QK1: the chain's keys above epoch 0 this device holds (persisted with the state, which
+    /// already holds every record in the clear; VKq itself stays in the caller's wraps).
+    ring: BTreeMap<KeyId, VaultKey>,
+    /// QK4: the key each item-content record arrived under or was written at (absent = the
+    /// genesis key). A record is only ever sent again under the same key.
+    tags: BTreeMap<(DeviceId, u64), KeyId>,
+    /// Per mailbox (one per held key): the last segment id read.
+    after_k: BTreeMap<KeyId, u64>,
+    /// In memory only: key ops whose delivery to this device was opened (or failed for good).
+    opened_ops: BTreeSet<(DeviceId, u64)>,
 }
 
 /// Record slots `(author, seq)`.
@@ -230,6 +247,7 @@ enum Flight {
     },
     Q {
         chain: ChainId,
+        key: KeyId,
         to: Vec<DeviceId>,
         slots: Vec<(DeviceId, u64)>,
         snapshot: bool,
@@ -506,6 +524,7 @@ impl QSync {
             self.notify_enrolment(&old, &c);
         }
         rep.written += self.relay(&old, signer, now_ms)?;
+        rep.written += self.maintain_all_keys(signer, now_ms)?;
         Ok((rep, keys))
     }
 
@@ -672,7 +691,8 @@ impl QSync {
     // ---- writing --------------------------------------------------------------------------
 
     /// Signs `bodies` as this device's next records on chain `c` and adds them. Needs the
-    /// chain's ASKq for admin kinds.
+    /// chain's ASKq for admin kinds. Item content goes under the chain key [`Self::content_key`]
+    /// picks (rotating first if needed, QK5); everything else under the genesis key.
     pub fn write(
         &mut self,
         c: &ChainId,
@@ -682,30 +702,282 @@ impl QSync {
     ) -> Result<usize, Error> {
         let mut n = 0;
         for b in bodies {
-            let slot = QSlot {
-                chain_id: *c,
-                epoch: 0,
-                device_id: self.me,
-                seq: self.cut.next_seq(c),
-                hlc: self.clock.tick(now_ms),
+            let key = if b.is_content() {
+                self.content_key(c, signer, now_ms)?
+            } else {
+                q_key(c)
             };
-            let side = self
-                .sides
-                .get(c)
-                .ok_or(Error::Malformed("chain not opened"))?;
-            let signed = b.sign(&slot, side.ask.as_ref(), signer.keys, signer.pq)?;
-            self.cut.ingest(c, &signed)?;
-            if !self
-                .cut
-                .chain(c)
-                .is_some_and(|q| q.records().contains_key(&(self.me, slot.seq)))
-            {
-                return Err(Error::Malformed("own record did not verify"));
-            }
-            if let Some(s) = self.sides.get_mut(c) {
-                s.signed.insert((self.me, slot.seq), signed);
-            }
+            self.write_at(c, b, key, signer, now_ms)?;
             n += 1;
+        }
+        Ok(n)
+    }
+
+    /// Signs one body at key `key` (its epoch goes in the op) and adds it.
+    fn write_at(
+        &mut self,
+        c: &ChainId,
+        b: &QBody,
+        key: KeyId,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<u64, Error> {
+        let slot = QSlot {
+            chain_id: *c,
+            epoch: key.0,
+            device_id: self.me,
+            seq: self.cut.next_seq(c),
+            hlc: self.clock.tick(now_ms),
+        };
+        let side = self
+            .sides
+            .get(c)
+            .ok_or(Error::Malformed("chain not opened"))?;
+        let signed = b.sign(&slot, side.ask.as_ref(), signer.keys, signer.pq)?;
+        self.cut.ingest(c, &signed)?;
+        if !self
+            .cut
+            .chain(c)
+            .is_some_and(|q| q.records().contains_key(&(self.me, slot.seq)))
+        {
+            return Err(Error::Malformed("own record did not verify"));
+        }
+        if let Some(s) = self.sides.get_mut(c) {
+            s.signed.insert((self.me, slot.seq), signed);
+            if key != q_key(c) {
+                s.tags.insert((self.me, slot.seq), key);
+            }
+        }
+        Ok(slot.seq)
+    }
+
+    // ---- keys (QK1-QK8) -----------------------------------------------------------------------
+
+    /// QK5: the key item content is written with on chain `c`: the best held, valid key no device
+    /// removed in this view may hold. If there is none and this device is active there, it
+    /// rotates first (QK6); a device that isn't active (it can't rotate, and what it writes
+    /// doesn't count) uses its best held valid key.
+    pub fn content_key(
+        &mut self,
+        c: &ChainId,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<KeyId, Error> {
+        self.absorb_keys(c, signer.qdk);
+        let ch = self
+            .cut
+            .chain(c)
+            .ok_or(Error::Malformed("chain not opened"))?;
+        let (reg, view) = (ch.reg(), ch.keys());
+        if let Some(k) = view.write_key(&reg, &self.me, |k| self.holds_key(c, k)) {
+            return Ok(k);
+        }
+        if reg.active.contains(&self.me) && self.holds_key(c, &q_key(c)) {
+            return self.rotate(c, signer, now_ms);
+        }
+        Ok(view
+            .fallback_key(|k| self.holds_key(c, k))
+            .unwrap_or_else(|| q_key(c)))
+    }
+
+    /// The key item content would be written with on chain `c` now, without rotating (`None`:
+    /// the next write rotates first).
+    pub fn write_key(&self, c: &ChainId) -> Option<KeyId> {
+        let ch = self.cut.chain(c)?;
+        ch.keys()
+            .write_key(&ch.reg(), &self.me, |k| self.holds_key(c, k))
+    }
+
+    /// The X-Wing key `d` holds on chain `c` (from its one signing key's enrolment or add, or the
+    /// genesis for the author): where its key deliveries are sealed to.
+    fn q_dkpk(&self, c: &ChainId, d: &DeviceId) -> Option<XWingPublicKey> {
+        let ch = self.cut.chain(c)?;
+        let reg = ch.reg();
+        let fp = reg.keyed.get(d)?;
+        if *d == ch.info.author && *fp == ch.info.author_key {
+            return XWingPublicKey::from_bytes(&ch.info.author_dkpk).ok();
+        }
+        ch.records().values().find_map(|r| match &r.body {
+            QBody::Enrol { keys } if r.author == *d && keys.fingerprint() == *fp => {
+                XWingPublicKey::from_bytes(keys.dkpk()).ok()
+            }
+            QBody::Add {
+                device_id, keys, ..
+            } if device_id == d && keys.fingerprint() == *fp => {
+                XWingPublicKey::from_bytes(keys.dkpk()).ok()
+            }
+            _ => None,
+        })
+    }
+
+    /// QK6: a new key at one above the highest valid epoch, delivered to every other device active
+    /// here, listing every device removed here as excluded. Returns its id.
+    fn rotate(&mut self, c: &ChainId, signer: &QSigner<'_>, now_ms: u64) -> Result<KeyId, Error> {
+        let ch = self
+            .cut
+            .chain(c)
+            .ok_or(Error::Malformed("chain not opened"))?;
+        let (reg, view) = (ch.reg(), ch.keys());
+        let epoch = view.next_epoch();
+        let (to, excluded) = view.rotation_parties(&reg, &self.me);
+        let vk = VaultKey::generate()?;
+        let commit = q_vk_commit(&vk, &self.vault_id, c, epoch);
+        let seq = self.cut.next_seq(c);
+        let mut deliveries = Vec::new();
+        for d in to.iter().take(crate::qbody::MAX_ROTATE_DELIVERIES) {
+            let Some(pk) = self.q_dkpk(c, d) else {
+                continue;
+            };
+            let ctx = aad::q_vk_delivery(c, d, &self.me, seq);
+            deliveries.push((*d, seal_vk_delivery(&pk, &[(epoch, &vk)], &ctx)?));
+        }
+        let body = QBody::Rotate {
+            epoch,
+            commit,
+            excluded: excluded
+                .into_iter()
+                .take(crate::qbody::MAX_ROTATE_DELIVERIES)
+                .collect(),
+            deliveries,
+        };
+        let id = (epoch, commit);
+        if let Some(s) = self.sides.get_mut(c) {
+            s.ring.insert(id, vk);
+        }
+        self.write_at(c, &body, q_key(c), signer, now_ms)?;
+        Ok(id)
+    }
+
+    /// QK2: opens every delivery to this device in a verified key op of chain `c` whose keys are
+    /// all named by a rotation there, checking each key against its commit. A delivery whose keys
+    /// aren't all named yet is retried later; one that doesn't open or doesn't match is ignored.
+    fn absorb_keys(&mut self, c: &ChainId, qdk: &XWingKeyPair) -> usize {
+        let Some(ch) = self.cut.chain(c) else {
+            return 0;
+        };
+        let Some(side) = self.sides.get(c) else {
+            return 0;
+        };
+        if side.vkq.is_none() {
+            return 0;
+        }
+        let view = ch.keys();
+        let mut todo: Vec<KeyOpDelivery> = Vec::new();
+        for (slot, r) in ch.records() {
+            if side.opened_ops.contains(slot) {
+                continue;
+            }
+            let (expected, delivery) = match &r.body {
+                QBody::Rotate {
+                    epoch,
+                    commit,
+                    deliveries,
+                    ..
+                } => match deliveries.iter().find(|(d, _)| *d == self.me) {
+                    Some((_, b)) => (vec![(*epoch, *commit)], b.clone()),
+                    None => continue,
+                },
+                QBody::Grant {
+                    device_id,
+                    keys,
+                    delivery,
+                } if *device_id == self.me => (keys.clone(), delivery.clone()),
+                _ => continue,
+            };
+            todo.push((*slot, expected, delivery));
+        }
+        let mut added = 0;
+        for (slot, expected, delivery) in todo {
+            let side = self.sides.get_mut(c).expect("checked");
+            if expected.iter().all(|k| side.ring.contains_key(k)) {
+                side.opened_ops.insert(slot);
+                continue;
+            }
+            if !expected.iter().all(|k| view.cands.contains_key(k)) {
+                continue;
+            }
+            let ctx = aad::q_vk_delivery(c, &self.me, &slot.0, slot.1);
+            side.opened_ops.insert(slot);
+            let Ok(entries) = open_vk_delivery(qdk, &delivery, &ctx) else {
+                continue;
+            };
+            if entries.len() != expected.len() {
+                continue;
+            }
+            let ok = entries
+                .iter()
+                .zip(&expected)
+                .all(|((e, vk), k)| *e == k.0 && q_vk_commit(vk, &self.vault_id, c, *e) == k.1);
+            if !ok {
+                continue;
+            }
+            for ((_, vk), k) in entries.into_iter().zip(expected) {
+                if side.ring.len() < crate::ring::MAX_RING && side.ring.insert(k, vk).is_none() {
+                    added += 1;
+                }
+            }
+        }
+        added
+    }
+
+    /// QK6/QK7 key maintenance on chain `c`: opens deliveries; if active there and no held key
+    /// is clean, rotates; then grants every held key (QK7 gate) to every other active device
+    /// that doesn't hold it, one grant each. Returns the records written.
+    pub fn maintain_keys(
+        &mut self,
+        c: &ChainId,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<usize, Error> {
+        if !self.holds_key(c, &q_key(c)) {
+            return Ok(0);
+        }
+        self.absorb_keys(c, signer.qdk);
+        let Some(ch) = self.cut.chain(c) else {
+            return Ok(0);
+        };
+        if !ch.reg().active.contains(&self.me) {
+            return Ok(0);
+        }
+        let mut n = 0;
+        if self.write_key(c).is_none() {
+            self.rotate(c, signer, now_ms)?;
+            n += 1;
+        }
+        let ch = self.cut.chain(c).expect("opened");
+        let (reg, view) = (ch.reg(), ch.keys());
+        let grants = view.grants(&reg, &self.me, |k| self.holds_key(c, k));
+        for (d, keys) in grants {
+            let Some(pk) = self.q_dkpk(c, &d) else {
+                continue;
+            };
+            let keys: Vec<KeyId> = keys
+                .into_iter()
+                .take(crate::qbody::MAX_GRANT_KEYS)
+                .collect();
+            let seq = self.cut.next_seq(c);
+            let ctx = aad::q_vk_delivery(c, &d, &self.me, seq);
+            let side = &self.sides[c];
+            let entries: Vec<(u32, &VaultKey)> =
+                keys.iter().map(|k| (k.0, &side.ring[k])).collect();
+            let delivery = seal_vk_delivery(&pk, &entries, &ctx)?;
+            let body = QBody::Grant {
+                device_id: d,
+                keys,
+                delivery,
+            };
+            self.write_at(c, &body, q_key(c), signer, now_ms)?;
+            n += 1;
+        }
+        Ok(n)
+    }
+
+    /// [`Self::maintain_keys`] on every chain whose genesis key this device holds.
+    pub fn maintain_all_keys(&mut self, signer: &QSigner<'_>, now_ms: u64) -> Result<usize, Error> {
+        let chains: Vec<ChainId> = self.sides.keys().copied().collect();
+        let mut n = 0;
+        for c in chains {
+            n += self.maintain_keys(&c, signer, now_ms)?;
         }
         Ok(n)
     }
@@ -1114,6 +1386,8 @@ impl QSync {
             bodies.push(QBody::Wipe { target: *id });
         }
         out.q_written = self.write(&c, &bodies, signer, now_ms)?;
+        // QK6: the rotation goes with the removal, in the same action (as the old chain's).
+        out.q_written += self.maintain_keys(&c, signer, now_ms)?;
         Ok(out)
     }
 
@@ -1205,12 +1479,19 @@ impl QSync {
         if !self.cut.reg(&c).active.contains(joiner) {
             return Err(Error::Malformed("add did not count"));
         }
+        // QK9 (V10): grant the joiner every key this device may grant, so peers see from the
+        // chain that it holds them; the export carries those keys too.
+        self.maintain_keys(&c, signer, now_ms)?;
         let export_id: [u8; 16] = random_bytes()?;
-        let export = self.export_chain(&c, export_id)?;
+        let export = self.export_chain(&c, export_id, Some(joiner))?;
         // The joiner starts from exactly this state: don't send it again.
         let vv = self.vv(&c);
         if let Some(s) = self.sides.get_mut(&c) {
-            s.sent.insert(*joiner, vv);
+            let mut keys: Vec<KeyId> = s.ring.keys().copied().collect();
+            keys.push(q_key(&c));
+            for k in keys {
+                s.sent.insert((*joiner, k), vv.clone());
+            }
             s.snap_sent.insert(*joiner);
         }
         Ok(QSponsored {
@@ -1222,10 +1503,18 @@ impl QSync {
         })
     }
 
-    /// The pairing export of chain `c`: `{0: 1, 1: export_id, 2: genesis, 3: [record], 4:
-    /// [snapshot]}` (canonical CBOR). Each record carries its own `HSig`; the genesis hashes to
-    /// the chain id; the snapshot checks against the genesis.
-    fn export_chain(&self, c: &ChainId, export_id: [u8; 16]) -> Result<Zeroizing<Vec<u8>>, Error> {
+    /// The pairing export of chain `c`: `[1, export_id, genesis, [record], [snapshot], [[author,
+    /// seq, epoch, commit]], [[epoch, commit, VK]]]` (canonical CBOR). Each record carries its own
+    /// `HSig`; the genesis hashes to the chain id; the snapshot checks against the genesis. The
+    /// last two (QK9) are the key each item-content record above epoch 0 was written under, and
+    /// the keys granted to `joiner` (they travel inside the sealed pairing channel, as the old
+    /// chain's export carries its ring).
+    fn export_chain(
+        &self,
+        c: &ChainId,
+        export_id: [u8; 16],
+        joiner: Option<&DeviceId>,
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
         let side = self
             .sides
             .get(c)
@@ -1240,12 +1529,31 @@ impl QSync {
             .filter(|(k, _)| ch.records().contains_key(k))
             .map(|(_, b)| bytes(b))
             .collect();
+        let tags: Vec<Value> = side
+            .tags
+            .iter()
+            .filter(|(k, _)| ch.records().contains_key(k))
+            .map(|((a, q), (e, m))| {
+                Value::Array(vec![bytes(a), int(*q), int(u64::from(*e)), bytes(m)])
+            })
+            .collect();
+        let view = ch.keys();
+        let ring: Vec<Value> = side
+            .ring
+            .iter()
+            .filter(|(k, _)| joiner.is_some_and(|j| view.holds(j, k)))
+            .map(|((e, m), vk)| {
+                Value::Array(vec![int(u64::from(*e)), bytes(m), bytes(vk.expose())])
+            })
+            .collect();
         let v = Value::Array(vec![
             int(EXPORT_VERSION),
             bytes(&export_id),
             bytes(&side.genesis),
             Value::Array(recs),
             Value::Array(side.snapshot.iter().map(|b| bytes(b)).collect()),
+            Value::Array(tags),
+            Value::Array(ring),
         ]);
         let out = Zeroizing::new(keylet_cbor::encode(&v));
         if out.len() > MAX_Q_EXPORT {
@@ -1278,7 +1586,13 @@ impl QSync {
         if keylet_cbor::encode(&v) != export {
             return Err(bad());
         }
-        let [ver, _id, genesis, recs, snap] = codec::items(&v)? else {
+        let all = codec::items(&v)?;
+        let (base, extra) = match all.len() {
+            5 => (&all[..5], None),
+            7 => (&all[..5], Some((&all[5], &all[6]))),
+            _ => return Err(bad()),
+        };
+        let [ver, _id, genesis, recs, snap] = base else {
             return Err(bad());
         };
         if codec::int(ver)? != EXPORT_VERSION {
@@ -1304,9 +1618,34 @@ impl QSync {
                 s.snapshot = Some(sn);
             }
         }
-        for r in codec::items(recs)? {
-            q.take_record(chain_id, codec::bytes(r)?);
+        let mut tags: BTreeMap<(DeviceId, u64), KeyId> = BTreeMap::new();
+        let mut ring: Vec<(u32, VaultKey)> = Vec::new();
+        if let Some((t, r)) = extra {
+            for e in codec::items(t)? {
+                let [a, n, ep, m] = codec::items(e)? else {
+                    return Err(bad());
+                };
+                let ep = u32::try_from(codec::int(ep)?).map_err(|_| bad())?;
+                tags.insert((codec::array(a)?, codec::int(n)?), (ep, codec::array(m)?));
+            }
+            for e in codec::items(r)? {
+                let [ep, _m, k] = codec::items(e)? else {
+                    return Err(bad());
+                };
+                let ep = u32::try_from(codec::int(ep)?).map_err(|_| bad())?;
+                ring.push((ep, VaultKey::from_bytes(codec::array(k)?)));
+            }
         }
+        for r in codec::items(recs)? {
+            let b = codec::bytes(r)?;
+            let key = crate::qchain::split_qop(b)
+                .ok()
+                .and_then(|(op, _, _)| tags.get(&(op.device_id, op.seq)).copied())
+                .unwrap_or((0, *chain_id));
+            q.take_record_at(chain_id, b, key);
+        }
+        q.set_chain_keys(chain_id, VaultKey::from_bytes(*vkq.expose()), None);
+        q.add_ring_keys(chain_id, ring);
         let reg = q.cut.reg(chain_id);
         if reg.keyed.get(&me) != Some(&my_keys.fingerprint()) || !reg.active.contains(&me) {
             return Err(Error::Malformed("not added to the chain"));
@@ -1319,22 +1658,84 @@ impl QSync {
 
     // ---- new mailbox ------------------------------------------------------------------------
 
-    /// One mailbox per opened chain whose keys this device holds.
+    /// One mailbox per key this device holds of every opened chain whose genesis key it holds
+    /// (QK8: an uploader picks the key a record was written under, so a reader reads them all).
     pub fn reads(&self) -> Vec<MailboxRef> {
-        self.sides
-            .iter()
-            .filter_map(|(c, s)| {
-                let vkq = s.vkq.as_ref()?;
-                let (_, mbid, mbt) = q_mailbox_keys(vkq, &self.vault_id, c, 0);
-                Some(MailboxRef {
-                    key: q_key(c),
+        let mut out = Vec::new();
+        for (c, s) in &self.sides {
+            let Some(vkq) = s.vkq.as_ref() else { continue };
+            for (k, vk) in
+                std::iter::once((q_key(c), vkq)).chain(s.ring.iter().map(|(k, v)| (*k, v)))
+            {
+                let (_, mbid, mbt) = q_mailbox_keys(vk, &self.vault_id, c, k.0);
+                out.push(MailboxRef {
+                    key: k,
                     mbid: mbid.0,
                     token: Zeroizing::new(*keylet_crypto::AeadKey::as_bytes(&mbt)),
                     rid: mailbox_reader_id(&mbt, &self.me),
-                    after: s.after,
-                })
-            })
-            .collect()
+                    after: s.after_k.get(&k).copied().unwrap_or(0),
+                });
+            }
+        }
+        out
+    }
+
+    /// The chain a mailbox key belongs to, and that key's VK (held keys only).
+    fn key_vk(&self, key: &KeyId) -> Option<(ChainId, &VaultKey)> {
+        if key.0 == 0 {
+            let s = self.sides.get(&key.1)?;
+            return Some((key.1, s.vkq.as_ref()?));
+        }
+        self.sides
+            .iter()
+            .find_map(|(c, s)| s.ring.get(key).map(|v| (*c, v)))
+    }
+
+    /// True if this device holds key `k` of chain `c`.
+    fn holds_key(&self, c: &ChainId, k: &KeyId) -> bool {
+        self.sides.get(c).is_some_and(|s| {
+            if *k == q_key(c) {
+                s.vkq.is_some()
+            } else {
+                s.ring.contains_key(k)
+            }
+        })
+    }
+
+    /// The keys of chain `c` this device holds above epoch 0, with their VKs (for a new Recovery
+    /// Kit seal, QK9: the Kit must reach every epoch).
+    pub fn chain_ring(&self, c: &ChainId) -> Vec<(KeyId, VaultKey)> {
+        self.sides.get(c).map_or_else(Vec::new, |s| {
+            s.ring
+                .iter()
+                .map(|(k, v)| (*k, VaultKey::from_bytes(*v.expose())))
+                .collect()
+        })
+    }
+
+    /// Adds keys of chain `c` this device learned out of band (a Recovery Kit or a restored
+    /// backup). Each must be named by a rotation on the chain and match its commit.
+    pub fn add_ring_keys(&mut self, c: &ChainId, keys: Vec<(u32, VaultKey)>) -> usize {
+        let named: BTreeSet<KeyId> = self
+            .cut
+            .chain(c)
+            .map(|ch| ch.keys().cands.keys().copied().collect())
+            .unwrap_or_default();
+        let Some(side) = self.sides.get_mut(c) else {
+            return 0;
+        };
+        let mut n = 0;
+        for (e, vk) in keys {
+            let id = (e, q_vk_commit(&vk, &self.vault_id, c, e));
+            if e > 0
+                && named.contains(&id)
+                && side.ring.len() < crate::ring::MAX_RING
+                && side.ring.insert(id, vk).is_none()
+            {
+                n += 1;
+            }
+        }
+        n
     }
 
     /// The server changed (or lost its data): forget every q-mailbox cursor and what was sent,
@@ -1342,7 +1743,7 @@ impl QSync {
     /// queued old-mailbox objects stay queued).
     pub fn reset_delivery(&mut self) {
         for s in self.sides.values_mut() {
-            s.after = 0;
+            s.after_k.clear();
             s.sent.clear();
             s.snap_sent.clear();
         }
@@ -1351,8 +1752,12 @@ impl QSync {
 
     /// The server accepted our ack on a q-mailbox.
     pub fn acked(&mut self, key: KeyId, upto: u64) {
-        if let Some(s) = self.sides.get_mut(&key.1) {
-            s.after = s.after.max(upto);
+        let Some((c, _)) = self.key_vk(&key) else {
+            return;
+        };
+        if let Some(s) = self.sides.get_mut(&c) {
+            let a = s.after_k.entry(key).or_insert(0);
+            *a = (*a).max(upto);
         }
     }
 
@@ -1365,11 +1770,11 @@ impl QSync {
         let mut out = QReceived::default();
         let mut controls: Vec<(ChainId, Vec<u8>)> = Vec::new();
         for d in downloads {
-            let c = d.key.1;
-            let Some(vkq) = self.sides.get(&c).and_then(|s| s.vkq.as_ref()) else {
+            let Some((c, vk)) = self.key_vk(&d.key) else {
                 continue;
             };
-            let (olk, _, _) = q_mailbox_keys(vkq, &self.vault_id, &c, 0);
+            let (olk, _, _) = q_mailbox_keys(vk, &self.vault_id, &c, d.key.0);
+            let genesis = d.key == q_key(&c);
             let mut top = 0;
             for (id, bytes) in &d.segments {
                 let Ok(seg) = open_segment_v3(&olk, &self.vault_id, &c, d.key, bytes) else {
@@ -1378,7 +1783,18 @@ impl QSync {
                 top = top.max(*id);
                 let w = seg.segment.writer;
                 for r in &seg.segment.records {
-                    self.take_record(&c, r);
+                    self.take_record_at(&c, r, d.key);
+                }
+                if !genesis {
+                    // Snapshot parts and control messages travel under the genesis key only.
+                    let ok = self
+                        .cut
+                        .chain(&c)
+                        .is_some_and(|ch| ch.signer_keys(&w).iter().any(|k| seg.verify(k)));
+                    if ok && let Some(s) = self.sides.get_mut(&c) {
+                        s.acks.entry(w).or_default().merge(&seg.segment.vv);
+                    }
+                    continue;
                 }
                 let mut parts = Vec::new();
                 let mut ctl = Vec::new();
@@ -1492,20 +1908,31 @@ impl QSync {
         }
     }
 
-    fn take_record(&mut self, c: &ChainId, r: &[u8]) {
-        let Ok((chain, author, seq)) = peek_slot(r) else {
+    /// Takes a record that arrived under key `key` of chain `c` (QK4): its op epoch must be the
+    /// key's, and only item content may arrive under a key other than the genesis key. A record
+    /// keeps the first key it arrived under, and is only sent on under it.
+    fn take_record_at(&mut self, c: &ChainId, r: &[u8], key: KeyId) {
+        let Ok((op, _, _)) = crate::qchain::split_qop(r) else {
             return;
         };
-        if chain != *c {
+        if op.chain_id != *c || op.epoch != key.0 {
             return;
         }
+        let genesis = key == q_key(c);
+        if !genesis && !matches!(op.kind, 0x01 | qkind::Q_CARRY) {
+            return;
+        }
+        let slot = (op.device_id, op.seq);
         let Some(side) = self.sides.get_mut(c) else {
             return;
         };
-        if side.signed.contains_key(&(author, seq)) {
+        if side.signed.contains_key(&slot) {
             return;
         }
-        side.signed.insert((author, seq), r.to_vec());
+        side.signed.insert(slot, r.to_vec());
+        if !genesis {
+            side.tags.insert(slot, key);
+        }
         let _ = self.cut.ingest(c, r);
     }
 
@@ -1627,16 +2054,18 @@ impl QSync {
         ticket: &mut u64,
         out: &mut Vec<PlannedUpload>,
     ) -> Result<(), Error> {
+        let now = self.clock.last().ms();
+        self.maintain_all_keys(signer, now)?;
         let chains: Vec<ChainId> = self.sides.keys().copied().collect();
         for c in chains {
-            let Some(vkq) = self.sides[&c].vkq.as_ref() else {
+            if self.sides[&c].vkq.is_none() {
                 continue;
-            };
-            let (olk, mbid, mbt) = q_mailbox_keys(vkq, &self.vault_id, &c, 0);
+            }
             let Some(ch) = self.cut.chain(&c) else {
                 continue;
             };
             let reg = ch.reg();
+            let view = ch.keys();
             let mut peers: BTreeSet<DeviceId> = ch.info.invitees.keys().copied().collect();
             peers.extend(reg.known.iter().copied());
             peers.remove(&self.me);
@@ -1644,28 +2073,46 @@ impl QSync {
             let author = ch.info.author == self.me;
             let side = &self.sides[&c];
             let verified = ch.records();
-            let mut groups: BTreeMap<(Slots, bool), Vec<DeviceId>> = BTreeMap::new();
+            let k0 = q_key(&c);
+            let key_of = |slot: &(DeviceId, u64)| side.tags.get(slot).copied().unwrap_or(k0);
+            // QK8: per key, the records a peer hasn't had at that key, sent only once the peer
+            // holds the key (it is granted it otherwise); the snapshot under the genesis key.
+            let mut groups: BTreeMap<(KeyId, Slots, bool), Vec<DeviceId>> = BTreeMap::new();
             for p in peers {
                 let ack = side.acks.get(&p);
-                let sent = side.sent.get(&p);
-                let floor = |d: &DeviceId| {
-                    ack.map_or(0, |v| v.get(d))
-                        .max(sent.map_or(0, |v| v.get(d)))
-                };
-                let need: Vec<(DeviceId, u64)> = side
-                    .signed
-                    .keys()
-                    .filter(|(d, s)| *d != p && *s > floor(d) && verified.contains_key(&(*d, *s)))
-                    .copied()
-                    .collect();
-                let snap = author && side.snapshot.is_some() && !side.snap_sent.contains(&p);
-                if need.is_empty() && !snap {
-                    continue;
+                let mut by_key: BTreeMap<KeyId, Slots> = BTreeMap::new();
+                for slot in side.signed.keys() {
+                    let (d, q) = slot;
+                    if *d == p || !verified.contains_key(slot) {
+                        continue;
+                    }
+                    let k = key_of(slot);
+                    let floor = ack
+                        .map_or(0, |v| v.get(d))
+                        .max(side.sent.get(&(p, k)).map_or(0, |v| v.get(d)));
+                    if *q <= floor || (k != k0 && !view.holds(&p, &k)) || !self.holds_key(&c, &k) {
+                        continue;
+                    }
+                    by_key.entry(k).or_default().push(*slot);
                 }
-                groups.entry((need, snap)).or_default().push(p);
+                let snap = author && side.snapshot.is_some() && !side.snap_sent.contains(&p);
+                if snap {
+                    by_key.entry(k0).or_default();
+                }
+                for (k, need) in by_key {
+                    let snap_here = snap && k == k0;
+                    if need.is_empty() && !snap_here {
+                        continue;
+                    }
+                    groups.entry((k, need, snap_here)).or_default().push(p);
+                }
             }
             let vv = self.vv(&c);
-            for ((need, snap), to) in groups {
+            for ((key, need, snap), to) in groups {
+                let Some((_, vk)) = self.key_vk(&key) else {
+                    continue;
+                };
+                let (olk, mbid, mbt) = q_mailbox_keys(vk, &self.vault_id, &c, key.0);
                 let mut segs: Vec<Planned> = Vec::new();
                 if snap && let Some(b) = &side.snapshot {
                     for part in QObject::snapshot_parts(b) {
@@ -1715,7 +2162,7 @@ impl QSync {
                             &olk,
                             &self.vault_id,
                             &c,
-                            q_key(&c),
+                            key,
                             seg,
                             signer.keys,
                             signer.pq,
@@ -1725,6 +2172,7 @@ impl QSync {
                             *ticket,
                             Flight::Q {
                                 chain: c,
+                                key,
                                 to: group.to_vec(),
                                 slots: slots.clone(),
                                 snapshot: *is_snap,
@@ -1732,7 +2180,7 @@ impl QSync {
                         );
                         out.push(PlannedUpload {
                             ticket: *ticket,
-                            key: q_key(&c),
+                            key,
                             mbid: mbid.0,
                             token: Zeroizing::new(*keylet_crypto::AeadKey::as_bytes(&mbt)),
                             writer: mailbox_reader_id(&mbt, &self.me),
@@ -1916,6 +2364,7 @@ impl QSync {
             }
             Some(Flight::Q {
                 chain,
+                key,
                 to,
                 slots,
                 snapshot,
@@ -1927,7 +2376,7 @@ impl QSync {
                     if snapshot {
                         s.snap_sent.insert(p);
                     }
-                    let sent = s.sent.entry(p).or_default();
+                    let sent = s.sent.entry((p, key)).or_default();
                     for (d, q) in &slots {
                         if sent.get(d) < *q {
                             sent.set(*d, *q);
@@ -1994,10 +2443,49 @@ impl QSync {
                         .collect(),
                 ),
                 list(&s.signed.values().cloned().collect::<Vec<_>>()),
-                int(s.after),
+                int(s.after_k.get(&q_key(c)).copied().unwrap_or(0)),
                 vvs(&s.acks),
-                vvs(&s.sent),
+                vvs(&s
+                    .sent
+                    .iter()
+                    .filter(|((_, k), _)| *k == q_key(c))
+                    .map(|((p, _), v)| (*p, v.clone()))
+                    .collect()),
                 ids(&s.snap_sent),
+                Value::Array(
+                    s.ring
+                        .iter()
+                        .map(|((e, m), vk)| {
+                            Value::Array(vec![int(u64::from(*e)), bytes(m), bytes(vk.expose())])
+                        })
+                        .collect(),
+                ),
+                Value::Array(
+                    s.tags
+                        .iter()
+                        .map(|((a, q), (e, m))| {
+                            Value::Array(vec![bytes(a), int(*q), int(u64::from(*e)), bytes(m)])
+                        })
+                        .collect(),
+                ),
+                Value::Array(
+                    s.after_k
+                        .iter()
+                        .filter(|(k, _)| **k != q_key(c))
+                        .map(|((e, m), a)| {
+                            Value::Array(vec![int(u64::from(*e)), bytes(m), int(*a)])
+                        })
+                        .collect(),
+                ),
+                Value::Array(
+                    s.sent
+                        .iter()
+                        .filter(|((_, k), _)| *k != q_key(c))
+                        .map(|((p, (e, m)), v)| {
+                            Value::Array(vec![bytes(p), int(u64::from(*e)), bytes(m), v.to_value()])
+                        })
+                        .collect(),
+                ),
             ]));
         }
         let v = Value::Array(vec![
@@ -2104,8 +2592,9 @@ impl QSync {
         else {
             return Err(bad());
         };
-        match (codec::int(ver)?, control) {
-            (1, None) | (STATE_VERSION, Some(_)) => {}
+        let version = codec::int(ver)?;
+        match (version, control) {
+            (1, None) | (2 | STATE_VERSION, Some(_)) => {}
             _ => return Err(bad()),
         }
         let parts = CutoverParts {
@@ -2155,6 +2644,12 @@ impl QSync {
             });
         }
         for ch in codec::items(chains)? {
+            let items = codec::items(ch)?;
+            let (base, keyed) = match (items.len(), version) {
+                (9, 1 | 2) => (&items[..9], None),
+                (13, STATE_VERSION) => (&items[..9], Some(&items[9..])),
+                _ => return Err(bad()),
+            };
             let [
                 g,
                 explained,
@@ -2165,7 +2660,7 @@ impl QSync {
                 acks,
                 sent,
                 snap_sent,
-            ] = codec::items(ch)?
+            ] = base
             else {
                 return Err(bad());
             };
@@ -2173,14 +2668,59 @@ impl QSync {
             let g = QGenesis::open(&gb)?;
             let c = g.chain_id();
             q.cut.reopen(&g, id_set(explained)?);
+            let k0 = q_key(&c);
             let mut side = Side {
                 genesis: gb,
-                after: codec::int(after)?,
+                after_k: BTreeMap::from([(k0, codec::int(after)?)]),
                 acks: vv_map(acks)?,
-                sent: vv_map(sent)?,
+                sent: vv_map(sent)?
+                    .into_iter()
+                    .map(|(p, v)| ((p, k0), v))
+                    .collect(),
                 snap_sent: id_set(snap_sent)?,
                 ..Side::default()
             };
+            let mut tags: BTreeMap<(DeviceId, u64), KeyId> = BTreeMap::new();
+            if let Some([ring, tg, afters, sents]) = keyed {
+                let key = |e: &Value, m: &Value| -> Result<KeyId, Error> {
+                    Ok((
+                        u32::try_from(codec::int(e)?).map_err(|_| bad())?,
+                        codec::array(m)?,
+                    ))
+                };
+                for x in codec::items(ring)? {
+                    let [e, m, k] = codec::items(x)? else {
+                        return Err(bad());
+                    };
+                    let id = key(e, m)?;
+                    let vk = VaultKey::from_bytes(codec::array(k)?);
+                    if id.0 == 0 || q_vk_commit(&vk, &vault_id, &c, id.0) != id.1 {
+                        return Err(bad());
+                    }
+                    side.ring.insert(id, vk);
+                }
+                for x in codec::items(tg)? {
+                    let [a, n, e, m] = codec::items(x)? else {
+                        return Err(bad());
+                    };
+                    tags.insert((codec::array(a)?, codec::int(n)?), key(e, m)?);
+                }
+                for x in codec::items(afters)? {
+                    let [e, m, a] = codec::items(x)? else {
+                        return Err(bad());
+                    };
+                    side.after_k.insert(key(e, m)?, codec::int(a)?);
+                }
+                for x in codec::items(sents)? {
+                    let [p, e, m, v] = codec::items(x)? else {
+                        return Err(bad());
+                    };
+                    side.sent.insert(
+                        (codec::array(p)?, key(e, m)?),
+                        VersionVector::from_value(v)?,
+                    );
+                }
+            }
             if let Some(s) = opt(snap)? {
                 let s = codec::bytes(s)?.to_vec();
                 q.cut.set_snapshot(&c, &s)?;
@@ -2194,7 +2734,12 @@ impl QSync {
             }
             q.sides.insert(c, side);
             for r in codec::items(signed)? {
-                q.take_record(&c, codec::bytes(r)?);
+                let b = codec::bytes(r)?;
+                let key = crate::qchain::split_qop(b)
+                    .ok()
+                    .and_then(|(op, _, _)| tags.get(&(op.device_id, op.seq)).copied())
+                    .unwrap_or(k0);
+                q.take_record_at(&c, b, key);
             }
         }
         if let Some(ctl) = control {

@@ -60,6 +60,7 @@ fn crossed(v: &mut UnlockedVault, k: &DeviceKeys, p: &DevicePqKey, qk: &QKeys) -
         keys: k,
         pq: p,
         qkeys: qk,
+        qdk: &XWingKeyPair::from_seed(&[201; 32]),
     };
     let plan = q
         .cutover()
@@ -88,6 +89,7 @@ fn bt10_a_crossed_vault_pairs_only_onto_its_chain() {
         keys: &k,
         pq: &p,
         qkeys: &qk,
+        qdk: &XWingKeyPair::from_seed(&[201; 32]),
     };
     // An older joiner (no ML-DSA key in its record): a clear error, nothing written.
     assert!(matches!(
@@ -155,6 +157,7 @@ fn welcome_versions_across_the_cutover() {
         keys: &k,
         pq: &p,
         qkeys: &qk,
+        qdk: &XWingKeyPair::from_seed(&[201; 32]),
     };
     let sp = v
         .sponsor_on_chain(PW, &joiner(2, true), &mut q, &signer)
@@ -221,6 +224,7 @@ fn a_device_holding_an_invite_refuses_to_sponsor() {
         keys: &k,
         pq: &p,
         qkeys: &qk,
+        qdk: &XWingKeyPair::from_seed(&[201; 32]),
     };
     let ups = qa.plan(a.engine(), &signer).unwrap();
     assert!(!ups.is_empty());
@@ -263,6 +267,7 @@ fn v6_a_q_kit_seals_the_new_keys_voids_the_old_kit_and_a_recut_needs_a_new_one()
         keys: &k,
         pq: &p,
         qkeys: &qk,
+        qdk: &XWingKeyPair::from_seed(&[201; 32]),
     };
     v.commit_q_kit(&mut q, &signer, &rk).unwrap();
     assert!(!q.needs_kit());
@@ -308,4 +313,56 @@ fn v6_a_q_kit_seals_the_new_keys_voids_the_old_kit_and_a_recut_needs_a_new_one()
     assert_eq!(q.cutover().current(), Some(c3));
     assert!(q.needs_kit());
     assert!(matches!(v.open_q_recovery(&q, &rk), Err(Error::NoRecovery)));
+}
+
+/// QK9: a new chain key reaches the Kit. After a removal rotates the key, saving the cutover
+/// re-seals the q-chain Recovery seal with the ring, and the Kit opens it.
+#[test]
+fn qk9_a_rotation_reaches_the_q_kit() {
+    use keylet_vault::keylet_sync::qbody::{QBody, RemoveOrigin};
+    let dir = tempfile::tempdir().unwrap();
+    let (_path, mut v) = new_vault(dir.path());
+    let (k, p, qk) = (keys(1), pq(1), qkeys(1));
+    let (mut q, c) = crossed(&mut v, &k, &p, &qk);
+    let signer = QSigner {
+        keys: &k,
+        pq: &p,
+        qkeys: &qk,
+        qdk: &XWingKeyPair::from_seed(&[201; 32]),
+    };
+    let rk = RecoveryKey::generate().unwrap();
+    v.commit_q_kit(&mut q, &signer, &rk).unwrap();
+    assert!(v.open_q_recovery_ring(&q, &rk).unwrap().is_empty());
+    // Pair 2 onto the chain, then remove it: the removal rotates the chain's key.
+    v.sponsor_on_chain(PW, &joiner(2, true), &mut q, &signer)
+        .unwrap();
+    q.write(
+        &c,
+        &[QBody::Remove {
+            target: [2; 16],
+            cutoff: 0,
+            origin: RemoveOrigin::Chain(c),
+            lost: false,
+        }],
+        &signer,
+        NOW + 10,
+    )
+    .unwrap();
+    assert!(q.write_key(&c).is_none(), "the genesis key is exposed");
+    q.maintain_keys(&c, &signer, NOW + 11).unwrap();
+    let ring = q.chain_ring(&c);
+    assert_eq!(ring.len(), 1);
+    assert_eq!(q.write_key(&c), Some(ring[0].0));
+    // Saving re-seals the Kit's seal with the ring.
+    v.save_cutover(&mut q).unwrap();
+    let kit = v.open_q_recovery_ring(&q, &rk).unwrap();
+    assert_eq!(kit.len(), 1);
+    assert_eq!(kit[0].0, ring[0].0.0);
+    assert_eq!(kit[0].1.expose(), ring[0].1.expose());
+    // A restored device takes the keys back (each checked against its commit).
+    let mut back = v.load_cutover().unwrap().unwrap();
+    let (cc, vkq, ask) = v.open_q_recovery(&back, &rk).unwrap();
+    back.set_chain_keys(&cc, vkq, Some(ask));
+    assert_eq!(back.add_ring_keys(&c, kit), 0, "already in the saved state");
+    assert_eq!(back.write_key(&c), q.write_key(&c));
 }

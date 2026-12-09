@@ -77,6 +77,23 @@ pub enum QOp {
     /// Review 2026-12-09: the chain's Recovery Kit public key (`kit_set`); `setter` is the device
     /// that generated RK and showed the Kit.
     Kit { setter: Dev },
+    /// VK rotation (2026-12-10, "New-chain VK rotation on removal"): a new key `key` at `epoch`,
+    /// delivered to `to`; `excl` lists every device the author counted removed on the chain.
+    Rotate { key: u32, epoch: u32, excl: BTreeSet<Dev>, to: BTreeSet<Dev> },
+    /// VK grant: existing keys delivered to one device.
+    Grant { keys: BTreeSet<u32>, to: Dev },
+}
+
+impl QOp {
+    /// Item content (edits, carries) travels under the writer's write key; everything else
+    /// (device, key, purge, wipe and Kit records: ids and public keys only) under the chain's
+    /// genesis key (key 0), which every member and every device that opened the chain holds, so
+    /// removals, purges and wipes can still be relayed between chains (CU8, V7). Found by the
+    /// model: with purges under the write key, a device that opened a chain but isn't a member
+    /// there (no grants) could no longer relay them (P9).
+    pub fn is_content(&self) -> bool {
+        matches!(self, QOp::Item | QOp::Carry(_))
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -87,6 +104,8 @@ pub struct QRec {
     pub op: QOp,
     pub uid: Uid,
     pub t: u32,
+    /// The key the record is sealed under (0 = the chain's genesis key VKq).
+    pub key: u32,
 }
 
 #[derive(Clone, Debug)]
@@ -143,6 +162,17 @@ pub struct Rules {
     /// Review V7: purges cross like removals (own old purges re-issued at enrolment, relayed
     /// between chains), and so do wipes.
     pub purge_relay: bool,
+    /// QK (2026-12-10): the new chain rotates its vault key on removal (off = step 3d: one key).
+    pub vk_rotation: bool,
+    /// QK5: a device writes content only under a key no removed device may hold, rotating itself
+    /// if it has none (off = the old chain's rule: write with the best held key, rotate only if
+    /// the newest epoch is tainted).
+    pub strict_write: bool,
+    /// QK7: a device grants a key only once it holds every record the key's rotator had seen.
+    pub deps_gate: bool,
+    /// QK5: a removal outside a key's deps exposes the key (off = only seen holders do, as the
+    /// old chain's taint).
+    pub deps_taint: bool,
 }
 
 impl Rules {
@@ -160,6 +190,10 @@ impl Rules {
             wipe_until_cross: true,
             kit_owner: true,
             purge_relay: true,
+            vk_rotation: true,
+            strict_write: true,
+            deps_gate: true,
+            deps_taint: true,
         }
     }
     /// The design as written before the 2026-12-09 review (for the ablation report).
@@ -358,6 +392,21 @@ pub struct World {
     pub wipe_orders: Vec<(Dev, Dev)>,
     pub notes: BTreeMap<&'static str, u32>,
     pub fail: Option<String>,
+    /// Next key serial (per world; key 0 of every chain is its genesis key).
+    pub next_key: u32,
+    /// P10: (chain, key, uid, devices the honest writer counted removed when it wrote).
+    pub content_writes: Vec<(usize, u32, Uid, BTreeSet<Dev>)>,
+}
+
+/// One candidate key of a chain, as a replica sees it.
+#[derive(Clone, Debug)]
+pub struct Cand {
+    pub author: Dev,
+    pub seq: u32,
+    pub epoch: u32,
+    pub t: u32,
+    pub excl: BTreeSet<Dev>,
+    pub holders: BTreeSet<Dev>,
 }
 
 fn order(c: &Chain, id: usize) -> (u64, Dev, usize) {
@@ -372,7 +421,7 @@ impl World {
         for d in 0..n {
             reps.insert(d, Replica { dev: d, ..Default::default() });
         }
-        World { rules, n, thief, reps, chains: vec![], old_all: vec![], q_all: vec![], inv_all: vec![], t: 0, uid: 1, thief_uids: BTreeSet::new(), thief_equiv: false, stolen: BTreeSet::new(), wipe_orders: vec![], notes: BTreeMap::new(), fail: None }
+        World { rules, n, thief, reps, chains: vec![], old_all: vec![], q_all: vec![], inv_all: vec![], t: 0, uid: 1, thief_uids: BTreeSet::new(), thief_equiv: false, stolen: BTreeSet::new(), wipe_orders: vec![], notes: BTreeMap::new(), fail: None, next_key: 1, content_writes: vec![] }
     }
 
     fn fresh_uid(&mut self) -> Uid {
@@ -451,7 +500,18 @@ impl World {
         self.q_all.iter().filter(|r| r.chain == c && r.author == d).map(|r| r.seq).max().unwrap_or(0) + 1
     }
     fn write_q(&mut self, d: Dev, c: usize, op: QOp) -> QRec {
-        let r = QRec { chain: c, author: d, seq: self.q_seq(c, d), op, uid: self.fresh_uid(), t: self.t };
+        let key = if op.is_content() && d != ACC && self.reps.contains_key(&d) { self.write_key(d, c) } else { 0 };
+        if op.is_content() && self.is_honest(d) {
+            let reg = self.reg(d, c);
+            if !reg.cut.contains_key(&d) {
+                let removed: BTreeSet<Dev> = reg.cut.keys().copied().filter(|x| *x != d).collect();
+                if !removed.is_empty() {
+                    self.note("P10: content written after a removal (checked)");
+                    self.content_writes.push((c, key, self.uid + 1, removed));
+                }
+            }
+        }
+        let r = QRec { chain: c, author: d, seq: self.q_seq(c, d), op, uid: self.fresh_uid(), t: self.t, key };
         if r.op == QOp::Item {
             OWNER.with(|o| o.borrow_mut().insert(r.uid, d));
         }
@@ -471,11 +531,202 @@ impl World {
         }
     }
     pub fn reg(&self, d: Dev, c: usize) -> QReg {
-        let empty = BTreeMap::new();
-        qreg(&self.chains[c], self.reps[&d].q.get(&c).unwrap_or(&empty), self.rules.kit_owner)
+        qreg(&self.chains[c], &self.visible(d, c), self.rules.kit_owner)
+    }
+    /// The records of chain c that d can open: key-0 records, and records under a key d holds.
+    fn visible(&self, d: Dev, c: usize) -> BTreeMap<(Dev, u32), QRec> {
+        let Some(m) = self.reps[&d].q.get(&c) else { return BTreeMap::new() };
+        let held = self.held(d, c);
+        m.iter().filter(|(_, r)| held.contains(&r.key)).map(|(k, r)| (*k, r.clone())).collect()
+    }
+    /// Keys of chain c that d holds: the genesis key, every key delivered to it in a key op it
+    /// holds (key ops travel under key 0), every key it rotated to.
+    pub fn held(&self, d: Dev, c: usize) -> BTreeSet<u32> {
+        let mut h = BTreeSet::from([0]);
+        if let Some(m) = self.reps[&d].q.get(&c) {
+            for r in m.values() {
+                match &r.op {
+                    QOp::Rotate { key, to, .. } if r.author == d || to.contains(&d) => {
+                        h.insert(*key);
+                    }
+                    QOp::Grant { keys, to } if *to == d => h.extend(keys.iter().copied()),
+                    _ => {}
+                }
+            }
+        }
+        h
     }
     fn recs(&self, d: Dev, c: usize) -> Vec<QRec> {
-        self.reps[&d].q.get(&c).map(|m| m.values().cloned().collect()).unwrap_or_default()
+        self.visible(d, c).into_values().collect()
+    }
+
+    // ---------- keys (QK1-QK8) ----------
+    /// Candidates of chain c in d's view (key 0 is the genesis key, authored by the chain's author).
+    pub fn cands(&self, d: Dev, c: usize) -> BTreeMap<u32, Cand> {
+        let recs = self.recs(d, c);
+        let mut out = BTreeMap::new();
+        out.insert(0, Cand { author: self.chains[c].author, seq: 0, epoch: 0, t: 0, excl: BTreeSet::new(), holders: self.chains[c].invited.clone() });
+        for r in &recs {
+            if let QOp::Rotate { key, epoch, excl, to } = &r.op {
+                let mut holders = to.clone();
+                holders.insert(r.author);
+                out.entry(*key).or_insert(Cand { author: r.author, seq: r.seq, epoch: *epoch, t: r.t, excl: excl.clone(), holders });
+            }
+        }
+        for r in &recs {
+            if let QOp::Grant { keys, to } = &r.op {
+                for k in keys {
+                    if let Some(c) = out.get_mut(k) {
+                        c.holders.insert(*to);
+                    }
+                }
+            }
+        }
+        out
+    }
+    /// QK3: valid candidates (genesis key; rotations by an author trusted within its strict
+    /// cutoff, epochs dense).
+    fn valid_keys(&self, reg: &QReg, cands: &BTreeMap<u32, Cand>) -> BTreeSet<u32> {
+        let mut v = BTreeSet::from([0u32]);
+        let mut by_epoch: Vec<(&u32, &Cand)> = cands.iter().filter(|(k, _)| **k != 0).collect();
+        by_epoch.sort_by_key(|(_, c)| c.epoch);
+        for (k, cd) in by_epoch {
+            let ok_author = reg.trusted.contains(&cd.author) && reg.keyed.contains(&cd.author) && reg.cut.get(&cd.author).map_or(true, |x| cd.seq <= *x);
+            let dense = cd.epoch == 1 || v.iter().any(|o| cands[o].epoch + 1 == cd.epoch);
+            if ok_author && cd.epoch >= 1 && dense {
+                v.insert(*k);
+            }
+        }
+        v
+    }
+    /// QK5: a removed device may hold key k.
+    fn exposed(&self, d: Dev, c: usize, reg: &QReg, k: u32, cd: &Cand) -> bool {
+        let recs = self.recs(d, c);
+        reg.cut.keys().any(|x| {
+            if *x == d {
+                return false;
+            }
+            if cd.holders.contains(x) || (k != 0 && cd.author == *x) {
+                return true;
+            }
+            if !self.rules.deps_taint {
+                return false;
+            }
+            let possibly = self.chains[c].invited.contains(x)
+                || reg.known.contains(x)
+                || recs.iter().any(|r| matches!(r.op, QOp::Remove { target, origin: Origin::Chain(_), .. } if target == *x));
+            let in_deps = k != 0 && cd.excl.contains(x);
+            possibly && !in_deps
+        })
+    }
+    /// QK5: the key d writes content with on c, rotating first if it holds no clean key.
+    fn write_key(&mut self, d: Dev, c: usize) -> u32 {
+        if !self.rules.vk_rotation {
+            return 0;
+        }
+        let reg = self.reg(d, c);
+        let cands = self.cands(d, c);
+        let held = self.held(d, c);
+        let valid = self.valid_keys(&reg, &cands);
+        let rank = |k: &u32| { let x = &cands[k]; (x.epoch, x.t, x.author, *k) };
+        let usable: Vec<u32> = held.iter().copied().filter(|k| valid.contains(k) && cands.contains_key(k)).collect();
+        if self.rules.strict_write {
+            if let Some(k) = usable.iter().copied().filter(|k| !self.exposed(d, c, &reg, *k, &cands[k])).max_by_key(rank) {
+                return k;
+            }
+            if reg.active.contains(&d) {
+                return self.rotate(d, c);
+            }
+        } else {
+            // Old chain: rotate only if the newest live epoch is tainted and held; else write with
+            // the best held key.
+            let emax = valid.iter().map(|k| cands[k].epoch).max().unwrap_or(0);
+            let tainted = valid.iter().any(|k| cands[k].epoch == emax && self.exposed(d, c, &reg, *k, &cands[k]));
+            if tainted && reg.active.contains(&d) && held.iter().any(|k| valid.contains(k) && cands[k].epoch == emax) {
+                return self.rotate(d, c);
+            }
+        }
+        usable.into_iter().max_by_key(rank).unwrap_or(0)
+    }
+    /// QK6: a new key at 1 + the highest valid epoch, delivered to every other active device.
+    fn rotate(&mut self, d: Dev, c: usize) -> u32 {
+        let reg = self.reg(d, c);
+        let cands = self.cands(d, c);
+        let valid = self.valid_keys(&reg, &cands);
+        let epoch = valid.iter().map(|k| cands[k].epoch).max().unwrap_or(0) + 1;
+        let excl: BTreeSet<Dev> = reg.cut.keys().copied().collect();
+        let to: BTreeSet<Dev> = reg.active.iter().copied().filter(|x| *x != d).collect();
+        let key = self.next_key;
+        self.next_key += 1;
+        self.note("vk rotation");
+        self.write_q(d, c, QOp::Rotate { key, epoch, excl, to });
+        key
+    }
+    /// QK6/QK7 maintenance on c: rotate if no clean key is held, then grant every held key
+    /// (whose deps this device has) to every active device that doesn't hold it.
+    fn maintain_keys(&mut self, d: Dev, c: usize) {
+        if !self.rules.vk_rotation || !self.reg(d, c).active.contains(&d) {
+            return;
+        }
+        if self.rules.strict_write {
+            let _ = self.write_key(d, c);
+        }
+        let reg = self.reg(d, c);
+        let cands = self.cands(d, c);
+        let held = self.held(d, c);
+        for x in reg.active.iter().copied().filter(|x| *x != d && *x != ACC) {
+            let keys: BTreeSet<u32> = held
+                .iter()
+                .copied()
+                .filter(|k| *k != 0 && cands.get(k).map_or(false, |cd| !cd.holders.contains(&x) && (!self.rules.deps_gate || cd.excl.iter().all(|e| reg.cut.contains_key(e)))))
+                .collect();
+            if !keys.is_empty() {
+                self.write_q(d, c, QOp::Grant { keys, to: x });
+            }
+        }
+    }
+    /// Ground truth for P10: who holds key k of chain c, whatever the server hands out.
+    fn truth_holders(&self, c: usize, k: u32) -> BTreeSet<Dev> {
+        if k == 0 {
+            return self.chains[c].invited.clone();
+        }
+        let mut h = BTreeSet::new();
+        for r in &self.q_all {
+            if r.chain != c {
+                continue;
+            }
+            match &r.op {
+                QOp::Rotate { key, to, .. } if *key == k => {
+                    h.insert(r.author);
+                    h.extend(to.iter().copied());
+                }
+                QOp::Grant { keys, to } if keys.contains(&k) => {
+                    h.insert(*to);
+                }
+                _ => {}
+            }
+        }
+        h
+    }
+    /// P10: a removed device never holds the key of content an honest device wrote after it
+    /// counted that device removed, even if the server hands it every record and segment.
+    fn check_p10(&mut self) {
+        let writes = std::mem::take(&mut self.content_writes);
+        let mut fail = None;
+        for (c, k, u, removed) in &writes {
+            let h = self.truth_holders(*c, *k);
+            for x in removed {
+                if h.contains(x) {
+                    fail = Some(format!("P10 rotation: removed {x} holds key {k} of chain {c}, which content {u} was written under after its removal"));
+                } else if Some(*x) == self.thief && h.contains(&ACC) && !removed.contains(&ACC) {
+                    self.note("insider: removed thief reads through its accomplice, still a member");
+                }
+            }
+        }
+        self.content_writes = writes;
+        if let Some(f) = fail {
+            self.fail(f);
+        }
     }
     /// Removals d can see, in every chain it has opened: (target, origin, chain they sit in, cutoff).
     fn removals(&self, d: Dev) -> Vec<(Dev, Origin, usize, u32)> {
@@ -788,8 +1039,11 @@ impl World {
             return;
         }
         let opened: Vec<usize> = self.reps[&d].opened.iter().copied().collect();
-        for c in opened {
+        for c in opened.iter().copied() {
             self.maintain_in(d, c);
+        }
+        for c in opened {
+            self.maintain_keys(d, c);
         }
     }
 
@@ -1246,8 +1500,8 @@ impl World {
                 if let Some(c) = pick(&opened, arg) {
                     let seq = self.q_seq(c, x);
                     let t = arg2 % self.n;
-                    let a = QRec { chain: c, author: x, seq, op: QOp::Item, uid: self.fresh_uid(), t: self.t };
-                    let b = QRec { chain: c, author: x, seq, op: if t != x { QOp::Remove { target: t, cutoff: 0, origin: Origin::Chain(c) } } else { QOp::Item }, uid: self.fresh_uid(), t: self.t };
+                    let a = QRec { chain: c, author: x, seq, op: QOp::Item, uid: self.fresh_uid(), t: self.t, key: 0 };
+                    let b = QRec { chain: c, author: x, seq, op: if t != x { QOp::Remove { target: t, cutoff: 0, origin: Origin::Chain(c) } } else { QOp::Item }, uid: self.fresh_uid(), t: self.t, key: 0 };
                     self.thief_uids.insert(a.uid);
                     self.thief_uids.insert(b.uid);
                     self.thief_equiv = true;
@@ -1288,6 +1542,7 @@ impl World {
 
     fn check_step(&mut self) {
         self.run_wipes();
+        self.check_p10();
         for d in self.honest() {
             let rep = self.reps[&d].clone();
             // P4 no downgrade: once enrolled, always on a chain, never a fake one.

@@ -104,6 +104,7 @@ fn rec(n: u8, seq: u64, body: QBody) -> QRec {
         seq,
         hlc: Hlc::from_ms(NOW + seq),
         key: dev(n).fp(),
+        epoch: 0,
         body,
     }
 }

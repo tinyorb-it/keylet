@@ -1307,3 +1307,5 @@ Built as the build plan's step 3d lists it: V4, q-chain LockAll and `wiped`, wip
 - Pairing: the joiner record gains its ML-DSA key (ξ store), `sponsor_on_chain` gets an FFI entry beside `sponsor`, and the joiner side builds a q-only vault from `Welcome::join_chain` (plus the device's name, which the q `device_add` doesn't carry yet).
 - The new-Kit prompt: `QSync::needs_kit` after crossing, a re-cut or the setter's removal; RK made and shown, then `commit_q_kit`. The recovery flow that sets a new password from `open_q_recovery`.
 - Offer "Reset vault keys" after a remove-and-wipe on a q-chain (the residual risk above), or build a q-chain VK rotation.
+
+**Owner answer, 2026-12-10 (after 3d):** the new chain must rotate the vault key automatically on every removal, as the old chain does, so a removed device can never read later content. Design note and review before build; this lands before 3e ships.

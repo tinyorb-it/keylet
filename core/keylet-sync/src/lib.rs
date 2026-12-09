@@ -7,13 +7,16 @@
 pub mod caps;
 mod codec;
 pub mod control;
+pub mod cutover;
 pub mod engine;
 pub mod error;
 pub mod hlc;
 pub mod mailbox;
 pub mod op;
 pub mod persist;
+pub mod qbody;
 pub mod qchain;
+pub mod qreg;
 pub mod registry;
 pub mod ring;
 pub mod snapshot;

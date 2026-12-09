@@ -1187,3 +1187,5 @@ Kept from earlier phases: P3-1…P3-21 where they test `HSig`, ML-DSA keys, SLH-
 2. **V6.** When the device that made the current Recovery Kit is removed, the Kit is void and the app asks for a new one. Acceptable, or keep it valid when the owner removes a device they say they still control?
 3. **V9.** At day 90, remove unjoined devices automatically (recommended), or only prompt?
 4. **N4–N6.** Accept them?
+
+**Owner answers on the clean-cutover review, 2026-12-09:** V4 yes (lost devices stay wipeable from the old chain until they join); V6 yes (a Kit is void once its maker is removed; the app asks for a new one); V9 remove automatically after 90 days; N4, N5, N6 accepted. Build starts at step 3a.

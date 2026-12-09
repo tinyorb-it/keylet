@@ -53,6 +53,9 @@ pub enum Error {
         /// How long to wait.
         retry_after_ms: u64,
     },
+    /// The old chain is a read-only archive after a clean cutover (ADR 0013 step 3c).
+    #[error("the old chain is a read-only archive")]
+    Archived,
     /// The export does not contain this device's own `device_add`.
     #[error("the export does not add this device")]
     NotAdded,

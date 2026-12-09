@@ -35,6 +35,12 @@ pub mod labels {
     pub const LUK: &[u8] = b"keylet/v1/luk";
     /// Password-check tag key (ADR 0003 §11), derived from `MKey`.
     pub const PW_VERIFY: &[u8] = b"keylet/v1/pw-verify";
+    /// A q-chain's segment key (ADR 0013 step 3c), from VKq and the `chain_id`.
+    pub const Q_OLK: &[u8] = b"keylet/v3/q-olk";
+    /// A q-chain's mailbox address (first 16 bytes used).
+    pub const Q_MAILBOX_ID: &[u8] = b"keylet/v3/q-mailbox-id";
+    /// A q-chain's mailbox bearer token.
+    pub const Q_MAILBOX_TOKEN: &[u8] = b"keylet/v3/q-mailbox-token";
 }
 
 /// A 32-byte AEAD key usable with [`crate::seal`] and [`crate::open`].
@@ -176,9 +182,76 @@ impl MKey {
     }
 }
 
+/// `HKDF-SHA256(ikm = VKq, salt = vault_id, info = label ‖ chain_id ‖ u32_be(epoch), L = 32)`:
+/// the v3 (q-chain) mailbox derivation (ADR 0013 step 3c). The `chain_id` makes every chain of a
+/// vault its own mailbox even if two chains ever shared a key.
+pub fn derive_q(
+    vkq: &VaultKey,
+    vault_id: &VaultId,
+    chain_id: &[u8; 32],
+    epoch: u32,
+    label: &[u8],
+) -> Zeroizing<[u8; 32]> {
+    let mut info = Vec::with_capacity(label.len() + 36);
+    info.extend_from_slice(label);
+    info.extend_from_slice(chain_id);
+    info.extend_from_slice(&epoch.to_be_bytes());
+    hkdf32(&vkq.0, vault_id, &info)
+}
+
+/// A q-chain's mailbox credentials (ADR 0013 step 3c): its segment key `OLKq`, address `MBIDq`
+/// and bearer token `MBTq`, all from VKq and the `chain_id` under the v3 labels.
+pub fn q_mailbox_keys(
+    vkq: &VaultKey,
+    vault_id: &VaultId,
+    chain_id: &[u8; 32],
+    epoch: u32,
+) -> (Olk, Mbid, Mbt) {
+    let olk = Olk(*derive_q(vkq, vault_id, chain_id, epoch, labels::Q_OLK));
+    let k = derive_q(vkq, vault_id, chain_id, epoch, labels::Q_MAILBOX_ID);
+    let mut id = [0u8; 16];
+    id.copy_from_slice(&k[..16]);
+    let mbt = Mbt(*derive_q(
+        vkq,
+        vault_id,
+        chain_id,
+        epoch,
+        labels::Q_MAILBOX_TOKEN,
+    ));
+    (olk, Mbid(id), mbt)
+}
+
 /// `n` random bytes from the OS CSPRNG.
 pub fn random_bytes<const N: usize>() -> Result<[u8; N], Error> {
     let mut b = [0u8; N];
     getrandom::fill(&mut b).map_err(|_| Error::Random)?;
     Ok(b)
+}
+
+#[cfg(test)]
+mod q_tests {
+    use super::*;
+
+    #[test]
+    fn q_mailbox_keys_bind_chain_epoch_and_label() {
+        let vk = VaultKey::from_bytes([1; 32]);
+        let v = [2u8; 16];
+        let (o, m, t) = q_mailbox_keys(&vk, &v, &[3; 32], 0);
+        // The derivation as specified (CRYPTO §6.7), recomputed with HKDF directly.
+        let mut info = b"keylet/v3/q-olk".to_vec();
+        info.extend_from_slice(&[3; 32]);
+        info.extend_from_slice(&0u32.to_be_bytes());
+        assert_eq!(*hkdf32(&[1; 32], &v, &info), *o.as_bytes());
+        let (o2, m2, t2) = q_mailbox_keys(&vk, &v, &[4; 32], 0);
+        assert_ne!(o.as_bytes(), o2.as_bytes());
+        assert_ne!(m, m2);
+        assert_ne!(t.as_bytes(), t2.as_bytes());
+        let (o3, _, _) = q_mailbox_keys(&vk, &v, &[3; 32], 1);
+        assert_ne!(o.as_bytes(), o3.as_bytes());
+        // Never the v1 keys of the same key and epoch.
+        assert_ne!(o.as_bytes(), Olk::derive(&vk, &v, 0).as_bytes());
+        assert_ne!(m, Mbid::derive(&vk, &v, 0));
+        assert_ne!(t.as_bytes(), Mbt::derive(&vk, &v, 0).as_bytes());
+        assert_ne!(o.as_bytes(), t.as_bytes());
+    }
 }

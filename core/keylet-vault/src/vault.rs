@@ -54,6 +54,8 @@ pub use history::{HistoryEntry, HistoryField};
 mod remote;
 pub use remote::{delete_vault_files, vault_files};
 
+#[path = "cutover.rs"]
+mod cutover;
 #[path = "generator.rs"]
 mod generator;
 #[path = "local.rs"]

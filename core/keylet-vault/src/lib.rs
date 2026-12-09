@@ -146,7 +146,9 @@ impl From<keylet_crypto::Error> for Error {
 impl From<keylet_sync::Error> for Error {
     fn from(e: keylet_sync::Error) -> Self {
         match e {
-            keylet_sync::Error::KeyMismatch | keylet_sync::Error::NotActive => Self::ReadOnly,
+            keylet_sync::Error::KeyMismatch
+            | keylet_sync::Error::NotActive
+            | keylet_sync::Error::Archived => Self::ReadOnly,
             keylet_sync::Error::RecordTooLarge => Self::ItemTooLarge,
             other => Self::Sync(other),
         }

@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 5;
+pub const SCHEMA_VERSION: u32 = 6;
 
 /// Store errors. Messages never include blob contents.
 #[derive(Debug, thiserror::Error)]
@@ -157,6 +157,44 @@ const V5_TABLES: &str = "CREATE TABLE IF NOT EXISTS local_records (
         record BLOB NOT NULL
     );";
 
+/// The clean cutover (ADR 0013 step 3c): one row holding this device's cutover state (an
+/// envelope sealed by the vault), and per q-chain the local re-wraps of its keys (`wrap_pw` and
+/// `admin_wrap_q` are envelopes; the salt and parameters are this device's own). A vault that
+/// never saw a cutover has neither row: it reads and writes exactly as before.
+const V6_TABLES: &str = "CREATE TABLE IF NOT EXISTS cutover (
+        id INTEGER PRIMARY KEY CHECK (id = 1),
+        state BLOB NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS q_keys (
+        chain_id BLOB PRIMARY KEY,
+        salt_pw BLOB NOT NULL,
+        kdf_m INTEGER NOT NULL,
+        kdf_t INTEGER NOT NULL,
+        kdf_p INTEGER NOT NULL,
+        wrap_pw BLOB NOT NULL,
+        admin_wrap BLOB NOT NULL
+    );";
+
+/// One q-chain's local key wraps (ADR 0013 V8: re-wrapped under this device's own salt and
+/// parameters after its invite opened).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QKeyRow {
+    /// The chain.
+    pub chain_id: [u8; 32],
+    /// This device's salt for the chain.
+    pub salt_pw: [u8; 16],
+    /// Argon2id memory in KiB.
+    pub kdf_m: u32,
+    /// Argon2id iterations.
+    pub kdf_t: u32,
+    /// Argon2id lanes.
+    pub kdf_p: u32,
+    /// Envelope (kind 0x05) of VKq.
+    pub wrap_pw: Vec<u8>,
+    /// Envelope (kind 0x0A) of ASKq.
+    pub admin_wrap: Vec<u8>,
+}
+
 fn u32_of(v: i64) -> Result<u32, Error> {
     u32::try_from(v).map_err(|_| Error::Malformed)
 }
@@ -244,6 +282,7 @@ impl Store {
         )?;
         tx.execute_batch(V3_TABLES)?;
         tx.execute_batch(V5_TABLES)?;
+        tx.execute_batch(V6_TABLES)?;
         tx.execute(
             "INSERT INTO meta (id, schema_version, vault_id, device_id, epoch, salt_pw,
                                kdf_m, kdf_t, kdf_p, wrap_pw, rpk, recovery_wrap,
@@ -350,6 +389,20 @@ impl Store {
                 "BEGIN IMMEDIATE;
                  {V5_TABLES}
                  UPDATE meta SET schema_version = 5;
+                 COMMIT;"
+            );
+            if let Err(e) = self.conn.execute_batch(&sql) {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(e.into());
+            }
+        }
+        if from < 6 {
+            // v5 -> v6: the clean cutover's state and q-chain key wraps (ADR 0013 step 3c).
+            // New tables only: every existing row stays as it is.
+            let sql = format!(
+                "BEGIN IMMEDIATE;
+                 {V6_TABLES}
+                 UPDATE meta SET schema_version = 6;
                  COMMIT;"
             );
             if let Err(e) = self.conn.execute_batch(&sql) {
@@ -618,6 +671,86 @@ impl Store {
         Ok(self
             .conn
             .execute("DELETE FROM local_records WHERE name = ?1", [name])?
+            > 0)
+    }
+
+    /// This device's cutover state (an envelope), or `None` if it never saw a cutover.
+    pub fn cutover_state(&self) -> Result<Option<Vec<u8>>, Error> {
+        Ok(self
+            .conn
+            .query_row("SELECT state FROM cutover WHERE id = 1", [], |r| r.get(0))
+            .optional()?)
+    }
+
+    /// Stores the cutover state, replacing the previous one.
+    pub fn set_cutover_state(&self, blob: &[u8]) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO cutover (id, state) VALUES (1, ?1)
+             ON CONFLICT(id) DO UPDATE SET state = excluded.state",
+            [blob],
+        )?;
+        Ok(())
+    }
+
+    /// Every q-chain's local key wraps, by chain id.
+    pub fn q_keys(&self) -> Result<Vec<QKeyRow>, Error> {
+        let mut st = self.conn.prepare(
+            "SELECT chain_id, salt_pw, kdf_m, kdf_t, kdf_p, wrap_pw, admin_wrap
+             FROM q_keys ORDER BY chain_id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, i64>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, Vec<u8>>(5)?,
+                r.get::<_, Vec<u8>>(6)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let r = row?;
+            out.push(QKeyRow {
+                chain_id: arr(r.0)?,
+                salt_pw: arr(r.1)?,
+                kdf_m: u32_of(r.2)?,
+                kdf_t: u32_of(r.3)?,
+                kdf_p: u32_of(r.4)?,
+                wrap_pw: r.5,
+                admin_wrap: r.6,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Inserts or replaces one q-chain's key wraps.
+    pub fn put_q_keys(&self, row: &QKeyRow) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO q_keys (chain_id, salt_pw, kdf_m, kdf_t, kdf_p, wrap_pw, admin_wrap)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(chain_id) DO UPDATE SET salt_pw = excluded.salt_pw,
+                kdf_m = excluded.kdf_m, kdf_t = excluded.kdf_t, kdf_p = excluded.kdf_p,
+                wrap_pw = excluded.wrap_pw, admin_wrap = excluded.admin_wrap",
+            params![
+                row.chain_id,
+                row.salt_pw,
+                row.kdf_m,
+                row.kdf_t,
+                row.kdf_p,
+                row.wrap_pw,
+                row.admin_wrap
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Deletes one q-chain's key wraps. Returns whether they existed.
+    pub fn delete_q_keys(&self, chain_id: &[u8; 32]) -> Result<bool, Error> {
+        Ok(self
+            .conn
+            .execute("DELETE FROM q_keys WHERE chain_id = ?1", [&chain_id[..]])?
             > 0)
     }
 
@@ -1202,5 +1335,83 @@ mod tests {
         drop(s);
         let s = Store::open(&p).unwrap();
         assert_eq!(s.local_record("n").unwrap(), Some(b"v".to_vec()));
+    }
+
+    #[test]
+    fn v5_database_migrates_to_v6_unchanged_and_gains_cutover_tables() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v5.db");
+        let s = Store::create(&p, &meta()).unwrap();
+        s.insert_log_op(&[1; 16], 1, b"rec").unwrap();
+        s.set_sync_state(b"state").unwrap();
+        s.put_local_record("n", b"v").unwrap();
+        s.conn
+            .execute_batch(
+                "DROP TABLE cutover; DROP TABLE q_keys; UPDATE meta SET schema_version = 5;",
+            )
+            .unwrap();
+        let dump = |s: &Store| -> Vec<String> {
+            let mut st = s
+                .conn
+                .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+                .unwrap();
+            let tables: Vec<String> = st
+                .query_map([], |r| r.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            let mut out = Vec::new();
+            for t in tables
+                .iter()
+                .filter(|t| !["cutover", "q_keys"].contains(&t.as_str()))
+            {
+                let mut q = s.conn.prepare(&format!("SELECT * FROM {t}")).unwrap();
+                let n = q.column_count();
+                let rows: Vec<String> = q
+                    .query_map([], |r| {
+                        Ok((0..n)
+                            .map(|i| format!("{:?}", r.get_ref(i).unwrap()))
+                            .collect::<Vec<_>>()
+                            .join("|"))
+                    })
+                    .unwrap()
+                    .collect::<Result<_, _>>()
+                    .unwrap();
+                out.push(format!("{t}: {rows:?}"));
+            }
+            out
+        };
+        let before: Vec<String> = dump(&s)
+            .into_iter()
+            .map(|l| l.replace("Integer(5)", "Integer(6)"))
+            .collect();
+        drop(s);
+        let s = Store::open(&p).unwrap();
+        assert_eq!(version(&s), 6);
+        assert_eq!(
+            dump(&s),
+            before,
+            "every existing row unchanged but the version"
+        );
+        assert_eq!(s.cutover_state().unwrap(), None);
+        assert!(s.q_keys().unwrap().is_empty());
+        s.set_cutover_state(b"one").unwrap();
+        s.set_cutover_state(b"two").unwrap();
+        let row = QKeyRow {
+            chain_id: [3; 32],
+            salt_pw: [4; 16],
+            kdf_m: 32768,
+            kdf_t: 3,
+            kdf_p: 1,
+            wrap_pw: b"w".to_vec(),
+            admin_wrap: b"a".to_vec(),
+        };
+        s.put_q_keys(&row).unwrap();
+        drop(s);
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.cutover_state().unwrap(), Some(b"two".to_vec()));
+        assert_eq!(s.q_keys().unwrap(), vec![row]);
+        assert!(s.delete_q_keys(&[3; 32]).unwrap());
+        assert!(s.q_keys().unwrap().is_empty());
     }
 }

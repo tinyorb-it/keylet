@@ -36,6 +36,9 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use zeroize::{Zeroize, Zeroizing};
 
+mod archive;
+pub use archive::Archive;
+
 /// Identifies a password change: `(hlc, author, seq)`, ordered so the highest wins.
 pub type ChangeKey = (Hlc, DeviceId, u64);
 
@@ -332,6 +335,9 @@ pub struct Engine {
     /// a device record with keys 7 and up does not decode, and an op v2 record fails its
     /// signature check (the last 64 bytes are taken as an Ed25519 signature).
     legacy_caps: bool,
+    /// The old chain's archive state after a clean cutover (ADR 0013 step 3c). In memory only:
+    /// the caller sets it from the cutover state on every load. Default: a live chain.
+    archive: Archive,
 }
 
 /// An upload handed to the platform that has no server id yet.
@@ -560,6 +566,7 @@ impl Engine {
             caps: BTreeMap::new(),
             caps_override: None,
             legacy_caps: false,
+            archive: Archive::default(),
         }
     }
 
@@ -941,6 +948,7 @@ impl Engine {
         now_ms: u64,
     ) -> Result<Vec<u8>, Error> {
         self.require_active()?;
+        self.require_live()?;
         if writes.is_empty() {
             return Err(Error::Malformed("empty item_put"));
         }
@@ -965,6 +973,7 @@ impl Engine {
     /// Purges an item everywhere.
     pub fn purge(&mut self, item_id: ItemId, now_ms: u64) -> Result<Vec<u8>, Error> {
         self.require_active()?;
+        self.require_live()?;
         self.author(OpBody::ItemPurge { item_id }, now_ms)
     }
 
@@ -1037,6 +1046,7 @@ impl Engine {
         now_ms: u64,
     ) -> Result<Vec<u8>, Error> {
         self.require_active()?;
+        self.require_live()?;
         self.check_admin(admin)?;
         self.author_with(
             OpBody::HistoryPurge {
@@ -2963,7 +2973,11 @@ impl Engine {
                         continue;
                     }
                     top = top.max(*id);
-                    records.extend(seg.records.iter().cloned());
+                    // A deleted archive takes no more old-chain content (ADR 0013 V5): only
+                    // the control messages of authentic segments (wipe reports).
+                    if !self.archive.deleted {
+                        records.extend(seg.records.iter().cloned());
+                    }
                     opened.push(seg);
                 }
             }
@@ -3159,6 +3173,12 @@ impl Engine {
             .collect();
         type Needs = BTreeSet<(DeviceId, u64)>;
         let mut boxes: BTreeMap<KeyId, Vec<(DeviceId, Needs)>> = BTreeMap::new();
+        // A retired old mailbox (ADR 0013 V5) carries only wipe-pending deliveries.
+        let peers = if self.archive.retired {
+            Vec::new()
+        } else {
+            peers
+        };
         for p in peers {
             let t = target_of(&p);
             let needs = self.mailbox_needs(&p, &t);

@@ -134,6 +134,16 @@ impl QChain {
         self.snapshot.as_ref()
     }
 
+    /// The genesis body, if opened from a real genesis.
+    pub fn genesis(&self) -> Option<&GenesisBody> {
+        self.genesis.as_ref()
+    }
+
+    /// Every key pair `author` could sign a record or segment with on this chain.
+    pub fn signer_keys(&self, author: &DeviceId) -> Vec<QSignerKeys> {
+        self.signers(author)
+    }
+
     /// The replayed registry (cached until the next record).
     pub fn reg(&self) -> Arc<QReg> {
         let mut g = self.reg.lock().expect("registry cache");
@@ -245,7 +255,54 @@ pub struct Cutover {
     old_taint: Option<BTreeSet<DeviceId>>,
 }
 
+/// The part of a [`Cutover`] that is not its chains (persisted beside them, ADR 0013 step 3c).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct CutoverParts {
+    /// The chain it sits on.
+    pub current: Option<ChainId>,
+    /// The old view frozen at the first crossing (V2).
+    pub frozen: Option<OldView>,
+    /// CU6b: its old removals at the first crossing.
+    pub old_taint: Option<BTreeSet<DeviceId>>,
+}
+
 impl Cutover {
+    /// Everything but the chains, for persistence.
+    pub fn parts(&self) -> CutoverParts {
+        CutoverParts {
+            current: self.cur,
+            frozen: self.frozen.clone(),
+            old_taint: self.old_taint.clone(),
+        }
+    }
+
+    /// Rebuilds a device's state from [`Cutover::parts`]; the chains follow with
+    /// [`Cutover::reopen`], then their snapshots and records.
+    pub fn restore(me: DeviceId, p: CutoverParts) -> Self {
+        Self {
+            me,
+            chains: BTreeMap::new(),
+            cur: p.current,
+            frozen: p.frozen,
+            old_taint: p.old_taint,
+        }
+    }
+
+    /// Re-opens a persisted chain: `explained` is what the embedded removals explained when it
+    /// was first opened (CU6 reads them only then). No B-T7 check (it passed at first open).
+    pub fn reopen(&mut self, g: &crate::qchain::QGenesis, explained: BTreeSet<DeviceId>) {
+        let info = ChainInfo::from_genesis(g);
+        self.chains.entry(info.chain_id).or_insert_with(|| QChain {
+            info,
+            genesis: Some(g.body().clone()),
+            explained,
+            snapshot: None,
+            recs: BTreeMap::new(),
+            pending: Vec::new(),
+            reg: Mutex::new(None),
+        });
+    }
+
     /// A device that has opened no chain yet.
     pub fn new(me: DeviceId) -> Self {
         Self {

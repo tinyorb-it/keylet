@@ -46,7 +46,8 @@ pub use kdf::{
 };
 pub use keys::{
     AeadKey, Bwt, DeviceId, DiscoveryKey, ExportKey, ItemId, ItemKey, Kwk, Lrk, Luk, MKey, Mbid,
-    Mbt, MetaKey, Olk, VaultId, VaultKey, derive, labels, mailbox_reader_id, random_bytes,
+    Mbt, MetaKey, Olk, VaultId, VaultKey, derive, derive_q, labels, mailbox_reader_id,
+    q_mailbox_keys, random_bytes,
 };
 pub use pq::{AdminKeyQ, DevicePqKey, PqSeedStore, ensure_pq_seed};
 pub use recovery::{KIT_SYMBOLS, RecoveryKey, RecoveryKeyError, aad_rk_wrap, backup_id};

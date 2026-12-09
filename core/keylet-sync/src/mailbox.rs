@@ -335,6 +335,22 @@ pub fn open_segment_v3(
     key: KeyId,
     wire: &[u8],
 ) -> Result<OpenedQSegment, Error> {
+    let (c, seg) = open_segment_v3_any(olk, vault_id, key, wire)?;
+    if c != *chain_id {
+        return Err(Error::Malformed("segment header"));
+    }
+    Ok(seg)
+}
+
+/// Like [`open_segment_v3`] for a segment of any chain: returns the `chain_id` its header names.
+/// Used on the old mailbox (ADR 0013 step 3c), where invites, geneses and enrolment notices of
+/// chains the reader doesn't know yet arrive in v3 segments sealed under the old OLK.
+pub fn open_segment_v3_any(
+    olk: &Olk,
+    vault_id: &VaultId,
+    key: KeyId,
+    wire: &[u8],
+) -> Result<([u8; 32], OpenedQSegment), Error> {
     if wire.len() > MAX_SEGMENT {
         return Err(Error::Malformed("segment size"));
     }
@@ -364,10 +380,10 @@ pub fn open_segment_v3(
         || codec::array::<16>(f[1])? != *vault_id
         || codec::int(f[2])? != u64::from(key.0)
         || codec::array::<32>(f[3])? != key.1
-        || codec::array::<32>(f[8])? != *chain_id
     {
         return Err(Error::Malformed("segment header"));
     }
+    let chain_id = codec::array::<32>(f[8])?;
     let list = |v: &Value| -> Result<Vec<Vec<u8>>, Error> {
         codec::items(v)?
             .iter()
@@ -378,16 +394,138 @@ pub fn open_segment_v3(
     if controls.len() > MAX_CONTROLS {
         return Err(Error::Malformed("controls"));
     }
-    Ok(OpenedQSegment {
-        segment: QSegment {
-            writer: codec::array::<16>(f[4])?,
-            vv: VersionVector::from_value(f[5])?,
-            records: list(f[6])?,
-            controls,
+    Ok((
+        chain_id,
+        OpenedQSegment {
+            segment: QSegment {
+                writer: codec::array::<16>(f[4])?,
+                vv: VersionVector::from_value(f[5])?,
+                records: list(f[6])?,
+                controls,
+            },
+            plain: plain.to_vec(),
+            block,
         },
-        plain: plain.to_vec(),
-        block,
-    })
+    ))
+}
+
+// ---- q-objects (ADR 0013 step 3c) ---------------------------------------------------------
+
+/// Largest snapshot part one q-object carries; a larger snapshot is split across segments.
+pub const SNAPSHOT_PART: usize = 3 * 1024 * 1024;
+/// Most parts one snapshot may have (a snapshot is at most `MAX_CARRY_WRITES` writes).
+pub const MAX_SNAPSHOT_PARTS: u64 = 1024;
+
+/// An object carried in the control list (key 7) of a v3 segment. Each is self-authenticating,
+/// so it doesn't depend on who wrote the segment:
+/// * `{0: 1, 1: genesis}`: a `q_genesis` (verified by its own two signatures);
+/// * `{0: 2, 1: invite}`: a stand-alone invite (K1; opens only with the password, V8);
+/// * `{0: 3, 1: enrolment}`: a signed `q_enrol` record, published on the old mailbox so devices
+///   that can't open its chain still see where a device went (B-T12, N4); verified against the
+///   genesis sent with it;
+/// * `{0: 4, 1: index, 2: count, 3: bytes}`: one part of a chain's snapshot object (checked as a
+///   whole against the genesis's length and SHA-256), only ever on that chain's own mailbox.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QObject {
+    /// A genesis, wire form.
+    Genesis(Vec<u8>),
+    /// An invite, wire form.
+    Invite(Vec<u8>),
+    /// A signed enrolment record.
+    Enrolment(Vec<u8>),
+    /// A part of the snapshot object.
+    SnapshotPart {
+        /// Zero-based part number.
+        index: u64,
+        /// Number of parts.
+        count: u64,
+        /// The bytes.
+        bytes: Vec<u8>,
+    },
+}
+
+impl QObject {
+    /// Canonical CBOR.
+    pub fn encode(&self) -> Vec<u8> {
+        let i = codec::int_value;
+        let b = |x: &[u8]| Value::Bytes(x.to_vec());
+        keylet_cbor::encode(&Value::Map(match self {
+            Self::Genesis(x) => vec![(Value::Int(0), i(1)), (Value::Int(1), b(x))],
+            Self::Invite(x) => vec![(Value::Int(0), i(2)), (Value::Int(1), b(x))],
+            Self::Enrolment(x) => vec![(Value::Int(0), i(3)), (Value::Int(1), b(x))],
+            Self::SnapshotPart {
+                index,
+                count,
+                bytes,
+            } => vec![
+                (Value::Int(0), i(4)),
+                (Value::Int(1), i(*index)),
+                (Value::Int(2), i(*count)),
+                (Value::Int(3), b(bytes)),
+            ],
+        }))
+    }
+
+    /// Strict decode; an unknown type is `Ok(None)` (a newer build's object, skipped).
+    pub fn decode(bytes: &[u8]) -> Result<Option<Self>, Error> {
+        let v = keylet_cbor::decode(bytes)?;
+        if keylet_cbor::encode(&v) != bytes {
+            return Err(Error::Malformed("q-object"));
+        }
+        let pairs = codec::pairs(&v)?;
+        let t = codec::int(
+            pairs
+                .first()
+                .map(|p| &p.1)
+                .ok_or(Error::Malformed("q-object"))?,
+        )?;
+        let one = || -> Result<Vec<u8>, Error> {
+            let f = codec::exact_map(&v, 2)?;
+            Ok(codec::bytes(f[1])?.to_vec())
+        };
+        Ok(Some(match t {
+            1 => Self::Genesis(one()?),
+            2 => Self::Invite(one()?),
+            3 => Self::Enrolment(one()?),
+            4 => {
+                let f = codec::exact_map(&v, 4)?;
+                let (index, count) = (codec::int(f[1])?, codec::int(f[2])?);
+                let bytes = codec::bytes(f[3])?.to_vec();
+                if count == 0
+                    || count > MAX_SNAPSHOT_PARTS
+                    || index >= count
+                    || bytes.len() > SNAPSHOT_PART
+                {
+                    return Err(Error::Malformed("snapshot part"));
+                }
+                Self::SnapshotPart {
+                    index,
+                    count,
+                    bytes,
+                }
+            }
+            _ => return Ok(None),
+        }))
+    }
+
+    /// Splits a snapshot object into parts of at most [`SNAPSHOT_PART`] bytes.
+    pub fn snapshot_parts(snapshot: &[u8]) -> Vec<Self> {
+        let chunks: Vec<&[u8]> = if snapshot.is_empty() {
+            vec![&[][..]]
+        } else {
+            snapshot.chunks(SNAPSHOT_PART).collect()
+        };
+        let count = chunks.len() as u64;
+        chunks
+            .into_iter()
+            .enumerate()
+            .map(|(n, c)| Self::SnapshotPart {
+                index: n as u64,
+                count,
+                bytes: c.to_vec(),
+            })
+            .collect()
+    }
 }
 
 // ---- wire bodies ----------------------------------------------------------------------

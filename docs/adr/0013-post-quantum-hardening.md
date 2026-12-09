@@ -1395,3 +1395,5 @@ A vault that never cut over is untouched: every path starts from a cutover state
 2. Accept the extra rotations?
 3. Accept chain keys above epoch 0 in the sealed cutover state?
 4. Accept the accomplice limit as on the old chain?
+
+**Owner answers on new-chain VK rotation, 2026-12-10:** (1) removed devices may still read first-key bookkeeping (removed/wiped device ids, purged item ids, Kit public key), never item content: accepted; (2) extra rotations under concurrent removals: accepted; (3) newer keys kept in the encrypted cutover state: accepted; (4) a removed thief reading through a member accomplice: accepted, as on the old chain.

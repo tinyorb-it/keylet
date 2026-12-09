@@ -1036,3 +1036,5 @@ Its costs are a one-time password entry on each device and a read-only archive. 
 5. **Q5. Old-chain archive.** Keep it read-only forever, for N months, or offer "export and delete"?
 6. **Q6. A new Recovery Kit with the cutover?** The new VKq needs a new Recovery wrap anyway. Recommend prompting for a new kit, with the old kit void.
 7. **Q7. Accept N1–N3?** N1 is a forged-taint split from pre-cutover forgeries (R1 premise). N2 is a password on every device. N3 is the removed-thief race against re-cutters (O6).
+
+**Owner answers on the clean cutover, 2026-12-09:** (1) devices join by typing the master password, re-pairing as fallback; (2) admin-key rotation is replaced by "Reset vault keys" (re-running the cutover); (3) a device may stay behind 90 days, then must pair again; (4) fresh encryption key per device on join: yes; (5) the old-chain archive is deleted automatically 90 days after every device has joined; (6) the cutover prompts for a new Recovery Kit and voids the old one; (7) the new risks are accepted. Next: independent review of the clean-cutover section and its model.

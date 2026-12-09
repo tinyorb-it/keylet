@@ -48,6 +48,14 @@ impl Engine {
         self.archive = a;
     }
 
+    /// ADR 0013 V4: true until this device crosses to a q-chain. Until then an old-chain wipe
+    /// order and `LockAll` still count (a lost device that saw an invite but never joined must
+    /// stay wipeable); from the crossing on, both are ignored. `wiped` reports from devices
+    /// left behind are still taken (V5 keeps their wipe-pending delivery until one arrives).
+    pub fn honours_old_control(&self) -> bool {
+        !self.archive.read_only
+    }
+
     pub(crate) fn require_live(&self) -> Result<(), Error> {
         if self.archive.read_only {
             Err(Error::Archived)

@@ -442,6 +442,9 @@ pub enum QObject {
         /// The bytes.
         bytes: Vec<u8>,
     },
+    /// A signed q control message (`LockAll`, `wiped`; ADR 0013 step 3d), on a chain's own
+    /// mailbox.
+    Control(Vec<u8>),
 }
 
 impl QObject {
@@ -453,6 +456,7 @@ impl QObject {
             Self::Genesis(x) => vec![(Value::Int(0), i(1)), (Value::Int(1), b(x))],
             Self::Invite(x) => vec![(Value::Int(0), i(2)), (Value::Int(1), b(x))],
             Self::Enrolment(x) => vec![(Value::Int(0), i(3)), (Value::Int(1), b(x))],
+            Self::Control(x) => vec![(Value::Int(0), i(5)), (Value::Int(1), b(x))],
             Self::SnapshotPart {
                 index,
                 count,
@@ -487,6 +491,7 @@ impl QObject {
             1 => Self::Genesis(one()?),
             2 => Self::Invite(one()?),
             3 => Self::Enrolment(one()?),
+            5 => Self::Control(one()?),
             4 => {
                 let f = codec::exact_map(&v, 4)?;
                 let (index, count) = (codec::int(f[1])?, codec::int(f[2])?);

@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 6;
+pub const SCHEMA_VERSION: u32 = 7;
 
 /// Store errors. Messages never include blob contents.
 #[derive(Debug, thiserror::Error)]
@@ -175,6 +175,29 @@ const V6_TABLES: &str = "CREATE TABLE IF NOT EXISTS cutover (
         admin_wrap BLOB NOT NULL
     );";
 
+/// The q-chain Recovery Kit seals (ADR 0013 V6, step 3d): per chain, the RPK of the Kit this
+/// device committed there and VKq and ASKq sealed to it. Like `meta.recovery_wrap` they open
+/// with the Kit alone, so they are stored as they are (Sealed boxes, CRYPTO §7.1).
+const V7_TABLES: &str = "CREATE TABLE IF NOT EXISTS q_recovery (
+        chain_id BLOB PRIMARY KEY,
+        rpk BLOB NOT NULL,
+        recovery_wrap BLOB NOT NULL,
+        admin_rk_wrap BLOB NOT NULL
+    );";
+
+/// One q-chain's Recovery Kit seals (ADR 0013 V6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QRecoveryRow {
+    /// The chain.
+    pub chain_id: [u8; 32],
+    /// The Kit's RPK (X-Wing).
+    pub rpk: Vec<u8>,
+    /// Sealed (kind 0x13) VKq ‖ u32(0) to RPK.
+    pub recovery_wrap: Vec<u8>,
+    /// Sealed (kind 0x15) ASKq to RPK.
+    pub admin_rk_wrap: Vec<u8>,
+}
+
 /// One q-chain's local key wraps (ADR 0013 V8: re-wrapped under this device's own salt and
 /// parameters after its invite opened).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -283,6 +306,7 @@ impl Store {
         tx.execute_batch(V3_TABLES)?;
         tx.execute_batch(V5_TABLES)?;
         tx.execute_batch(V6_TABLES)?;
+        tx.execute_batch(V7_TABLES)?;
         tx.execute(
             "INSERT INTO meta (id, schema_version, vault_id, device_id, epoch, salt_pw,
                                kdf_m, kdf_t, kdf_p, wrap_pw, rpk, recovery_wrap,
@@ -403,6 +427,19 @@ impl Store {
                 "BEGIN IMMEDIATE;
                  {V6_TABLES}
                  UPDATE meta SET schema_version = 6;
+                 COMMIT;"
+            );
+            if let Err(e) = self.conn.execute_batch(&sql) {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(e.into());
+            }
+        }
+        if from < 7 {
+            // v6 -> v7: the q-chain Recovery Kit seals (ADR 0013 step 3d). A new table only.
+            let sql = format!(
+                "BEGIN IMMEDIATE;
+                 {V7_TABLES}
+                 UPDATE meta SET schema_version = 7;
                  COMMIT;"
             );
             if let Err(e) = self.conn.execute_batch(&sql) {
@@ -742,6 +779,44 @@ impl Store {
                 row.wrap_pw,
                 row.admin_wrap
             ],
+        )?;
+        Ok(())
+    }
+
+    /// Every q-chain's Recovery Kit seals, by chain id.
+    pub fn q_recovery(&self) -> Result<Vec<QRecoveryRow>, Error> {
+        let mut st = self.conn.prepare(
+            "SELECT chain_id, rpk, recovery_wrap, admin_rk_wrap FROM q_recovery ORDER BY chain_id",
+        )?;
+        let rows = st.query_map([], |r| {
+            Ok((
+                r.get::<_, Vec<u8>>(0)?,
+                r.get::<_, Vec<u8>>(1)?,
+                r.get::<_, Vec<u8>>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let r = row?;
+            out.push(QRecoveryRow {
+                chain_id: arr(r.0)?,
+                rpk: r.1,
+                recovery_wrap: r.2,
+                admin_rk_wrap: r.3,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Inserts or replaces one q-chain's Recovery Kit seals.
+    pub fn put_q_recovery(&self, row: &QRecoveryRow) -> Result<(), Error> {
+        self.conn.execute(
+            "INSERT INTO q_recovery (chain_id, rpk, recovery_wrap, admin_rk_wrap)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(chain_id) DO UPDATE SET rpk = excluded.rpk,
+                recovery_wrap = excluded.recovery_wrap, admin_rk_wrap = excluded.admin_rk_wrap",
+            params![row.chain_id, row.rpk, row.recovery_wrap, row.admin_rk_wrap],
         )?;
         Ok(())
     }
@@ -1347,7 +1422,8 @@ mod tests {
         s.put_local_record("n", b"v").unwrap();
         s.conn
             .execute_batch(
-                "DROP TABLE cutover; DROP TABLE q_keys; UPDATE meta SET schema_version = 5;",
+                "DROP TABLE cutover; DROP TABLE q_keys; DROP TABLE q_recovery;
+                 UPDATE meta SET schema_version = 5;",
             )
             .unwrap();
         let dump = |s: &Store| -> Vec<String> {
@@ -1363,7 +1439,7 @@ mod tests {
             let mut out = Vec::new();
             for t in tables
                 .iter()
-                .filter(|t| !["cutover", "q_keys"].contains(&t.as_str()))
+                .filter(|t| !["cutover", "q_keys", "q_recovery"].contains(&t.as_str()))
             {
                 let mut q = s.conn.prepare(&format!("SELECT * FROM {t}")).unwrap();
                 let n = q.column_count();
@@ -1383,11 +1459,11 @@ mod tests {
         };
         let before: Vec<String> = dump(&s)
             .into_iter()
-            .map(|l| l.replace("Integer(5)", "Integer(6)"))
+            .map(|l| l.replace("Integer(5)", &format!("Integer({SCHEMA_VERSION})")))
             .collect();
         drop(s);
         let s = Store::open(&p).unwrap();
-        assert_eq!(version(&s), 6);
+        assert_eq!(version(&s), SCHEMA_VERSION);
         assert_eq!(
             dump(&s),
             before,
@@ -1413,5 +1489,36 @@ mod tests {
         assert_eq!(s.q_keys().unwrap(), vec![row]);
         assert!(s.delete_q_keys(&[3; 32]).unwrap());
         assert!(s.q_keys().unwrap().is_empty());
+    }
+
+    #[test]
+    fn v6_database_migrates_to_v7_and_gains_the_q_recovery_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v6.db");
+        let s = Store::create(&p, &meta()).unwrap();
+        s.set_cutover_state(b"state").unwrap();
+        s.conn
+            .execute_batch("DROP TABLE q_recovery; UPDATE meta SET schema_version = 6;")
+            .unwrap();
+        drop(s);
+        let s = Store::open(&p).unwrap();
+        assert_eq!(version(&s), 7);
+        assert_eq!(s.cutover_state().unwrap(), Some(b"state".to_vec()));
+        assert!(s.q_recovery().unwrap().is_empty());
+        let row = QRecoveryRow {
+            chain_id: [5; 32],
+            rpk: b"r".to_vec(),
+            recovery_wrap: b"w".to_vec(),
+            admin_rk_wrap: b"a".to_vec(),
+        };
+        s.put_q_recovery(&row).unwrap();
+        let row2 = QRecoveryRow {
+            rpk: b"r2".to_vec(),
+            ..row
+        };
+        s.put_q_recovery(&row2).unwrap();
+        drop(s);
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.q_recovery().unwrap(), vec![row2]);
     }
 }

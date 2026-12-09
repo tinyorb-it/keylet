@@ -18,8 +18,11 @@ use crate::codec;
 use crate::cutover::{
     Cutover, CutoverParts, Decision, EmbeddedCheck, GenesisPlan, OldKeys, OldView,
 };
-use crate::engine::{Archive, Download, Engine, MailboxRef, PlannedUpload};
-use crate::hlc::{Clock, Hlc};
+use crate::engine::{
+    Archive, Download, Engine, LOCK_ALL_INTERVAL_MS, LOCK_ALL_WINDOW_MS, MailboxRef, PlannedUpload,
+    WIPE_DELIVERY_MS, WipeStatus,
+};
+use crate::hlc::{Clock, DRIFT_LIMIT_MS, Hlc};
 use crate::mailbox::{
     MAX_CONTROLS, MAX_READERS, MAX_SEGMENT, QObject, QSegment, open_segment_v3,
     open_segment_v3_any, seal_segment_v3,
@@ -29,13 +32,15 @@ use crate::qbody::{QBody, RemoveOrigin, peek_slot};
 use crate::qchain::{
     ChainId, GenesisBody, Invitee, QGenesis, QInvite, QKeys, QSlot, kind as qkind, verify_enrolment,
 };
+use crate::qcontrol::{QControl, SignedQControl};
 use crate::ring::KeyId;
 use crate::vv::VersionVector;
 use keylet_cbor::Value;
 use keylet_crypto::{
-    AdminKeyQ, DeviceId, DeviceKeys, DevicePqKey, KdfParams, OpenedInvite, VaultId, VaultKey,
-    XWingKeyPair, mailbox_reader_id, q_mailbox_keys, random_bytes,
+    AdminKey, AdminKeyQ, DeviceId, DeviceKeys, DevicePqKey, ED25519_PK_LEN, KdfParams,
+    OpenedInvite, VaultId, VaultKey, XWingKeyPair, mailbox_reader_id, q_mailbox_keys, random_bytes,
 };
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use zeroize::Zeroizing;
 
@@ -44,8 +49,17 @@ use zeroize::Zeroizing;
 pub const JOIN_WINDOW_MS: u64 = 90 * 24 * 3600 * 1000;
 /// Owner answer 5: the archive is deleted this long after every invitee has settled.
 pub const ARCHIVE_KEEP_MS: u64 = 90 * 24 * 3600 * 1000;
-/// Format version of the persisted state.
-const STATE_VERSION: u64 = 1;
+/// Format version of the persisted state (2 adds the control and wipe state of step 3d; a
+/// version 1 state still loads).
+const STATE_VERSION: u64 = 2;
+/// A queued q `LockAll` not uploaded within this long is dropped (as the engine's).
+const OUTBOX_TTL_MS: u64 = 10 * 60 * 1000;
+/// Most records per wipe-delivery segment (admin records are at most ~11.5 KB each).
+const WIPE_CHUNK: usize = 64;
+/// Format version of the q-chain pairing export (V10).
+const EXPORT_VERSION: u64 = 1;
+/// The largest q-chain pairing export accepted (as the Welcome's export limit, 256 MiB).
+pub const MAX_Q_EXPORT: usize = 256 * 1024 * 1024;
 
 /// The keys a device signs q-chain records and segments with.
 pub struct QSigner<'a> {
@@ -79,6 +93,103 @@ pub struct EntryReport {
     pub expired: Vec<DeviceId>,
     /// Records written.
     pub written: usize,
+}
+
+/// What [`QSync::receive_q`] found besides records.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct QReceived {
+    /// Per q-mailbox, the highest segment id that opened (to ack).
+    pub tops: Vec<(KeyId, u64)>,
+    /// An accepted q `LockAll`: the sender of the newest one. The caller saves, then locks
+    /// (deferred while an admin sheet is open, ADR 0008 S3, exactly as for the old chain's).
+    pub lock_from: Option<DeviceId>,
+    /// Removed members whose `wiped` report was accepted.
+    pub wiped: Vec<DeviceId>,
+}
+
+/// A q-chain wipe order for this device: a counting `device_wipe` (strict rule: its author is
+/// trusted, signed under its one key, within its cutoff).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct QWipeOrder {
+    /// HLC of the `device_wipe`.
+    pub hlc: Hlc,
+    /// The chain it sits in.
+    pub chain: ChainId,
+    /// `(author, seq)` of the `device_wipe`.
+    pub wipe: (DeviceId, u64),
+}
+
+/// A removed member's accepted `wiped` report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct QWipedReport {
+    /// When it reported (its HLC wall time, capped at receipt).
+    pub at_ms: u64,
+    /// The chain whose wipe it obeyed.
+    pub chain: ChainId,
+    /// `(author, seq)` of that `device_wipe`.
+    pub wipe: (DeviceId, u64),
+}
+
+/// What [`QSync::remove_and_wipe`] wrote.
+#[derive(Debug, Default)]
+pub struct QRemoveWipe {
+    /// q-chain records written (a `device_remove` and a `device_wipe` per device).
+    pub q_written: usize,
+    /// Devices that never joined the chain: also removed and wiped on the old chain (they still
+    /// obey it, V4), delivered through the old mailbox as ADR 0008 (V5 keeps that delivery).
+    pub left_behind: Vec<DeviceId>,
+    /// The old-chain records the engine authored for them (the caller commits the engine).
+    pub old_records: Vec<Vec<u8>>,
+}
+
+/// Whether and where this device may sponsor a new device (V10).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SponsorMode {
+    /// No cutover seen: pair onto the old chain exactly as before.
+    Old,
+    /// Crossed: pair only onto this chain (a q `device_add`, a v2 Welcome).
+    Chain(ChainId),
+    /// An invite arrived (or a chain was opened) but this device hasn't joined: it refuses to
+    /// sponsor, since its joiner would land on the closed chain.
+    Refuse,
+}
+
+/// What a crossed sponsor hands its joiner (V10): the chain, its keys and the export.
+pub struct QSponsored {
+    /// The chain the joiner lands on.
+    pub chain_id: ChainId,
+    /// VKq.
+    pub vkq: VaultKey,
+    /// ASKq (both halves derive from it).
+    pub ask: AdminKeyQ,
+    /// The q-chain export: genesis, every verified record, the snapshot.
+    pub export: Zeroizing<Vec<u8>>,
+    /// The export's id (pinned by the Welcome beside its length and SHA-256).
+    pub export_id: [u8; 16],
+}
+
+impl core::fmt::Debug for QSponsored {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("QSponsored { [redacted] }")
+    }
+}
+
+/// A q `LockAll` waiting for upload, with the members it hasn't reached yet.
+struct QOutgoing {
+    chain: ChainId,
+    wire: Vec<u8>,
+    hlc: Hlc,
+    pending: BTreeSet<DeviceId>,
+}
+
+/// An embedded-removal check that explains nothing: a joiner paired onto a q-chain has no old
+/// chain (it never reads one).
+struct NoOldChain;
+
+impl EmbeddedCheck for NoOldChain {
+    fn removal_target(&self, _record: &[u8]) -> Option<DeviceId> {
+        None
+    }
 }
 
 /// One chain's mailbox side.
@@ -123,6 +234,16 @@ enum Flight {
         slots: Vec<(DeviceId, u64)>,
         snapshot: bool,
     },
+    Control {
+        chain: ChainId,
+        hlc: Hlc,
+        to: Vec<DeviceId>,
+    },
+    Wipe {
+        chain: ChainId,
+        target: DeviceId,
+        slots: Vec<(DeviceId, u64)>,
+    },
 }
 
 /// One device's clean cutover over the mailbox.
@@ -140,6 +261,18 @@ pub struct QSync {
     deleted: bool,
     uploads: BTreeMap<u64, Flight>,
     next_ticket: u64,
+    /// Per-sender high-water mark of accepted q `LockAll`s (persisted: replay, ADR 0008 S2).
+    lock_hwm: BTreeMap<DeviceId, Hlc>,
+    /// Accepted `wiped` reports of removed members (persisted).
+    wiped: BTreeMap<DeviceId, QWipedReport>,
+    /// Device ops sent to each wipe-pending member, per chain (persisted: no resend loop).
+    wipe_sent: BTreeMap<(ChainId, DeviceId), BTreeSet<(DeviceId, u64)>>,
+    /// q `LockAll`s to upload. In memory only.
+    outbox: Vec<QOutgoing>,
+    /// When this device last queued a q `LockAll`. In memory only.
+    last_lock_sent_ms: Option<u64>,
+    /// When this device was unlocked (a q `LockAll` from well before is stale).
+    unlocked_at_ms: u64,
 }
 
 impl core::fmt::Debug for QSync {
@@ -188,6 +321,12 @@ impl QSync {
             deleted: false,
             uploads: BTreeMap::new(),
             next_ticket: 0,
+            lock_hwm: BTreeMap::new(),
+            wiped: BTreeMap::new(),
+            wipe_sent: BTreeMap::new(),
+            outbox: Vec::new(),
+            last_lock_sent_ms: None,
+            unlocked_at_ms: 0,
         }
     }
 
@@ -736,6 +875,448 @@ impl QSync {
             .map_or(DeviceChain::Unknown, |c| DeviceChain::Elsewhere(*c))
     }
 
+    // ---- LockAll, wipes and wipe reports on a q-chain (step 3d) ----------------------------
+
+    /// Sets the time this device was unlocked (a q `LockAll` from well before is stale).
+    pub fn set_unlocked_at(&mut self, now_ms: u64) {
+        self.unlocked_at_ms = now_ms;
+    }
+
+    /// Queues a q `LockAll` for every other active member of the chain this device sits on
+    /// (ADR 0008 §2); the next [`QSync::plan`] uploads it. No password. One per 30 s. Returns
+    /// how many members it goes to. Needs a crossed device that is active on its chain.
+    pub fn lock_all(&mut self, signer: &QSigner<'_>, now_ms: u64) -> Result<usize, Error> {
+        let c = self.cut.current().ok_or(Error::NotActive)?;
+        let reg = self.cut.reg(&c);
+        if !reg.active.contains(&self.me) || !self.has_keys(&c) {
+            return Err(Error::NotActive);
+        }
+        if let Some(last) = self.last_lock_sent_ms {
+            let next = last.saturating_add(LOCK_ALL_INTERVAL_MS);
+            if now_ms < next {
+                return Err(Error::RateLimited {
+                    retry_after_ms: next - now_ms,
+                });
+            }
+        }
+        let hlc = self.clock.tick(now_ms);
+        let msg = QControl::LockAll {
+            vault_id: self.vault_id,
+            chain_id: c,
+            sender: self.me,
+            hlc,
+            nonce: random_bytes::<16>()?,
+        };
+        let wire = msg.sign(signer.keys, signer.pq)?;
+        let peers: BTreeSet<DeviceId> = reg
+            .active
+            .iter()
+            .filter(|d| **d != self.me)
+            .copied()
+            .collect();
+        let n = peers.len();
+        if n > 0 {
+            self.outbox.push(QOutgoing {
+                chain: c,
+                wire,
+                hlc,
+                pending: peers,
+            });
+        }
+        self.last_lock_sent_ms = Some(now_ms);
+        Ok(n)
+    }
+
+    /// Every counting `device_wipe` on chain `c`, by target.
+    fn wipe_orders_on(&self, c: &ChainId) -> Vec<(DeviceId, QWipeOrder)> {
+        let Some(ch) = self.cut.chain(c) else {
+            return Vec::new();
+        };
+        let reg = ch.reg();
+        ch.records()
+            .values()
+            .filter_map(|r| match r.body {
+                QBody::Wipe { target } if reg.content_ok(r) => Some((
+                    target,
+                    QWipeOrder {
+                        hlc: r.hlc,
+                        chain: *c,
+                        wipe: (r.author, r.seq),
+                    },
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The q-chain wipe order for this device, if one counts in any chain it opened. A removed
+    /// member is still sent the chain's device ops (never content) until it reports `wiped`, so
+    /// it finds the order at its next unlock with network ([`Cutover::wiped_on_q`]).
+    pub fn wipe_order(&self) -> Option<QWipeOrder> {
+        self.cut
+            .opened()
+            .flat_map(|c| self.wipe_orders_on(c))
+            .filter(|(t, _)| *t == self.me)
+            .map(|(_, o)| o)
+            .min()
+    }
+
+    /// Where the q-chain wipe of `id` stands in this device's view (its current chain).
+    pub fn wipe_status(&self, id: &DeviceId) -> WipeStatus {
+        if let Some(w) = self.wiped.get(id) {
+            return WipeStatus::Reported { at_ms: w.at_ms };
+        }
+        let Some(c) = self.cut.current() else {
+            return WipeStatus::None;
+        };
+        self.wipe_orders_on(&c)
+            .iter()
+            .filter(|(t, _)| t == id)
+            .map(|(_, o)| o.hlc.ms())
+            .min()
+            .map_or(WipeStatus::None, |since_ms| WipeStatus::Pending {
+                since_ms,
+            })
+    }
+
+    /// The signed `wiped` report for `order` (ADR 0008 §3 step 4), as uploads to the chain's
+    /// mailbox addressed to every member still active in this device's view. Build it before
+    /// the device keys are deleted; the uploads are self-contained.
+    pub fn wiped_uploads(
+        &mut self,
+        order: &QWipeOrder,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<Vec<PlannedUpload>, Error> {
+        let c = order.chain;
+        let vkq = self
+            .sides
+            .get(&c)
+            .and_then(|s| s.vkq.as_ref())
+            .ok_or(Error::Malformed("chain keys"))?;
+        let (olk, mbid, mbt) = q_mailbox_keys(vkq, &self.vault_id, &c, 0);
+        let msg = QControl::Wiped {
+            vault_id: self.vault_id,
+            chain_id: c,
+            device_id: self.me,
+            hlc: self.clock.tick(now_ms),
+            wipe: order.wipe,
+        };
+        let wire = msg.sign(signer.keys, signer.pq)?;
+        let readers: Vec<DeviceId> = self
+            .cut
+            .reg(&c)
+            .active
+            .iter()
+            .filter(|d| **d != self.me)
+            .copied()
+            .collect();
+        let mut out = Vec::new();
+        for group in readers.chunks(MAX_READERS) {
+            let seg = QSegment {
+                writer: self.me,
+                vv: VersionVector::new(),
+                records: Vec::new(),
+                controls: vec![QObject::Control(wire.clone()).encode()],
+            };
+            out.push(PlannedUpload {
+                ticket: 0,
+                key: q_key(&c),
+                mbid: mbid.0,
+                token: Zeroizing::new(*keylet_crypto::AeadKey::as_bytes(&mbt)),
+                writer: mailbox_reader_id(&mbt, &self.me),
+                readers: group.iter().map(|d| mailbox_reader_id(&mbt, d)).collect(),
+                segment: seal_segment_v3(
+                    &olk,
+                    &self.vault_id,
+                    &c,
+                    q_key(&c),
+                    &seg,
+                    signer.keys,
+                    signer.pq,
+                )?,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Removes each of `ids` from the chain this device sits on and orders it to wipe (ADR 0008
+    /// §3 on a q-chain): per device a q `device_remove` (cutoff: what this device holds of it)
+    /// and a q `device_wipe`, both under ASKq. A device that joined the chain gets them on the
+    /// chain's mailbox ([`QSync::plan`] keeps sending it the device ops until it reports
+    /// `wiped`). A device that never joined can't read the chain: it is also removed and wiped
+    /// on the old chain (`old_admin`, the old ASK, is needed then), which it still obeys until it
+    /// crosses (V4) and which reaches it through the old mailbox even once retired (V5). Every id
+    /// must be known (on the chain or in the frozen old view), not this device, not yet removed
+    /// here, without duplicates; otherwise nothing is written.
+    pub fn remove_and_wipe(
+        &mut self,
+        engine: &mut Engine,
+        ids: &[DeviceId],
+        old_admin: Option<&AdminKey>,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<QRemoveWipe, Error> {
+        let c = self.cut.current().ok_or(Error::NotActive)?;
+        let reg = self.cut.reg(&c);
+        if !reg.active.contains(&self.me) {
+            return Err(Error::NotActive);
+        }
+        if self.sides.get(&c).and_then(|s| s.ask.as_ref()).is_none() {
+            return Err(Error::NoAdminKey);
+        }
+        if ids.is_empty() || ids.len() > MAX_READERS {
+            return Err(Error::Malformed("wipe list"));
+        }
+        let frozen = self.cut.frozen_view().cloned().unwrap_or_default();
+        let mut seen = BTreeSet::new();
+        let mut left = Vec::new();
+        for id in ids {
+            if *id == self.me {
+                return Err(Error::SelfRemoval);
+            }
+            if !seen.insert(*id) {
+                return Err(Error::Malformed("duplicate device"));
+            }
+            let known = reg.known.contains(id) || frozen.keys.contains_key(id);
+            if !known || reg.cut.contains_key(id) {
+                return Err(Error::UnknownDevice);
+            }
+            if !reg.claimed.contains_key(id) {
+                left.push(*id);
+            }
+        }
+        // Old-chain removal of the devices left behind: only those the old registry still
+        // counts (a device already removed there needs nothing more).
+        let old_ids: Vec<DeviceId> = left
+            .iter()
+            .filter(|d| engine.registry().is_known(d) && engine.registry().cut(d).is_none())
+            .copied()
+            .collect();
+        if !old_ids.is_empty() && old_admin.is_none() {
+            return Err(Error::NoAdminKey);
+        }
+        let mut out = QRemoveWipe {
+            left_behind: left,
+            ..QRemoveWipe::default()
+        };
+        if let (false, Some(a)) = (old_ids.is_empty(), old_admin) {
+            out.old_records = engine.remove_and_wipe(&old_ids, a, now_ms)?;
+        }
+        let mut bodies = Vec::with_capacity(ids.len() * 2);
+        for id in ids {
+            bodies.push(QBody::Remove {
+                target: *id,
+                cutoff: self.cut.vv(&c, id),
+                origin: RemoveOrigin::Chain(c),
+                lost: false,
+            });
+            bodies.push(QBody::Wipe { target: *id });
+        }
+        out.q_written = self.write(&c, &bodies, signer, now_ms)?;
+        Ok(out)
+    }
+
+    // ---- Recovery Kit (V6) ------------------------------------------------------------------
+
+    /// The Recovery Kit that counts on the chain this device sits on: `(setter, RPK)`. Only a
+    /// `kit_set` whose setter is not removed (any cutoff) counts, so a removed setter's Kit gets
+    /// no new seals; a re-cut or "Reset vault keys" starts without one.
+    pub fn kit(&self) -> Option<(DeviceId, Vec<u8>)> {
+        self.cut.kit()
+    }
+
+    /// True once crossed while no Kit counts on its chain: the app asks for a new one (owner
+    /// answer 6; N6 until it is made).
+    pub fn needs_kit(&self) -> bool {
+        self.cut.crossed() && self.kit().is_none()
+    }
+
+    /// Publishes this device's new Recovery Kit (its RPK) on the chain it sits on, as a
+    /// `kit_set` under ASKq. The caller seals VKq (and ASKq) to it only after this succeeds
+    /// (CRYPTO §7.1 two-phase: the old Kit works until the new one is committed).
+    pub fn set_kit(&mut self, rpk: &[u8], signer: &QSigner<'_>, now_ms: u64) -> Result<(), Error> {
+        let c = self.cut.current().ok_or(Error::NotActive)?;
+        if !self.cut.reg(&c).active.contains(&self.me) {
+            return Err(Error::NotActive);
+        }
+        keylet_crypto::XWingPublicKey::from_bytes(rpk)?;
+        self.write(&c, &[QBody::Kit { rpk: rpk.to_vec() }], signer, now_ms)?;
+        if self.kit().is_none_or(|(d, k)| d != self.me || k != rpk) {
+            return Err(Error::Malformed("kit did not count"));
+        }
+        Ok(())
+    }
+
+    /// VKq and ASKq of the chain this device sits on (to seal them to a new Kit).
+    pub fn chain_keys(&self) -> Option<(ChainId, VaultKey, AdminKeyQ)> {
+        let c = self.cut.current()?;
+        let s = self.sides.get(&c)?;
+        Some((
+            c,
+            VaultKey::from_bytes(*s.vkq.as_ref()?.expose()),
+            AdminKeyQ::from_bytes(s.ask.as_ref()?.expose(), &self.vault_id),
+        ))
+    }
+
+    // ---- pairing (V10) ------------------------------------------------------------------------
+
+    /// Whether this device may sponsor, and onto which chain (V10).
+    pub fn sponsor_mode(&self) -> SponsorMode {
+        match self.cut.current() {
+            Some(c) => SponsorMode::Chain(c),
+            None if !self.invites.is_empty() || !self.sides.is_empty() => SponsorMode::Refuse,
+            None => SponsorMode::Old,
+        }
+    }
+
+    /// Pairs a new device onto the chain this device sits on (V10): writes a q `device_add`
+    /// for it under ASKq and returns what its Welcome carries (the chain id, VKq, ASKq) and the
+    /// export (the genesis, every verified record including the add, the snapshot). Refused
+    /// unless this device has crossed, is active there and holds ASKq; refused for a device the
+    /// chain already knows.
+    pub fn sponsor(
+        &mut self,
+        joiner: &DeviceId,
+        dpk: &[u8; ED25519_PK_LEN],
+        keys: &crate::qchain::QKeys,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<QSponsored, Error> {
+        let SponsorMode::Chain(c) = self.sponsor_mode() else {
+            return Err(Error::NotActive);
+        };
+        let reg = self.cut.reg(&c);
+        if !reg.active.contains(&self.me) {
+            return Err(Error::NotActive);
+        }
+        if reg.known.contains(joiner) || *joiner == self.me {
+            return Err(Error::Malformed("device already on the chain"));
+        }
+        let Some((_, vkq, ask)) = self.chain_keys() else {
+            return Err(Error::NoAdminKey);
+        };
+        let add = QBody::Add {
+            device_id: *joiner,
+            dpk: *dpk,
+            keys: keys.clone(),
+        };
+        self.write(&c, &[add], signer, now_ms)?;
+        if !self.cut.reg(&c).active.contains(joiner) {
+            return Err(Error::Malformed("add did not count"));
+        }
+        let export_id: [u8; 16] = random_bytes()?;
+        let export = self.export_chain(&c, export_id)?;
+        // The joiner starts from exactly this state: don't send it again.
+        let vv = self.vv(&c);
+        if let Some(s) = self.sides.get_mut(&c) {
+            s.sent.insert(*joiner, vv);
+            s.snap_sent.insert(*joiner);
+        }
+        Ok(QSponsored {
+            chain_id: c,
+            vkq,
+            ask,
+            export,
+            export_id,
+        })
+    }
+
+    /// The pairing export of chain `c`: `{0: 1, 1: export_id, 2: genesis, 3: [record], 4:
+    /// [snapshot]}` (canonical CBOR). Each record carries its own `HSig`; the genesis hashes to
+    /// the chain id; the snapshot checks against the genesis.
+    fn export_chain(&self, c: &ChainId, export_id: [u8; 16]) -> Result<Zeroizing<Vec<u8>>, Error> {
+        let side = self
+            .sides
+            .get(c)
+            .ok_or(Error::Malformed("chain not opened"))?;
+        let ch = self
+            .cut
+            .chain(c)
+            .ok_or(Error::Malformed("chain not opened"))?;
+        let recs: Vec<Value> = side
+            .signed
+            .iter()
+            .filter(|(k, _)| ch.records().contains_key(k))
+            .map(|(_, b)| bytes(b))
+            .collect();
+        let v = Value::Array(vec![
+            int(EXPORT_VERSION),
+            bytes(&export_id),
+            bytes(&side.genesis),
+            Value::Array(recs),
+            Value::Array(side.snapshot.iter().map(|b| bytes(b)).collect()),
+        ]);
+        let out = Zeroizing::new(keylet_cbor::encode(&v));
+        if out.len() > MAX_Q_EXPORT {
+            return Err(Error::Malformed("export too large"));
+        }
+        Ok(out)
+    }
+
+    /// The joiner's side of V10: a device paired by a crossed sponsor starts on that chain only.
+    /// Checks that the export's genesis is the Welcome's chain and this vault, that `ask` gives
+    /// the genesis's APKq, that every record and the snapshot verify, and that a counting
+    /// `device_add` makes this device an active member under `my_keys`. The joiner has no old
+    /// chain: its frozen old view is empty, and it never reads the old mailbox for content.
+    #[allow(clippy::too_many_arguments)]
+    pub fn join_sponsored(
+        vault_id: VaultId,
+        me: DeviceId,
+        chain_id: &ChainId,
+        vkq: VaultKey,
+        ask: AdminKeyQ,
+        my_keys: &crate::qchain::QKeys,
+        export: &[u8],
+        now_ms: u64,
+    ) -> Result<Self, Error> {
+        let bad = || Error::Malformed("q export");
+        if export.len() > MAX_Q_EXPORT {
+            return Err(bad());
+        }
+        let v = keylet_cbor::decode(export)?;
+        if keylet_cbor::encode(&v) != export {
+            return Err(bad());
+        }
+        let [ver, _id, genesis, recs, snap] = codec::items(&v)? else {
+            return Err(bad());
+        };
+        if codec::int(ver)? != EXPORT_VERSION {
+            return Err(bad());
+        }
+        let gb = codec::bytes(genesis)?.to_vec();
+        let g = QGenesis::open(&gb)?;
+        if g.chain_id() != *chain_id || g.body().vault_id != vault_id {
+            return Err(bad());
+        }
+        if ask.public() != g.body().apk_q {
+            return Err(Error::Malformed("admin key is not the chain's"));
+        }
+        let mut q = Self::new(vault_id, me);
+        q.cut.open_genesis(&g, &NoOldChain, now_ms)?;
+        let side = q.sides.entry(*chain_id).or_default();
+        side.genesis = gb.clone();
+        q.seen.insert(*chain_id, gb);
+        if let Some(sn) = opt(snap)? {
+            let sn = codec::bytes(sn)?.to_vec();
+            q.cut.set_snapshot(chain_id, &sn)?;
+            if let Some(s) = q.sides.get_mut(chain_id) {
+                s.snapshot = Some(sn);
+            }
+        }
+        for r in codec::items(recs)? {
+            q.take_record(chain_id, codec::bytes(r)?);
+        }
+        let reg = q.cut.reg(chain_id);
+        if reg.keyed.get(&me) != Some(&my_keys.fingerprint()) || !reg.active.contains(&me) {
+            return Err(Error::Malformed("not added to the chain"));
+        }
+        q.cut.adopt(chain_id);
+        q.set_chain_keys(chain_id, vkq, Some(ask));
+        q.enrolled_on.entry(me).or_default().insert(*chain_id);
+        Ok(q)
+    }
+
     // ---- new mailbox ------------------------------------------------------------------------
 
     /// One mailbox per opened chain whose keys this device holds.
@@ -777,9 +1358,12 @@ impl QSync {
 
     /// Consumes q-mailbox downloads: records are verified and added, snapshot parts assembled
     /// and checked against the genesis, and the acks of writers whose segment signature
-    /// verifies recorded. Returns, per mailbox, the highest id that opened (to ack).
-    pub fn receive_q(&mut self, downloads: &[Download]) -> Vec<(KeyId, u64)> {
-        let mut tops = Vec::new();
+    /// verifies recorded. Control messages (`LockAll`, `wiped`) of authentic segments are
+    /// checked after every record is in (step 3d). Returns, per mailbox, the highest id that
+    /// opened (to ack), and what the control messages said.
+    pub fn receive_q(&mut self, downloads: &[Download], now_ms: u64) -> QReceived {
+        let mut out = QReceived::default();
+        let mut controls: Vec<(ChainId, Vec<u8>)> = Vec::new();
         for d in downloads {
             let c = d.key.1;
             let Some(vkq) = self.sides.get(&c).and_then(|s| s.vkq.as_ref()) else {
@@ -797,14 +1381,16 @@ impl QSync {
                     self.take_record(&c, r);
                 }
                 let mut parts = Vec::new();
+                let mut ctl = Vec::new();
                 for o in &seg.segment.controls {
-                    if let Ok(Some(QObject::SnapshotPart {
-                        index,
-                        count,
-                        bytes,
-                    })) = QObject::decode(o)
-                    {
-                        parts.push((index, count, bytes));
+                    match QObject::decode(o) {
+                        Ok(Some(QObject::SnapshotPart {
+                            index,
+                            count,
+                            bytes,
+                        })) => parts.push((index, count, bytes)),
+                        Ok(Some(QObject::Control(b))) => ctl.push(b),
+                        _ => {}
                     }
                 }
                 self.take_parts(&c, parts);
@@ -812,15 +1398,98 @@ impl QSync {
                     .cut
                     .chain(&c)
                     .is_some_and(|ch| ch.signer_keys(&w).iter().any(|k| seg.verify(k)));
-                if ok && let Some(s) = self.sides.get_mut(&c) {
-                    s.acks.entry(w).or_default().merge(&seg.segment.vv);
+                if ok {
+                    if let Some(s) = self.sides.get_mut(&c) {
+                        s.acks.entry(w).or_default().merge(&seg.segment.vv);
+                    }
+                    controls.extend(ctl.into_iter().map(|b| (c, b)));
                 }
             }
             if top > 0 {
-                tops.push((d.key, top));
+                out.tops.push((d.key, top));
             }
         }
-        tops
+        for (c, b) in controls {
+            self.take_control(&c, &b, now_ms, &mut out);
+        }
+        out
+    }
+
+    /// The signer keys of `d`'s one content key on chain `c` (the strict rule's key).
+    fn keyed_signer(&self, c: &ChainId, d: &DeviceId) -> Option<crate::qchain::QSignerKeys> {
+        let ch = self.cut.chain(c)?;
+        let fp = *ch.reg().keyed.get(d)?;
+        ch.signer_keys(d)
+            .into_iter()
+            .find(|k| <[u8; 32]>::from(Sha256::digest(&k.mldsa[..])) == fp)
+    }
+
+    /// Checks one q control message and applies it (ADR 0008 §2, §3 on a q-chain).
+    fn take_control(&mut self, c: &ChainId, bytes: &[u8], now_ms: u64, out: &mut QReceived) {
+        let Ok(sc) = SignedQControl::decode(bytes) else {
+            return;
+        };
+        if sc.msg.vault_id() != &self.vault_id
+            || sc.msg.chain_id() != c
+            || sc.msg.signer() == self.me
+        {
+            return;
+        }
+        match sc.msg {
+            QControl::LockAll { sender, hlc, .. } => {
+                // Only the chain this device sits on can lock it, and only from an active member
+                // signing under its one key.
+                if self.cut.current() != Some(*c) || !self.cut.reg(c).active.contains(&sender) {
+                    return;
+                }
+                let Some(k) = self.keyed_signer(c, &sender) else {
+                    return;
+                };
+                if !sc.verify(&k) {
+                    return;
+                }
+                if let Some(h) = self.lock_hwm.get(&sender)
+                    && (hlc <= *h || hlc.ms() < h.ms().saturating_add(LOCK_ALL_INTERVAL_MS))
+                {
+                    return;
+                }
+                if hlc.ms().saturating_add(LOCK_ALL_WINDOW_MS) < self.unlocked_at_ms
+                    || hlc.ms() > now_ms.saturating_add(DRIFT_LIMIT_MS)
+                {
+                    return;
+                }
+                self.lock_hwm.insert(sender, hlc);
+                out.lock_from = Some(sender);
+            }
+            QControl::Wiped {
+                device_id,
+                hlc,
+                wipe,
+                ..
+            } => {
+                if self.wiped.contains_key(&device_id)
+                    || !self
+                        .wipe_orders_on(c)
+                        .iter()
+                        .any(|(t, o)| *t == device_id && o.wipe == wipe)
+                {
+                    return;
+                }
+                let Some(ch) = self.cut.chain(c) else { return };
+                if !ch.signer_keys(&device_id).iter().any(|k| sc.verify(k)) {
+                    return;
+                }
+                self.wiped.insert(
+                    device_id,
+                    QWipedReport {
+                        at_ms: hlc.ms().min(now_ms),
+                        chain: *c,
+                        wipe,
+                    },
+                );
+                out.wiped.push(device_id);
+            }
+        }
     }
 
     fn take_record(&mut self, c: &ChainId, r: &[u8]) {
@@ -934,6 +1603,30 @@ impl QSync {
                 }
             }
         }
+        self.plan_chains(signer, &mut ticket, &mut out)?;
+        self.next_ticket = ticket;
+        Ok(out)
+    }
+
+    /// [`QSync::plan`] without the old mailbox: the q-mailboxes only. A device paired onto a
+    /// q-chain (V10) has no old chain and plans with this.
+    pub fn plan_q(&mut self, signer: &QSigner<'_>) -> Result<Vec<PlannedUpload>, Error> {
+        self.uploads.clear();
+        let mut out = Vec::new();
+        let mut ticket = self.next_ticket;
+        self.plan_chains(signer, &mut ticket, &mut out)?;
+        self.next_ticket = ticket;
+        Ok(out)
+    }
+
+    /// Records and snapshots on every chain it holds the keys of, queued controls and wipe
+    /// deliveries.
+    fn plan_chains(
+        &mut self,
+        signer: &QSigner<'_>,
+        ticket: &mut u64,
+        out: &mut Vec<PlannedUpload>,
+    ) -> Result<(), Error> {
         let chains: Vec<ChainId> = self.sides.keys().copied().collect();
         for c in chains {
             let Some(vkq) = self.sides[&c].vkq.as_ref() else {
@@ -1027,9 +1720,9 @@ impl QSync {
                             signer.keys,
                             signer.pq,
                         )?;
-                        ticket += 1;
+                        *ticket += 1;
                         self.uploads.insert(
-                            ticket,
+                            *ticket,
                             Flight::Q {
                                 chain: c,
                                 to: group.to_vec(),
@@ -1038,7 +1731,7 @@ impl QSync {
                             },
                         );
                         out.push(PlannedUpload {
-                            ticket,
+                            ticket: *ticket,
                             key: q_key(&c),
                             mbid: mbid.0,
                             token: Zeroizing::new(*keylet_crypto::AeadKey::as_bytes(&mbt)),
@@ -1050,8 +1743,164 @@ impl QSync {
                 }
             }
         }
-        self.next_ticket = ticket;
-        Ok(out)
+        self.plan_controls(signer, ticket, out)?;
+        self.plan_wipes(signer, ticket, out)
+    }
+
+    /// Queued q `LockAll`s, each to the members it hasn't reached that are still active.
+    fn plan_controls(
+        &mut self,
+        signer: &QSigner<'_>,
+        ticket: &mut u64,
+        out: &mut Vec<PlannedUpload>,
+    ) -> Result<(), Error> {
+        let now = self.clock.last().ms();
+        self.outbox
+            .retain(|o| o.hlc.ms().saturating_add(OUTBOX_TTL_MS) >= now && !o.pending.is_empty());
+        for o in &self.outbox {
+            let Some(vkq) = self.sides.get(&o.chain).and_then(|s| s.vkq.as_ref()) else {
+                continue;
+            };
+            let (olk, mbid, mbt) = q_mailbox_keys(vkq, &self.vault_id, &o.chain, 0);
+            let active = self.cut.reg(&o.chain).active.clone();
+            let to: Vec<DeviceId> = o.pending.intersection(&active).copied().collect();
+            for group in to.chunks(MAX_READERS) {
+                let seg = QSegment {
+                    writer: self.me,
+                    vv: VersionVector::new(),
+                    records: Vec::new(),
+                    controls: vec![QObject::Control(o.wire.clone()).encode()],
+                };
+                let wire = seal_segment_v3(
+                    &olk,
+                    &self.vault_id,
+                    &o.chain,
+                    q_key(&o.chain),
+                    &seg,
+                    signer.keys,
+                    signer.pq,
+                )?;
+                *ticket += 1;
+                self.uploads.insert(
+                    *ticket,
+                    Flight::Control {
+                        chain: o.chain,
+                        hlc: o.hlc,
+                        to: group.to_vec(),
+                    },
+                );
+                out.push(PlannedUpload {
+                    ticket: *ticket,
+                    key: q_key(&o.chain),
+                    mbid: mbid.0,
+                    token: Zeroizing::new(*keylet_crypto::AeadKey::as_bytes(&mbt)),
+                    writer: mailbox_reader_id(&mbt, &self.me),
+                    readers: group.iter().map(|d| mailbox_reader_id(&mbt, d)).collect(),
+                    segment: wire,
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Wipe-pending members (ADR 0008 §3 on a q-chain): a member removed with a counting
+    /// `device_wipe`, that joined the chain (it holds VKq: a q-chain has no key rotation yet)
+    /// and hasn't reported `wiped`, is sent the chain's membership, removal and wipe records it
+    /// hasn't had from this device (never content, Kit or purge records) for
+    /// [`WIPE_DELIVERY_MS`] after the order. A device that never joined is wiped through the old
+    /// chain instead ([`QSync::remove_and_wipe`]).
+    fn plan_wipes(
+        &mut self,
+        signer: &QSigner<'_>,
+        ticket: &mut u64,
+        out: &mut Vec<PlannedUpload>,
+    ) -> Result<(), Error> {
+        let now = self.clock.last().ms();
+        let chains: Vec<ChainId> = self.sides.keys().copied().collect();
+        for c in chains {
+            let Some(vkq) = self.sides[&c].vkq.as_ref() else {
+                continue;
+            };
+            let (olk, mbid, mbt) = q_mailbox_keys(vkq, &self.vault_id, &c, 0);
+            let Some(ch) = self.cut.chain(&c) else {
+                continue;
+            };
+            let reg = ch.reg();
+            let mut targets: BTreeMap<DeviceId, Hlc> = BTreeMap::new();
+            for (t, o) in self.wipe_orders_on(&c) {
+                let e = targets.entry(t).or_insert(o.hlc);
+                *e = (*e).min(o.hlc);
+            }
+            for (t, since) in targets {
+                if t == self.me
+                    || !reg.cut.contains_key(&t)
+                    || !reg.claimed.contains_key(&t)
+                    || self.wiped.contains_key(&t)
+                    || now > since.ms().saturating_add(WIPE_DELIVERY_MS)
+                {
+                    continue;
+                }
+                let sent = self.wipe_sent.get(&(c, t));
+                let side = &self.sides[&c];
+                let slots: Vec<(DeviceId, u64)> = ch
+                    .records()
+                    .iter()
+                    .filter(|(k, r)| {
+                        k.0 != t
+                            && matches!(
+                                r.body,
+                                QBody::Enrol { .. }
+                                    | QBody::Add { .. }
+                                    | QBody::Remove { .. }
+                                    | QBody::Wipe { .. }
+                                    | QBody::Taint { .. }
+                            )
+                            && side.signed.contains_key(k)
+                            && sent.is_none_or(|s| !s.contains(k))
+                    })
+                    .map(|(k, _)| *k)
+                    .collect();
+                if slots.is_empty() {
+                    continue;
+                }
+                for chunk in slots.chunks(WIPE_CHUNK) {
+                    let seg = QSegment {
+                        writer: self.me,
+                        vv: VersionVector::new(),
+                        records: chunk.iter().map(|k| side.signed[k].clone()).collect(),
+                        controls: Vec::new(),
+                    };
+                    let wire = seal_segment_v3(
+                        &olk,
+                        &self.vault_id,
+                        &c,
+                        q_key(&c),
+                        &seg,
+                        signer.keys,
+                        signer.pq,
+                    )?;
+                    *ticket += 1;
+                    self.uploads.insert(
+                        *ticket,
+                        Flight::Wipe {
+                            chain: c,
+                            target: t,
+                            slots: chunk.to_vec(),
+                        },
+                    );
+                    out.push(PlannedUpload {
+                        ticket: *ticket,
+                        key: q_key(&c),
+                        mbid: mbid.0,
+                        token: Zeroizing::new(*keylet_crypto::AeadKey::as_bytes(&mbt)),
+                        writer: mailbox_reader_id(&mbt, &self.me),
+                        readers: vec![mailbox_reader_id(&mbt, &t)],
+                        segment: wire,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// The server stored the planned upload `ticket`. An unknown ticket does nothing.
@@ -1085,6 +1934,28 @@ impl QSync {
                         }
                     }
                 }
+            }
+            Some(Flight::Control { chain, hlc, to }) => {
+                if let Some(o) = self
+                    .outbox
+                    .iter_mut()
+                    .find(|o| o.chain == chain && o.hlc == hlc)
+                {
+                    for d in &to {
+                        o.pending.remove(d);
+                    }
+                }
+                self.outbox.retain(|o| !o.pending.is_empty());
+            }
+            Some(Flight::Wipe {
+                chain,
+                target,
+                slots,
+            }) => {
+                self.wipe_sent
+                    .entry((chain, target))
+                    .or_default()
+                    .extend(slots);
             }
             None => {}
         }
@@ -1163,6 +2034,44 @@ impl QSync {
             ),
             Value::Bool(self.deleted),
             int(self.clock.last().0),
+            Value::Array(vec![
+                Value::Array(
+                    self.lock_hwm
+                        .iter()
+                        .map(|(d, h)| Value::Array(vec![bytes(d), int(h.0)]))
+                        .collect(),
+                ),
+                Value::Array(
+                    self.wiped
+                        .iter()
+                        .map(|(d, w)| {
+                            Value::Array(vec![
+                                bytes(d),
+                                int(w.at_ms),
+                                bytes(&w.chain),
+                                bytes(&w.wipe.0),
+                                int(w.wipe.1),
+                            ])
+                        })
+                        .collect(),
+                ),
+                Value::Array(
+                    self.wipe_sent
+                        .iter()
+                        .map(|((c, t), set)| {
+                            Value::Array(vec![
+                                bytes(c),
+                                bytes(t),
+                                Value::Array(
+                                    set.iter()
+                                        .map(|(a, q)| Value::Array(vec![bytes(a), int(*q)]))
+                                        .collect(),
+                                ),
+                            ])
+                        })
+                        .collect(),
+                ),
+            ]),
         ]);
         Zeroizing::new(keylet_cbor::encode(&v))
     }
@@ -1173,6 +2082,12 @@ impl QSync {
     pub fn decode(vault_id: VaultId, me: DeviceId, b: &[u8]) -> Result<Self, Error> {
         let bad = || Error::Malformed("cutover state");
         let v = keylet_cbor::decode(b)?;
+        let all = codec::items(&v)?;
+        let (fixed, control) = match all.len() {
+            11 => (&all[..11], None),
+            12 => (&all[..11], Some(&all[11])),
+            _ => return Err(bad()),
+        };
         let [
             ver,
             cur,
@@ -1185,12 +2100,13 @@ impl QSync {
             old_out,
             deleted,
             clock,
-        ] = codec::items(&v)?
+        ] = fixed
         else {
             return Err(bad());
         };
-        if codec::int(ver)? != STATE_VERSION {
-            return Err(bad());
+        match (codec::int(ver)?, control) {
+            (1, None) | (STATE_VERSION, Some(_)) => {}
+            _ => return Err(bad()),
         }
         let parts = CutoverParts {
             current: opt(cur)?.map(codec::array::<32>).transpose()?,
@@ -1279,6 +2195,44 @@ impl QSync {
             q.sides.insert(c, side);
             for r in codec::items(signed)? {
                 q.take_record(&c, codec::bytes(r)?);
+            }
+        }
+        if let Some(ctl) = control {
+            let [hwm, wiped, wipe_sent] = codec::items(ctl)? else {
+                return Err(bad());
+            };
+            for e in codec::items(hwm)? {
+                let [d, h] = codec::items(e)? else {
+                    return Err(bad());
+                };
+                q.lock_hwm.insert(codec::array(d)?, Hlc(codec::int(h)?));
+            }
+            for e in codec::items(wiped)? {
+                let [d, at, c, a, n] = codec::items(e)? else {
+                    return Err(bad());
+                };
+                q.wiped.insert(
+                    codec::array(d)?,
+                    QWipedReport {
+                        at_ms: codec::int(at)?,
+                        chain: codec::array(c)?,
+                        wipe: (codec::array(a)?, codec::int(n)?),
+                    },
+                );
+            }
+            for e in codec::items(wipe_sent)? {
+                let [c, t, set] = codec::items(e)? else {
+                    return Err(bad());
+                };
+                let mut slots = BTreeSet::new();
+                for k in codec::items(set)? {
+                    let [a, n] = codec::items(k)? else {
+                        return Err(bad());
+                    };
+                    slots.insert((codec::array(a)?, codec::int(n)?));
+                }
+                q.wipe_sent
+                    .insert((codec::array(c)?, codec::array(t)?), slots);
             }
         }
         Ok(q)

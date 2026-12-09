@@ -56,6 +56,7 @@ pub use remote::{delete_vault_files, vault_files};
 
 #[path = "cutover.rs"]
 mod cutover;
+pub use cutover::ChainSponsored;
 #[path = "generator.rs"]
 mod generator;
 #[path = "local.rs"]
@@ -471,6 +472,10 @@ impl Vault {
         export_wire: &[u8],
     ) -> Result<UnlockedVault, Error> {
         check_fresh_path(path)?;
+        // A crossed sponsor's Welcome (ADR 0013 V10): a vault on a q-chain only is step 3e.
+        if welcome.chain().is_some() {
+            return Err(Error::ChainWelcome);
+        }
         if !welcome.check_password(password) {
             return Err(Error::WrongPassword);
         }
@@ -1646,8 +1651,23 @@ impl UnlockedVault {
     /// Adds `joiner` to the vault and builds the Welcome and export for it (ADR 0003 §11). The
     /// master password is checked first; the added device is committed before anything is
     /// returned.
+    ///
+    /// After a clean cutover (ADR 0013 V10) this old-chain pairing is refused: a device that has
+    /// crossed pairs only onto its chain ([`Error::ChainSponsorRequired`], see
+    /// [`UnlockedVault::sponsor_on_chain`]), and one that holds an invite but hasn't joined
+    /// doesn't pair at all ([`Error::UpgradePending`]). A vault that never saw a cutover pairs
+    /// exactly as before.
     pub fn sponsor(&mut self, password: &str, joiner: DeviceRecord) -> Result<Sponsored, Error> {
         self.require_edit()?;
+        if let Some(q) = self.load_cutover()? {
+            match q.sponsor_mode() {
+                keylet_sync::qsync::SponsorMode::Old => {}
+                keylet_sync::qsync::SponsorMode::Refuse => return Err(Error::UpgradePending),
+                keylet_sync::qsync::SponsorMode::Chain(_) => {
+                    return Err(Error::ChainSponsorRequired);
+                }
+            }
+        }
         let mut joiner = joiner;
         let joiner_id = joiner.device_id;
         let mkey = self.check_password(password)?;

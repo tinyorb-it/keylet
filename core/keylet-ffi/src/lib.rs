@@ -199,6 +199,23 @@ impl From<keylet_vault::Error> for KeyletError {
             E::InvalidWelcome => Self::InvalidInput {
                 message: "invalid welcome".into(),
             },
+            // ADR 0013 V10: pairing across the clean cutover gives a clear message.
+            E::WelcomeNewer | E::ChainWelcome => Self::InvalidInput {
+                message: "Update Keylet on this device first.".into(),
+            },
+            E::JoinerOutdated => Self::InvalidInput {
+                message: "Update Keylet on the other device first.".into(),
+            },
+            E::UpgradePending => Self::InvalidInput {
+                message: "This device has a vault upgrade waiting. Unlock it with your master \
+                          password to finish the upgrade, then pair."
+                    .into(),
+            },
+            E::ChainSponsorRequired => Self::InvalidInput {
+                message: "This vault was upgraded. Update Keylet on this device to pair new \
+                          devices."
+                    .into(),
+            },
             E::KdfMismatch => Self::InvalidInput {
                 message: "the sponsor's record states other KDF parameters".into(),
             },

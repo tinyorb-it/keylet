@@ -1,0 +1,770 @@
+//! ADR 0013 step 3d: wipe, LockAll and pairing after a clean cutover. Real engines, real
+//! signatures, an in-memory Keylet Sync server. V4 (B-T11), q-chain LockAll and `wiped` with the
+//! ADR 0008 protections, q-chain wipes delivered to removed members, the old-chain wipe of a
+//! device that never joined, V6 (B-T13), V10 (B-T10), and one end-to-end run.
+
+mod common;
+
+use common::admin;
+use common::mbserver::{Server, downloads};
+use keylet_cbor::Value;
+use keylet_crypto::{
+    AdminKeyQ, DeviceId, DeviceKeys, DevicePqKey, ItemId, KdfClass, RecoveryKey, VaultId, VaultKey,
+    XWingKeyPair, q_mailbox_keys,
+};
+use keylet_sync::engine::Archive;
+use keylet_sync::mailbox::{decode_download_body, encode_ack_body, open_segment_v3};
+use keylet_sync::op::OpKind;
+use keylet_sync::qbody::QBody;
+use keylet_sync::qchain::{ChainId, QKeys, kind as qkind, split_qop};
+use keylet_sync::qsync::{
+    QReceived, QRemoveWipe, QSigner, QSponsored, QSync, QWipeOrder, SponsorMode,
+};
+use keylet_sync::{DeviceRecord, Download, Engine, Error, KeyId, PlannedUpload, WipeStatus};
+use std::collections::{BTreeMap, BTreeSet};
+
+const V: VaultId = [7; 16];
+const T0: u64 = 1_800_000_000_000;
+const DAY: u64 = 24 * 3600 * 1000;
+const SEC: u64 = 1000;
+const PW: &str = "correct horse battery staple";
+
+fn id(n: u8) -> DeviceId {
+    [n; 16]
+}
+
+fn keys(n: u8) -> DeviceKeys {
+    let mut b = [0u8; 96];
+    for (i, x) in b.iter_mut().enumerate() {
+        *x = n.wrapping_mul(37).wrapping_add(i as u8);
+    }
+    DeviceKeys::from_secret_bytes(&b)
+}
+
+fn pq(n: u8) -> DevicePqKey {
+    DevicePqKey::from_seed(&[n.wrapping_add(100); 32])
+}
+
+fn qkeys(n: u8) -> QKeys {
+    let fresh = XWingKeyPair::from_seed(&[n.wrapping_add(200); 32]);
+    QKeys::new(&pq(n), fresh.public())
+}
+
+fn record_for(n: u8) -> DeviceRecord {
+    let k = keys(n);
+    DeviceRecord {
+        device_id: id(n),
+        dpk: k.dpk(),
+        dkpk: k.dkpk().as_bytes().to_vec(),
+        npk: k.npk(),
+        kdf: Value::Map(vec![]),
+        meta: vec![],
+        ext: Default::default(),
+    }
+}
+
+fn item(n: u8) -> ItemId {
+    [n; 16]
+}
+
+/// A device: its old engine (none for a device paired onto a q-chain) and its cutover.
+struct Dev {
+    n: u8,
+    e: Option<Engine>,
+    q: QSync,
+    keys: DeviceKeys,
+    pq: DevicePqKey,
+    qkeys: QKeys,
+}
+
+macro_rules! signer {
+    ($d:expr) => {
+        QSigner {
+            keys: &$d.keys,
+            pq: &$d.pq,
+            qkeys: &$d.qkeys,
+        }
+    };
+}
+
+impl Dev {
+    fn new(n: u8, e: Option<Engine>, q: QSync) -> Self {
+        Self {
+            n,
+            e,
+            q,
+            keys: keys(n),
+            pq: pq(n),
+            qkeys: qkeys(n),
+        }
+    }
+
+    fn e(&self) -> &Engine {
+        self.e.as_ref().unwrap()
+    }
+
+    fn em(&mut self) -> &mut Engine {
+        self.e.as_mut().unwrap()
+    }
+
+    fn entry(&mut self, now: u64) {
+        let signer = signer!(self);
+        self.q
+            .password_entry(
+                self.e.as_ref().unwrap(),
+                PW,
+                self.keys.dkpk_pair(),
+                &signer,
+                now,
+            )
+            .unwrap();
+    }
+
+    fn start(&mut self, now: u64) -> ChainId {
+        let signer = signer!(self);
+        let e = self.e.as_ref().unwrap();
+        let plan = self
+            .q
+            .cutover()
+            .plan_from_old(&e.old_view(), QSync::nonce().unwrap());
+        assert!(plan.needs_kit, "a cutover asks for a new Kit");
+        self.q
+            .start(e, plan, PW, KdfClass::Constrained.params(), &signer, now)
+            .unwrap()
+            .0
+    }
+
+    fn current(&self) -> Option<ChainId> {
+        self.q.cutover().current()
+    }
+
+    fn live(&self) -> BTreeSet<ItemId> {
+        let c = self.current().unwrap();
+        self.q.cutover().chain(&c).unwrap().content().live_items()
+    }
+
+    fn active(&self, c: &ChainId) -> BTreeSet<DeviceId> {
+        self.q.cutover().reg(c).active.clone()
+    }
+
+    fn lock(&mut self, now: u64) -> Result<usize, Error> {
+        let signer = signer!(self);
+        self.q.lock_all(&signer, now)
+    }
+
+    /// Remove and wipe on the chain (with the old admin key if `old_admin`).
+    fn rw(&mut self, ids: &[u8], old_admin: bool, now: u64) -> Result<QRemoveWipe, Error> {
+        let signer = signer!(self);
+        let ids: Vec<DeviceId> = ids.iter().map(|n| id(*n)).collect();
+        let a = admin();
+        let e = self.e.as_mut().unwrap();
+        self.q
+            .remove_and_wipe(e, &ids, old_admin.then_some(&a), &signer, now)
+    }
+
+    fn set_kit(&mut self, rpk: &[u8], now: u64) -> Result<(), Error> {
+        let signer = signer!(self);
+        self.q.set_kit(rpk, &signer, now)
+    }
+
+    fn sponsor(&mut self, n: u8, now: u64) -> Result<QSponsored, Error> {
+        let signer = signer!(self);
+        self.q
+            .sponsor(&id(n), &keys(n).dpk(), &qkeys(n), &signer, now)
+    }
+
+    fn report(&mut self, o: &QWipeOrder, now: u64) -> Vec<PlannedUpload> {
+        let signer = signer!(self);
+        self.q.wiped_uploads(o, &signer, now).unwrap()
+    }
+
+    fn write(&mut self, c: &ChainId, b: &[QBody], now: u64) {
+        let signer = signer!(self);
+        self.q.write(c, b, &signer, now).unwrap();
+    }
+}
+
+/// Old chain: device 1 creates the vault and adds 2..=5 (2..=4 run; 5 never does).
+fn group() -> Vec<Dev> {
+    let mut g = Engine::create_vault_with_id(
+        V,
+        id(1),
+        keys(1),
+        VaultKey::from_bytes([9; 32]),
+        0,
+        Some(admin().public()),
+        Value::Map(vec![]),
+        T0,
+    )
+    .unwrap();
+    for i in 2..=5 {
+        g.add_device(record_for(i), &admin(), T0 + u64::from(i))
+            .unwrap();
+    }
+    let ex = g.export();
+    let mut out = vec![];
+    for i in 2..=4 {
+        let e = Engine::join(
+            V,
+            common::anchor(id(1), keys(1).dpk()),
+            keys(i),
+            VaultKey::from_bytes([9; 32]),
+            0,
+            &ex,
+            T0 + 10,
+        )
+        .unwrap();
+        g.record_ack(id(i), &ex.base_vv);
+        out.push(Dev::new(i, Some(e), QSync::new(V, id(i))));
+    }
+    out.insert(0, Dev::new(1, Some(g), QSync::new(V, id(1))));
+    for d in &mut out {
+        d.q.set_unlocked_at(T0);
+    }
+    out
+}
+
+fn ack_tops(tops: impl IntoIterator<Item = (KeyId, u64)>) -> BTreeMap<KeyId, u64> {
+    let mut m = BTreeMap::new();
+    for (k, t) in tops {
+        let e = m.entry(k).or_insert(0);
+        *e = (*e).max(t);
+    }
+    m
+}
+
+/// What one round saw.
+#[derive(Default)]
+struct Seen {
+    posted: Vec<PlannedUpload>,
+    old_lock: Option<DeviceId>,
+    old_wiped: Vec<DeviceId>,
+    q: QReceived,
+}
+
+/// One platform round of one device: old mailbox (if it has an old chain), q-mailboxes, the
+/// archive state, then the plans.
+fn round(d: &mut Dev, s: &mut Server, now: u64) -> Seen {
+    let mut seen = Seen::default();
+    if let Some(e) = d.e.as_mut() {
+        let reads = e.mailbox_reads();
+        let downs = downloads(e, s);
+        let qtops = d.q.receive_old(e, &downs);
+        let (rep, acks) = e.mailbox_receive(downs, now);
+        seen.old_lock = rep.lock_from;
+        seen.old_wiped = rep.wiped;
+        for (key, upto) in ack_tops(acks.into_iter().chain(qtops)) {
+            let r = reads.iter().find(|r| r.key == key).unwrap();
+            s.ack(&r.mbid, &r.token, &encode_ack_body(&r.rid, upto));
+            e.mailbox_acked(key, upto);
+        }
+    }
+    let qreads = d.q.reads();
+    let qdowns: Vec<Download> = qreads
+        .iter()
+        .map(|r| {
+            let body = s.get(&r.mbid, &r.token, &r.rid, r.after);
+            let (held, segments) = decode_download_body(&body).unwrap();
+            Download {
+                key: r.key,
+                held,
+                segments,
+            }
+        })
+        .collect();
+    seen.q = d.q.receive_q(&qdowns, now);
+    for (key, upto) in &seen.q.tops {
+        let r = qreads.iter().find(|r| r.key == *key).unwrap();
+        s.ack(&r.mbid, &r.token, &encode_ack_body(&r.rid, *upto));
+        d.q.acked(*key, *upto);
+    }
+    let signer = signer!(d);
+    let ups = match d.e.as_mut() {
+        Some(e) => {
+            d.q.apply_archive(e, now);
+            let mut ups = Vec::new();
+            for p in e.mailbox_plan().unwrap() {
+                let i = s.post_upload(&p);
+                e.mailbox_uploaded(p.ticket, i);
+                ups.push(p);
+            }
+            for p in d.q.plan(e, &signer).unwrap() {
+                let i = s.post_upload(&p);
+                d.q.uploaded(p.ticket, i);
+                ups.push(p);
+            }
+            ups
+        }
+        None => {
+            let mut ups = Vec::new();
+            for p in d.q.plan_q(&signer).unwrap() {
+                let i = s.post_upload(&p);
+                d.q.uploaded(p.ticket, i);
+                ups.push(p);
+            }
+            ups
+        }
+    };
+    seen.posted = ups;
+    seen
+}
+
+/// `k` rounds of every device; returns, per device, every lock request and wipe report seen.
+fn rounds(devs: &mut [Dev], s: &mut Server, k: usize, now: u64) -> BTreeMap<u8, Vec<Seen>> {
+    let mut out: BTreeMap<u8, Vec<Seen>> = BTreeMap::new();
+    for i in 0..k {
+        for d in devs.iter_mut() {
+            let seen = round(d, s, now + i as u64);
+            out.entry(d.n).or_default().push(seen);
+        }
+    }
+    out
+}
+
+fn q_locked_by(seen: &BTreeMap<u8, Vec<Seen>>, n: u8) -> Option<DeviceId> {
+    seen.get(&n)?.iter().find_map(|x| x.q.lock_from)
+}
+
+fn old_locked_by(seen: &BTreeMap<u8, Vec<Seen>>, n: u8) -> Option<DeviceId> {
+    seen.get(&n)?.iter().find_map(|x| x.old_lock)
+}
+
+/// The old chain with content, then 1 starts a cutover and every device in `join` (indices)
+/// joins by password. The others get their invite but don't join.
+fn crossed(join: &[usize]) -> (Vec<Dev>, Server, ChainId, u64) {
+    let mut s = Server::default();
+    let mut g = group();
+    for d in g.iter_mut() {
+        let n = d.n;
+        d.em()
+            .put(item(n), vec![(16, Value::Int(n.into()))], T0 + 100)
+            .unwrap();
+    }
+    rounds(&mut g, &mut s, 3, T0 + 200);
+    let t1 = T0 + DAY;
+    let c = g[0].start(t1);
+    rounds(&mut g, &mut s, 2, t1 + SEC);
+    for i in join {
+        g[*i].entry(t1 + 2 * SEC);
+    }
+    rounds(&mut g, &mut s, 3, t1 + 3 * SEC);
+    for i in join {
+        assert_eq!(g[*i].current(), Some(c));
+    }
+    for (i, d) in g.iter().enumerate().skip(1) {
+        if !join.contains(&i) {
+            assert_eq!(d.current(), None);
+            assert!(!d.q.pending_invites().is_empty(), "it holds an invite");
+        }
+    }
+    (g, s, c, t1 + 10 * SEC)
+}
+
+// ---- V4 / B-T11 ---------------------------------------------------------------------------
+
+/// B-T11: an old-chain wipe executes on an uncrossed device that holds an invite, never on a
+/// crossed one; an old-mailbox LockAll locks an uncrossed device and is ignored once crossed.
+#[test]
+fn bt11_old_wipe_and_lock_all_count_only_until_crossing() {
+    let (mut g, mut s, _c, t) = crossed(&[1]);
+    // Old LockAll from 4, which hasn't crossed: 3 (uncrossed, holds an invite) locks, while 1
+    // and 2 (crossed) ignore it.
+    g[3].em().lock_all(t).unwrap();
+    let seen = rounds(&mut g, &mut s, 2, t + SEC);
+    assert_eq!(old_locked_by(&seen, 3), Some(id(4)));
+    assert_eq!(old_locked_by(&seen, 1), None);
+    assert_eq!(old_locked_by(&seen, 2), None);
+    // The same message did reach the crossed devices' old engines: only V4 dropped it. A fresh
+    // LockAll is taken once the archive switch is off (as before the crossing).
+    let saved = g[1].e().archive();
+    g[1].em().set_archive(Archive::default());
+    g[3].em().lock_all(t + 40 * SEC).unwrap();
+    rounds(&mut g[3..], &mut s, 1, t + 41 * SEC);
+    let r = round(&mut g[1], &mut s, t + 42 * SEC);
+    assert_eq!(r.old_lock, Some(id(4)));
+    g[1].em().set_archive(saved);
+    // An old-chain removal and wipe of 2 (crossed) and 3 (uncrossed), as a crossed device can
+    // still write for devices left behind.
+    let recs = g[0]
+        .em()
+        .remove_and_wipe(&[id(2), id(3)], &admin(), t + 50 * SEC)
+        .unwrap();
+    assert!(!recs.is_empty());
+    rounds(&mut g, &mut s, 3, t + 60 * SEC);
+    assert!(
+        g[2].e().wipe_order().is_some(),
+        "uncrossed: the old wipe executes"
+    );
+    assert!(g[1].e().wipe_order().is_none(), "crossed: never");
+    let saved = g[1].e().archive();
+    g[1].em().set_archive(Archive::default());
+    assert!(
+        g[1].e().wipe_order().is_some(),
+        "the order is there; only V4 ignores it"
+    );
+    g[1].em().set_archive(saved);
+    // A restart keeps it that way: the archive state comes from the cutover state.
+    let mut q2 = QSync::decode(V, id(2), &g[1].q.encode()).unwrap();
+    let mut e2 = g[1].e.take().unwrap();
+    e2.set_archive(Archive::default());
+    q2.apply_archive(&mut e2, t + 70 * SEC);
+    assert!(e2.wipe_order().is_none());
+}
+
+// ---- LockAll on the new mailbox -------------------------------------------------------------
+
+#[test]
+fn q_lock_all_reaches_members_with_the_adr0008_protections() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    // 1, 2 and 3 are members; 4 never joined.
+    assert_eq!(g[0].lock(t).unwrap(), 2);
+    assert!(matches!(
+        g[0].lock(t + 10 * SEC),
+        Err(Error::RateLimited { .. })
+    ));
+    let seen = rounds(&mut g, &mut s, 2, t + SEC);
+    assert_eq!(q_locked_by(&seen, 2), Some(id(1)));
+    assert_eq!(q_locked_by(&seen, 3), Some(id(1)));
+    assert_eq!(q_locked_by(&seen, 4), None, "4 can't read the chain");
+    assert_eq!(old_locked_by(&seen, 2), None, "nothing on the old mailbox");
+    let lock_ups: Vec<PlannedUpload> = seen[&1]
+        .iter()
+        .flat_map(|x| x.posted.iter())
+        .filter(|p| p.key == (0, c))
+        .cloned()
+        .collect();
+    assert!(!lock_ups.is_empty());
+    // Replay of the same segments: refused by the per-sender high-water mark, also after a
+    // restart (it is persisted).
+    for p in &lock_ups {
+        s.post_upload(p);
+    }
+    let (_, vkq, ask) = g[1].q.chain_keys().unwrap();
+    let mut q2 = QSync::decode(V, id(2), &g[1].q.encode()).unwrap();
+    q2.set_chain_keys(&c, vkq, Some(ask));
+    g[1].q = q2;
+    let r = round(&mut g[1], &mut s, t + 5 * SEC);
+    assert_eq!(r.q.lock_from, None, "replay after a restart");
+    // A removed sender: 3 asks, but 2 learns of 3's removal in the same download first.
+    g[2].lock(t + 60 * SEC).unwrap();
+    round(&mut g[2], &mut s, t + 60 * SEC);
+    g[0].rw(&[3], false, t + 61 * SEC).unwrap();
+    round(&mut g[0], &mut s, t + 62 * SEC);
+    let r = round(&mut g[1], &mut s, t + 63 * SEC);
+    assert!(!g[1].active(&c).contains(&id(3)));
+    assert_eq!(r.q.lock_from, None, "a removed sender can't lock");
+    // Stale: a LockAll from well before this device's unlock is dropped.
+    g[1].q.set_unlocked_at(t + DAY);
+    g[0].lock(t + 120 * SEC).unwrap();
+    round(&mut g[0], &mut s, t + 121 * SEC);
+    let r = round(&mut g[1], &mut s, t + 122 * SEC);
+    assert_eq!(r.q.lock_from, None, "stale");
+    // A fresh one after a new unlock is taken.
+    g[1].q.set_unlocked_at(t + 150 * SEC);
+    g[0].lock(t + 160 * SEC).unwrap();
+    round(&mut g[0], &mut s, t + 161 * SEC);
+    let r = round(&mut g[1], &mut s, t + 162 * SEC);
+    assert_eq!(r.q.lock_from, Some(id(1)));
+    // An uncrossed device can't send one on a chain.
+    assert!(matches!(g[3].lock(t + 200 * SEC), Err(Error::NotActive)));
+}
+
+// ---- wipes on the new chain -----------------------------------------------------------------
+
+/// The kinds of the q-records in uploads addressed to `rid` alone.
+fn kinds_sent_to(
+    ups: &[PlannedUpload],
+    c: &ChainId,
+    olk: &keylet_crypto::Olk,
+    rid: [u8; 16],
+) -> Vec<u8> {
+    let mut out = Vec::new();
+    for p in ups.iter().filter(|p| p.readers == vec![rid]) {
+        let seg = open_segment_v3(olk, &V, c, (0, *c), &p.segment).unwrap();
+        for r in &seg.segment.records {
+            out.push(split_qop(r).unwrap().0.kind);
+        }
+    }
+    out
+}
+
+#[test]
+fn a_joined_device_removed_on_the_chain_gets_its_wipe_and_reports() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    let out = g[0].rw(&[3], false, t).unwrap();
+    assert_eq!(out.q_written, 2);
+    assert!(out.left_behind.is_empty() && out.old_records.is_empty());
+    let seen = rounds(&mut g, &mut s, 3, t + SEC);
+    // Only device ops went to 3 after its removal: never content.
+    let (vkq, _) = {
+        let (_, v, a) = g[0].q.chain_keys().unwrap();
+        (v, a)
+    };
+    let (olk, _, mbt) = q_mailbox_keys(&vkq, &V, &c, 0);
+    let rid3 = keylet_crypto::mailbox_reader_id(&mbt, &id(3));
+    let ups: Vec<PlannedUpload> = seen
+        .values()
+        .flatten()
+        .flat_map(|x| x.posted.clone())
+        .collect();
+    let kinds = kinds_sent_to(&ups, &c, &olk, rid3);
+    assert!(!kinds.is_empty(), "the wipe delivery went out");
+    let device_ops = [
+        qkind::Q_ENROL,
+        qkind::Q_TAINT,
+        OpKind::DeviceAdd.code(),
+        OpKind::DeviceRemove.code(),
+        OpKind::DeviceLost.code(),
+        OpKind::DeviceWipe.code(),
+    ];
+    assert!(kinds.iter().all(|k| device_ops.contains(k)), "{kinds:?}");
+    assert!(kinds.contains(&OpKind::DeviceWipe.code()));
+    // 3 sees its order on the chain (its old engine has none: V4 would ignore one anyway).
+    let order = g[2].q.wipe_order().expect("3 sees its q wipe order");
+    assert_eq!(order.chain, c);
+    assert_eq!(order.wipe.0, id(1));
+    assert!(g[2].e().wipe_order().is_none());
+    assert!(matches!(
+        g[1].q.wipe_status(&id(3)),
+        WipeStatus::Pending { .. }
+    ));
+    // 3 reports, signed before it deletes anything; 1 and 2 accept it once.
+    let report = g[2].report(&order, t + 10 * SEC);
+    assert!(!report.is_empty());
+    for p in &report {
+        s.post_upload(p);
+    }
+    let seen = rounds(&mut g[..2], &mut s, 1, t + 11 * SEC);
+    assert_eq!(seen[&1][0].q.wiped, vec![id(3)]);
+    assert_eq!(seen[&2][0].q.wiped, vec![id(3)]);
+    assert!(matches!(
+        g[0].q.wipe_status(&id(3)),
+        WipeStatus::Reported { .. }
+    ));
+    for p in &report {
+        s.post_upload(p);
+    }
+    let r = round(&mut g[0], &mut s, t + 12 * SEC);
+    assert!(r.q.wiped.is_empty(), "accepted once");
+    // Nothing more goes to 3, also after a restart (what was sent and the report persist).
+    let (_, vkq1, ask1) = g[0].q.chain_keys().unwrap();
+    let mut q1 = QSync::decode(V, id(1), &g[0].q.encode()).unwrap();
+    q1.set_chain_keys(&c, vkq1, Some(ask1));
+    assert!(matches!(
+        q1.wipe_status(&id(3)),
+        WipeStatus::Reported { .. }
+    ));
+    g[0].q = q1;
+    let r = round(&mut g[0], &mut s, t + 13 * SEC);
+    assert!(kinds_sent_to(&r.posted, &c, &olk, rid3).is_empty());
+    // A member that was not removed has no order.
+    assert!(g[1].q.wipe_order().is_none());
+}
+
+#[test]
+fn a_device_that_never_joined_is_wiped_through_the_old_chain() {
+    let (mut g, mut s, c, t) = crossed(&[1]);
+    // 4 got its invite but never joined (a lost device). The old admin key is needed.
+    assert!(matches!(g[0].rw(&[4], false, t), Err(Error::NoAdminKey)));
+    assert!(matches!(g[0].rw(&[1], false, t), Err(Error::SelfRemoval)));
+    assert!(matches!(g[0].rw(&[9], false, t), Err(Error::UnknownDevice)));
+    let out = g[0].rw(&[4], true, t).unwrap();
+    assert_eq!(out.left_behind, vec![id(4)]);
+    assert!(!out.old_records.is_empty());
+    assert_eq!(out.q_written, 2);
+    rounds(&mut g, &mut s, 3, t + SEC);
+    // It still obeys the old chain (V4: it hasn't crossed).
+    let order = g[3].e().wipe_order().expect("4 sees its old wipe order");
+    assert!(g[0].q.cutover().removed_anywhere().contains(&id(4)));
+    assert!(g[1].q.cutover().removed_anywhere().contains(&id(4)));
+    assert!(!g[1].active(&c).contains(&id(4)));
+    // Its report goes to the old mailbox and the crossed remover still takes it (V5).
+    let e4 = g[3].e.as_mut().unwrap();
+    for p in e4.wiped_uploads(&order, t + 10 * SEC).unwrap() {
+        s.post_upload(&p);
+    }
+    let r = round(&mut g[0], &mut s, t + 11 * SEC);
+    assert_eq!(r.old_wiped, vec![id(4)]);
+    assert!(matches!(
+        g[0].e().wipe_status(&id(4)),
+        WipeStatus::Reported { .. }
+    ));
+}
+
+// ---- V6 / B-T13 -------------------------------------------------------------------------------
+
+#[test]
+fn bt13_a_kit_counts_only_under_its_setter_and_a_recut_asks_for_a_new_one() {
+    let (mut g, mut s, c, t) = crossed(&[1]);
+    assert!(g[0].q.needs_kit() && g[1].q.needs_kit());
+    assert!(!g[2].q.needs_kit(), "an uncrossed device has its old Kit");
+    let rk = RecoveryKey::generate().unwrap();
+    let rpk = rk.public_key().as_bytes().to_vec();
+    g[0].set_kit(&rpk, t).unwrap();
+    assert_eq!(g[0].q.kit(), Some((id(1), rpk.clone())));
+    rounds(&mut g[..2], &mut s, 2, t + SEC);
+    assert_eq!(g[1].q.kit(), Some((id(1), rpk.clone())));
+    assert!(!g[1].q.needs_kit());
+    assert!(matches!(g[2].set_kit(&rpk, t), Err(Error::NotActive)));
+    // The setter is removed: its Kit gets no new seals, and the app asks for a new one.
+    g[1].rw(&[1], false, t + 10 * SEC).unwrap();
+    assert_eq!(g[1].q.kit(), None);
+    assert!(g[1].q.needs_kit());
+    let rk2 = RecoveryKey::generate().unwrap();
+    let rpk2 = rk2.public_key().as_bytes().to_vec();
+    g[1].set_kit(&rpk2, t + 11 * SEC).unwrap();
+    assert_eq!(g[1].q.kit(), Some((id(2), rpk2)));
+    // A re-cut and "Reset vault keys" (a re-cut) never inherit a Kit.
+    let old = g[1].e().old_view();
+    let plan = g[1]
+        .q
+        .cutover()
+        .plan_recut(&old, QSync::nonce().unwrap())
+        .unwrap();
+    assert!(plan.needs_kit);
+    let _ = c;
+}
+
+// ---- V10 / B-T10 ------------------------------------------------------------------------------
+
+#[test]
+fn bt10_a_crossed_sponsor_pairs_onto_its_chain_only() {
+    let (mut g, mut s, c, t) = crossed(&[1]);
+    assert_eq!(g[0].q.sponsor_mode(), SponsorMode::Chain(c));
+    assert_eq!(
+        g[2].q.sponsor_mode(),
+        SponsorMode::Refuse,
+        "invite, not joined"
+    );
+    assert_eq!(QSync::new(V, id(9)).sponsor_mode(), SponsorMode::Old);
+    assert!(g[2].sponsor(6, t).is_err());
+    // 1 pairs device 6 onto the chain.
+    assert!(g[0].sponsor(2, t).is_err(), "already a member");
+    let sp = g[0].sponsor(6, t).unwrap();
+    assert_eq!(sp.chain_id, c);
+    let join = |chain: &ChainId, ask: AdminKeyQ, mine: &QKeys, export: &[u8]| {
+        QSync::join_sponsored(
+            V,
+            id(6),
+            chain,
+            VaultKey::from_bytes(*sp.vkq.expose()),
+            ask,
+            mine,
+            export,
+            t,
+        )
+    };
+    let ask = || AdminKeyQ::from_bytes(sp.ask.expose(), &V);
+    assert!(join(&c, AdminKeyQ::generate(&V).unwrap(), &qkeys(6), &sp.export).is_err());
+    assert!(join(&[1; 32], ask(), &qkeys(6), &sp.export).is_err());
+    assert!(join(&c, ask(), &qkeys(7), &sp.export).is_err());
+    let mut bad = sp.export.to_vec();
+    let n = bad.len();
+    bad[n - 10] ^= 1;
+    assert!(join(&c, ask(), &qkeys(6), &bad).is_err());
+    let q6 = join(&c, ask(), &qkeys(6), &sp.export).unwrap();
+    assert_eq!(
+        q6.cutover().current(),
+        Some(c),
+        "the joiner lands on the chain"
+    );
+    assert_eq!(q6.sponsor_mode(), SponsorMode::Chain(c));
+    let mut d6 = Dev::new(6, None, q6);
+    assert_eq!(d6.live(), g[0].live());
+    assert!(d6.active(&c).contains(&id(6)));
+    // Both ways over the chain's mailbox.
+    d6.write(
+        &c,
+        &[QBody::ItemPut {
+            item_id: item(66),
+            writes: vec![(16, keylet_sync::SecretValue::new(Value::Int(66)))],
+        }],
+        t + SEC,
+    );
+    g[0].write(
+        &c,
+        &[QBody::ItemPut {
+            item_id: item(11),
+            writes: vec![(16, keylet_sync::SecretValue::new(Value::Int(11)))],
+        }],
+        t + SEC,
+    );
+    for i in 0..3 {
+        round(&mut d6, &mut s, t + 2 * SEC + i);
+        rounds(&mut g[..2], &mut s, 1, t + 2 * SEC + i);
+    }
+    for d in [&g[0], &g[1], &d6] {
+        assert!(d.live().contains(&item(66)) && d.live().contains(&item(11)));
+        assert!(d.active(&c).contains(&id(6)));
+    }
+    assert_eq!(g[1].live(), d6.live());
+    // The pairing export holds no old-chain record: the joiner has no old chain at all.
+    assert!(
+        d6.q.cutover()
+            .frozen_view()
+            .is_some_and(|v| v.active.is_empty())
+    );
+}
+
+// ---- end to end -------------------------------------------------------------------------------
+
+/// After a cutover: pair 6 onto the chain, LockAll from 6, then remove and wipe 3 (joined) and
+/// 4 (never joined); both wipe and report, and the rest of the chain carries on.
+#[test]
+fn end_to_end_pair_lock_all_and_wipe_after_a_cutover() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    let sp = g[0].sponsor(6, t).unwrap();
+    let q6 = QSync::join_sponsored(
+        V,
+        id(6),
+        &sp.chain_id,
+        VaultKey::from_bytes(*sp.vkq.expose()),
+        AdminKeyQ::from_bytes(sp.ask.expose(), &V),
+        &qkeys(6),
+        &sp.export,
+        t,
+    )
+    .unwrap();
+    let mut d6 = Dev::new(6, None, q6);
+    d6.q.set_unlocked_at(t);
+    g.push(d6);
+    rounds(&mut g, &mut s, 2, t + SEC);
+    // LockAll from the new device: every member locks; 4 (never joined) can't read the chain.
+    assert_eq!(g[4].lock(t + 10 * SEC).unwrap(), 3);
+    let seen = rounds(&mut g, &mut s, 2, t + 11 * SEC);
+    for n in [1, 2, 3] {
+        assert_eq!(q_locked_by(&seen, n), Some(id(6)), "device {n} locks");
+    }
+    assert_eq!(q_locked_by(&seen, 4), None);
+    // Remove and wipe 3 (joined) and 4 (never joined), from 2.
+    let out = g[1].rw(&[3, 4], true, t + 20 * SEC).unwrap();
+    assert_eq!(out.left_behind, vec![id(4)]);
+    rounds(&mut g, &mut s, 3, t + 21 * SEC);
+    let o3 = g[2].q.wipe_order().expect("3: q order");
+    let o4 = g[3].e().wipe_order().expect("4: old order (V4)");
+    for p in g[2].report(&o3, t + 30 * SEC) {
+        s.post_upload(&p);
+    }
+    for p in g[3].em().wiped_uploads(&o4, t + 30 * SEC).unwrap() {
+        s.post_upload(&p);
+    }
+    rounds(&mut g, &mut s, 2, t + 31 * SEC);
+    assert!(matches!(
+        g[1].q.wipe_status(&id(3)),
+        WipeStatus::Reported { .. }
+    ));
+    assert!(matches!(
+        g[4].q.wipe_status(&id(3)),
+        WipeStatus::Reported { .. }
+    ));
+    assert!(matches!(
+        g[1].e().wipe_status(&id(4)),
+        WipeStatus::Reported { .. }
+    ));
+    // The chain carries on without them: 1, 2 and 6 are its active members, same content.
+    for i in [0, 1, 4] {
+        let a = g[i].active(&c);
+        assert_eq!(a, [id(1), id(2), id(6)].into_iter().collect(), "device {i}");
+        assert_eq!(g[i].live(), g[0].live());
+    }
+}

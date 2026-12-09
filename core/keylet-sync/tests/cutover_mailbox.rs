@@ -209,7 +209,7 @@ fn round(d: &mut Dev, s: &mut Server, now: u64) -> Vec<PlannedUpload> {
     }
     let qreads = d.q.reads();
     let qdowns = q_downloads(d, s);
-    for (key, upto) in d.q.receive_q(&qdowns) {
+    for (key, upto) in d.q.receive_q(&qdowns, now).tops {
         let r = qreads.iter().find(|r| r.key == key).unwrap();
         s.ack(&r.mbid, &r.token, &encode_ack_body(&r.rid, upto));
         d.q.acked(key, upto);
@@ -610,7 +610,7 @@ fn an_unchanged_vault_round_trips_with_identical_mailbox_traffic() {
             s2.ack(&r.mbid, &r.token, &encode_ack_body(&r.rid, *upto));
             with_q.mailbox_acked(*key, *upto);
         }
-        assert!(q.receive_q(&[]).is_empty());
+        assert!(q.receive_q(&[], T0).tops.is_empty());
         assert!(!q.apply_archive(&mut with_q, now));
         let ups_b = with_q.mailbox_plan().unwrap();
         let signer = QSigner {

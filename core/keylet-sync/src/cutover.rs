@@ -335,6 +335,16 @@ impl Cutover {
         !self.crossed()
     }
 
+    /// A device paired onto chain `c` by a crossed sponsor (V10) sits on it from the start. It
+    /// never had an old chain, so its frozen old view is empty.
+    pub fn adopt(&mut self, c: &ChainId) {
+        if self.chains.contains_key(c) {
+            self.cur = Some(*c);
+            self.frozen.get_or_insert_with(OldView::default);
+            self.old_taint.get_or_insert_with(BTreeSet::new);
+        }
+    }
+
     /// The old view frozen at the first crossing (V2).
     pub fn frozen_view(&self) -> Option<&OldView> {
         self.frozen.as_ref()
@@ -711,8 +721,9 @@ impl Cutover {
                 writes: chunk.to_vec(),
             });
         }
-        if let Some(p) = from {
-            // V6: a mover carries only a kit_set it wrote.
+        if let (Some(p), false) = (from, author) {
+            // V6: a mover carries only a kit_set it wrote; the author of a re-cut (or "Reset
+            // vault keys") carries none: its new chain asks for a new Kit (step 3d).
             let kit = self.chains[&p]
                 .recs
                 .values()

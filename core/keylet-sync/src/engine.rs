@@ -1279,8 +1279,11 @@ impl Engine {
     /// behind a gap in their author's seqs count too, once their signature verifies: a removed
     /// device is sent device ops only, never the item records between them. Their registry is
     /// the same order-free function over a superset of the log's device ops.
+    ///
+    /// ADR 0013 V4: once this device has crossed to a q-chain ([`Archive::read_only`]), no
+    /// old-chain wipe order counts for it any more (its wipes come from the new chain).
     pub fn wipe_order(&self) -> Option<WipeOrder> {
-        if self.legacy_wipe {
+        if self.legacy_wipe || !self.honours_old_control() {
             return None;
         }
         let mut extra: Vec<(Op, [u8; ED25519_PK_LEN])> = Vec::new();
@@ -1436,7 +1439,8 @@ impl Engine {
         }
         match sc.msg {
             Control::LockAll { sender, hlc, .. } => {
-                if !self.registry.is_active(&sender) {
+                // ADR 0013 V4: a crossed device ignores the old chain's LockAll.
+                if !self.honours_old_control() || !self.registry.is_active(&sender) {
                     return;
                 }
                 let Some(dpk) = self.registry.dpk(&sender) else {

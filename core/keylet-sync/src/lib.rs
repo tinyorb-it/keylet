@@ -16,6 +16,7 @@ pub mod op;
 pub mod persist;
 pub mod qbody;
 pub mod qchain;
+pub mod qcontrol;
 pub mod qreg;
 pub mod qsync;
 pub mod registry;

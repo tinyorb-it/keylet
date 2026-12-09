@@ -36,12 +36,12 @@ pub use sync_round::{
     HttpMethod, HttpRequest, HttpResponse, SyncReport, SyncRound, wiped_report_requests,
 };
 pub use vault::{
-    CollectionInfo, CreatedVault, ExportBundle, ExportItem, GENERATOR_HISTORY_CAP, GeneratorEntry,
-    GeneratorKind, HistoryEntry, HistoryField, ImportBundle, ImportItem, ImportOutcome,
-    ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault,
+    ChainSponsored, CollectionInfo, CreatedVault, ExportBundle, ExportItem, GENERATOR_HISTORY_CAP,
+    GeneratorEntry, GeneratorKind, HistoryEntry, HistoryField, ImportBundle, ImportItem,
+    ImportOutcome, ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault,
     delete_vault_files, device_record, device_record_with_meta, vault_files,
 };
-pub use welcome::{ExportRef, MAX_EXPORT_LEN, PwVerify, Welcome};
+pub use welcome::{ExportRef, MAX_EXPORT_LEN, PwVerify, QWelcome, Welcome};
 
 pub use keylet_crypto::{DeviceKeys, KdfClass, KdfParams, Luk};
 
@@ -89,6 +89,25 @@ pub enum Error {
     /// The Welcome or the export it pins is malformed, altered or not for this vault.
     #[error("invalid welcome")]
     InvalidWelcome,
+    /// The Welcome is from a newer Keylet than this one (ADR 0013 V10).
+    #[error("the other device runs a newer Keylet")]
+    WelcomeNewer,
+    /// The sponsor has moved this vault to its upgraded protection (a q-chain, ADR 0013 V10);
+    /// a vault that lives only there is made in step 3e, so this build can't join it yet.
+    #[error("this vault was upgraded; this build can't join it yet")]
+    ChainWelcome,
+    /// This device has an invite to the vault's upgraded protection but hasn't joined: it
+    /// doesn't sponsor, because the new device would land on the closed chain (ADR 0013 V10).
+    #[error("finish upgrading this vault on this device first")]
+    UpgradePending,
+    /// This device has crossed to a q-chain: it pairs only onto that chain
+    /// ([`crate::UnlockedVault::sponsor_on_chain`], ADR 0013 V10), never onto the old one.
+    #[error("this vault was upgraded; pair with the upgraded flow")]
+    ChainSponsorRequired,
+    /// The joiner can't take a q-chain pairing: its device record has no ML-DSA-65 key (an
+    /// older Keylet, ADR 0013 V10).
+    #[error("the other device needs a newer Keylet")]
+    JoinerOutdated,
     /// An item was refused by an API limit or rule (ADR 0011 §6): the text says which, never
     /// with the content.
     #[error("invalid item: {0}")]

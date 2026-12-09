@@ -146,16 +146,21 @@ impl QKeys {
 
     pub(crate) fn from_value(v: &Value) -> Result<Self, Error> {
         let list = codec::items(v)?;
-        if list.is_empty() || list.len() > MAX_Q_KEYS {
+        let keys = list
+            .iter()
+            .map(|k| AlgKey::parse(codec::bytes(k)?).map_err(|_| Error::Malformed("q key")))
+            .collect::<Result<Vec<_>, _>>()?;
+        Self::from_alg_keys(keys)
+    }
+
+    /// From algorithm-tagged keys (a joiner's device record key 7, ADR 0013 V10): `alg`
+    /// strictly ascending, one ML-DSA-65 and one X-Wing key among at most [`MAX_Q_KEYS`].
+    pub fn from_alg_keys(keys: Vec<AlgKey>) -> Result<Self, Error> {
+        if keys.is_empty() || keys.len() > MAX_Q_KEYS {
             return Err(Error::Malformed("q keys"));
         }
-        let mut keys: Vec<AlgKey> = Vec::with_capacity(list.len());
-        for k in list {
-            let k = AlgKey::parse(codec::bytes(k)?).map_err(|_| Error::Malformed("q key"))?;
-            if keys.last().is_some_and(|p| p.alg_code() >= k.alg_code()) {
-                return Err(Error::Malformed("q key order"));
-            }
-            keys.push(k);
+        if keys.windows(2).any(|w| w[0].alg_code() >= w[1].alg_code()) {
+            return Err(Error::Malformed("q key order"));
         }
         let has = |a: KeyAlg| keys.iter().any(|k| k.alg() == Some(a));
         if !has(KeyAlg::MlDsa65) || !has(KeyAlg::XWing) {

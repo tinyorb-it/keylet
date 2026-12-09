@@ -7,10 +7,72 @@
 
 use super::{UnlockedVault, engine_ms};
 use crate::Error;
-use keylet_crypto::{Kind, LocalQWraps, Lrk, aad, open, padding, peek_header, seal};
-use keylet_store::QKeyRow;
-use keylet_sync::qsync::QSync;
+use crate::welcome::{ExportRef, PwVerify, QWelcome, Welcome};
+use keylet_crypto::{
+    AdminKeyQ, AlgKey, DeviceId, KdfParams, KeyAlg, Kind, LocalQWraps, Lrk, RecoveryKey,
+    SealedKind, VaultId, VaultKey, XWingPublicKey, aad, open, open_sealed, padding, peek_header,
+    pw_verify_tag, seal, seal_to,
+};
+use keylet_store::{QKeyRow, QRecoveryRow};
+use keylet_sync::DeviceRecord;
+use keylet_sync::qchain::{ChainId, QKeys};
+use keylet_sync::qsync::{QSigner, QSync, SponsorMode};
+use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
+
+/// What a crossed sponsor sends its joiner (ADR 0013 V10).
+pub struct ChainSponsored {
+    /// The encoded version 2 [`Welcome`] (carries VKq and ASKq; goes only inside the sealed
+    /// pairing channel).
+    pub welcome: Zeroizing<Vec<u8>>,
+    /// The q-chain export the Welcome pins.
+    pub export: Zeroizing<Vec<u8>>,
+}
+
+impl core::fmt::Debug for ChainSponsored {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.write_str("ChainSponsored { [redacted] }")
+    }
+}
+
+/// `"keylet/v3/rk-wrap-q" ‖ vault_id ‖ chain_id ‖ device_id`: the context of a q-chain's
+/// Recovery seal of VKq (Sealed 0x13; CRYPTO §7.1 for the old chain's).
+fn aad_rk_wrap_q(vault_id: &VaultId, chain_id: &ChainId, device_id: &DeviceId) -> Vec<u8> {
+    [
+        b"keylet/v3/rk-wrap-q".as_slice(),
+        vault_id,
+        chain_id,
+        device_id,
+    ]
+    .concat()
+}
+
+/// `"keylet/v3/rk-admin-q" ‖ vault_id ‖ chain_id ‖ device_id`: the context of a q-chain's
+/// Recovery seal of ASKq (Sealed 0x15).
+fn aad_rk_admin_q(vault_id: &VaultId, chain_id: &ChainId, device_id: &DeviceId) -> Vec<u8> {
+    [
+        b"keylet/v3/rk-admin-q".as_slice(),
+        vault_id,
+        chain_id,
+        device_id,
+    ]
+    .concat()
+}
+
+/// The joiner's q-chain keys from its device record (ADR 0013 V10): the ML-DSA-65 key from
+/// key 7 (required: a record without it is an older Keylet) and the X-Wing key from key 7, or
+/// else the record's DKPK.
+fn joiner_qkeys(r: &DeviceRecord) -> Result<QKeys, Error> {
+    let mut keys: Vec<AlgKey> = r.ext.keys.clone();
+    if !keys.iter().any(|k| k.alg() == Some(KeyAlg::MlDsa65)) {
+        return Err(Error::JoinerOutdated);
+    }
+    if !keys.iter().any(|k| k.alg() == Some(KeyAlg::XWing)) {
+        keys.push(AlgKey::new(KeyAlg::XWing, &r.dkpk).map_err(|_| Error::InvalidWelcome)?);
+        keys.sort_by_key(AlgKey::alg_code);
+    }
+    QKeys::from_alg_keys(keys).map_err(|_| Error::JoinerOutdated)
+}
 
 const NAME: &[u8] = b"q_cutover";
 /// Pad floor of the sealed state.
@@ -83,5 +145,167 @@ impl UnlockedVault {
     /// Every q-chain's stored key re-wraps.
     pub fn q_keys(&self) -> Result<Vec<QKeyRow>, Error> {
         Ok(self.store.q_keys()?)
+    }
+
+    // ---- pairing (V10) ------------------------------------------------------------------------
+
+    /// Pairs `joiner` onto the q-chain this device sits on (ADR 0013 V10): checks the master
+    /// password, writes a q `device_add` under ASKq, and returns a version 2 Welcome (the chain
+    /// id, VKq, ASKq, the chain's Kit RPK if one counts, `pw_verify`) and the q-chain export it
+    /// pins. The chain's keys must have been handed to `q` ([`QSync::set_chain_keys`]); the
+    /// joiner's record must carry an ML-DSA-65 key ([`Error::JoinerOutdated`] otherwise). The
+    /// cutover state is saved before anything is returned.
+    pub fn sponsor_on_chain(
+        &mut self,
+        password: &str,
+        joiner: &DeviceRecord,
+        q: &mut QSync,
+        signer: &QSigner<'_>,
+    ) -> Result<ChainSponsored, Error> {
+        let mkey = self.check_password(password)?;
+        let c = match q.sponsor_mode() {
+            SponsorMode::Chain(c) => c,
+            SponsorMode::Refuse => return Err(Error::UpgradePending),
+            SponsorMode::Old => return Err(Error::InvalidWelcome),
+        };
+        let qkeys = joiner_qkeys(joiner)?;
+        let sp = q.sponsor(&joiner.device_id, &joiner.dpk, &qkeys, signer, engine_ms())?;
+        self.save_cutover(q)?;
+        let m = &self.meta;
+        let (genesis_id, genesis_dpk) = self.engine.genesis();
+        let welcome = Welcome::new_q(
+            m.vault_id,
+            VaultKey::from_bytes(*sp.vkq.expose()),
+            genesis_id,
+            genesis_dpk,
+            q.kit().map(|(_, rpk)| rpk),
+            PwVerify {
+                salt_pw: m.salt_pw,
+                params: KdfParams {
+                    m_kib: m.kdf_m,
+                    t: m.kdf_t,
+                    p: m.kdf_p,
+                },
+                tag: pw_verify_tag(&mkey, &m.vault_id),
+            },
+            ExportRef {
+                snapshot_id: sp.export_id,
+                len: sp.export.len() as u64,
+                sha256: Sha256::digest(&sp.export[..]).into(),
+            },
+            QWelcome {
+                chain_id: c,
+                ask: AdminKeyQ::from_bytes(sp.ask.expose(), &m.vault_id),
+            },
+        );
+        Ok(ChainSponsored {
+            welcome: welcome.encode(),
+            export: sp.export,
+        })
+    }
+
+    // ---- Recovery Kit (V6) --------------------------------------------------------------------
+
+    /// Commits a new Recovery Kit on the q-chain this device sits on (ADR 0013 V6, owner answer
+    /// 6). Phase two of CRYPTO §7.1: the caller made `rk` and showed its kit text, and the person
+    /// confirmed they saved it. Writes the `kit_set` under ASKq, seals VKq and ASKq to its RPK
+    /// (kept in `q_recovery`), voids the old chain's Kit (its wraps are dropped from the header)
+    /// and saves the cutover state. The chain's keys must be in `q`.
+    pub fn commit_q_kit(
+        &mut self,
+        q: &mut QSync,
+        signer: &QSigner<'_>,
+        rk: &RecoveryKey,
+    ) -> Result<(), Error> {
+        let (c, vkq, ask) = q
+            .chain_keys()
+            .ok_or(Error::Sync(keylet_sync::Error::NoAdminKey))?;
+        let rpk = rk.public_key();
+        q.set_kit(rpk.as_bytes(), signer, engine_ms())?;
+        let (vid, did) = (self.meta.vault_id, self.meta.device_id);
+        let mut pt = Zeroizing::new(Vec::with_capacity(36));
+        pt.extend_from_slice(vkq.expose());
+        pt.extend_from_slice(&0u32.to_be_bytes());
+        let row = QRecoveryRow {
+            chain_id: c,
+            rpk: rpk.as_bytes().to_vec(),
+            recovery_wrap: seal_to(
+                SealedKind::RecoveryVk,
+                &rpk,
+                &pt,
+                &aad_rk_wrap_q(&vid, &c, &did),
+            )?,
+            admin_rk_wrap: seal_to(
+                SealedKind::RecoveryAdmin,
+                &rpk,
+                ask.expose(),
+                &aad_rk_admin_q(&vid, &c, &did),
+            )?,
+        };
+        self.store.put_q_recovery(&row)?;
+        // Owner answer 6: the new Kit voids the old one.
+        let mut meta = self.meta.clone();
+        meta.recovery_wrap = None;
+        meta.admin_rk_wrap = None;
+        meta.rpk = None;
+        self.store.update_meta(&meta)?;
+        self.meta = meta;
+        self.save_cutover(q)
+    }
+
+    /// Opens the q-chain Recovery seals with `rk` (ADR 0013 V6): VKq and ASKq of the chain this
+    /// device sits on. Only a Kit that counts there opens anything: one whose maker has been
+    /// removed is void ([`Error::NoRecovery`]), as is a Kit of another chain or none. A Kit that
+    /// counts but isn't `rk` is [`Error::WrongRecoveryKey`]. Choosing a new password with these
+    /// keys is the app flow (step 3e).
+    pub fn open_q_recovery(
+        &self,
+        q: &QSync,
+        rk: &RecoveryKey,
+    ) -> Result<(ChainId, VaultKey, AdminKeyQ), Error> {
+        let c = q.cutover().current().ok_or(Error::NoRecovery)?;
+        let (_, counting) = q.kit().ok_or(Error::NoRecovery)?;
+        let row = self
+            .store
+            .q_recovery()?
+            .into_iter()
+            .find(|r| r.chain_id == c && r.rpk == counting)
+            .ok_or(Error::NoRecovery)?;
+        if rk.public_key().as_bytes() != row.rpk.as_slice() {
+            return Err(Error::WrongRecoveryKey);
+        }
+        XWingPublicKey::from_bytes(&row.rpk)?;
+        let (vid, did) = (self.meta.vault_id, self.meta.device_id);
+        let kp = rk.keypair();
+        let pt = open_sealed(
+            SealedKind::RecoveryVk,
+            &kp,
+            &row.recovery_wrap,
+            &aad_rk_wrap_q(&vid, &c, &did),
+        )
+        .map_err(|_| Error::WrongRecoveryKey)?;
+        let (vk, epoch) = pt.split_at(32);
+        if epoch != 0u32.to_be_bytes() {
+            return Err(Error::Corrupt);
+        }
+        let a = open_sealed(
+            SealedKind::RecoveryAdmin,
+            &kp,
+            &row.admin_rk_wrap,
+            &aad_rk_admin_q(&vid, &c, &did),
+        )
+        .map_err(|_| Error::WrongRecoveryKey)?;
+        let a: [u8; 32] = a.as_slice().try_into().map_err(|_| Error::Corrupt)?;
+        let ask = AdminKeyQ::from_bytes(&a, &vid);
+        let genesis = q
+            .cutover()
+            .chain(&c)
+            .and_then(|ch| ch.genesis())
+            .ok_or(Error::Corrupt)?;
+        if ask.public() != genesis.apk_q {
+            return Err(Error::Corrupt);
+        }
+        let vk: [u8; 32] = vk.try_into().map_err(|_| Error::Corrupt)?;
+        Ok((c, VaultKey::from_bytes(vk), ask))
     }
 }

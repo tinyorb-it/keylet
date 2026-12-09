@@ -242,6 +242,7 @@ If anything fails, the transaction rolls back and the vault stays as it was; the
 - `tag = HMAC-SHA256(HKDF-SHA256(ikm = MKey_S, salt = ∅, info = "keylet/v1/pw-verify", 32), vault_id)`.
 - It replaces CRYPTO §8.5's `device_list`: the device ops travel in the export and are checked against the genesis anchor in the Welcome. The export is pinned by length and hash, so the bulk transfer can use any transport. About 1.5 KB with an RPK, so it fits BLE.
 - It carries VK: zeroized on drop, `Debug` redacted.
+- **Version 2 (ADR 0013 V10, 2026-12-09):** the Welcome of a sponsor that has crossed to a q-chain: `{0: v=2, …, 2: 0, 3: VKq, 6: the chain's Kit RPK (if one counts), 8: pins the q-chain export (CRYPTO §6.7), 10: {0: chain_id, 1: ASKq}}`, never key 9. It pairs the joiner onto that chain only (a q `device_add`). A version above 2 is refused as "update this device first". The pairing bytes before the Welcome (§9: Hellos, commitment, SAS, the sealed record) are unchanged.
 
 **Sponsor** (`UnlockedVault::sponsor(password, joiner_record)`, after both users confirmed the emoji):
 1. Re-check the master password (Argon2 with this device's parameters). *Why:* a thief holding an unlocked device must not be able to add their own device; the same MKey gives the `tag` and opens `admin_wrap`, whose ASK signs the add (§5) and travels in the Welcome.

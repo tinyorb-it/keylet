@@ -1,14 +1,32 @@
 //! The Welcome: what a sponsor sends a joiner over the pairing channel (ADR 0003 §11).
+//!
+//! Version 2 (ADR 0013 V10, step 3d) is the Welcome of a sponsor that has crossed to a q-chain:
+//! key 3 is VKq at epoch 0, key 10 holds the chain id and ASKq, key 9 (the old ASK) is absent,
+//! and the export it pins is the q-chain export. A build from before step 3d rejects it as an
+//! unknown version; this build rejects any version above 2 with [`Error::WelcomeNewer`].
 
 use crate::Error;
 use keylet_cbor::Value;
 use keylet_crypto::{
-    AdminKey, DeviceId, KdfClass, KdfParams, VaultId, VaultKey, XWING_PK_LEN, XWingPublicKey,
-    derive_mkey, pw_verify_matches,
+    AdminKey, AdminKeyQ, DeviceId, KdfClass, KdfParams, VaultId, VaultKey, XWING_PK_LEN,
+    XWingPublicKey, derive_mkey, pw_verify_matches,
 };
+use keylet_sync::qchain::{ChainId, QKeys};
+use keylet_sync::qsync::QSync;
+use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
 
 const VERSION: i128 = 1;
+/// The Welcome of a crossed sponsor (ADR 0013 V10).
+const VERSION_Q: i128 = 2;
+
+/// What a version 2 Welcome adds (key 10): the q-chain the joiner lands on and its admin key.
+pub struct QWelcome {
+    /// The chain (`SHA-256` of its genesis body, which the export carries).
+    pub chain_id: ChainId,
+    /// ASKq. Zeroizes on drop.
+    pub(crate) ask: AdminKeyQ,
+}
 
 /// The largest export a Welcome may pin (256 MiB). The joiner checks `len` against this before
 /// fetching, so a transport can trust it to size a download without reading the export first.
@@ -56,6 +74,8 @@ pub struct Welcome {
     /// The admin signing key `ASK` (key 9), absent if the vault has no admin key. The joiner
     /// derives the vault's `APK` from it. Zeroizes on drop.
     pub(crate) admin: Option<AdminKey>,
+    /// Version 2 only: the q-chain and ASKq (key 10).
+    pub(crate) q: Option<QWelcome>,
 }
 
 impl core::fmt::Debug for Welcome {
@@ -104,7 +124,75 @@ impl Welcome {
             pw_verify,
             export,
             admin,
+            q: None,
         }
+    }
+
+    /// A version 2 Welcome (ADR 0013 V10): onto q-chain `q.chain_id`, with `vkq` at epoch 0.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn new_q(
+        vault_id: VaultId,
+        vkq: VaultKey,
+        genesis_id: DeviceId,
+        genesis_dpk: [u8; 32],
+        rpk: Option<Vec<u8>>,
+        pw_verify: PwVerify,
+        export: ExportRef,
+        q: QWelcome,
+    ) -> Self {
+        Self {
+            vault_id,
+            epoch: 0,
+            vk: vkq,
+            genesis_id,
+            genesis_dpk,
+            rpk,
+            pw_verify,
+            export,
+            admin: None,
+            q: Some(q),
+        }
+    }
+
+    /// The q-chain a version 2 Welcome pairs onto (`None` for the old chain's Welcome).
+    pub fn chain(&self) -> Option<&ChainId> {
+        self.q.as_ref().map(|q| &q.chain_id)
+    }
+
+    /// The joiner's side of a version 2 Welcome (ADR 0013 V10): checks the master password and
+    /// the pinned export, then starts the joiner's cutover state on the sponsor's chain
+    /// ([`QSync::join_sponsored`]: the genesis is the chain, ASKq gives its APKq, every record
+    /// verifies, a counting `device_add` makes `me` a member under `my_keys`). Making a vault
+    /// that lives on a q-chain only is step 3e; [`crate::Vault::join`] refuses such a Welcome.
+    pub fn join_chain(
+        &self,
+        password: &str,
+        me: DeviceId,
+        my_keys: &QKeys,
+        export: &[u8],
+        now_ms: u64,
+    ) -> Result<QSync, Error> {
+        let q = self.q.as_ref().ok_or(Error::InvalidWelcome)?;
+        if !self.check_password(password) {
+            return Err(Error::WrongPassword);
+        }
+        let e = &self.export;
+        if u64::try_from(export.len()).ok() != Some(e.len)
+            || Sha256::digest(export).as_slice() != e.sha256
+        {
+            return Err(Error::InvalidWelcome);
+        }
+        QSync::join_sponsored(
+            self.vault_id,
+            me,
+            &q.chain_id,
+            VaultKey::from_bytes(*self.vk.expose()),
+            AdminKeyQ::from_bytes(q.ask.expose(), &self.vault_id),
+            my_keys,
+            export,
+            now_ms,
+        )
+        .map_err(|_| Error::InvalidWelcome)
     }
 
     /// Whether the Welcome carries the admin signing key (key 9).
@@ -114,8 +202,9 @@ impl Welcome {
 
     /// Deterministic CBOR (ADR 0003 §11).
     pub fn encode(&self) -> Zeroizing<Vec<u8>> {
+        let version = if self.q.is_some() { 2 } else { 1 };
         let mut entries = vec![
-            kv(0, int(1)),
+            kv(0, int(version)),
             kv(1, bytes(&self.vault_id)),
             kv(2, int(u64::from(self.epoch))),
             kv(3, bytes(self.vk.expose())),
@@ -148,6 +237,15 @@ impl Welcome {
         if let Some(a) = &self.admin {
             entries.push(kv(9, bytes(a.expose())));
         }
+        if let Some(q) = &self.q {
+            entries.push(kv(
+                10,
+                Value::Map(vec![
+                    kv(0, bytes(&q.chain_id)),
+                    kv(1, bytes(q.ask.expose())),
+                ]),
+            ));
+        }
         let mut v = Value::Map(entries);
         let out = Zeroizing::new(keylet_cbor::encode(&v));
         v.zeroize();
@@ -175,9 +273,12 @@ impl Welcome {
             }
         }
         let get = |k: u64| lookup(top, k);
-        if get(0) != Some(&Value::Int(VERSION)) {
-            return Err(Error::InvalidWelcome);
-        }
+        let version = match get(0) {
+            Some(Value::Int(v @ (VERSION | VERSION_Q))) => *v,
+            // A newer sponsor's Welcome: say so (ADR 0013 V10's clear message).
+            Some(Value::Int(v)) if *v > VERSION_Q => return Err(Error::WelcomeNewer),
+            _ => return Err(Error::InvalidWelcome),
+        };
         let vault_id = fixed::<16>(get(1))?;
         let epoch = u32::try_from(uint(get(2))?).map_err(|_| Error::InvalidWelcome)?;
         let vk = Zeroizing::new(fixed::<32>(get(3))?);
@@ -228,6 +329,8 @@ impl Welcome {
         }
         let admin = match get(9) {
             None => None,
+            // A version 2 Welcome never carries the old chain's admin key.
+            Some(_) if version == VERSION_Q => return Err(Error::InvalidWelcome),
             Some(Value::Bytes(b)) if b.len() == 32 => {
                 let mut seed = Zeroizing::new([0u8; 32]);
                 seed.copy_from_slice(b);
@@ -235,6 +338,23 @@ impl Welcome {
             }
             Some(_) => return Err(Error::InvalidWelcome),
         };
+        let q = match (version, get(10)) {
+            (VERSION_Q, Some(Value::Map(qm))) => {
+                exact_keys(qm, 2)?;
+                let chain_id = fixed::<32>(lookup(qm, 0))?;
+                let ask = Zeroizing::new(fixed::<32>(lookup(qm, 1))?);
+                Some(QWelcome {
+                    chain_id,
+                    ask: AdminKeyQ::from_bytes(&ask, &vault_id),
+                })
+            }
+            (VERSION_Q, _) => return Err(Error::InvalidWelcome),
+            // Version 1: keys >= 10 are reserved and ignored, as before.
+            _ => None,
+        };
+        if q.is_some() && epoch != 0 {
+            return Err(Error::InvalidWelcome);
+        }
         Ok(Self {
             vault_id,
             epoch,
@@ -245,6 +365,7 @@ impl Welcome {
             pw_verify,
             export,
             admin,
+            q,
         })
     }
 

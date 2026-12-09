@@ -1,6 +1,6 @@
 # ADR 0013 — Post-quantum hardening
 
-Status: **Accepted with changes, per phase (independent review 2026-12-07, see the last section).** Phase 1: **built 2026-12-07** with fixes B1–B2 (see "Phase 1 build notes" at the end). Phase 2: **built 2026-12-07** with fix B3 (see "Phase 2 build notes" at the end). Phase 3: **not approved to build** (independent re-check of §4.4, 2026-12-07, see "Re-check of §4.4" at the end): the spike's S5–S7 admin-chain rules were circular and let admin forgeries continue past the first rotation; blocking fixes C1–C10 are written into §4.4, and the build waits for the registry model test P3-13 in the spike, a focused re-check of C4–C5, and the owner's answer to O5. *(2026-12-07: O5 answered. The P3-13 model is built, see "Registry model results (P3-13)" at the end: it forced fixes M1–M17 into §4.4, two counterexample classes are still open, and Phase 3 still needs the focused C4–C5 re-check, now covering M1–M17, and the owner's answers to O6–O8.)* *(2026-12-08: O6–O8 answered; P3-13 passes 400 000 cases on four seeds after X1 was fixed (M18, M19) and compaction and the C9 wipe path were modelled (M20). Phase 3 still needs only the focused re-check of C4–C5 and M1–M20, and the owner's call on the new residual risk R13.)* **2026-12-08, final re-check: Phase 3 is still not approved to build.** A quantum forger alone could undo the first rotation (X2–X4); blocking fixes M22, M23 and "C8 as written" are in §4.4 and the model, but they open a downgrade (X5) that is not fixed yet. The build waits for an X5 rule, ≥ 100 000 cases on three seeds with the stronger forger, a short re-check of M22–M23, and the owner's answer to O9; the owner's R13 rule was tested and not adopted (see "Final re-check, 2026-12-08" at the end). Timings on a real phone are still owed (P3-10). Phase 4: **approved to build** after its spike, with fix B8. Phase 5: **approved to build**. Design only, no product code. Builds on CRYPTO §3–§10 and §14 Q1 (why X-Wing), ADR 0003 (§5 admin key, §9 pairing, §11 Welcome, §12 rotation, §14 mailbox), ADR 0006/0007 (extension channel), ADR 0008 (device ops, control messages) and ADR 0009 (Agent Bridge).
+Status: **Accepted with changes, per phase (independent review 2026-12-07, see the last section).** Phase 1: **built 2026-12-07** with fixes B1–B2 (see "Phase 1 build notes" at the end). Phase 2: **built 2026-12-07** with fix B3 (see "Phase 2 build notes" at the end). Phase 3: **not approved to build** (independent re-check of §4.4, 2026-12-07, see "Re-check of §4.4" at the end): the spike's S5–S7 admin-chain rules were circular and let admin forgeries continue past the first rotation; blocking fixes C1–C10 are written into §4.4, and the build waits for the registry model test P3-13 in the spike, a focused re-check of C4–C5, and the owner's answer to O5. *(2026-12-07: O5 answered. The P3-13 model is built, see "Registry model results (P3-13)" at the end: it forced fixes M1–M17 into §4.4, two counterexample classes are still open, and Phase 3 still needs the focused C4–C5 re-check, now covering M1–M17, and the owner's answers to O6–O8.)* *(2026-12-08: O6–O8 answered; P3-13 passes 400 000 cases on four seeds after X1 was fixed (M18, M19) and compaction and the C9 wipe path were modelled (M20). Phase 3 still needs only the focused re-check of C4–C5 and M1–M20, and the owner's call on the new residual risk R13.)* **2026-12-08, final re-check: Phase 3 is still not approved to build.** A quantum forger alone could undo the first rotation (X2–X4); blocking fixes M22, M23 and "C8 as written" are in §4.4 and the model, but they open a downgrade (X5) that is not fixed yet. The build waits for an X5 rule, ≥ 100 000 cases on three seeds with the stronger forger, a short re-check of M22–M23, and the owner's answer to O9; the owner's R13 rule was tested and not adopted (see "Final re-check, 2026-12-08" at the end). **2026-12-09: two options for Phase 3.** (a) The gradual migration above, still blocked on X5. (b) A **clean cutover**: one master-password step starts a new post-quantum-only chain; see "Phase 3 alternative: clean cutover" at the end, with its model passing 100,000 cases on each of three seeds. The design recommends (b). **Neither is approved to build**: an independent review of the cutover comes next, then the owner's answers to its Q1–Q7. Timings on a real phone are still owed (P3-10). Phase 4: **approved to build** after its spike, with fix B8. Phase 5: **approved to build**. Design only, no product code. Builds on CRYPTO §3–§10 and §14 Q1 (why X-Wing), ADR 0003 (§5 admin key, §9 pairing, §11 Welcome, §12 rotation, §14 mailbox), ADR 0006/0007 (extension channel), ADR 0008 (device ops, control messages) and ADR 0009 (Agent Bridge).
 
 ## 1. Goal and the two kinds of quantum threat
 The owner wants Keylet to be as safe as it can be against future quantum computers, and above all against **"record now, decrypt later"**: someone stores Keylet traffic or server data today and opens it once a large quantum computer exists. Vault data must stay secret for decades.
@@ -788,3 +788,251 @@ Written into §4.4 ("O8 rule for the Devices screen"): the warning lists the tip
 **Phase 3 is not approved to build.** C4–C5 hold as designed, and M1–M20 are needed, but they weren't enough: era 0 was never closed after the first rotate, and two loosely worded rules ("a rotated key", "an add's `DPK_pq`") let a quantum forger alone undo the first rotation. M22, M23 and C8 as written close those (tests 10, 13 and 18). Open: X5 (a downgrade M23 opens), then ≥ 100 000 cases on three seeds with the stronger forger, and a short re-check of M22–M23 and the X5 fix. R13: the owner's stricter rule was tested and isn't adopted; R13 stays accepted. Owner: O9.
 
 **Owner decisions, 2026-12-09:** Phase 3 direction changes: design a **clean cutover** (one-time "upgrade the vault": once every device runs the new version, one master-password entry starts a fresh PQ-only chain; devices still on the old version pair again) as an alternative to the gradual migration, checked against the same model, then compare. O9 accepted (R14: a racing honest removal can undo the first rotation; automatic re-rotation at the next password unlock with a "post-quantum protection paused" message). R13 stays accepted as reworded.
+
+## Phase 3 alternative: clean cutover (design, 2026-12-09)
+The owner asked on 2026-12-09 for this design, to be weighed against the gradual migration (§4.4 with C1–C10 and M1–M23). It's checked by its own model in `spikes/0013/cutover-model/`. It is **not approved to build**: an independent review comes next.
+
+**The idea.** The gradual design keeps one chain and changes the rules mid-way: eras, pins, a first rotation, a switch, and `s_X` per author. Every hole so far (X1–X5) sits in that hand-over. The cutover hands nothing over. Once every active device runs the new version, one master-password entry starts a **new chain**. That chain is post-quantum from its first record. It has:
+- a new hybrid admin key ASKq (0x03, Ed25519 + SLH-DSA-128s);
+- a fresh ML-DSA-65 key per device (O1: a fresh ξ);
+- a new vault key VKq (O2);
+- a new mailbox, and a new `chain_id`.
+
+The old chain is closed. Its records never change the new chain's state again. A device that didn't make it across pairs again (pairing v2, whose Welcome is post-quantum).
+
+### CU1. Starting the cutover (the "genesis")
+- **Who can start it.** Any active device on the new version, at a master-password unlock. On Apple, quick unlock wraps VK‖epoch, not LUK, so the master password must be typed, not just Touch ID. The app offers "Upgrade vault protection" when every active device in its view reports caps ≥ 3. The owner confirms the device list it shows. The device then:
+  - makes ASKq, VKq and a random `chain_id`;
+  - writes a `q_genesis` signed with ASKq (0x03) and its own ML-DSA key (0x02).
+- **What the genesis holds:**
+  - `chain_id`, `hlc`, author;
+  - the **invite list**: every active device in the author's old view;
+  - the author's **snapshot**: its old-view vault state, one time;
+  - the old-chain **removal records** behind every device it leaves out, embedded so others can check them (CU6).
+- **Invites.** Each invitee gets a payload, sealed to its DKPK with X-Wing. Inside: a fresh `salt_q` (Argon2 parameters floored, as in a password change) and the password-derived wraps of ASKq and VKq. This is the same machinery as a password change or `admin_rotate` (ADR 0003 §13).
+- **K1 (found by the model).** Invites are stand-alone, content-addressed objects in the old mailbox. They are **not** old-chain ops: a forged record taken first at that seq would otherwise hide the invite on some replicas, and the chains would split.
+- **Preconditions (caps ≥ 3, a hybrid key proof) are UX gates, not security inputs.** The brief asked how to make them unforgeable. They don't need to be. A forger who fakes caps can only make the button appear early: it can't open any wrap without the password. The security rests on the password plus each device's existing DKPK (X-Wing, already post-quantum since Phase 2).
+
+### CU2. Joining the new chain (each device, one password entry)
+A device opens its invite with the master password. Opening it proves the author knew the password: a quantum forger without the password can't make a wrap that opens. The device then writes an **enrolment** record that binds its new ML-DSA key. The record carries:
+- an `HSig` 0x02 whose Ed25519 half is under the device's existing DPK. That links its identity: a thief without that device's DSK can't enrol in its name;
+- an ML-DSA half under the fresh ξ;
+- a 0x03 signature under ASKq. A forger can't make one, because ASKq is reachable only through the password.
+
+A fresh DKPK at enrolment is recommended (owner question Q4).
+
+**Alternatives weighed (UX against security):**
+
+| Way to bind each device's ML-DSA key | Security | UX |
+|---|---|---|
+| **(a) Password on each device** (chosen) | Needs the password, and the device's own Ed25519 key for identity. Nothing can be forged without both. No bind race (R3 and R11 gone). | Type the master password once on each device, within 90 days. Most users unlock with the password now and then anyway; the app nags. |
+| (b) Countersigned commitments: each device publishes its ML-DSA key under Ed25519 beforehand, and the genesis lists them | The commitment is classical. A forger who acts first pins its own key. That brings back R11 and needs the gradual design's pins. | No extra step. |
+| (c) Re-pair every device (QR scan, pairing v2) | Strongest: a fresh post-quantum Welcome for every device. | Phone in hand next to every device. Heavy for 3+ devices. |
+
+**Recommendation: (a), with (c) as the fallback** for any device that doesn't join within 90 days or is offline.
+
+### CU3. Membership rules on the new chain
+The ADR 0003 §5 registry, unchanged except for these points:
+- The genesis is the anchor, and every invitee is an anchor member.
+- A device's key comes from its own enrolment. Two different enrolments mean no key (C8).
+- Knownness has no cutoffs (M15).
+- Removes count whoever wrote them and whenever. Everything else uses the strict cutoff.
+- Only 0x02 and 0x03 signatures are accepted, from the first record. There is nothing to switch, so there is no downgrade (X5 can't exist).
+- No admin-key rotation on the new chain. Rotating means running the cutover again ("Reset vault keys", Q2).
+
+### CU4. Bringing removals across
+At enrolment, a device re-issues its own honest old-chain removals into the new chain (cutoff 0, origin `Old`). Non-members are included, so a removal made just before the cutover still holds.
+
+### CU5. Content crosses only under its own author
+- At first enrolment a device carries only **its own** old records.
+- When moving between new chains, it carries its own new-chain records, plus its own snapshot if it authored the chain it leaves.
+- Other devices' old records enter only through the author's snapshot.
+
+So a forged edit can enter a new chain only if the author already held it before its own cutover (R1 legacy, below), never later.
+
+### CU6. List check (continuous, part of eligibility)
+Every device that is in the device's old view, or in the invite list of any chain it opened, must meet one of these:
+- it is invited;
+- it is removed in some chain the device opened;
+- its omission is explained by a removal embedded in the genesis.
+
+So a thief can't start a chain that quietly leaves honest devices out.
+
+**CU6b.** While a device hasn't crossed yet, it treats a chain as ineligible if that chain's author is removed in its own old view. At its first crossing, it publishes every removal in its old view as **Taint** records. A Taint removes no one: it only lowers chains written by the tainted device to fallback rank. It keeps one device's old knowledge ("X was removed") from being lost when it crosses.
+
+### CU7. More than one chain at once (concurrent cutovers)
+Two devices can start a cutover at the same moment, or the thief can start one.
+- **Order.** Chains are ordered by `(hlc, author, chain_id)`. A device sits on the highest-ranked eligible chain it opened, compared by (level, order).
+- **Levels:**
+  - 2: preferred;
+  - 1: fallback, if the author is only tainted;
+  - 0: out, if the list check fails, the author is removed outside this chain, or the author is removed natively with cutoff 0.
+- **Moving.** Moving to another chain is a password entry: the device carries its own records (CU5) and its removals (CU4, CU8).
+- **Devices that never move:**
+  - a device that sees its own removal anywhere stays put and never starts a chain;
+  - a tainted device never starts a chain.
+- **Re-cut.** If no eligible chain is left (for example its author was removed), an active device that has crossed starts a new chain at its next password entry. The snapshot is its current new-chain state, without the old snapshot if that chain's author was tainted. A device that hasn't crossed starts one from its old view.
+
+### CU8. Relaying removals
+Every device re-issues every removal or Taint it knows into every chain it has opened, enrolling there first if needed. That includes its own removal, and removed devices relay too. A removal native to a chain, learned through another chain, is relayed back with its own cutoff. So a removal written in one chain reaches a device sitting in another.
+
+### CU9. Provenance of new-chain edits
+Re-cut snapshots and carries keep each edit's original author. If that author is removed with cutoff 0 on the new chain, its edits are void there too, so a re-cut can't launder a removed thief's edits. Old-chain edits in a snapshot are judged by old-chain cuts.
+
+### Closing the old chain; old records afterwards
+- **For a crossed device.** Once it has crossed, no old-chain record changes its new-chain state. It still receives old records, but uses them only to find invites (K1) and for the list check (CU6).
+- **Old records.** They stay readable as history, read-only. Q5 asks how long to keep them.
+- **Pending removals and wipes.** For a device left behind, the remove and wipe are also written on the old chain (Ed25519, as in Phase 2), so a never-updated build still obeys. A device that hasn't crossed honours an old-chain wipe only until it sees an invite. After that, only a wipe on the new chain (0x02/0x03) counts. So a quantum forger can't wipe a device that is mid-cutover.
+- **Concurrent cutovers:** CU7.
+
+### Devices left behind
+- **Offline.** The invite waits in the old mailbox (90-day expiry). It joins with a password entry when it comes back. After expiry it must re-pair.
+- **Never updated.** It can't read the invite. It shows as "Needs an update" and must re-pair after updating. Its own old-chain edits after the cutover are lost unless it updates and crosses within the window (it carries its own records, CU5). Its removals don't count unless the author's genesis embedded them (R12′).
+- **Removed.** It isn't invited. It gets the remove and wipe on the old chain as today (ADR 0008). Late removes by a removed device whose cutover the target never sees are lost (R12″).
+- **Wipe.** Wipe-pending delivery to removed devices stays on the old mailbox (ADR 0008).
+
+### Server and mailbox
+- **New mailbox.** Derived from VKq with a v3 label and the `chain_id` (ADR 0003 §14 machinery, new label). Segments carry `HSig` 0x02.
+- **Old mailbox.** Serves invites to pending devices. It retires through the 90-day expiry once every invitee has enrolled or been removed.
+- **Storage.** The server sees a second mailbox for up to 90 days: during the window, about 2× one vault's ops plus one snapshot per chain (usually one). New-chain ops are ~8.4× larger (measured: 3,374-byte `HSig` 0x02).
+- **Bandwidth.** One snapshot per chain plus one carry per device, once.
+- **The server learns** that a cutover happened, which it could already infer.
+
+### Threat analysis
+- **Quantum forger before the cutover (R1 premise, unchanged).** It can forge anything on the old chain, as today. What it planted before a device crosses can still cross:
+  - a forged edit the author held goes into its snapshot;
+  - a forged removal held before crossing can leave an honest device out of the genesis, or taint an honest author.
+
+  This is **R1 legacy**. The cure is the ADR's premise: do the cutover before such a machine exists. A device left out this way re-pairs or is re-invited by the next re-cut.
+- **During the cutover.** The forger can:
+  - send fake invites (refused: no wrap opens without the password);
+  - forge caps (only the button shows);
+  - forge old removals and wipes (they no longer count after crossing; a pending device ignores wipes once it holds an invite);
+  - forge old records at the invite's slot (K1 makes this harmless).
+
+  It can't enrol (no ASKq) and can't bind a key for a device (the enrolment needs the password). **R3 and R11 are gone.**
+- **After the cutover.** Every new-chain record needs 0x02 or 0x03. Old records don't affect crossed devices. The model checks that the forger's device is never a member, never signs and never makes a device leave the new chains, and that forged edits count only via a pre-crossing snapshot (R1 legacy).
+- **Weak-password note.** Breaking an old recorded pairing gives `pw_verify` (R4). That is an offline test of the master password, so a forger who also guesses a weak password is a "thief" below. That isn't new.
+- **Thief with the password (insider, as ADR 0003 §5).**
+  - It can start a chain at the highest rank, but the list check (CU6) forces it to invite everyone. Each device still enrols under its own Ed25519 key.
+  - It can remove honest devices. Removes count whoever writes them, as today.
+  - It can write edits until it's removed.
+  - A removed thief keeps ASKq (O6) and can only sign late removes, which is the denial-of-service limit of ADR 0003.
+  - It can vouch for forged edits, which is the same as writing them.
+
+| Risk | Under the cutover |
+|---|---|
+| R1 pre-quantum window | **Changed.** It ends for each device when it crosses, not when a switch arrives. What it held before is carried (R1 legacy). |
+| R2 irreversible effects | **Same window.** Effects taken before crossing stay. |
+| R3 bind race | **Gone.** Binding needs the password. |
+| R4 old recorded pairings | **Narrowed.** VKq is fresh, so an old pairing gives only the old VK, plus `pw_verify` (offline guess). |
+| R5 unaudited PQ crates, R6 Recovery Key | **Unchanged.** |
+| R7 starving an old device | **Narrowed** to devices that haven't crossed (old mailbox, 90 days). |
+| R8 forgeries a lagging replica took first | **Gone on the new chain**. Before crossing, part of R1 legacy. |
+| R9 removed devices that never bound | **Changed.** No bind exists. A removed device's wipe report goes to the old mailbox as today. |
+| R10 taint window | **Changed.** No admin rotation on the new chain. A removed device keeps ASKq (O6); late removes only. |
+| R11 bind race for a silent device | **Gone.** |
+| R12 removals by never-upgraded devices | **Changed.** Lost unless embedded by the author (R12′). New, rare: R12″, a late remove by an already-removed device whose target never sees its chain. |
+| R13 a member switches early | **Changed.** A thief can start the cutover early. Never-updated devices are left out and re-pair. The list check stops it leaving out updated ones. |
+| R14 the first rotation undone | **Gone.** There is no first rotation. A chain whose author is removed is re-cut at the next password entry. |
+| X1–X4 | **Gone.** No eras, pins or `s_X`. |
+| X5 downgrade | **Gone.** The new chain has no Ed25519-only mode to fall back to. |
+
+**New residuals:**
+- **N1. A forged-taint split.** A forged old removal held before crossing can taint an honest author, so devices fall back to another chain. The model shows they still converge on one main chain. A device can end up excluded (R1 legacy notes), and the Devices list shows it with "Re-invite".
+- **N2. A password entry on every device.**
+- **N3. The removed thief races the re-cutters.** A removed thief can remove every honest device that tries to re-cut. This is the O6 denial-of-service limit. The model allows it as a note; it didn't occur in 300,000 cases.
+
+### Model results (`spikes/0013/cutover-model/`)
+**Setup.**
+- Actors: the registry model's quantum forger (any old record under any name and seq, and fake invites) and a thief insider (all nine actions, including chains with any invite list, hlc max and a malicious snapshot, and slot equivocation).
+- 2–5 devices, 10–59 steps per case. Properties are checked per step and at quiescence:
+  - **P1** convergence;
+  - **P2** removal permanence;
+  - **P3** removed devices and the admin key;
+  - **P4** no downgrade;
+  - **P5** a holder exists;
+  - **P6** forgeries never count after crossing.
+
+**Results.**
+- **100,000 cases with no failure on each of seeds 1, 2 and 3.**
+- Per 100,000 cases (seed 1; seeds 2–3 within 1%):
+  - 77,784 reached a cutover;
+  - 37,955 had concurrent honest chains;
+  - 21,443 had a thief chain;
+  - 22,938 needed a re-cut;
+  - 47,719 had a device move between chains;
+  - 94,547 had forgeries.
+- Notes (accepted limits, seed 1):
+
+  | Note | Count |
+  |---|---|
+  | R1 legacy: forged edit in a pre-cutover snapshot | 15,632 |
+  | R1 legacy: device left out by a pre-cutover forgery | 11,201 |
+  | R12′ | 988 |
+  | R12″ | 4 |
+  | Thief removed an honest device | 5,450 |
+  | Thief removed or left out a device | 1,623 |
+  | Thief vouched for a forged edit | 2,278 |
+  | Divergence under thief equivocation (ADR 0003 trust limit) | 181 |
+  | Removed device still holds ASKq (O6) | 34,561 |
+  | Fake invites refused | 65,591 |
+
+**What the model found.** Each was a rule gap, now part of the design:
+- **K1.** Invites as old-chain ops were hidden by a forgery at their slot.
+- **CU4.** Non-member removals were lost.
+- **CU5.** Carrying others' content let a forged edit in after crossing.
+- **CU6 / CU6b.** A thief chain captured devices; a device's old knowledge was lost at crossing.
+- **CU7 levels.** A taint-only exclusion stranded devices.
+- **"Removed devices never move or re-cut."** Without this, re-cut loops occurred.
+- **CU8.** A removal was stuck in a chain the target can't open, and a native removal learned elsewhere wasn't relayed back.
+- **CU9.** A re-cut laundered a removed thief's edits.
+
+**Ablation.** Each rule switched off fails a property within 100,000 cases on seed 1 or 2:
+
+| Rule switched off | Fails at case | Property that fails |
+|---|---|---|
+| K1 | 111 | P1 |
+| CU5 | 31 | P6 |
+| CU4 | 7 | P2 |
+| CU7 re-cut | 5 | P5 |
+| CU7 eligibility | 32,323 | P2 |
+| CU6 | 32,323 | P2 |
+| CU6b | 43,379 | P2 |
+
+The model is abstract (no cryptography). Several properties hold partly by construction, such as "no wrap opens without the password". Its value is the concurrency. **Not modelled:**
+- mailbox segments and expiry;
+- purge (ADR 0010);
+- Recovery;
+- wipe execution;
+- items beyond add-only edits.
+
+### Side by side
+
+| | Gradual (§4.4 + C1–C10, M1–M23) | Clean cutover (CU1–CU9, K1) |
+|---|---|---|
+| Security against the quantum forger | Safe after the switch reaches a device, once X5 is fixed. Eras, pins and `s_X` keep Ed25519-only history live. | Safe for a device from its crossing. Old-chain records never count again. No downgrade path exists. |
+| Thief with the password | ADR 0003 limit, plus R13 and R14. | ADR 0003 limit, plus N3. A list check stops selective chains. |
+| Open holes | X5 open. Each review found new ones (X1–X5). | None open in the model. Not yet independently reviewed. |
+| Rules | About 45: §4.4 S4–S8, C1–C10, M1–M23, switch application, R13/R14 handling. | 11: CU1–CU9, K1, CU6b, on top of ADR 0003 §5 unchanged. |
+| Model | 400,000 cases, but X5 failing. | 300,000 cases (3 seeds), none failing. Every rule shown needed. |
+| UX | Invisible. No step for the user. | One "Upgrade vault protection" step, then the master password once on each device. Offline or old devices re-pair. |
+| Build effort (rough) | Large: era and pin logic through the registry, the switch, compaction rules (M20), plus X5. | Medium: genesis and invite objects, enrolment, Taint/relay/re-cut, a v3 mailbox label, a read-only archive view. The registry is reused as-is. |
+| What's lost | Nothing visible. | Continuous history: the old chain becomes a read-only archive. O3 admin rotation becomes "Reset vault keys" (a re-cut). Edits by devices that never cross. Old removals by never-crossing devices that the author didn't hold (R12′). |
+
+### Recommendation
+**Build the clean cutover instead of the gradual Phase 3**, after an independent review of this section and the model:
+- it removes the whole class the gradual design keeps failing on (handing one chain from classical to post-quantum rules);
+- it has a quarter of the rules;
+- every rule is shown necessary.
+
+Its costs are a one-time password entry on each device and a read-only archive. Both seem acceptable for a password manager whose owner wants maximum security. Keep Phases 1, 2, 4 and 5 as they are. Phase 2's X-Wing DKPK and pairing v2 are what make the cutover's invites and re-pairing post-quantum.
+
+### Questions only the owner can answer
+1. **Q1. The password on every device (option a), with re-pairing as the fallback?** Or re-pair every device (c), the strongest but heaviest option?
+2. **Q2. Drop O3's admin-key rotation** in favour of "Reset vault keys" (running the cutover again, a password entry on each device)?
+3. **Q3. Window length.** How long may a device stay uncrossed before it must re-pair? Recommend 90 days, matching mailbox expiry.
+4. **Q4. A fresh DKPK at enrolment?** Recommend yes. It costs nothing extra in UX.
+5. **Q5. Old-chain archive.** Keep it read-only forever, for N months, or offer "export and delete"?
+6. **Q6. A new Recovery Kit with the cutover?** The new VKq needs a new Recovery wrap anyway. Recommend prompting for a new kit, with the old kit void.
+7. **Q7. Accept N1–N3?** N1 is a forged-taint split from pre-cutover forgeries (R1 premise). N2 is a password on every device. N3 is the removed-thief race against re-cutters (O6).

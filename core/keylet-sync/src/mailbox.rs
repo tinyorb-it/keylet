@@ -4,9 +4,10 @@
 
 use crate::{Error, VersionVector, codec, ring::KeyId};
 use keylet_cbor::Value;
+use keylet_crypto::agility::{sig_label, sign_device_hybrid, verify_block_pq};
 use keylet_crypto::{
-    DeviceId, ED25519_PK_LEN, ED25519_SIG_LEN, Kind, Olk, VaultId, aad, open, padding, seal,
-    verify_strict,
+    DeviceId, DeviceKeys, DevicePqKey, ED25519_PK_LEN, ED25519_SIG_LEN, Kind, Olk, PolicyState,
+    SigAlg, SigBlock, SigObject, VaultId, aad, open, padding, seal, verify_strict,
 };
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -228,6 +229,164 @@ pub fn open_segment(
         v2,
         message: sig_message(plain),
         sig,
+    })
+}
+
+// ---- segment v3 (clean cutover, ADR 0013 step 3a) ----------------------------------------
+
+/// Segment version 3: a q-chain segment, signed with an `HSig` 0x02 block.
+pub const SEG_VERSION_Q: u64 = 3;
+const HSIG_DEVICE_LEN: usize = crate::qchain::HSIG_DEVICE_LEN;
+
+/// A q-chain segment: records and control messages together (either list may be empty).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QSegment {
+    /// The writing device.
+    pub writer: DeviceId,
+    /// The writer's version vector on this chain.
+    pub vv: VersionVector,
+    /// Records (q-op records).
+    pub records: Vec<Vec<u8>>,
+    /// Control messages.
+    pub controls: Vec<Vec<u8>>,
+}
+
+/// A v3 segment that opened and decoded; [`OpenedQSegment::verify`] checks the writer's block.
+#[derive(Clone, Debug)]
+pub struct OpenedQSegment {
+    /// The segment content (writer claimed, not yet verified).
+    pub segment: QSegment,
+    plain: Vec<u8>,
+    block: SigBlock,
+}
+
+impl OpenedQSegment {
+    /// True if the writer's q-chain keys signed this segment (both halves).
+    pub fn verify(&self, signer: &crate::qchain::QSignerKeys) -> bool {
+        verify_block_pq(
+            SigObject::MailboxSegment,
+            PolicyState::PqRequired,
+            sig_label::SEGMENT,
+            &self.plain,
+            &signer.dpk,
+            Some(&*signer.mldsa),
+            &self.block,
+        )
+        .is_ok()
+    }
+}
+
+fn plain_value_q(vault_id: &VaultId, chain_id: &[u8; 32], key: KeyId, seg: &QSegment) -> Value {
+    let list = |l: &[Vec<u8>]| Value::Array(l.iter().cloned().map(Value::Bytes).collect());
+    Value::Map(vec![
+        (Value::Int(0), codec::int_value(SEG_VERSION_Q)),
+        (Value::Int(1), Value::Bytes(vault_id.to_vec())),
+        (Value::Int(2), codec::int_value(u64::from(key.0))),
+        (Value::Int(3), Value::Bytes(key.1.to_vec())),
+        (Value::Int(4), Value::Bytes(seg.writer.to_vec())),
+        (Value::Int(5), seg.vv.to_value()),
+        (Value::Int(6), list(&seg.records)),
+        (Value::Int(7), list(&seg.controls)),
+        (Value::Int(8), Value::Bytes(chain_id.to_vec())),
+    ])
+}
+
+/// Seals a v3 segment: `{0: 3, 1: vault_id, 2: epoch, 3: commit, 4: writer, 5: vv, 6: [record],
+/// 7: [control], 8: chain_id}` ‖ `HSig 0x02` over it under `"keylet/v2/mb-seg-sig"`, padded and
+/// sealed as Envelope 0x09 like v1. A reader from before step 3a takes the last 64 bytes as an
+/// Ed25519 signature, fails to decode the rest and drops the segment.
+#[allow(clippy::too_many_arguments)]
+pub fn seal_segment_v3(
+    olk: &Olk,
+    vault_id: &VaultId,
+    chain_id: &[u8; 32],
+    key: KeyId,
+    seg: &QSegment,
+    keys: &DeviceKeys,
+    pq: &DevicePqKey,
+) -> Result<Vec<u8>, Error> {
+    if seg.controls.len() > MAX_CONTROLS {
+        return Err(Error::Malformed("controls"));
+    }
+    let plain = keylet_cbor::encode(&plain_value_q(vault_id, chain_id, key, seg));
+    let block = sign_device_hybrid(sig_label::SEGMENT, &plain, keys, pq)?;
+    let mut signed = Zeroizing::new(plain);
+    signed.extend_from_slice(&block.to_bytes());
+    let padded = padding::pad(&signed, PAD_FLOOR);
+    let wire = seal(
+        Kind::MailboxSegment,
+        olk,
+        key.0,
+        &padded,
+        &aad::mailbox_segment(vault_id, key.0),
+    )?;
+    if wire.len() > MAX_SEGMENT {
+        return Err(Error::Malformed("segment size"));
+    }
+    Ok(wire)
+}
+
+/// Opens and strictly decodes a v3 segment of `chain_id`. Anything but a version-3 segment of this
+/// vault, chain, epoch and commit, signed with an 0x02 block, rejects the whole segment.
+pub fn open_segment_v3(
+    olk: &Olk,
+    vault_id: &VaultId,
+    chain_id: &[u8; 32],
+    key: KeyId,
+    wire: &[u8],
+) -> Result<OpenedQSegment, Error> {
+    if wire.len() > MAX_SEGMENT {
+        return Err(Error::Malformed("segment size"));
+    }
+    let padded = open(
+        Kind::MailboxSegment,
+        olk,
+        key.0,
+        wire,
+        &aad::mailbox_segment(vault_id, key.0),
+    )?;
+    let signed = padding::unpad(&padded, PAD_FLOOR)?;
+    let split = signed
+        .len()
+        .checked_sub(HSIG_DEVICE_LEN)
+        .ok_or(Error::Malformed("segment"))?;
+    let (plain, blk) = signed.split_at(split);
+    let block = SigBlock::parse(blk).map_err(|_| Error::Malformed("segment signature"))?;
+    if block.alg() != SigAlg::Ed25519MlDsa65 {
+        return Err(Error::Malformed("segment signature"));
+    }
+    let v = keylet_cbor::decode(plain)?;
+    if keylet_cbor::encode(&v) != plain {
+        return Err(Error::Malformed("segment"));
+    }
+    let f = codec::exact_map(&v, 9)?;
+    if codec::int(f[0])? != SEG_VERSION_Q
+        || codec::array::<16>(f[1])? != *vault_id
+        || codec::int(f[2])? != u64::from(key.0)
+        || codec::array::<32>(f[3])? != key.1
+        || codec::array::<32>(f[8])? != *chain_id
+    {
+        return Err(Error::Malformed("segment header"));
+    }
+    let list = |v: &Value| -> Result<Vec<Vec<u8>>, Error> {
+        codec::items(v)?
+            .iter()
+            .map(|r| codec::bytes(r).map(<[u8]>::to_vec))
+            .collect()
+    };
+    let controls = list(f[7])?;
+    if controls.len() > MAX_CONTROLS {
+        return Err(Error::Malformed("controls"));
+    }
+    Ok(OpenedQSegment {
+        segment: QSegment {
+            writer: codec::array::<16>(f[4])?,
+            vv: VersionVector::from_value(f[5])?,
+            records: list(f[6])?,
+            controls,
+        },
+        plain: plain.to_vec(),
+        block,
     })
 }
 

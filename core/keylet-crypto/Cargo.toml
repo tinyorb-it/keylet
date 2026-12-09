@@ -29,7 +29,16 @@ thiserror = "=2.0.21"
 # HPKE with the X-Wing KEM (CRYPTO §2, §4, §14 Q1). No DHKEM/NIST/AES: only what suite 0x01 uses.
 hpke = { version = "=0.15.1", default-features = false, features = ["alloc", "getrandom", "mlkem", "x25519", "chacha", "hkdfsha2"] }
 ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["zeroize", "fast"] }
+# ADR 0013 Phase 3 (step 3a): ML-DSA-65 device keys and SLH-DSA-SHA2-128s admin key. Unaudited
+# RustCrypto crates, pinned exactly (pass the NIST ACVP vectors: tests/acvp.rs). `zeroize` wipes
+# the expanded ML-DSA key and the SLH-DSA secret key on drop. slh-dsa 0.2.0 needs its defaults
+# (`alloc` without `pkcs8/alloc` doesn't compile).
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "zeroize"] }
+slh-dsa = { version = "=0.2.0", features = ["zeroize"] }
 
 [dev-dependencies]
 hex = "=0.4.3"
+# The NIST ACVP KATs (tests/acvp.rs) drive the raw sigGen/keyGen interfaces.
+ml-dsa = { version = "=0.1.2", default-features = false, features = ["alloc", "zeroize"] }
+slh-dsa = { version = "=0.2.0", features = ["zeroize"] }
 serde_json = "=1.0.154"

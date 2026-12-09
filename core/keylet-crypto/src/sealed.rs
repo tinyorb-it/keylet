@@ -53,6 +53,8 @@ pub enum SealedKind {
     PairingWelcome = 0x16,
     /// Pairing v2: the joiner's device record sealed to the sponsor's device KEM key.
     PairingJoinerRecord = 0x17,
+    /// Clean cutover: an invite to a new chain, sealed to the invitee's DKPK (ADR 0013 V8).
+    QInvite = 0x18,
 }
 
 impl SealedKind {
@@ -66,6 +68,7 @@ impl SealedKind {
             0x15 => Self::RecoveryAdmin,
             0x16 => Self::PairingWelcome,
             0x17 => Self::PairingJoinerRecord,
+            0x18 => Self::QInvite,
             other => return Err(Error::UnknownKind(other)),
         })
     }

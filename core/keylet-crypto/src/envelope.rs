@@ -40,6 +40,8 @@ pub enum Kind {
     AdminWrap = 0x0A,
     /// Local-only record (never synced), key `LRK` (CRYPTO §5.7).
     LocalRecord = 0x0B,
+    /// Clean-cutover invite wrap of `ASKq ‖ VKq`, key `IWK` (password-derived; ADR 0013 V8).
+    QInviteWrap = 0x0C,
 }
 
 impl Kind {
@@ -56,6 +58,7 @@ impl Kind {
             0x09 => Self::MailboxSegment,
             0x0A => Self::AdminWrap,
             0x0B => Self::LocalRecord,
+            0x0C => Self::QInviteWrap,
             other => return Err(Error::UnknownKind(other)),
         })
     }
@@ -91,6 +94,16 @@ pub mod aad {
     /// Kind 0x0A: `"keylet/v1/admin-wrap" ‖ vault_id ‖ device_id`.
     pub fn admin_wrap(vault_id: &VaultId, device_id: &DeviceId) -> Vec<u8> {
         cat(&[b"keylet/v1/admin-wrap", vault_id, device_id])
+    }
+    /// Kind 0x0C and Sealed kind 0x18 (ADR 0013 review fix V8):
+    /// `"keylet/v1/q-invite" ‖ chain_id[32] ‖ invitee device_id ‖ DKPK[1216]`.
+    pub fn q_invite(chain_id: &[u8; 32], device_id: &DeviceId, dkpk: &[u8]) -> Vec<u8> {
+        cat(&[b"keylet/v1/q-invite", chain_id, device_id, dkpk])
+    }
+    /// Kind 0x0A for the clean cutover's admin key ASKq:
+    /// `"keylet/v3/admin-wrap-q" ‖ vault_id ‖ chain_id ‖ device_id`.
+    pub fn admin_wrap_q(vault_id: &VaultId, chain_id: &[u8; 32], device_id: &DeviceId) -> Vec<u8> {
+        cat(&[b"keylet/v3/admin-wrap-q", vault_id, chain_id, device_id])
     }
     /// Kind 0x0B: `"keylet/v1/local" ‖ vault_id ‖ name`.
     pub fn local_record(vault_id: &VaultId, name: &[u8]) -> Vec<u8> {

@@ -13,6 +13,7 @@ pub mod hlc;
 pub mod mailbox;
 pub mod op;
 pub mod persist;
+pub mod qchain;
 pub mod registry;
 pub mod ring;
 pub mod snapshot;

@@ -14,9 +14,11 @@ mod delivery;
 mod device;
 mod envelope;
 mod error;
+mod invite;
 mod kdf;
 mod keys;
 pub mod padding;
+pub mod pq;
 mod recovery;
 mod sealed;
 #[cfg(any(test, feature = "test-vectors"))]
@@ -32,6 +34,12 @@ pub use device::{DEVICE_SECRET_LEN, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN,
 pub use envelope::seal_with_nonce;
 pub use envelope::{Kind, aad, open, peek_header, seal};
 pub use error::Error;
+#[cfg(any(test, feature = "test-vectors"))]
+pub use invite::iwk_bytes;
+pub use invite::{
+    INVITE_MAX_M_KIB, InvitePayload, InviteTarget, LocalQWraps, OpenedInvite, derive_awk_q,
+    open_invite, seal_invite, unwrap_admin_q, wrap_admin_q,
+};
 pub use kdf::{
     KdfClass, KdfParams, derive_export_key, derive_luk, derive_mkey, pw_verify_matches,
     pw_verify_tag, unwrap_vk, wrap_vk,
@@ -40,6 +48,7 @@ pub use keys::{
     AeadKey, Bwt, DeviceId, DiscoveryKey, ExportKey, ItemId, ItemKey, Kwk, Lrk, Luk, MKey, Mbid,
     Mbt, MetaKey, Olk, VaultId, VaultKey, derive, labels, mailbox_reader_id, random_bytes,
 };
+pub use pq::{AdminKeyQ, DevicePqKey, PqSeedStore, ensure_pq_seed};
 pub use recovery::{KIT_SYMBOLS, RecoveryKey, RecoveryKeyError, aad_rk_wrap, backup_id};
 pub use sealed::{
     SealedKind, XWING_ENC_LEN, XWING_PK_LEN, XWING_SEED_LEN, XWingKeyPair, XWingPublicKey,

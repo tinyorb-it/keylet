@@ -8,11 +8,56 @@
 //!   never read from the signature: a block whose `alg` the table does not accept is refused
 //!   before any cryptography runs.
 //!
-//! This build verifies only `alg` 0x01 (Ed25519). The hybrid algorithms (0x02, 0x03) parse,
-//! with their exact lengths, but do not verify until Phase 3 builds them.
+//! Phase 3 (clean cutover step 3a) adds the hybrids: 0x02 = Ed25519 + ML-DSA-65 (device keys)
+//! and 0x03 = Ed25519 + SLH-DSA-SHA2-128s (the admin key ASKq), laid out
+//! `alg ‖ sig_ed25519[64] ‖ sig_pq`. Both halves sign `M = label ‖ alg ‖ SHA-256(content)`; the
+//! PQ half also takes `label` as its FIPS 204/205 context string; **both must verify**, combined
+//! with a non-short-circuit AND, after the policy check. [`verify_block`] (the Ed25519-only
+//! callers of Phase 2) still refuses hybrids, since it has no PQ key; [`verify_block_pq`] takes
+//! one. This build still *publishes* only 0x01 ([`SUPPORTED_SIG_ALGS`]): nothing writes the
+//! hybrids outside the q-chain formats until the app flow (step 3e) turns them on.
 
-use crate::{ED25519_PK_LEN, ED25519_SIG_LEN, Error, verify_strict};
+use crate::pq::{
+    AdminKeyQ, DevicePqKey, MLDSA65_SIG_LEN, SLH128S_SIG_LEN, mldsa65_verify, slh128s_verify,
+};
+use crate::{DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, Error, verify_strict};
 use sha2::{Digest, Sha256};
+
+/// The closed, prefix-free set of hybrid signature labels (ADR 0013 spike S8, plus the
+/// clean-cutover genesis label of step 3a). Each is also the PQ half's context string. Disjoint
+/// from every v1 label and from the Phase 1 Hello label `keylet/v2/pair/hello`.
+pub mod sig_label {
+    /// Op signatures (op v2 and the q-chain's op v3; the version inside `Op_bytes` separates them).
+    pub const OP: &[u8] = b"keylet/v2/op-sig";
+    /// Admin signatures inside admin ops.
+    pub const ADMIN: &[u8] = b"keylet/v2/admin-sig";
+    /// Export / snapshot signature.
+    pub const EXPORT: &[u8] = b"keylet/v2/export-sig";
+    /// Pairing Hello (protocol 3).
+    pub const HELLO: &[u8] = b"keylet/v3/pair/hello-sig";
+    /// Peer membership proof (CRYPTO §9.2).
+    pub const MEMBERSHIP: &[u8] = b"keylet/v2/membership-sig";
+    /// ADR 0008 control messages.
+    pub const CONTROL: &[u8] = b"keylet/v2/ctl-sig";
+    /// Mailbox segments (segment v3).
+    pub const SEGMENT: &[u8] = b"keylet/v2/mb-seg-sig";
+    /// `device_pq_bind` proof of possession (gradual design; kept reserved, unused by the cutover).
+    pub const PQ_BIND_POP: &[u8] = b"keylet/v2/pq-bind";
+    /// The clean cutover's `q_genesis`, both its 0x03 (ASKq) and 0x02 (author) blocks (step 3a).
+    pub const GENESIS: &[u8] = b"keylet/v3/q-genesis-sig";
+    /// Every label above.
+    pub const ALL: [&[u8]; 9] = [
+        OP,
+        ADMIN,
+        EXPORT,
+        HELLO,
+        MEMBERSHIP,
+        CONTROL,
+        SEGMENT,
+        PQ_BIND_POP,
+        GENESIS,
+    ];
+}
 
 /// Suites this build can open (Envelope and Sealed `suite` byte, CRYPTO §2). Published in this
 /// device's `device_caps`.
@@ -98,6 +143,16 @@ impl SigBlock {
         self.alg
     }
 
+    /// The Ed25519 half (the whole signature for 0x01).
+    pub fn ed25519_half(&self) -> &[u8] {
+        &self.sig[..ED25519_SIG_LEN]
+    }
+
+    /// The post-quantum half (empty for 0x01).
+    pub fn pq_half(&self) -> &[u8] {
+        &self.sig[ED25519_SIG_LEN..]
+    }
+
     /// `alg ‖ sig`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut out = Vec::with_capacity(1 + self.sig.len());
@@ -123,6 +178,59 @@ pub fn sign_ed25519_block(
     sign: impl FnOnce(&[u8]) -> [u8; ED25519_SIG_LEN],
 ) -> SigBlock {
     SigBlock::ed25519(sign(&block_message(label_v2, SigAlg::Ed25519, content)))
+}
+
+/// Signs `content` as an 0x02 block (Ed25519 under DSK + ML-DSA-65 under ξ, both over
+/// `label ‖ 0x02 ‖ SHA-256(content)`, the ML-DSA half with `label` as context).
+pub fn sign_device_hybrid(
+    label: &[u8],
+    content: &[u8],
+    keys: &DeviceKeys,
+    pq: &DevicePqKey,
+) -> Result<SigBlock, Error> {
+    let alg = SigAlg::Ed25519MlDsa65;
+    let m = block_message(label, alg, content);
+    let mut sig = Vec::with_capacity(alg.sig_len());
+    sig.extend_from_slice(&keys.sign(&m));
+    sig.extend_from_slice(&pq.sign(label, &m)?);
+    debug_assert_eq!(sig.len(), ED25519_SIG_LEN + MLDSA65_SIG_LEN);
+    Ok(SigBlock { alg, sig })
+}
+
+/// Signs `content` as an 0x03 block under ASKq (Ed25519 + SLH-DSA-SHA2-128s, hedged).
+pub fn sign_admin_hybrid(label: &[u8], content: &[u8], ask: &AdminKeyQ) -> Result<SigBlock, Error> {
+    let alg = SigAlg::Ed25519SlhDsa128s;
+    let m = block_message(label, alg, content);
+    let mut sig = Vec::with_capacity(alg.sig_len());
+    sig.extend_from_slice(&ask.sign_ed(&m));
+    sig.extend_from_slice(&ask.sign_slh(label, &m)?);
+    debug_assert_eq!(sig.len(), ED25519_SIG_LEN + SLH128S_SIG_LEN);
+    Ok(SigBlock { alg, sig })
+}
+
+/// [`sign_device_hybrid`] with the deterministic ML-DSA variant (`rnd = 0`). Test vectors only.
+#[cfg(any(test, feature = "test-vectors"))]
+pub fn sign_device_hybrid_deterministic(
+    label: &[u8],
+    content: &[u8],
+    keys: &DeviceKeys,
+    pq: &DevicePqKey,
+) -> SigBlock {
+    let alg = SigAlg::Ed25519MlDsa65;
+    let m = block_message(label, alg, content);
+    let mut sig = keys.sign(&m).to_vec();
+    sig.extend_from_slice(&pq.sign_deterministic(label, &m));
+    SigBlock { alg, sig }
+}
+
+/// [`sign_admin_hybrid`] with the deterministic SLH-DSA variant. Test vectors only.
+#[cfg(any(test, feature = "test-vectors"))]
+pub fn sign_admin_hybrid_deterministic(label: &[u8], content: &[u8], ask: &AdminKeyQ) -> SigBlock {
+    let alg = SigAlg::Ed25519SlhDsa128s;
+    let m = block_message(label, alg, content);
+    let mut sig = ask.sign_ed(&m).to_vec();
+    sig.extend_from_slice(&ask.sign_slh_deterministic(label, &m));
+    SigBlock { alg, sig }
 }
 
 /// Every object type that carries a signature (ADR 0013 §4.4 "Where HSig replaces Ed25519").
@@ -200,6 +308,8 @@ pub fn write_alg(obj: SigObject, state: PolicyState, readers_verify: &[u8]) -> O
 /// Verifies `block` over `content` for `obj` in `state`. The policy check comes first and does
 /// not look at anything but the table: a block whose `alg` the table does not accept fails
 /// with [`Error::PolicyRefused`] whatever its bytes are. `ed_pk` is the signer's Ed25519 key.
+/// A hybrid block needs a PQ key, so it fails here with [`Error::UnsupportedAlgorithm`]; use
+/// [`verify_block_pq`].
 pub fn verify_block(
     obj: SigObject,
     state: PolicyState,
@@ -208,21 +318,39 @@ pub fn verify_block(
     ed_pk: &[u8; ED25519_PK_LEN],
     block: &SigBlock,
 ) -> Result<(), Error> {
+    verify_block_pq(obj, state, label_v2, content, ed_pk, None, block)
+}
+
+/// [`verify_block`] with the signer's PQ public key: the ML-DSA-65 `DPK_pq` (1 952 bytes) for
+/// 0x02, the SLH-DSA half of `APKq` (32 bytes) for 0x03. Policy first; then **both** halves are
+/// always checked and combined with a non-short-circuit AND, so a block passes only if each
+/// half verifies over the same message under its own key.
+pub fn verify_block_pq(
+    obj: SigObject,
+    state: PolicyState,
+    label: &[u8],
+    content: &[u8],
+    ed_pk: &[u8; ED25519_PK_LEN],
+    pq_pk: Option<&[u8]>,
+    block: &SigBlock,
+) -> Result<(), Error> {
     if !accepted_algs(obj, state).contains(&block.alg) {
         return Err(Error::PolicyRefused);
     }
-    match block.alg {
-        SigAlg::Ed25519 => {
-            let mut sig = [0u8; ED25519_SIG_LEN];
-            sig.copy_from_slice(&block.sig);
-            verify_strict(
-                ed_pk,
-                &block_message(label_v2, SigAlg::Ed25519, content),
-                &sig,
-            )
-        }
-        // Phase 3 builds ML-DSA and SLH-DSA verification.
-        a => Err(Error::UnsupportedAlgorithm(a.code())),
+    let m = block_message(label, block.alg, content);
+    let mut ed = [0u8; ED25519_SIG_LEN];
+    ed.copy_from_slice(block.ed25519_half());
+    let ed_ok = verify_strict(ed_pk, &m, &ed).is_ok();
+    let pq_ok = match (block.alg, pq_pk) {
+        (SigAlg::Ed25519, _) => true,
+        (SigAlg::Ed25519MlDsa65, Some(pk)) => mldsa65_verify(pk, label, &m, block.pq_half()),
+        (SigAlg::Ed25519SlhDsa128s, Some(pk)) => slh128s_verify(pk, label, &m, block.pq_half()),
+        (a, None) => return Err(Error::UnsupportedAlgorithm(a.code())),
+    };
+    if ed_ok & pq_ok {
+        Ok(())
+    } else {
+        Err(Error::BadSignature)
     }
 }
 
@@ -469,5 +597,293 @@ mod tests {
         assert!(AlgKey::parse(&[0x7e]).is_err());
         assert!(AlgKey::parse(&[]).is_err());
         assert!(AlgKey::parse(&vec![0x7e; MAX_ALG_KEY + 1]).is_err());
+    }
+
+    // ---- Phase 3 hybrids (step 3a) ------------------------------------------------------
+
+    use crate::pq::{AdminKeyQ, DevicePqKey};
+
+    fn dev() -> (DeviceKeys, DevicePqKey) {
+        let b: Vec<u8> = (0u8..96).collect();
+        (
+            DeviceKeys::from_secret_bytes(&b.try_into().unwrap()),
+            DevicePqKey::from_seed(&[0x42; 32]),
+        )
+    }
+
+    fn admin() -> AdminKeyQ {
+        AdminKeyQ::from_bytes(&[0x24; 32], &[1; 16])
+    }
+
+    /// Every Ed25519 label a device or admin key signs under today (from `core/`).
+    const V1_SIG_LABELS: [&[u8]; 9] = [
+        b"keylet/v1/op-sig",
+        b"keylet/v1/snap-sig",
+        b"keylet/v1/mb-seg-sig",
+        b"keylet/v1/admin-sig",
+        b"keylet/v1/ctl/lock-all",
+        b"keylet/v1/ctl/wiped",
+        b"keylet/v1/pair/hello",
+        b"keylet/v1/export",
+        b"keylet/v2/pair/hello",
+    ];
+
+    #[test]
+    fn device_hybrid_round_trip_sizes_and_both_halves() {
+        let (k, pq) = dev();
+        let pk = pq.public();
+        let b = sign_device_hybrid(sig_label::OP, b"c", &k, &pq).unwrap();
+        assert_eq!(b.to_bytes().len(), 3374);
+        assert_eq!(SigBlock::parse(&b.to_bytes()).unwrap(), b);
+        let v = |st, label: &[u8], c: &[u8], ed: &[u8; 32], pqk: &[u8], blk: &SigBlock| {
+            verify_block_pq(SigObject::Op, st, label, c, ed, Some(pqk), blk)
+        };
+        for st in [PolicyState::Classic, PolicyState::PqRequired] {
+            assert_eq!(v(st, sig_label::OP, b"c", &k.dpk(), &*pk, &b), Ok(()));
+        }
+        let st = PolicyState::PqRequired;
+        assert!(v(st, sig_label::OP, b"d", &k.dpk(), &*pk, &b).is_err());
+        let other = DeviceKeys::generate().unwrap();
+        assert_eq!(
+            v(st, sig_label::OP, b"c", &other.dpk(), &*pk, &b),
+            Err(Error::BadSignature),
+            "wrong Ed25519 key: the PQ half alone is not enough"
+        );
+        let other_pq = DevicePqKey::from_seed(&[1; 32]).public();
+        assert_eq!(
+            v(st, sig_label::OP, b"c", &k.dpk(), &*other_pq, &b),
+            Err(Error::BadSignature),
+            "wrong ML-DSA key: the Ed25519 half alone is not enough"
+        );
+        assert_eq!(
+            verify_block(SigObject::Op, st, sig_label::OP, b"c", &k.dpk(), &b),
+            Err(Error::UnsupportedAlgorithm(0x02)),
+            "no PQ key, no hybrid"
+        );
+        // One flipped bit in either half fails.
+        for pos in [1, 64, 65, 3373] {
+            let mut bytes = b.to_bytes();
+            bytes[pos] ^= 1;
+            let flipped = SigBlock::parse(&bytes).unwrap();
+            assert_eq!(
+                v(st, sig_label::OP, b"c", &k.dpk(), &*pk, &flipped),
+                Err(Error::BadSignature),
+                "bit at {pos}"
+            );
+        }
+    }
+
+    #[test]
+    fn admin_hybrid_round_trip_and_both_halves() {
+        let a = admin();
+        let apk = a.public();
+        let b = sign_admin_hybrid(sig_label::ADMIN, b"c", &a).unwrap();
+        assert_eq!(b.to_bytes().len(), 7921);
+        let ed: [u8; 32] = apk[..32].try_into().unwrap();
+        let v = |c: &[u8], ed: &[u8; 32], slh: &[u8], blk: &SigBlock| {
+            verify_block_pq(
+                SigObject::AdminOp,
+                PolicyState::PqRequired,
+                sig_label::ADMIN,
+                c,
+                ed,
+                Some(slh),
+                blk,
+            )
+        };
+        assert_eq!(v(b"c", &ed, &apk[32..], &b), Ok(()));
+        assert!(v(b"x", &ed, &apk[32..], &b).is_err());
+        let other = AdminKeyQ::from_bytes(&[0x25; 32], &[1; 16]).public();
+        let other_ed: [u8; 32] = other[..32].try_into().unwrap();
+        assert_eq!(v(b"c", &other_ed, &apk[32..], &b), Err(Error::BadSignature));
+        assert_eq!(v(b"c", &ed, &other[32..], &b), Err(Error::BadSignature));
+        let mut bytes = b.to_bytes();
+        bytes[100] ^= 1;
+        assert!(v(b"c", &ed, &apk[32..], &SigBlock::parse(&bytes).unwrap()).is_err());
+    }
+
+    /// Strip: the Ed25519 half of a hybrid, re-tagged 0x01, never verifies (it signed the 0x02 /
+    /// 0x03 message), neither as a v2 block nor as a v1 signature under any label in use today.
+    #[test]
+    fn stripping_the_pq_half_never_yields_a_valid_signature() {
+        let (k, pq) = dev();
+        let a = admin();
+        let apk = a.public();
+        let aed: [u8; 32] = apk[..32].try_into().unwrap();
+        for label in sig_label::ALL {
+            let blocks = [
+                (
+                    sign_device_hybrid(label, b"c", &k, &pq).unwrap(),
+                    k.dpk(),
+                    SigObject::Op,
+                ),
+                (
+                    sign_admin_hybrid(label, b"c", &a).unwrap(),
+                    aed,
+                    SigObject::AdminOp,
+                ),
+            ];
+            for (b, ed, obj) in blocks {
+                let mut half = [0u8; 64];
+                half.copy_from_slice(b.ed25519_half());
+                let stripped = SigBlock::ed25519(half);
+                assert_eq!(
+                    verify_block(obj, PolicyState::Classic, label, b"c", &ed, &stripped),
+                    Err(Error::BadSignature)
+                );
+                for v1 in V1_SIG_LABELS {
+                    let mut m = v1.to_vec();
+                    m.extend_from_slice(&Sha256::digest(b"c"));
+                    assert!(verify_strict(&ed, &m, &half).is_err());
+                    assert!(verify_strict(&ed, b"c", &half).is_err());
+                }
+                // Dropping the PQ bytes but keeping the tag: refused at parse.
+                assert!(SigBlock::parse(&b.to_bytes()[..65]).is_err());
+                // Zeroing the PQ half: refused.
+                let mut z = b.to_bytes();
+                z[65..].fill(0);
+                let pqk: Vec<u8> = if obj.is_admin() {
+                    apk[32..].to_vec()
+                } else {
+                    pq.public().to_vec()
+                };
+                assert_eq!(
+                    verify_block_pq(
+                        obj,
+                        PolicyState::PqRequired,
+                        label,
+                        b"c",
+                        &ed,
+                        Some(&pqk),
+                        &SigBlock::parse(&z).unwrap()
+                    ),
+                    Err(Error::BadSignature)
+                );
+            }
+        }
+    }
+
+    /// Downgrade: once PQ is required a valid 0x01 block is refused before any cryptography, and
+    /// the `alg` byte can't be changed between the hybrids.
+    #[test]
+    fn downgrades_are_refused() {
+        let (k, pq) = dev();
+        let ed = sign_ed25519_block(sig_label::OP, b"c", |m| k.sign(m));
+        assert_eq!(
+            verify_block_pq(
+                SigObject::Op,
+                PolicyState::PqRequired,
+                sig_label::OP,
+                b"c",
+                &k.dpk(),
+                Some(&*pq.public()),
+                &ed
+            ),
+            Err(Error::PolicyRefused)
+        );
+        let h = sign_device_hybrid(sig_label::OP, b"c", &k, &pq).unwrap();
+        let mut retag = h.to_bytes();
+        retag[0] = 0x03;
+        assert!(
+            SigBlock::parse(&retag).is_err(),
+            "0x02 bytes don't parse as 0x03"
+        );
+        retag[0] = 0x01;
+        assert!(SigBlock::parse(&retag).is_err());
+        // A device hybrid never passes as an admin signature, nor the other way round.
+        let a = admin();
+        let ab = sign_admin_hybrid(sig_label::ADMIN, b"c", &a).unwrap();
+        for st in [PolicyState::Classic, PolicyState::PqRequired] {
+            assert_eq!(
+                verify_block_pq(
+                    SigObject::AdminOp,
+                    st,
+                    sig_label::ADMIN,
+                    b"c",
+                    &k.dpk(),
+                    Some(&*pq.public()),
+                    &h
+                ),
+                Err(Error::PolicyRefused)
+            );
+            assert_eq!(
+                verify_block_pq(
+                    SigObject::Op,
+                    st,
+                    sig_label::ADMIN,
+                    b"c",
+                    &k.dpk(),
+                    Some(&a.public()[32..]),
+                    &ab
+                ),
+                Err(Error::PolicyRefused)
+            );
+        }
+    }
+
+    /// Cross-label: a block made for one object never verifies as another, for every pair of
+    /// labels; halves from two blocks don't combine.
+    #[test]
+    fn blocks_do_not_cross_labels_or_combine() {
+        let (k, pq) = dev();
+        let pk = pq.public();
+        let blocks: Vec<_> = sig_label::ALL
+            .iter()
+            .map(|l| sign_device_hybrid(l, b"c", &k, &pq).unwrap())
+            .collect();
+        for (i, b) in blocks.iter().enumerate() {
+            for (j, l) in sig_label::ALL.iter().enumerate() {
+                let r = verify_block_pq(
+                    SigObject::Op,
+                    PolicyState::PqRequired,
+                    l,
+                    b"c",
+                    &k.dpk(),
+                    Some(&*pk),
+                    b,
+                );
+                assert_eq!(r.is_ok(), i == j, "label {i} block under label {j}");
+            }
+        }
+        let x = sign_device_hybrid(sig_label::OP, b"x", &k, &pq).unwrap();
+        let y = sign_device_hybrid(sig_label::OP, b"y", &k, &pq).unwrap();
+        let mut mixed = x.to_bytes()[..65].to_vec();
+        mixed.extend_from_slice(y.pq_half());
+        for c in [b"x", b"y"] {
+            assert!(
+                verify_block_pq(
+                    SigObject::Op,
+                    PolicyState::PqRequired,
+                    sig_label::OP,
+                    c,
+                    &k.dpk(),
+                    Some(&*pk),
+                    &SigBlock::parse(&mixed).unwrap()
+                )
+                .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn hybrid_labels_are_prefix_free_and_disjoint_from_existing_ones() {
+        let all = sig_label::ALL;
+        for (i, a) in all.iter().enumerate() {
+            assert!(a.len() <= 255, "FIPS 204/205 context limit");
+            for (j, b) in all.iter().enumerate() {
+                if i != j {
+                    assert!(!b.starts_with(a));
+                }
+            }
+            for old in V1_SIG_LABELS {
+                assert!(!old.starts_with(a) && !a.starts_with(old));
+            }
+        }
+    }
+
+    #[test]
+    fn this_build_still_publishes_ed25519_only() {
+        // No behaviour change for existing vaults until step 3e turns the hybrids on.
+        assert_eq!(SUPPORTED_SIG_ALGS, &[0x01]);
     }
 }

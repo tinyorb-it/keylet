@@ -10,7 +10,7 @@ Notation: `‖` concatenation · `u8/u16/u32/u64` big-endian unsigned integers �
 
 ## 1. Design rules
 
-1. **Nothing that leaves a device can be brute-forced.** Everything a server, relay, network or backup sees is encrypted under 256-bit random keys, or sealed to a public key whose secret comes from 128+ bits of randomness. Password-derived material never leaves the device it was created on. The single exception is the pairing verifier in §8.6, which goes only to a newly paired device inside the pairing channel.
+1. **Nothing that leaves a device can be brute-forced.** Everything a server, relay, network or backup sees is encrypted under 256-bit random keys, or sealed to a public key whose secret comes from 128+ bits of randomness. Password-derived material never leaves the device it was created on. There are two named exceptions: the pairing verifier in §8.6, which goes only to a newly paired device inside the pairing channel; and the clean-cutover invite (§6.7, ADR 0013 review fix V8), whose password-derived wrap of the new admin and vault keys travels only inside a Sealed box (kind 0x18) to the invitee's X-Wing key, with its AEAD bound to chain, device and key and its Argon2 memory capped at 256 MiB when decoded.
 2. **Every ciphertext names its context.** AAD always binds the envelope header, `vault_id` and the object ID, so a ciphertext can't be replayed into another slot.
 3. **One suite per version, no negotiation.** The algorithms are fixed by the envelope's `suite` byte. A new suite means a new byte, and old suites stay decrypt-only.
 4. **Sign inside, encrypt outside.** Device signatures sit inside the ciphertext, so servers can't link updates to devices.
@@ -23,7 +23,7 @@ Notation: `‖` concatenation · `u8/u16/u32/u64` big-endian unsigned integers �
 | Password KDF | Argon2id v1.3 (RFC 9106) | `argon2` |
 | Key derivation | HKDF-SHA-256 | `hkdf`, `sha2` |
 | Symmetric AEAD | XChaCha20-Poly1305 | `chacha20poly1305` |
-| Signatures | Ed25519 (RFC 8032), `verify_strict` | `ed25519-dalek` |
+| Signatures | Ed25519 (RFC 8032), `verify_strict`. On a clean-cutover chain (§6.7) only the hybrids: 0x02 Ed25519 + ML-DSA-65 (FIPS 204) for device keys, 0x03 Ed25519 + SLH-DSA-SHA2-128s (FIPS 205) for the admin key, both halves must verify | `ed25519-dalek`; `ml-dsa =0.1.2`, `slh-dsa =0.2.0` (RustCrypto, unaudited, pass the NIST ACVP vectors) |
 | Public-key sealing | HPKE (RFC 9180) base mode: KEM **X-Wing** (X25519 + ML-KEM-768 hybrid), KDF HKDF-SHA256, AEAD ChaCha20Poly1305 | `hpke` 0.15 (KEM ID 0x647A, draft-connolly-cfrg-xwing-kem-11) over RustCrypto `x-wing`/`ml-kem` + `x25519-dalek`, exact versions pinned (§14 Q1) |
 | PAKE | CPace, CPACE-RISTR255-SHA512 (draft-irtf-cfrg-cpace-21) | own implementation in `keylet-pair` on `curve25519-dalek` (ristretto255) + `sha2` (§14 Q2) |
 | Passkeys | ECDSA P-256 / SHA-256 (ES256); Ed25519 (EdDSA) when the RP allows | `p256`, `ed25519-dalek` |
@@ -86,12 +86,13 @@ where header = magic ‖ version ‖ kind ‖ suite ‖ epoch   (9 bytes)
 | 0x06 | device metadata | MK | `"keylet/v1/meta" ‖ vault_id ‖ device_id` |
 | 0x07 | `.keylet` export | EK (§11) | `"keylet/v1/export" ‖ export_id[16]` |
 | 0x08 | attachment chunk | per-attachment key, wrapped like IK | `"keylet/v1/att" ‖ vault_id ‖ item_id ‖ att_id[16] ‖ u32(chunk)` |
-| 0x0A | admin wrap | AWK (§5.1) | `"keylet/v1/admin-wrap" ‖ vault_id ‖ device_id` |
+| 0x0A | admin wrap | AWK (§5.1) | `"keylet/v1/admin-wrap" ‖ vault_id ‖ device_id`; for the cutover admin key ASKq (§6.7) key AWKq and `"keylet/v3/admin-wrap-q" ‖ vault_id ‖ chain_id ‖ device_id` |
 | 0x0B | local-only record (§5.7) | LRK (§5.7) | `"keylet/v1/local" ‖ vault_id ‖ name` |
+| 0x0C | cutover invite wrap of `ASKq ‖ VKq` (§6.7) | IWK (§6.7) | `"keylet/v1/q-invite" ‖ chain_id[32] ‖ invitee device_id ‖ DKPK[1216]` |
 
 Decryption rejects unknown `version`/`suite`/`kind`, and any `epoch` this device doesn't hold a key for.
 
-**Sealed box (public-key):** `Sealed := magic "TS" ‖ version 0x01 ‖ kind u8 ‖ suite 0x01 ‖ enc[1120] ‖ ct`. Here `enc` is the HPKE encapsulated key (X-Wing ciphertext, 1120 bytes) and `ct` is the HPKE `Seal(info = "keylet/v1/sealed/" ‖ kind, aad = header ‖ ctx_aad)`. Sealed kinds: 0x10 VK delivery to a device, 0x11 password-wrap delivery (§5.3), 0x12 backup (§7.3), 0x13 VK to the recovery key, 0x14 share to a person (v1), 0x15 admin key to the recovery key (§7.1), 0x16 pairing Welcome to the joiner's device key (§8.5), 0x17 pairing joiner record to the sponsor's device key (§8.5).
+**Sealed box (public-key):** `Sealed := magic "TS" ‖ version 0x01 ‖ kind u8 ‖ suite 0x01 ‖ enc[1120] ‖ ct`. Here `enc` is the HPKE encapsulated key (X-Wing ciphertext, 1120 bytes) and `ct` is the HPKE `Seal(info = "keylet/v1/sealed/" ‖ kind, aad = header ‖ ctx_aad)`. Sealed kinds: 0x10 VK delivery to a device, 0x11 password-wrap delivery (§5.3), 0x12 backup (§7.3), 0x13 VK to the recovery key, 0x14 share to a person (v1), 0x15 admin key to the recovery key (§7.1), 0x16 pairing Welcome to the joiner's device key (§8.5), 0x17 pairing joiner record to the sponsor's device key (§8.5), 0x18 clean-cutover invite to the invitee's device key (§6.7).
 
 Sealed details (implemented in `keylet-crypto::sealed`):
 - HPKE base mode (RFC 9180 §5.1.1, `mode = 0x00`) with KEM 0x647A (X-Wing), KDF 0x0001 (HKDF-SHA256), AEAD 0x0003 (ChaCha20Poly1305). `header` for the AAD is the 5 bytes `magic ‖ version ‖ kind ‖ suite`.
@@ -106,6 +107,7 @@ Sealed details (implemented in `keylet-crypto::sealed`):
 | 0x10 | VK delivery inside a `vk_rotate`/`vk_grant` op (ADR 0003 §12) | `"keylet/v1/vk-delivery" ‖ vault_id ‖ recipient_id ‖ author_id ‖ u64(seq)` |
 | 0x16 | pairing Welcome, to the joiner's `DKPK` from its Hello (§8.5, ADR 0013 §4.1) | `"keylet/v2/welcome" ‖ sponsor device_id ‖ joiner device_id ‖ T_final` |
 | 0x17 | pairing joiner record, to the sponsor's `DKPK` from its Hello (§8.5) | `"keylet/v2/joiner-record" ‖ joiner device_id ‖ sponsor device_id ‖ T_final` |
+| 0x18 | clean-cutover invite, to the `DKPK` the genesis invitee table lists (§6.7) | `"keylet/v1/q-invite" ‖ chain_id[32] ‖ invitee device_id ‖ DKPK[1216]` |
 
 The plaintext of 0x13 is `VK ‖ u32(epoch)` (36 bytes). The plaintext of 0x10 is `n × (u32(epoch) ‖ VK)` (n ≥ 1; note the order), and each key is checked against `commit = HMAC-SHA256(VK, "keylet/v1/vk-commit" ‖ vault_id ‖ u32(epoch))` listed in the op. The wrap is stored per device, so its `ctx_aad` includes `device_id` (a wrap copied from another device or vault will not open). `ctx_aad` for 0x11 and 0x14 are fixed with their protocols (§5.3, §8, v1).
 
@@ -241,8 +243,10 @@ Op (CBOR) := { 0: v=1, 1: vault_id, 2: epoch, 3: device_id, 4: seq u64 (per devi
 kinds: 0x01 item_put (body = StoredItem, or a field-level delta)  0x02 item_trash  0x03 item_restore
        0x04 item_purge  0x10 device_add  0x11 device_remove  0x12 device_lost  0x13 password_change (ADR 0003 §13)
        0x14 vk_rotate (§6.6)  0x15 recovery_rotate  0x16 vk_grant (ADR 0003 §12)  0x17 history_purge (ADR 0010 C/D)
-       0x18 device_wipe (ADR 0008 §3)  0x19-0x1B reserved (ADR 0013 Phase 3: device_pq_bind, admin_rotate,
-       pq_required)  0x1C device_caps (ADR 0013 §4.7, B3)  0x20 settings_put
+       0x18 device_wipe (ADR 0008 §3)  0x19-0x1B retired, never to be assigned (the superseded gradual Phase 3:
+       device_pq_bind, admin_rotate, pq_required)  0x1C device_caps (ADR 0013 §4.7, B3)
+       0x1D q_enrol, 0x1E kit_set (q-chains only, §6.7)  0x1F reserved (Taint, ADR 0013 CU6b, step 3b)
+       0x20 settings_put
 SignedOp := Op_bytes ‖ sig[64]   where sig = Ed25519(DSK, "keylet/v1/op-sig" ‖ H(Op_bytes))
 Wire/stored form := Envelope(kind 0x03, key = OLK, plaintext = SignedOp)
 ```
@@ -271,6 +275,32 @@ Every 1 000 ops or 7 days, a device writes a `Snapshot := { vault_id, epoch, ver
 5. The removed device loses access to the new mailbox (MBID/MBT changed) and is refused by peers (its DPK/NPK are marked removed). It keeps whatever it already had; no system can prevent that.
 
 **Refined by ADR 0003 §12 (Accepted 2026-11-17):** keys are named `(epoch, commit)`; the `vk_rotate` op is sealed under the genesis (creation-epoch) key, which every member holds, with one 0x10 delivery per remaining device; a `vk_grant` op (0x16) gives existing keys to a device that lacks them (a joiner, or one added concurrently); every device keeps a key ring of all epochs in its encrypted sync state, so old records stay readable; concurrent rotations are resolved by a taint rule that re-rotates until no removed device holds a live key. Step 1's snapshot is not written: item rows are re-sealed locally at the epoch switch, and the export carries the ring.
+
+### 6.7 Clean-cutover chain (ADR 0013 Phase 3, step 3a: formats only, 2026-12-09)
+A clean cutover starts a **new chain** ("q-chain") that is post-quantum from its first record (ADR 0013 "Phase 3 alternative: clean cutover", review V1–V10). Step 3a builds the formats and their checks (`keylet-crypto::{agility, pq, invite}`, `keylet-sync::qchain`, `keylet-sync::mailbox` segment v3); nothing writes them outside tests until the app flow (step 3e). Vectors: `core/vectors/qchain.json`.
+
+**Hybrid signature block `HSig`** (§6.4's block, now verifying): `alg u8 ‖ sig_ed25519[64] ‖ sig_pq`; 0x02 = Ed25519 + ML-DSA-65 (3 374 B, device keys), 0x03 = Ed25519 + SLH-DSA-SHA2-128s (7 921 B, admin key). Both halves sign `M = label ‖ alg ‖ SHA-256(content)`; the PQ half is pure FIPS 204/205 with `label` as its context string and hedged randomness. Verification: the policy table first (on a q-chain the state is always `PqRequired`: devices 0x02 only, admin 0x03 only), then **both** halves, combined with a non-short-circuit AND. Labels (closed, prefix-free, disjoint from every v1 label and from `keylet/v2/pair/hello`): `keylet/v2/op-sig`, `keylet/v2/admin-sig`, `keylet/v2/export-sig`, `keylet/v3/pair/hello-sig`, `keylet/v2/membership-sig`, `keylet/v2/ctl-sig`, `keylet/v2/mb-seg-sig`, `keylet/v2/pq-bind` (reserved), and `keylet/v3/q-genesis-sig` (new in 3a). A build still publishes `alg` 0x01 only in `device_caps` until step 3e.
+
+**Keys.**
+- Device ML-DSA-65 key: `ξ = rand(32)`, FIPS 204 `KeyGen_internal(ξ)`; `DPK_pq` 1 952 B. Only ξ is stored, beside DSK under the same protection; the device-key blob becomes `DSK ‖ DKSK ‖ NSK ‖ ξ` (128 B). ξ is created only in a real keystore (never the `0600` stopgap file), written and read back before first use, and never regenerated (ADR 0013 C10; `keylet-crypto::pq::{PqSeedStore, ensure_pq_seed}`; platform stores are step 3e).
+- Admin key `ASKq = rand(32)`: `ed = HKDF(ASKq, salt = vault_id, info = "keylet/v2/admin-ed25519", 32)`, `HKDF(ASKq, salt = vault_id, info = "keylet/v2/admin-slh128s", 48) = SK.seed ‖ SK.prf ‖ PK.seed` for FIPS 205 `slh_keygen_internal`; `APKq = ed_pk ‖ slh_pk` (64 B). Never in a keystore: only password-wrapped (invite, `admin_wrap_q`) and, later, sealed to RPK.
+
+**`q_genesis`.** `body := {0: 1, 1: vault_id, 2: hlc, 3: author, 4: APKq[64], 5: [alg ‖ key] (author's DPK_pq 0x02 and fresh DKPK 0x10, ascending), 6: invitee table [{0: device_id, 1: DPK[32], 2: DKPK[1216]}] (1–255 rows, strictly ascending, author included), 7: {0: snapshot length, 1: SHA-256(snapshot)}, 8: [old-chain removal record] (≤ 1 024)}`. `Genesis := {0: body bytes, 1: HSig 0x03 by ASKq, 2: HSig 0x02 by the author}`, both over the body bytes under `keylet/v3/q-genesis-sig`; the author's Ed25519 half is checked under its DPK **in the table**. `chain_id = SHA-256(body bytes)` (V3): signatures are hedged, so re-signing one body gives the same chain.
+
+**Op v3** (every q-chain record). `Op_bytes := {0: 3, 1: chain_id[32], 2: epoch, 3: device_id, 4: seq, 5: hlc, 6: kind, 7: body}` (the chain id replaces the vault id); `SignedOp v3 := Op_bytes ‖ HSig 0x02` under `keylet/v2/op-sig`, split by the fixed block length; any other `alg` is refused. Admin-signed q-ops carry an 0x03 block in their body; it signs `admin_content` = the op v3 bytes with the body re-encoded without the admin key, under `keylet/v2/admin-sig` (so it binds chain, epoch, author, seq, HLC, kind and body).
+- `q_enrol` (0x1D): `{0: device_id (= author), 1: [alg ‖ key] (fresh DPK_pq 0x02 and fresh DKPK 0x10), 2: HSig 0x03}`. It verifies only if the author is in the genesis invitee table, the op block verifies under the **table** DPK and the enrolled `DPK_pq` (proof of possession), and the admin block under the genesis APKq.
+- `kit_set` (0x1E): `{0: RPK[1216], 1: HSig 0x03}`, op block by the setter (V6). When it counts is step 3b/3d.
+
+**Invite** (stand-alone, content-addressed in the old mailbox, never an old-chain op: K1). `QInvite := {0: 1, 1: vault_id, 2: chain_id, 3: invitee device_id, 4: Sealed 0x18}`, address `SHA-256(QInvite)`. With `ctx = "keylet/v1/q-invite" ‖ chain_id ‖ device_id ‖ DKPK` (DKPK from the genesis table):
+```
+MKey_q = Argon2id(NFKC(pw), salt_q = rand(16), params_q)        params_q: class floors, m ≤ 256 MiB
+IWK    = HKDF(MKey_q, salt = vault_id, info = "keylet/v1/q-iwk" ‖ chain_id ‖ device_id, 32)
+inner  = Envelope(0x0C, IWK, epoch 0, ASKq ‖ VKq, ctx_aad = ctx)
+invite = Sealed(0x18, to DKPK, salt_q ‖ u32 m ‖ u32 t ‖ u32 p ‖ inner, ctx_aad = ctx)
+```
+Opening: the Sealed box (another chain, device or key fails), then the parameters (memory above 256 MiB is refused before any Argon2 runs), then Argon2 and the inner envelope (a wrong password fails). The opener checks that ASKq gives the genesis APKq and that the genesis verifies, then re-wraps under its **own** fresh `salt_pw` and class parameters: `wrap_pw = Envelope(0x05, LUK, VKq ‖ u32(0))` and `admin_wrap_q = Envelope(0x0A, AWKq, ASKq)` with `AWKq = HKDF(MKey, salt = vault_id, info = "keylet/v3/admin-wrap-q" ‖ chain_id ‖ device_id, 32)`, and deletes the invite.
+
+**Segment v3** (q-chain mailboxes): `{0: 3, 1: vault_id, 2: epoch, 3: commit, 4: writer, 5: VV, 6: [record], 7: [control], 8: chain_id} ‖ HSig 0x02` under `keylet/v2/mb-seg-sig`, padded and sealed as Envelope 0x09 like v1. A pre-3a reader splits off 64 bytes, fails to decode and drops it. The v3 mailbox *label* (derivation from VKq and `chain_id`) is step 3c.
 
 ## 7. Recovery Key and encrypted backup
 
@@ -522,4 +552,5 @@ Sources:
 
 ## 15. Test vectors (to be produced in Phase 1.1, `core/vectors/`)
 `agility.json` (ADR 0013 Phase 2): `device_caps` body, the same op as SignedOp v1 and v2 with their signing messages, and a device record with key 7 and an unknown key.
+`qchain.json` (ADR 0013 step 3a, §6.7): `DPK_pq` from ξ, APKq from ASKq, a `q_genesis` with `chain_id` and both blocks, `q_enrol` and `kit_set` as op v3 with their admin content and blocks, the invite binding (ctx, IWK, inner envelope, plaintext layout) and a segment v3; deterministic ML-DSA/SLH-DSA variants so the file is reproducible. The NIST ACVP ML-DSA-65 and SLH-DSA-SHA2-128s KATs run from `keylet-crypto/tests/acvp.rs` with `ACVP_DIR` (files not committed).
 Argon2id per class · every HKDF label · Envelope encode/decode for every `kind` · Sealed box for every `kind` · SignedOp sign/verify · op merge cases (concurrent field edits, delete vs edit, device remove vs add) · QR and Recovery Kit encodings with CRC · CPace (the draft's ristretto255 vectors plus our transcript) + SAS emoji · X-Wing draft-11 vectors (`xwing-draft11.json`, from draft-11 Appendix C: seed → public key, ciphertext → shared secret; passing) and HPKE with KEM 0x647A (`hpke-xwing-0x647a.json`, the base-mode HKDF-SHA256/ChaCha20Poly1305 entry from rust-hpke's copy of the draft-ietf-hpke-pq vectors; passing) · Recovery Key (`recovery.json`) · Padmé lengths · TOTP RFC 6238 appendix B · passkey authenticatorData encodings. Every FFI target (Rust, Swift, Kotlin) must pass the same vectors.

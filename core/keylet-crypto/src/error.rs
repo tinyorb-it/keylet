@@ -64,4 +64,15 @@ pub enum Error {
     /// (ADR 0013 §4.7 rule 1).
     #[error("signature algorithm refused by policy")]
     PolicyRefused,
+    /// A new ML-DSA seed ξ may be created only in a real platform keystore, not in a plain-file
+    /// stopgap (ADR 0013 re-check C10).
+    #[error("a real device keystore is required")]
+    KeystoreRequired,
+    /// The device keystore did not return the ML-DSA seed just written to it.
+    #[error("the device keystore did not keep the key")]
+    KeystoreReadBack,
+    /// An invite asks for more Argon2 memory than the cap (ADR 0013 review fix V8: 256 MiB);
+    /// refused before any Argon2 runs.
+    #[error("invite key-derivation parameters exceed the cap")]
+    InviteKdfTooLarge,
 }

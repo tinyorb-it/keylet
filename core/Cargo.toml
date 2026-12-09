@@ -57,6 +57,38 @@ opt-level = 3
 [profile.test.package.ed25519-dalek]
 opt-level = 3
 
+# ML-DSA and SLH-DSA (ADR 0013 Phase 3) sign in every q-chain test; SLH-DSA-128s is ~75 ms per
+# signature optimised and ~5 s without. Their generic code is monomorphised in keylet-crypto, so
+# that crate is optimised too (debug assertions stay on).
+[profile.dev.package.keylet-crypto]
+opt-level = 3
+[profile.test.package.keylet-crypto]
+opt-level = 3
+[profile.dev.package.ml-dsa]
+opt-level = 3
+[profile.dev.package.slh-dsa]
+opt-level = 3
+[profile.dev.package.module-lattice]
+opt-level = 3
+[profile.dev.package.shake]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.test.package.ml-dsa]
+opt-level = 3
+[profile.test.package.slh-dsa]
+opt-level = 3
+[profile.test.package.module-lattice]
+opt-level = 3
+[profile.test.package.shake]
+opt-level = 3
+[profile.test.package.keccak]
+opt-level = 3
+[profile.test.package.sha2]
+opt-level = 3
+
 # Mobile static lib: small and fast. Unwinding stays on (no `panic = "abort"`) so UniFFI can
 # turn a Rust panic into a thrown error instead of killing the host app.
 [profile.release]

@@ -48,6 +48,19 @@ cargo test -p keylet-sync --test agility_vectors -- --ignored generate_vectors
 
 `checked_in_vectors_match` in `keylet-sync/tests/agility_vectors.rs` fails if the file differs from what the code generates.
 
+## `qchain.json` (written by `keylet-sync`)
+
+ADR 0013 clean cutover, step 3a (CRYPTO §6.7): the hybrid signature blocks 0x02 (Ed25519 + ML-DSA-65) and 0x03 (Ed25519 + SLH-DSA-SHA2-128s) over a `q_genesis` (body, `chain_id = SHA-256(body)`), a `q_enrol` and a `kit_set` as op v3, and a segment v3; the invite binding (`ctx_aad`, IWK from a fixed MKey, the inner Envelope 0x0C with a fixed nonce, the Sealed 0x18 plaintext layout). Fixed keys and the deterministic PQ variants (ML-DSA `rnd = 0`, SLH-DSA `opt_rand = PK.seed`), so the file is reproducible; the generator also checks every signed object with the product verifiers.
+
+```
+cd core
+cargo test -p keylet-sync --test qchain_vectors -- --ignored generate_vectors
+```
+
+`checked_in_vectors_match` in `keylet-sync/tests/qchain_vectors.rs` fails if the file differs from what the code generates.
+
+**NIST ACVP KATs** (ML-DSA-65 and SLH-DSA-SHA2-128s keyGen/sigGen/sigVer) are not stored here (about 80 MB): fetch them with `spikes/0013/pq-sig/fetch-acvp.sh <dir>` and run `ACVP_DIR=<dir> cargo test -p keylet-crypto --test acvp -- --nocapture`.
+
 ## Who checks what
 
 - **Rust:** `keylet-crypto` (`vectors::tests`), `keylet-pair` (CPace) and the recovery and X-Wing tests.

@@ -31,6 +31,13 @@ pub enum OldOp {
     Item,
     /// The cutover invite (CU1): carries the chain's genesis and the sealed per-device payloads.
     Invite(usize),
+    /// Review 2026-12-09: a record that changes a device's X-Wing DKPK in the old registry (a
+    /// forged earlier `device_add`). Honest devices never write one, so every one is forged.
+    Rekey(Dev),
+    /// Review 2026-12-09: `device_wipe` (ADR 0008) on the old chain.
+    Wipe(Dev),
+    /// Review 2026-12-09: `history_purge` (ADR 0010) of one item on the old chain.
+    Purge(Uid),
 }
 
 #[derive(Clone, Debug)]
@@ -62,6 +69,14 @@ pub enum QOp {
     Item,
     Add(Dev),
     Carry(BTreeSet<Uid>),
+    /// Review 2026-12-09: `device_wipe` on a q-chain.
+    Wipe(Dev),
+    /// Review 2026-12-09: `history_purge` of one item on a q-chain; it voids the item whatever
+    /// record (edit, carry, snapshot) brought it in.
+    Purge(Uid),
+    /// Review 2026-12-09: the chain's Recovery Kit public key (`kit_set`); `setter` is the device
+    /// that generated RK and showed the Kit.
+    Kit { setter: Dev },
 }
 
 #[derive(Clone, Debug)]
@@ -88,6 +103,9 @@ pub struct Chain {
     pub thief: bool,
     /// Ground truth: the author had never enrolled before (its old-chain window was still open).
     pub fresh: bool,
+    /// Review V1: invitees whose invite was sealed to a DKPK the forger planted (they can't open it;
+    /// the forger gets an offline password test instead).
+    pub sealed_bad: BTreeSet<Dev>,
 }
 
 /// The rules under test; `fixed()` is the design as written in the ADR.
@@ -110,11 +128,43 @@ pub struct Rules {
     /// CU6b (found by this model): a chain whose author is removed in the device's old view
     /// as it stood when the device first crossed is not eligible.
     pub old_taint: bool,
+    /// Review V1: a device that has crossed seals invites only to keys from enrolments (PQ
+    /// signed), never to a DKPK read from the old registry after it crossed.
+    pub enrol_keys: bool,
+    /// Review V2: after crossing, the list check (CU6) and re-cut invite lists use the old view
+    /// frozen at the device's first crossing, not the live (forgeable) old view.
+    pub frozen_view: bool,
+    /// Review V4: an uncrossed device honours an old-chain wipe until it crosses (as written:
+    /// only until it sees an invite, which leaves a lost pending device unwipeable).
+    pub wipe_until_cross: bool,
+    /// Review V6: a Kit counts only under its own setter and is void once the setter is removed;
+    /// a re-cut never inherits it.
+    pub kit_owner: bool,
+    /// Review V7: purges cross like removals (own old purges re-issued at enrolment, relayed
+    /// between chains), and so do wipes.
+    pub purge_relay: bool,
 }
 
 impl Rules {
     pub const fn fixed() -> Self {
-        Rules { own_only_carry: true, eligibility: true, reissue: true, list_check: true, recut: true, invite_off_log: true, old_taint: true }
+        Rules {
+            own_only_carry: true,
+            eligibility: true,
+            reissue: true,
+            list_check: true,
+            recut: true,
+            invite_off_log: true,
+            old_taint: true,
+            enrol_keys: true,
+            frozen_view: true,
+            wipe_until_cross: true,
+            kit_owner: true,
+            purge_relay: true,
+        }
+    }
+    /// The design as written before the 2026-12-09 review (for the ablation report).
+    pub const fn as_designed() -> Self {
+        Rules { enrol_keys: false, frozen_view: false, wipe_until_cross: false, kit_owner: false, purge_relay: false, ..Self::fixed() }
     }
 }
 
@@ -132,10 +182,17 @@ pub struct Replica {
     pub invites: BTreeSet<usize>,
     /// CU6b: devices removed in the old view, frozen when this device first crosses.
     pub old_taint: Option<BTreeSet<Dev>>,
+    /// Review V2: the old view as it stood when this device first crossed.
+    pub frozen: Option<BTreeMap<(Dev, u32), OldRec>>,
+    /// Review: this device executed a wipe (it no longer acts).
+    pub wiped: bool,
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct QReg {
+    /// Review V6: the device holding the Recovery Kit the chain seals to, if any.
+    pub kit: Option<Dev>,
+    pub purged: BTreeSet<Uid>,
     pub known: BTreeSet<Dev>,
     pub signable: BTreeSet<Dev>,
     pub keyed: BTreeSet<Dev>,
@@ -158,7 +215,7 @@ fn owner(u: Uid) -> Option<Dev> {
     OWNER.with(|o| o.borrow().get(&u).copied())
 }
 
-pub fn qreg(chain: &Chain, recs: &BTreeMap<(Dev, u32), QRec>) -> QReg {
+pub fn qreg(chain: &Chain, recs: &BTreeMap<(Dev, u32), QRec>, kit_owner: bool) -> QReg {
     let mut enr: BTreeMap<Dev, BTreeSet<u8>> = BTreeMap::new();
     for r in recs.values() {
         if let QOp::Enrol { pq } = r.op {
@@ -230,7 +287,22 @@ pub fn qreg(chain: &Chain, recs: &BTreeMap<(Dev, u32), QRec>) -> QReg {
         }
     }
     items.retain(|u| owner(*u).map_or(true, |o| cut.get(&o) != Some(&0)));
-    QReg { known, signable, keyed, cut, trusted, active, items }
+    // Purges count from any member (like removes) and void the item whatever brought it in.
+    // A purge is destructive, so it takes the strict cutoff (a removed device can't purge late).
+    let purged: BTreeSet<Uid> = recs
+        .values()
+        .filter_map(|r| if let QOp::Purge(u) = r.op { if trusted.contains(&r.author) && keyed.contains(&r.author) && within(r.author, r.seq) { Some(u) } else { None } } else { None })
+        .collect();
+    items.retain(|u| !purged.contains(u));
+    // The current Kit: the latest kit_set by a member. V6: only under its own setter, and void
+    // once the setter is removed (any cutoff).
+    let kit = recs
+        .values()
+        .filter_map(|r| if let QOp::Kit { setter } = r.op { Some((r, setter)) } else { None })
+        .filter(|(r, setter)| signable.contains(&r.author) && (!kit_owner || (r.author == *setter && !cut.contains_key(setter))))
+        .max_by_key(|(r, _)| (r.t, r.author, r.seq))
+        .map(|(_, s)| s);
+    QReg { kit, purged, known, signable, keyed, cut, trusted, active, items }
 }
 
 /// The old registry, simplified: everything the forger can write counts (that is the point).
@@ -251,6 +323,12 @@ pub fn old_active(n: u8, old: &BTreeMap<(Dev, u32), OldRec>) -> BTreeSet<Dev> {
         }
     }
     added.difference(&removed).copied().collect()
+}
+
+/// Old-chain items in a view, minus the ones purged there (ADR 0010).
+pub fn old_items(old: &BTreeMap<(Dev, u32), OldRec>) -> BTreeSet<Uid> {
+    let purged: BTreeSet<Uid> = old.values().filter_map(|r| if let OldOp::Purge(u) = r.op { Some(u) } else { None }).collect();
+    old.values().filter(|r| r.op == OldOp::Item && !purged.contains(&r.uid)).map(|r| r.uid).collect()
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -274,6 +352,10 @@ pub struct World {
     uid: Uid,
     pub thief_uids: BTreeSet<Uid>,
     pub thief_equiv: bool,
+    /// Wipe targets that are lost or stolen: they never enter the password again.
+    pub stolen: BTreeSet<Dev>,
+    /// (wiper, target) of every honest wipe order, as first issued (not relays).
+    pub wipe_orders: Vec<(Dev, Dev)>,
     pub notes: BTreeMap<&'static str, u32>,
     pub fail: Option<String>,
 }
@@ -290,7 +372,7 @@ impl World {
         for d in 0..n {
             reps.insert(d, Replica { dev: d, ..Default::default() });
         }
-        World { rules, n, thief, reps, chains: vec![], old_all: vec![], q_all: vec![], inv_all: vec![], t: 0, uid: 1, thief_uids: BTreeSet::new(), thief_equiv: false, notes: BTreeMap::new(), fail: None }
+        World { rules, n, thief, reps, chains: vec![], old_all: vec![], q_all: vec![], inv_all: vec![], t: 0, uid: 1, thief_uids: BTreeSet::new(), thief_equiv: false, stolen: BTreeSet::new(), wipe_orders: vec![], notes: BTreeMap::new(), fail: None }
     }
 
     fn fresh_uid(&mut self) -> Uid {
@@ -380,9 +462,17 @@ impl World {
     }
 
     // ---------- views ----------
+    /// The old view CU6 reads: frozen at the first crossing (V2), else the live one.
+    fn view(&self, d: Dev) -> &BTreeMap<(Dev, u32), OldRec> {
+        let rep = &self.reps[&d];
+        match (&rep.frozen, self.rules.frozen_view) {
+            (Some(f), true) => f,
+            _ => &rep.old,
+        }
+    }
     pub fn reg(&self, d: Dev, c: usize) -> QReg {
         let empty = BTreeMap::new();
-        qreg(&self.chains[c], self.reps[&d].q.get(&c).unwrap_or(&empty))
+        qreg(&self.chains[c], self.reps[&d].q.get(&c).unwrap_or(&empty), self.rules.kit_owner)
     }
     fn recs(&self, d: Dev, c: usize) -> Vec<QRec> {
         self.reps[&d].q.get(&c).map(|m| m.values().cloned().collect()).unwrap_or_default()
@@ -462,11 +552,12 @@ impl World {
     fn candidates(&self, d: Dev) -> BTreeSet<Dev> {
         let rep = &self.reps[&d];
         let gone = self.removed_anywhere(d);
-        let mut cand = old_active(self.n, &rep.old);
+        let mut cand = old_active(self.n, self.view(d));
         for &o in &rep.opened {
             cand.extend(self.chains[o].invited.iter().copied());
         }
-        cand.into_iter().filter(|x| *x < self.n && !gone.contains(x)).collect()
+        // Review: no oracle for "forged". A forged device in the view is a candidate like any.
+        cand.into_iter().filter(|x| !gone.contains(x)).collect()
     }
     fn list_ok(&self, d: Dev, c: usize) -> bool {
         if !self.rules.list_check {
@@ -477,34 +568,95 @@ impl World {
         let explained: BTreeSet<Dev> = self.chains[c].emb.iter().filter_map(|r| if let OldOp::Remove(t) = r.op { Some(t) } else { None }).collect();
         // Who the device believes is a member: its old view (forgeable) and every invite list
         // of a chain it opened (written by password holders: authentic).
-        let mut cand = old_active(self.n, &rep.old);
+        let mut cand = old_active(self.n, self.view(d));
         for &o in &rep.opened {
             cand.extend(self.chains[o].invited.iter().copied());
         }
-        cand.iter().filter(|x| **x < self.n && !gone.contains(x)).all(|x| self.chains[c].invited.contains(x) || explained.contains(x))
+        cand.iter().filter(|x| !gone.contains(x)).all(|x| self.chains[c].invited.contains(x) || explained.contains(x))
     }
 
     // ---------- the ceremony ----------
-    fn start(&mut self, d: Dev, invited: BTreeSet<Dev>, snapshot: BTreeSet<Uid>, emb: Vec<OldRec>, hlc: u64, thief: bool) -> usize {
+    fn start(&mut self, d: Dev, invited: BTreeSet<Dev>, snapshot: BTreeSet<Uid>, emb: Vec<OldRec>, hlc: u64, thief: bool, kit: Option<Dev>) -> usize {
         let fresh = !self.reps[&d].ever;
+        let sealed_bad = self.sealing(d, &invited);
+        if !fresh && !thief {
+            // V2 property: after crossing, a post-crossing forgery never reaches an invite list.
+            let frozen = self.reps[&d].frozen.clone().unwrap_or_default();
+            let via_chain = self.reps[&d].opened.iter().any(|&o| self.chains[o].invited.contains(&F));
+            if invited.contains(&F) && !old_active(self.n, &frozen).contains(&F) && !via_chain {
+                self.fail(format!("V2/P6: crossed device {d} invited the forger's device after it crossed"));
+            }
+        }
+        if invited.contains(&F) {
+            self.note("R1 legacy: a forged device was invited (offline password test, R4-equivalent)");
+        }
         let c = self.chains.len();
-        self.chains.push(Chain { author: d, hlc, invited, fake: false, snapshot, emb, t0: self.t, thief, fresh });
+        self.chains.push(Chain { author: d, hlc, invited, fake: false, snapshot, emb, t0: self.t, thief, fresh, sealed_bad });
         self.publish_invite(d, c);
         let from = self.reps[&d].cur;
         let rep = self.reps.get_mut(&d).unwrap();
         rep.opened.insert(c);
         self.enrol(d, c, from, true);
+        if let Some(k) = kit {
+            // Owner answer 6: the cutover (and every re-cut) asks for a Recovery Kit.
+            self.write_q(d, c, QOp::Kit { setter: k });
+        }
         c
+    }
+
+    /// V1: which invitees' payloads go to a DKPK the forger planted. A crossed author takes keys
+    /// from enrolments (PQ signed) and, for devices not yet enrolled anywhere it can see, from the
+    /// old view frozen at its crossing; as written, it read the live old registry.
+    fn sealing(&mut self, a: Dev, invited: &BTreeSet<Dev>) -> BTreeSet<Dev> {
+        let crossed = self.reps[&a].ever;
+        let opened: Vec<usize> = self.reps[&a].opened.iter().copied().collect();
+        let mut bad = BTreeSet::new();
+        let mut late = BTreeSet::new();
+        for &x in invited {
+            if x == a {
+                continue;
+            }
+            let enrolled = opened.iter().any(|&c| self.reg(a, c).keyed.contains(&x) && self.recs(a, c).iter().any(|r| r.author == x && matches!(r.op, QOp::Enrol { .. })));
+            let rep = &self.reps[&a];
+            let src = if self.rules.enrol_keys && crossed {
+                if enrolled {
+                    continue;
+                }
+                rep.frozen.as_ref().unwrap_or(&rep.old)
+            } else {
+                &rep.old
+            };
+            if src.values().any(|r| r.op == OldOp::Rekey(x)) {
+                bad.insert(x);
+                let pre = rep.frozen.as_ref().map_or(true, |f| f.values().any(|r| r.op == OldOp::Rekey(x)));
+                if crossed && !pre {
+                    late.insert(x);
+                }
+            }
+        }
+        if let Some(x) = late.iter().next() {
+            self.fail(format!("V1/P6: crossed device {a} sealed {x}'s invite to a key forged after it crossed"));
+        } else if !bad.is_empty() {
+            self.note("R1 legacy: an invite sealed to a DKPK forged before the author crossed");
+        }
+        bad
     }
 
     fn start_from_old(&mut self, d: Dev) {
         let mut act = self.candidates(d);
+        // CU1 human check: the owner confirms the list. A device it doesn't recognise is left out
+        // with an old-chain removal embedded in the genesis; a forger who holds the old VK (R4)
+        // can name its device like a real one, so half the time the owner misses it.
+        if act.contains(&F) && self.t % 2 == 0 {
+            self.write_old(d, OldOp::Remove(F));
+            act.remove(&F);
+        }
         act.insert(d);
         let rep = &self.reps[&d];
-        let snapshot: BTreeSet<Uid> = rep.old.values().filter(|r| r.op == OldOp::Item).map(|r| r.uid).collect();
+        let snapshot: BTreeSet<Uid> = old_items(&rep.old);
         let emb: Vec<OldRec> = rep.old.values().filter(|r| matches!(r.op, OldOp::Remove(_))).cloned().collect();
         let hlc = self.t as u64 * 8 + d as u64;
-        self.start(d, act, snapshot, emb, hlc, false);
+        self.start(d, act, snapshot, emb, hlc, false, Some(d));
     }
 
     /// CU7 re-cutover: from an ineligible chain with no eligible alternative.
@@ -520,10 +672,12 @@ impl World {
                 snapshot.remove(u);
             }
         }
-        let emb = self.reps[&d].old.values().filter(|r| matches!(r.op, OldOp::Remove(_))).cloned().collect();
+        let emb = self.view(d).values().filter(|r| matches!(r.op, OldOp::Remove(_))).cloned().collect();
         let hlc = self.t as u64 * 8 + d as u64;
         self.note("recut");
-        self.start(d, invited, snapshot, emb, hlc, false);
+        // V6: a re-cut asks for a new Kit; as written it inherited the chain's Kit.
+        let kit = if self.rules.kit_owner { Some(d) } else { reg.kit.or(Some(d)) };
+        self.start(d, invited, snapshot, emb, hlc, false, kit);
     }
 
     /// CU2/CU4/CU5: enrol in chain c (from the old chain if `from` is None).
@@ -535,8 +689,9 @@ impl World {
         match from {
             None if !author => {
                 let rep = &self.reps[&d];
+                let live = old_items(&rep.old);
                 for r in rep.old.values() {
-                    if r.op == OldOp::Item && (!own_only || (r.author == d && !r.forged)) {
+                    if r.op == OldOp::Item && live.contains(&r.uid) && (!own_only || (r.author == d && !r.forged)) {
                         carry.insert(r.uid);
                     }
                 }
@@ -570,6 +725,28 @@ impl World {
         if !carry.is_empty() {
             self.write_q(d, c, QOp::Carry(carry));
         }
+        if let Some(p) = from {
+            // A mover carries the kit_set records it wrote (CU5: own content only).
+            let kits: Vec<Dev> = self.recs(d, p).iter().filter_map(|r| if let QOp::Kit { setter } = r.op { if r.author == d { Some(setter) } else { None } } else { None }).collect();
+            if let Some(k) = kits.last() {
+                self.write_q(d, c, QOp::Kit { setter: *k });
+            }
+        }
+        if self.rules.purge_relay && from.is_none() {
+            // V7: its own old purges and wipes cross like its removals (CU4).
+            let own: Vec<OldOp> = self.reps[&d].old.values().filter(|r| r.author == d && !r.forged && matches!(r.op, OldOp::Purge(_) | OldOp::Wipe(_))).map(|r| r.op.clone()).collect();
+            for op in own {
+                match op {
+                    OldOp::Purge(u) => {
+                        self.write_q(d, c, QOp::Purge(u));
+                    }
+                    OldOp::Wipe(t) => {
+                        self.write_q(d, c, QOp::Wipe(t));
+                    }
+                    _ => {}
+                }
+            }
+        }
         if self.rules.reissue {
             let own: Vec<Dev> = self.reps[&d]
                 .old
@@ -596,6 +773,9 @@ impl World {
         if rep.old_taint.is_none() {
             rep.old_taint = Some(taint);
         }
+        if rep.frozen.is_none() {
+            rep.frozen = Some(rep.old.clone());
+        }
         rep.cur = Some(c);
         rep.ever = true;
         self.maintain(d);
@@ -604,7 +784,7 @@ impl World {
     /// CU7 maintenance: re-issue on the current chain every removal of one of its members that
     /// this device sees in another chain it opened.
     fn maintain(&mut self, d: Dev) {
-        if !self.rules.reissue {
+        if !self.rules.reissue || self.reps[&d].wiped || self.stolen.contains(&d) {
             return;
         }
         let opened: Vec<usize> = self.reps[&d].opened.iter().copied().collect();
@@ -650,7 +830,48 @@ impl World {
                 *e = (*e).min(cut);
             }
         }
-        if todo.is_empty() && back.is_empty() {
+        // V7: purges and wipes relay between chains like removals.
+        let mut extra: Vec<QOp> = vec![];
+        if self.rules.purge_relay {
+            // A relay is skipped only if this chain already holds a copy that counts here.
+            let here_ops: Vec<QOp> = self
+                .recs(d, c)
+                .into_iter()
+                .filter(|r| r.author == d || match r.op {
+                    QOp::Purge(u) => reg.purged.contains(&u),
+                    QOp::Wipe(_) => reg.trusted.contains(&r.author) && reg.keyed.contains(&r.author) && reg.cut.get(&r.author).map_or(true, |k| r.seq <= *k),
+                    _ => false,
+                })
+                .map(|r| r.op)
+                .collect();
+            let opened: Vec<usize> = self.reps[&d].opened.iter().copied().filter(|o| *o != c).collect();
+            for o in opened {
+                let ro = self.reg(d, o);
+                for r in self.recs(d, o) {
+                    let counts = match r.op {
+                        QOp::Purge(u) => ro.purged.contains(&u),
+                        QOp::Wipe(_) => ro.trusted.contains(&r.author) && ro.keyed.contains(&r.author) && ro.cut.get(&r.author).map_or(true, |k| r.seq <= *k),
+                        _ => false,
+                    };
+                    if counts && !here_ops.contains(&r.op) && !extra.contains(&r.op) {
+                        extra.push(r.op.clone());
+                    }
+                }
+            }
+            for r in self.reps[&d].old.values() {
+                if r.author == d && !r.forged {
+                    let op = match r.op {
+                        OldOp::Purge(u) => QOp::Purge(u),
+                        OldOp::Wipe(t) => QOp::Wipe(t),
+                        _ => continue,
+                    };
+                    if !here_ops.contains(&op) && !extra.contains(&op) {
+                        extra.push(op);
+                    }
+                }
+            }
+        }
+        if todo.is_empty() && back.is_empty() && extra.is_empty() {
             return;
         }
         if !reg.signable.contains(&d) {
@@ -665,11 +886,17 @@ impl World {
         for (t, cut) in back {
             self.write_q(d, c, QOp::Remove { target: t, cutoff: cut, origin: Origin::Chain(c) });
         }
+        for op in extra {
+            self.write_q(d, c, op);
+        }
     }
 
     /// A master-password entry on an honest device: open every invite that lists it and passes
     /// the list check, then follow CU7.
     fn pw_entry(&mut self, d: Dev) {
+        if self.stolen.contains(&d) || self.reps[&d].wiped {
+            return;
+        }
         let invites: Vec<usize> = self.invites_of(d);
         for c in invites {
             if self.reps[&d].opened.contains(&c) || !self.chains[c].invited.contains(&d) {
@@ -677,6 +904,10 @@ impl World {
             }
             if self.chains[c].fake {
                 self.note("fake chain refused");
+                continue;
+            }
+            if self.chains[c].sealed_bad.contains(&d) {
+                // Sealed to the forger's DKPK: this device can't open it (it must re-pair).
                 continue;
             }
             self.reps.get_mut(&d).unwrap().opened.insert(c);
@@ -766,8 +997,11 @@ impl World {
     }
 
     fn honest_act(&mut self, d: Dev, act: u8, arg: u8) {
+        if self.stolen.contains(&d) || self.reps[&d].wiped {
+            return;
+        }
         let cur = self.reps[&d].cur;
-        match (cur, act % 5) {
+        match (cur, act % 7) {
             (None, 0) => {
                 self.write_old(d, OldOp::Item);
             }
@@ -807,8 +1041,94 @@ impl World {
                 }
             }
             (Some(_), 2) => self.maintain(d),
+            (None, 5) => {
+                // ADR 0010 history purge on the old chain.
+                let items: Vec<Uid> = old_items(&self.reps[&d].old).into_iter().collect();
+                if !items.is_empty() && old_active(self.n, &self.reps[&d].old).contains(&d) {
+                    self.write_old(d, OldOp::Purge(items[arg as usize % items.len()]));
+                }
+            }
+            (None, 6) => {
+                // Remove and wipe a lost device on the old chain (ADR 0008).
+                let act = old_active(self.n, &self.reps[&d].old);
+                if !act.contains(&d) {
+                    return;
+                }
+                let c: Vec<Dev> = act.into_iter().filter(|x| *x != d && *x < self.n).collect();
+                if !c.is_empty() {
+                    let t = c[arg as usize % c.len()];
+                    self.write_old(d, OldOp::Remove(t));
+                    self.write_old(d, OldOp::Wipe(t));
+                    self.stolen.insert(t);
+                    self.wipe_orders.push((d, t));
+                }
+            }
+            (Some(c), 4) => {
+                // Remove and wipe a lost device on the q-chain; if it hasn't enrolled here, also on
+                // the old chain ("Devices left behind").
+                let reg = self.reg(d, c);
+                if !reg.active.contains(&d) {
+                    return;
+                }
+                let v: Vec<Dev> = reg.active.iter().copied().filter(|x| *x != d && *x < self.n).collect();
+                if v.is_empty() {
+                    return;
+                }
+                let t = v[arg as usize % v.len()];
+                let cutoff = self.vv_of(d, c, t);
+                self.write_q(d, c, QOp::Remove { target: t, cutoff, origin: Origin::Chain(c) });
+                self.write_q(d, c, QOp::Wipe(t));
+                if !self.recs(d, c).iter().any(|r| r.author == t && matches!(r.op, QOp::Enrol { .. })) {
+                    self.write_old(d, OldOp::Remove(t));
+                    self.write_old(d, OldOp::Wipe(t));
+                }
+                self.stolen.insert(t);
+                self.wipe_orders.push((d, t));
+            }
+            (Some(c), 5) => {
+                let reg = self.reg(d, c);
+                let items: Vec<Uid> = reg.items.iter().copied().collect();
+                if reg.active.contains(&d) && !items.is_empty() {
+                    self.write_q(d, c, QOp::Purge(items[arg as usize % items.len()]));
+                }
+            }
+            (Some(c), 6) => {
+                // A new Recovery Kit (CRYPTO §7.1 rotation), shown on this device.
+                if self.reg(d, c).active.contains(&d) {
+                    self.write_q(d, c, QOp::Kit { setter: d });
+                }
+            }
             (Some(_), _) => self.pw_entry(d),
             _ => {}
+        }
+    }
+
+    /// ADR 0008 wipe execution (review 2026-12-09). A q-chain wipe in any chain the device opened
+    /// counts. An old-chain wipe counts only before the device crosses (V4; as written, only
+    /// until it sees an invite).
+    fn run_wipes(&mut self) {
+        for d in self.honest() {
+            let rep = &self.reps[&d];
+            if rep.wiped {
+                continue;
+            }
+            let old_w: Vec<bool> = rep.old.values().filter(|r| r.op == OldOp::Wipe(d)).map(|r| r.forged).collect();
+            let pending_ok = !rep.ever && (self.rules.wipe_until_cross || self.invites_of(d).is_empty());
+            let q_w = rep.opened.iter().any(|&c| {
+                let reg = self.reg(d, c);
+                // ADR 0008 in-remove rule: a wipe counts only within its author's cutoff.
+                self.recs(d, c).iter().any(|r| r.op == QOp::Wipe(d) && reg.trusted.contains(&r.author) && reg.keyed.contains(&r.author) && reg.cut.get(&r.author).map_or(true, |k| r.seq <= *k))
+            });
+            let by_old = pending_ok && !old_w.is_empty();
+            if by_old || q_w {
+                if !q_w && old_w.iter().all(|f| *f) {
+                    if rep.ever {
+                        self.fail(format!("P6 forgery: crossed device {d} executed a forged old wipe"));
+                    }
+                    self.note("R1/R2 legacy: a forged old wipe executed before the device crossed");
+                }
+                self.reps.get_mut(&d).unwrap().wiped = true;
+            }
         }
     }
 
@@ -816,14 +1136,16 @@ impl World {
         let authors: Vec<Dev> = (0..self.n).chain([F]).collect();
         let a = authors[author as usize % authors.len()];
         let tg = target % self.n;
-        let op = match kind % 4 {
+        let op = match kind % 6 {
             0 => OldOp::Item,
             1 => OldOp::Remove(tg),
             2 => OldOp::Add(F),
+            4 => OldOp::Rekey(tg),
+            5 => OldOp::Wipe(tg),
             _ => {
                 let c = self.chains.len();
                 let invited: BTreeSet<Dev> = (0..self.n).chain([F]).collect();
-                self.chains.push(Chain { author: a, hlc: u64::MAX, invited, fake: true, snapshot: BTreeSet::new(), emb: vec![], t0: self.t, thief: false, fresh: false });
+                self.chains.push(Chain { author: a, hlc: u64::MAX, invited, fake: true, snapshot: BTreeSet::new(), emb: vec![], t0: self.t, thief: false, fresh: false, sealed_bad: BTreeSet::new() });
                 if self.rules.invite_off_log {
                     self.inv_all.push(c);
                     let reps: Vec<Dev> = self.reps.keys().copied().collect();
@@ -843,7 +1165,7 @@ impl World {
     fn thief_act(&mut self, x: Dev, kind: u8, arg: u8, arg2: u8) {
         let opened: Vec<usize> = self.reps[&x].opened.iter().copied().collect();
         let pick = |v: &[usize], a: u8| if v.is_empty() { None } else { Some(v[a as usize % v.len()]) };
-        match kind % 9 {
+        match kind % 10 {
             0 => {
                 if arg % 2 == 0 {
                     self.write_old(x, OldOp::Item);
@@ -864,9 +1186,11 @@ impl World {
                 let mut snapshot: BTreeSet<Uid> = self.reps[&x].old.values().filter(|r| r.op == OldOp::Item).map(|r| r.uid).collect();
                 let bad = self.fresh_uid();
                 self.thief_uids.insert(bad);
+                // CU9: the snapshot keeps each edit's author, the planted one too.
+                OWNER.with(|o| o.borrow_mut().insert(bad, x));
                 snapshot.insert(bad);
                 let hlc = if arg2 % 2 == 0 { u64::MAX - arg as u64 } else { self.t as u64 * 8 };
-                self.start(x, invited, snapshot, vec![], hlc, true);
+                self.start(x, invited, snapshot, vec![], hlc, true, Some(x));
             }
             2 => {
                 // Open every chain that invites it (no list check), enrol in any of them.
@@ -940,6 +1264,12 @@ impl World {
                     }
                 }
             }
+            9 => {
+                // Plant its own Recovery Kit on a chain it is on.
+                if let Some(c) = pick(&opened, arg) {
+                    self.write_q(x, c, QOp::Kit { setter: x });
+                }
+            }
             _ => {
                 // A second enrolment with another key (C8: its strict key is void).
                 if let Some(c) = pick(&opened, arg) {
@@ -957,6 +1287,7 @@ impl World {
     }
 
     fn check_step(&mut self) {
+        self.run_wipes();
         for d in self.honest() {
             let rep = self.reps[&d].clone();
             // P4 no downgrade: once enrolled, always on a chain, never a fake one.
@@ -1040,7 +1371,41 @@ impl World {
                 self.note("insider: honest device removed by the thief");
             }
         }
-        let s: Vec<Dev> = honest.iter().copied().filter(|d| !self.removed_by_honest(*d) && !self.removed_anywhere(*d).contains(d) && self.reps[d].cur.map_or(false, |c| self.reg(*d, c).active.contains(d))).collect();
+        // P7 wipe liveness: a lost device the owner removed and wiped executes the wipe.
+        for d in &honest {
+            if self.stolen.contains(d) && !self.reps[d].wiped {
+                let rep = &self.reps[d];
+                let q_wipe = self.q_all.iter().any(|r| r.op == QOp::Wipe(*d));
+                let shadowed = self.old_all.iter().filter(|r| !r.forged && r.op == OldOp::Wipe(*d)).all(|r| rep.old.get(&(r.author, r.seq)).map_or(false, |h| h.forged));
+                let wipers: Vec<Dev> = self.wipe_orders.iter().filter(|(_, t)| t == d).map(|(w, _)| *w).collect();
+                let removed_by_any = |w: Dev| self.old_all.iter().any(|r| !r.forged && r.op == OldOp::Remove(w)) || self.q_all.iter().any(|r| matches!(r.op, QOp::Remove { target, origin, .. } if target == w && origin != Origin::Taint));
+                if wipers.iter().all(|w| !self.is_honest(*w) || removed_by_any(*w) || self.reps[w].wiped || self.stolen.contains(w)) {
+                    self.note("wipe by a device itself removed or lost wipes nothing (ADR 0008 in-remove rule)");
+                    continue;
+                }
+                let split = rep.cur.map_or(false, |c| wipers.iter().all(|w| !self.reps[w].opened.contains(&c)));
+                if split && (self.thief.is_some() || self.old_all.iter().any(|r| r.forged)) {
+                    self.note("R1 legacy / insider: wiper and lost device ended on chains that leave each other out");
+                    continue;
+                }
+                if self.thief_equiv {
+                    self.note("divergence under thief equivocation (ADR 0003 trust limit)");
+                    continue;
+                }
+                if rep.ever && !q_wipe {
+                    self.note("R12' (wipe): old wipe by a device that never crossed, target already crossed");
+                    continue;
+                }
+                if !rep.ever && shadowed {
+                    self.note("R1 legacy: old wipe hidden by a forgery at its slot");
+                    continue;
+                }
+                self.fail(format!("P7 wipe: lost device {d} never executes its wipe (ever {}, invites {:?})", self.reps[d].ever, self.invites_of(*d)));
+                return;
+            }
+        }
+        let gone = |w: &World, d: Dev| w.reps[&d].wiped || w.stolen.contains(&d);
+        let s: Vec<Dev> = honest.iter().copied().filter(|d| !gone(self, *d) && !self.removed_by_honest(*d) && !self.removed_anywhere(*d).contains(d) && self.reps[d].cur.map_or(false, |c| self.reg(*d, c).active.contains(d))).collect();
         // P1 convergence. The main chain is the highest-ordered chain any of S is on; a device
         // of S on another chain must have been left out of the main one (not invited), and
         // only a forgery before the cutover (R1) or the thief may have caused that.
@@ -1064,8 +1429,16 @@ impl World {
                     self.note("insider: honest device removed by the thief");
                     continue;
                 }
+                if self.chains[main].sealed_bad.contains(&d) {
+                    self.note("R1 legacy: device can't open its invite (sealed to a forged DKPK), must re-pair");
+                    continue;
+                }
                 if self.chains[main].invited.contains(&d) {
                     let ma = self.chains[main].author;
+                    if !self.list_ok(d, main) && self.old_all.iter().any(|r| r.forged && r.op == OldOp::Add(F)) {
+                        self.note("R1 legacy: a device forged before it crossed made it refuse the main chain (list check)");
+                        continue;
+                    }
                     if self.old_all.iter().any(|r| r.forged && r.op == OldOp::Remove(ma)) {
                         self.note("R1 legacy: a forgery before it crossed made a device refuse the main chain");
                         continue;
@@ -1107,11 +1480,15 @@ impl World {
             }
         }
         // Liveness notes: honest devices left out.
+        let forged_any = self.old_all.iter().any(|r| r.forged && matches!(r.op, OldOp::Remove(_) | OldOp::Rekey(_) | OldOp::Wipe(_)));
         for &d in &honest {
             if !s.contains(&d) {
+                if gone(self, d) {
+                    continue;
+                }
                 let removed_by_honest = self.removed_by_honest(d);
                 if !removed_by_honest {
-                    let forged_out = self.old_all.iter().any(|r| r.forged && matches!(r.op, OldOp::Remove(_)));
+                    let forged_out = forged_any;
                     let thief_out = self.thief.is_some();
                     if forged_out {
                         self.note("R1 legacy: honest device left out by a forgery before the cutover");
@@ -1132,6 +1509,50 @@ impl World {
         };
         let c = self.reps[&first].cur.unwrap();
         let reg = self.reg(first, c);
+        // P8 recovery: the final chain never seals the vault key to the Kit of a removed device.
+        if let Some(k) = reg.kit {
+            if reg.cut.contains_key(&k) {
+                self.fail(format!("P8 recovery: chain {c} still seals to the Kit of removed device {k}"));
+                return;
+            }
+        }
+        // P9 purge permanence: an item an honest device purged never counts on the final chain.
+        if !self.thief_equiv {
+            let mut purges: Vec<(Uid, Dev, bool)> = vec![];
+            for r in &self.q_all {
+                if let QOp::Purge(u) = r.op {
+                    if self.is_honest(r.author) {
+                        purges.push((u, r.author, false));
+                    }
+                }
+            }
+            for r in &self.old_all {
+                if let OldOp::Purge(u) = r.op {
+                    if !r.forged && self.is_honest(r.author) {
+                        purges.push((u, r.author, true));
+                    }
+                }
+            }
+            for (u, a, old) in purges {
+                if !reg.items.contains(&u) {
+                    continue;
+                }
+                let left_out = !self.chains[c].invited.contains(&a) || !self.reps[&a].ever || self.reps[&a].wiped || self.stolen.contains(&a);
+                if reg.cut.contains_key(&a) || self.removed_by_honest(a) {
+                    // Its author is removed: like its edits, its purge may fall past its cutoff.
+                    self.note("purge by a device removed on the final chain (void past its cutoff)");
+                } else if old && left_out {
+                    self.note("R12' (purge): old purge by a device that never crossed is lost");
+                } else if left_out && (forged_any || self.thief.is_some()) {
+                    self.note("R1 legacy / insider: purge lost with its author left out");
+                } else if self.q_all.iter().any(|r| r.op == QOp::Purge(u) && !self.reg(first, c).purged.contains(&u) && r.chain != c && !self.reps[&first].opened.contains(&r.chain)) {
+                    self.note("purge on a chain no final-chain member opened (relayed only by its author)");
+                } else {
+                    self.fail(format!("P9 purge: item {u} purged by honest {a} ({}) counts on final chain {c}", if old { "old" } else { "q" }));
+                    return;
+                }
+            }
+        }
         // P5: the final chain is eligible (or the note says why not).
         let author_removed = { let a = self.chains[c].author; self.removals(first).iter().any(|&(t, o, sits, cut)| t == a && o != Origin::Taint && (o != Origin::Chain(c) || (sits == c && cut == 0))) };
         if self.level(first, c) == 0 && !author_removed {
@@ -1176,6 +1597,15 @@ impl World {
             }
         }
         for (t, kind) in honest_targets {
+            let isolated = self.chains.iter().any(|ch| !ch.sealed_bad.is_empty()) && self.chains[c].sealed_bad.iter().any(|a| self.removed_by_honest_author(t, *a));
+            if reg.active.contains(&t) && isolated {
+                self.note("R1 legacy: removal lost because its author's invite was sealed to a forged DKPK");
+                continue;
+            }
+            if reg.active.contains(&t) && self.lost_remover(t) {
+                self.note("removal known only to a device later lost or wiped is lost");
+                continue;
+            }
             if reg.active.contains(&t) {
                 self.fail(format!("P2 permanence: {t} removed by an honest {kind} removal but active on final chain {c}"));
             }
@@ -1232,6 +1662,24 @@ impl World {
                 }
             }
         }
+    }
+
+    /// Every honest removal of t was written by a device that was later lost or wiped (it stops
+    /// acting, so it never relays).
+    fn lost_remover(&self, t: Dev) -> bool {
+        let authors: Vec<Dev> = self
+            .q_all
+            .iter()
+            .filter(|r| self.is_honest(r.author) && matches!(r.op, QOp::Remove { target, origin, .. } if target == t && origin == Origin::Chain(r.chain)))
+            .map(|r| r.author)
+            .chain(self.old_all.iter().filter(|r| !r.forged && self.is_honest(r.author) && r.op == OldOp::Remove(t)).map(|r| r.author))
+            .collect();
+        !authors.is_empty() && authors.iter().all(|a| self.stolen.contains(a) || self.reps[a].wiped)
+    }
+
+    fn removed_by_honest_author(&self, t: Dev, a: Dev) -> bool {
+        self.old_all.iter().any(|r| !r.forged && r.author == a && r.op == OldOp::Remove(t))
+            || self.q_all.iter().any(|r| r.author == a && matches!(r.op, QOp::Remove { target, .. } if target == t))
     }
 
     fn removed_by_honest(&self, d: Dev) -> bool {

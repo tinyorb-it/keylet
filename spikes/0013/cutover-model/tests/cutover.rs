@@ -41,7 +41,13 @@ fn cutover_ablation_report() {
     let cases = env("CUT_CASES", 2_000);
     let seed = env("CUT_SEED", 1);
     let f = Rules::fixed();
-    let variants: [(&str, Rules); 7] = [
+    let variants: [(&str, Rules); 13] = [
+        ("as designed before review (V1, V2, V4, V6, V7 off)", Rules::as_designed()),
+        ("V1 invite keys from enrolments off", Rules { enrol_keys: false, ..f }),
+        ("V2 frozen old view off", Rules { frozen_view: false, ..f }),
+        ("V4 old wipe until crossing off (until invite seen)", Rules { wipe_until_cross: false, ..f }),
+        ("V6 Kit under its own setter off", Rules { kit_owner: false, ..f }),
+        ("V7 purge and wipe relay off", Rules { purge_relay: false, ..f }),
         ("CU6b old taint off", Rules { old_taint: false, ..f }),
         ("K1 invite as an old-chain op", Rules { invite_off_log: false, ..f }),
         ("CU5 own-only carry off", Rules { own_only_carry: false, ..f }),

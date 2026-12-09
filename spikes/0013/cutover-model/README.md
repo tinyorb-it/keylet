@@ -33,3 +33,12 @@ CUT_CASES=100000 CUT_SEED=1 cargo test --release --test cutover cutover_ablation
 
 Results (2026-12-09): 100,000 cases with no failure on each of seeds 1, 2 and 3. Each rule switch
 in the ablation fails a property on at least one of seeds 1 and 2. Counts are in the ADR.
+
+Review, 2026-12-09 (ADR 0013 "Review of the clean cutover"): the forger now also swaps DKPKs and
+forges wipes, and a forged device counts in the list check like a real one (the owner misses it
+at the genesis half the time). The thief also plants its own Recovery Kit. Wipe execution, purges and the
+Kit (`kit_set`) are modelled, with properties P7 wipe liveness, P8 Kit and P9 purge permanence, and
+V1/V2 checks inside P6. New rule switches: `enrol_keys` (V1), `frozen_view` (V2),
+`wipe_until_cross` (V4), `kit_owner` (V6), `purge_relay` (V7); `Rules::as_designed()` is the
+design before the review. Fixed rules: 100,000 cases with no failure on each of seeds 1–4; every
+switch fails a property within 100,000 cases on seeds 1 and 2.

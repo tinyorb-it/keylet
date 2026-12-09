@@ -57,12 +57,16 @@ pub mod kind {
     pub const Q_ENROL: u8 = 0x1D;
     /// The chain's Recovery Kit public key (V6).
     pub const KIT_SET: u8 = 0x1E;
+    /// CU6b: an old-chain removal a device held when it first crossed (step 3b).
+    pub const Q_TAINT: u8 = 0x1F;
+    /// CU5: a device's own content carried into a chain, writes keeping their ids (step 3b).
+    pub const Q_CARRY: u8 = 0x20;
 }
 
 /// A chain's id: `SHA-256(genesis body)` (V3).
 pub type ChainId = [u8; 32];
 
-fn canonical(bytes: &[u8]) -> Result<Value, Error> {
+pub(crate) fn canonical(bytes: &[u8]) -> Result<Value, Error> {
     let v = keylet_cbor::decode(bytes)?;
     if keylet_cbor::encode(&v) != bytes {
         return Err(Error::Malformed("not canonical"));
@@ -130,11 +134,17 @@ impl QKeys {
         self.find(KeyAlg::XWing)
     }
 
-    fn to_value(&self) -> Value {
+    /// The fingerprint the q-registry knows this device's signing key by: SHA-256 of the
+    /// ML-DSA-65 public key.
+    pub fn fingerprint(&self) -> [u8; 32] {
+        Sha256::digest(self.find(KeyAlg::MlDsa65)).into()
+    }
+
+    pub(crate) fn to_value(&self) -> Value {
         Value::Array(self.0.iter().map(|k| bytes(k.as_bytes())).collect())
     }
 
-    fn from_value(v: &Value) -> Result<Self, Error> {
+    pub(crate) fn from_value(v: &Value) -> Result<Self, Error> {
         let list = codec::items(v)?;
         if list.is_empty() || list.len() > MAX_Q_KEYS {
             return Err(Error::Malformed("q keys"));
@@ -333,7 +343,7 @@ impl GenesisBody {
         })
     }
 
-    fn apk_parts(&self) -> ([u8; 32], &[u8]) {
+    pub(crate) fn apk_parts(&self) -> ([u8; 32], &[u8]) {
         let mut ed = [0u8; 32];
         ed.copy_from_slice(&self.apk_q[..32]);
         (ed, &self.apk_q[32..])
@@ -552,7 +562,7 @@ pub fn verify_qop(signed: &[u8], signer: &QSignerKeys) -> Result<QOp, Error> {
     Ok(op)
 }
 
-fn verify_admin_block(
+pub(crate) fn verify_admin_block(
     genesis: &GenesisBody,
     content: &[u8],
     block: &SigBlock,
@@ -586,7 +596,7 @@ pub struct QSlot {
 }
 
 impl QSlot {
-    fn op(&self, kind: u8, body: Vec<u8>) -> QOp {
+    pub(crate) fn op(&self, kind: u8, body: Vec<u8>) -> QOp {
         QOp {
             chain_id: self.chain_id,
             epoch: self.epoch,
@@ -601,7 +611,7 @@ impl QSlot {
 
 /// Builds an admin-signed q-op: the body without its admin key is signed by ASKq over
 /// [`QOp::admin_content`], then the full body is signed by the author.
-fn admin_qop(
+pub(crate) fn admin_qop(
     slot: &QSlot,
     kind: u8,
     unsigned: Vec<(Value, Value)>,
@@ -623,7 +633,10 @@ fn admin_qop(
 }
 
 /// Splits an admin-signed body: the entries before the admin key, and the admin block.
-fn split_admin_body(body: &[u8], n: usize) -> Result<(Vec<(Value, Value)>, SigBlock), Error> {
+pub(crate) fn split_admin_body(
+    body: &[u8],
+    n: usize,
+) -> Result<(Vec<(Value, Value)>, SigBlock), Error> {
     let v = canonical(body)?;
     let f = codec::exact_map(&v, n)?;
     let block = SigBlock::parse(codec::bytes(f[n - 1])?)?;

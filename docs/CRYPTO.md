@@ -245,7 +245,7 @@ kinds: 0x01 item_put (body = StoredItem, or a field-level delta)  0x02 item_tras
        0x14 vk_rotate (§6.6)  0x15 recovery_rotate  0x16 vk_grant (ADR 0003 §12)  0x17 history_purge (ADR 0010 C/D)
        0x18 device_wipe (ADR 0008 §3)  0x19-0x1B retired, never to be assigned (the superseded gradual Phase 3:
        device_pq_bind, admin_rotate, pq_required)  0x1C device_caps (ADR 0013 §4.7, B3)
-       0x1D q_enrol, 0x1E kit_set (q-chains only, §6.7)  0x1F reserved (Taint, ADR 0013 CU6b, step 3b)
+       0x1D q_enrol, 0x1E kit_set, 0x1F q_taint, 0x20 q_carry (q-chains only, §6.7)
        0x20 settings_put
 SignedOp := Op_bytes ‖ sig[64]   where sig = Ed25519(DSK, "keylet/v1/op-sig" ‖ H(Op_bytes))
 Wire/stored form := Envelope(kind 0x03, key = OLK, plaintext = SignedOp)
@@ -289,7 +289,22 @@ A clean cutover starts a **new chain** ("q-chain") that is post-quantum from its
 
 **Op v3** (every q-chain record). `Op_bytes := {0: 3, 1: chain_id[32], 2: epoch, 3: device_id, 4: seq, 5: hlc, 6: kind, 7: body}` (the chain id replaces the vault id); `SignedOp v3 := Op_bytes ‖ HSig 0x02` under `keylet/v2/op-sig`, split by the fixed block length; any other `alg` is refused. Admin-signed q-ops carry an 0x03 block in their body; it signs `admin_content` = the op v3 bytes with the body re-encoded without the admin key, under `keylet/v2/admin-sig` (so it binds chain, epoch, author, seq, HLC, kind and body).
 - `q_enrol` (0x1D): `{0: device_id (= author), 1: [alg ‖ key] (fresh DPK_pq 0x02 and fresh DKPK 0x10), 2: HSig 0x03}`. It verifies only if the author is in the genesis invitee table, the op block verifies under the **table** DPK and the enrolled `DPK_pq` (proof of possession), and the admin block under the genesis APKq.
-- `kit_set` (0x1E): `{0: RPK[1216], 1: HSig 0x03}`, op block by the setter (V6). When it counts is step 3b/3d.
+- `kit_set` (0x1E): `{0: RPK[1216], 1: HSig 0x03}`, op block by the setter (V6). It counts only while its setter (the op author) holds a key on the chain and is not removed at any cutoff; the latest by `(hlc, author, seq)` wins; a re-cut never inherits it and a mover re-issues only a `kit_set` it wrote (V6).
+
+**Q-chain bodies (step 3b).** Exact CBOR maps; `HSig 0x03` (last key) is the admin block by ASKq over `admin_content`:
+- `item_put` (0x01), `item_purge` (0x04): as op v1, no admin block.
+- `device_add` (0x10): `{0: device_id, 1: DPK[32], 2: [alg ‖ key] (DPK_pq 0x02, DKPK 0x10), 3: HSig 0x03}` (a device paired onto the chain, V10).
+- `device_remove` (0x11) / `device_lost` (0x12): `{0: target, 1: cutoff, 2: origin, 3: HSig 0x03}`, `origin` = `0` (the author's own old-chain removal re-issued at enrolment, CU4) or the 32-byte `chain_id` the removal was first made on (native, or relayed, CU8). A device may relay its own removal.
+- `history_purge` (0x17): `{0: unsigned op v1 body (no key 2), 1: HSig 0x03}`; floor above the op's HLC is malformed.
+- `device_wipe` (0x18): `{0: target, 1: HSig 0x03}`.
+- `q_taint` (0x1F, CU6b): `{0: target, 1: HSig 0x03}`. Removes no one; lowers chains the target authored to fallback rank.
+- `q_carry` (0x20, CU5): `{0: [carry write]}`, 1 to 65 536 writes, no admin block; `carry write := [item_id, field, hlc, device, value, src]` with the **original** write id `(hlc, device)` and `src` 0 = written on the old chain, 1 = on a q-chain (CU9).
+
+**Snapshot object** (the genesis key 7 reference): `{0: 1, 1: nonce[32] (random), 2: [carry write], 3: [purged item_id] (ascending, unique)}`; key 7 holds its byte length and SHA-256. The nonce keeps the hash from confirming a guess of the content. It travels encrypted on the new mailbox (3c).
+
+**Q-registry** (ADR 0003 §5 on a q-chain, ADR 0013 CU3; `keylet-sync::qreg`). Order-free over the genesis and every verified record. A device *claims* a key by its enrolment (the author: the genesis `author_keys`) or by a `device_add` of it by a claiming device; an invitee with two different enrolled ML-DSA keys has no key (C8); an added device's key is its first add's by `(hlc, author, seq)`. **Removals count** from any claiming author, whatever its own cutoff; `cut(d)` is their minimum cutoff. Everything else counts under the strict rule (author trusted, signed under its one key, `seq ≤ cut(author)`): trust through adds, content, purges and wipes. Content = the snapshot's writes and tombstones, plus counting `item_put` writes (id `(op hlc, author)`, src 1), `q_carry` writes, `item_purge` tombstones and `history_purge` floors; a src-1 write whose author has `cut = 0` is void (CU9). An `item_purge` tombstones the item whatever record brought it in (V7).
+
+**Chain choice** (`keylet-sync::cutover`, ADR 0013 CU4–CU9). Every rule reads the old view frozen at the device's first crossing (V2). A genesis whose HLC is more than 24 h ahead of local time is refused when opened (B-T7). Level of an opened chain: 0 if the list check fails (every device in the frozen old view or an opened chain's invitee table, minus devices removed in an opened chain, is invited or named by an embedded removal that checks: an old-chain `device_remove`/`device_lost` that opens under the reader's OLK, verifies under its author's DPK in the reader's old view and is admin-signed under the old APK), if its author is removed outside it or natively with cutoff 0, or, before crossing, if its author is removed in the device's old view; 1 if its author is only tainted; else 2. The device sits on the greatest eligible chain by `(level, hlc, author, chain_id)`. Invite keys (V1): an enrolled or added device's from that record (DPK from the table); else the frozen old view's; else the invitee table of an opened chain.
 
 **Invite** (stand-alone, content-addressed in the old mailbox, never an old-chain op: K1). `QInvite := {0: 1, 1: vault_id, 2: chain_id, 3: invitee device_id, 4: Sealed 0x18}`, address `SHA-256(QInvite)`. With `ctx = "keylet/v1/q-invite" ‖ chain_id ‖ device_id ‖ DKPK` (DKPK from the genesis table):
 ```

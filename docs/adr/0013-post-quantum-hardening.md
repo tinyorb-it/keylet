@@ -1559,3 +1559,40 @@ Step 3e, part 2, for the Mac and iPhone apps. Shared code is in KeyletKit and Ke
 **Tests.** KeyletKit `swift test`: 511 passed. That includes the Keychain store against memory and the real Keychain, the wipe, the pending-seed move, upgrade, chain kit and joiner through `VaultService`, plus the item and row mapping and both flows on a real vault.
 
 **Open.** On a Mac build with no team ID, the login-keychain fallback can prompt after an ad-hoc rebuild. A signed build uses the data-protection keychain.
+
+## Build note 3e-3 (desktop app screens for the clean cutover, 2026-12-10)
+
+Step 3e, part 3, for the Windows and Linux desktop app (Tauri). Built and tested on a Mac; the Windows PC was offline.
+
+**What was built.**
+- **Key storage (C10).** `keylet-platform::pqkeys` keeps the two seeds per vault next to the device keys, as `.keylet-pq-<slot>-<vault id>.bin`:
+  - on Windows, `0x01 ‖ u16be len ‖ DPAPI(seed)` (user scope, no UI), the same layout and protection as the device-key file;
+  - elsewhere, the raw 32 bytes in a 0600 file.
+
+  A seed is written to a temp file and hard-linked into place, so a full slot is never overwritten and a crash can't leave half a seed. `DesktopPqKeyStore` (src-tauri `pqkeys.rs`) is the core's `PqKeyStore`. It counts as a real keystore on Windows and on macOS debug builds (development only). The app hands it to every vault it opens, before any unlock. The eraser (local and remote wipe, ADR 0008) deletes both seeds.
+- **Pairing.** The joiner always sends `joiner_record_pq`, with its seeds made under a `pending-<random>` name, and joins with `join_with_key_store`. After the join the seeds move under the vault id. A failed or cancelled join deletes them, and so does the next pairing. The sponsor side is unchanged.
+- **Commands.**
+  - `cutover_status`, `chain_devices`;
+  - `upgrade_preview` / `upgrade_start`, `reset_preview` / `reset_start`. A list that changed comes back as `bad_request` with the core's sentence;
+  - `chain_kit_begin(password)` / `chain_kit_commit` / `chain_kit_cancel`. The begin step checks the password and keeps it zeroized in Rust until commit, cancel or lock, so the page doesn't hold it.
+- **Screens.** These use the same wording and mapping as the Apple apps (`src/protection.ts`):
+  - a Settings "Vault protection" card;
+  - the upgrade/reset flow (device list, "Needs an update" rows block it, master password, done, with an offer to make the kit);
+  - the chain mode of the existing Recovery Kit dialog;
+  - the O8/O9 and other warnings at the top of the vault list.
+
+**Tests.**
+- src-tauri `cargo test`: 140 passed. That includes the store (round trip, no overwrite, pending move, discard), upgrade with an invitee that joins at its next password unlock, the countdown, the chain kit, reset, no keystore, the eraser deleting both seeds, and pairing onto an upgraded vault over the 6-word code into a q-only vault. Clippy with `-D warnings`: clean.
+- `keylet-platform` `pqkeys` tests: 3. Core `cargo test --workspace`: 990 passed.
+- `pnpm test:unit`: 43, of which 9 are new. Typecheck: clean.
+- e2e `t11-protection.mjs` is written but **not run**: the harness drives WebView2's DevTools port, which exists only on Windows.
+
+**Needs the Windows PC.**
+1. `cargo test` and `cargo clippy --all-targets -- -D warnings` in src-tauri on Windows. The DPAPI path of `pqkeys` was only checked with `cargo check`/`clippy --target x86_64-pc-windows-msvc` on keylet-platform.
+2. `node t11-protection.mjs` (and t9 for the eraser): the upgrade, the kit banner, the reset, the seeds as DPAPI blobs, relock.
+3. `std::fs::hard_link` under `%APPDATA%` (NTFS) for the no-overwrite write, and the seed files after a remote wipe.
+4. Two real PCs: pair a second PC onto an upgraded vault over the LAN. The v2 Welcome and the q-record fit the 8 KiB pre-auth frame in the loopback test; check it on a real network. Also check an invite joined at the second PC's next unlock.
+
+**Open.**
+1. **Linux** keeps the seeds in a file, so it is not a real keystore. The upgrade there says "no secure keystore", and a Linux PC can't join an upgraded vault. Moving the seeds into the Secret Service (as `devkeys` does) is left for later.
+2. If moving a joiner's seeds under the vault id fails after a successful join, they stay under the pending name, and the device has no post-quantum keys until it is paired again.

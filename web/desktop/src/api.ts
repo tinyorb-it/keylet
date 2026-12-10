@@ -348,6 +348,47 @@ export const browserInstall = (id: BrowserId) => call<BrowserRow[]>("browser_ins
 /** Opens the extension's store page, or the browser's own extensions page, in that browser. */
 export const browserOpen = (id: BrowserId, target: "store" | "extensions") => call<void>("browser_open", { id, target });
 
+// ---------------------------------------------------------------- vault protection (ADR 0013 3e)
+/** Where this device is in the move to post-quantum protection. `paused` is O9; `unreadable`: the upgrade is off here. */
+export type ProtectionPhase = "notStarted" | "joinPending" | "upgraded" | "paused" | "removed" | "unreadable";
+/** Everything the vault-protection rows show. Device ids are hex; times are Unix ms. */
+export interface ProtectionStatus {
+  phase: ProtectionPhase;
+  chainId: string | null;
+  /** Offer "Upgrade vault protection". */
+  upgradeAvailable: boolean;
+  /** Active devices on an older Keylet ("Needs an update"). */
+  needsUpdate: string[];
+  /** Invitees that haven't joined yet, with the end of their 90 days. */
+  pending: { deviceId: string; deadlineMs: number }[];
+  /** Past their 90 days: removed at the next master-password unlock. */
+  dueForRemoval: string[];
+  /** Removed at this device's last password unlock ("Removed automatically"). */
+  expiredRemoved: string[];
+  /** "Make a new Recovery Kit": the upgraded vault has none yet. */
+  needsNewRecoveryKit: boolean;
+  /** O8: removed devices still hold the admin key. */
+  adminKeyWarning: { removedHolders: string[]; addedByThem: { deviceId: string; sponsor: string; atMs: number; name: string | null }[] } | null;
+  /** This device can add and remove devices on the upgraded vault (and reset its keys). */
+  hasAdminKey: boolean;
+  protectionPaused: boolean;
+  /** This device's post-quantum keys are in its keystore. */
+  hasDeviceKeys: boolean;
+}
+export type ProtectionBlock = "alreadyUpgraded" | "notUpgraded" | "joinPending" | "devicesNeedUpdate" | "readOnly" | "noKeys";
+/** What the upgrade (or the reset) would do. Pass `invitees` back as `confirmed`. */
+export interface ProtectionPreview { blocked: ProtectionBlock | null; invitees: string[]; mustRepair: string[]; needsUpdate: string[] }
+/** One row of the post-quantum device list. */
+export interface ChainDevice {
+  id: string; thisDevice: boolean; name: string | null; platform: string | null; model: string | null;
+  status: DeviceState;
+  /** False: invited, not joined yet. */
+  joined: boolean;
+  chain: "here" | "elsewhere" | "unknown";
+  addedBy: string | null; addedAtMs: number | null;
+  wipe: WipeInfo;
+}
+
 // ---------------------------------------------------------------- sync + devices
 export const syncStatus = () => call<SyncStatus>("sync_status");
 /** `null` or "" clears it. Only https, or http on the user's own network, is accepted (`bad_request`). */
@@ -474,3 +515,21 @@ export const onAgentPrompt = (fn: (p: AgentPrompt) => void): Promise<UnlistenFn>
 export const onAgentPromptEnd = (fn: (id: string) => void): Promise<UnlistenFn> => listen<{ id: string }>("agent-prompt-end", (e) => fn(e.payload.id));
 /** Agents, grants, connections or the activity log changed. */
 export const onAgentsChanged = (fn: () => void): Promise<UnlistenFn> => listen("agents-changed", () => fn());
+
+// ---------------------------------------------------------------- vault protection (ADR 0013 3e)
+export const cutoverStatus = () => call<ProtectionStatus>("cutover_status");
+/** The post-quantum device list (empty before the upgrade). */
+export const chainDevices = () => call<ChainDevice[]>("chain_devices");
+export const upgradePreview = () => call<ProtectionPreview>("upgrade_preview");
+export const resetPreview = () => call<ProtectionPreview>("reset_preview");
+/** Starts the upgrade for the confirmed devices (the preview's `invitees`). A list that changed meanwhile is `bad_request` with
+ * a sentence to show (reload the preview); a wrong password is `wrong_password`. */
+export const upgradeStart = (password: string, confirmed: string[]) => call<void>("upgrade_start", { password, confirmed });
+/** "Reset vault keys": as `upgradeStart`. */
+export const resetStart = (password: string, confirmed: string[]) => call<void>("reset_start", { password, confirmed });
+/** "Make a new Recovery Kit" for the upgraded vault, step 1 (checks the master password): the kit, once, for the screen. */
+export const chainKitBegin = (password: string) => call<RecoveryKit>("chain_kit_begin", { password });
+/** Step 2, after the person saved it: it becomes the upgraded vault's kit. */
+export const chainKitCommit = () => call<void>("chain_kit_commit");
+/** Cancel or close: nothing is stored. */
+export const chainKitCancel = () => call<void>("chain_kit_cancel");

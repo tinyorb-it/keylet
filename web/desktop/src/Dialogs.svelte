@@ -1,14 +1,16 @@
 <script module lang="ts">
-  export type Kind = "change" | "kit" | "import" | "export" | "confirm-empty" | "lock-all";
+  export type Kind = "change" | "kit" | "chain-kit" | "import" | "export" | "confirm-empty" | "lock-all";
 </script>
 
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import {
-    ApiError, changePassword, copySecret, estimateStrength, exportVault, importBegin, importCommit, lockAllDevices, recoveryBegin, recoveryCancel, recoveryCommit,
+    ApiError, chainKitBegin, chainKitCancel, chainKitCommit, changePassword, copySecret, estimateStrength, exportVault, importBegin, importCommit, lockAllDevices, recoveryBegin, recoveryCancel, recoveryCommit,
     type ExportReport, type ImportPreview, type ImportResult, type RecoveryKit, type Strength,
   } from "./api.ts";
   import { friendly } from "./store.ts";
+  import { refreshProtection } from "./protectionState.ts";
+  import { TEXT } from "./protection.ts";
   import { LOCK_ALL_BODY } from "./devices.ts";
   import Icon from "./Icon.svelte";
   import KitPrint from "./KitPrint.svelte";
@@ -78,9 +80,11 @@
   let kitCopied = $state(false);
   /** Set once the new key was written to the vault: only then does the old kit stop working. */
   let kitSaved = $state(false);
+  /** The upgraded vault's own kit (ADR 0013 V6) rather than a replacement for the current one. */
+  const chain = $derived(kind === "chain-kit");
   async function showKit(pw: string): Promise<boolean> {
     // A new key, held in memory by the core; the old kit still works until "I've saved it".
-    kit = await recoveryBegin(pw);
+    kit = chain ? await chainKitBegin(pw) : await recoveryBegin(pw);
     return false;
   }
   async function commitKit() {
@@ -88,7 +92,12 @@
     busy = true;
     error = "";
     try {
-      await recoveryCommit();
+      if (chain) {
+        await chainKitCommit();
+        void refreshProtection();
+      } else {
+        await recoveryCommit();
+      }
       kitSaved = true;
       kit = null;
       onchanged();
@@ -111,7 +120,7 @@
   function closeKit() {
     const pending = kit && !kitSaved;
     kit = null;
-    if (pending) void recoveryCancel().catch(() => {});
+    if (pending) void (chain ? chainKitCancel() : recoveryCancel()).catch(() => {});
     onclose();
   }
 
@@ -258,13 +267,21 @@
       </form>
     {/if}
   </Modal>
-{:else if kind === "kit"}
+{:else if kind === "kit" || kind === "chain-kit"}
   {#if !kit}
-    <Reauth title="Make a new Recovery Kit" body="Enter your master password to make a new Recovery Key. Your current kit keeps working until you've saved the new one." action="Make new kit" {onclose} run={showKit} />
+    {#if chain}
+      <Reauth title={TEXT.newKitTitle} body="{TEXT.newKitDetail} Enter your master password to make it." action="Make new kit" {onclose} run={showKit} />
+    {:else}
+      <Reauth title="Make a new Recovery Kit" body="Enter your master password to make a new Recovery Key. Your current kit keeps working until you've saved the new one." action="Make new kit" {onclose} run={showKit} />
+    {/if}
   {:else}
     <Modal title="New Recovery Kit" onclose={closeKit}>
       <div class="mform">
-        <p class="muted">Save this key somewhere safe and offline, then press “I've saved it”. Until you do, your old Recovery Kit still works. After that, it stops working. This key is not stored anywhere else, so it can't be shown again.</p>
+        {#if chain}
+          <p class="muted">Save this key somewhere safe and offline, then press “I've saved it”. It opens your upgraded vault if you forget your master password. This key is not stored anywhere else, so it can't be shown again.</p>
+        {:else}
+          <p class="muted">Save this key somewhere safe and offline, then press “I've saved it”. Until you do, your old Recovery Kit still works. After that, it stops working. This key is not stored anywhere else, so it can't be shown again.</p>
+        {/if}
         <p class="kit" aria-label="Recovery Key">{kit.key}</p>
         <KitPrint keyText={kit.key} vaultId={kit.vaultId} />
         {#if error}<p class="notice" role="alert">{error}</p>{/if}

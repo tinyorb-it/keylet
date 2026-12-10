@@ -167,6 +167,11 @@ struct Inner {
     wiped: AtomicBool,
     /// "Locked from <device> at <time>", until the next unlock.
     remote_lock: Mutex<Option<RemoteLockNotice>>,
+    /// The master password between the two steps of the upgraded vault's Recovery Kit (ADR 0013
+    /// V6), until commit, cancel or lock.
+    chain_kit_pw: Mutex<Option<Zeroizing<String>>>,
+    /// A joiner's post-quantum seeds, under a pending name until the vault id is known.
+    pair_pq: Mutex<Option<Arc<crate::pqkeys::DesktopPqKeyStore>>>,
 }
 
 #[derive(Clone)]
@@ -215,6 +220,8 @@ impl AppState {
             eraser,
             wiped: AtomicBool::new(false),
             remote_lock: Mutex::new(None),
+            chain_kit_pw: Mutex::new(None),
+            pair_pq: Mutex::new(None),
         }));
         // The agent bridge reaches the vault the way the commands do: the file is opened on first use.
         let weak = Arc::downgrade(&state.0);
@@ -285,6 +292,10 @@ impl AppState {
     fn install(&self, v: Arc<KeyletVault>) {
         let eraser: Arc<dyn core::WipeExecutor> = self.0.eraser.clone();
         let _ = v.set_wipe_executor(eraser);
+        // This device's post-quantum seeds (ADR 0013 C10), before any unlock.
+        if let Ok(id) = v.vault_id() {
+            let _ = v.set_key_store(self.key_store_for(&id));
+        }
         self.0.slot.set(v);
     }
 
@@ -492,6 +503,7 @@ impl AppState {
     pub fn lock(&self) -> ApiResult<()> {
         self.invalidate_sync();
         self.cancel_pair();
+        self.chain_kit_cancel();
         if let Some(v) = self.0.slot.handle() {
             v.lock()?;
             // Whatever sheet was open is gone with the lock; a lock that waited for it is now
@@ -2049,6 +2061,7 @@ impl AppState {
         if let Some(s) = self.0.pair.lock().unwrap_or_else(|e| e.into_inner()).take() {
             s.cancel();
         }
+        self.discard_pair_seeds();
     }
 
     fn set_pair(&self, s: Arc<pair::Session>) {
@@ -2098,7 +2111,7 @@ impl AppState {
             .map_err(|_| ApiError::bad_request("Check the six words and try again."))?;
         self.cancel_pair();
         let keys = Zeroizing::new(core::generate_device_keys()?);
-        let record = core::joiner_record(keys.to_vec(), kdf_class(), Some(device_meta()))?;
+        let record = self.joiner_record(&keys)?;
         let session = pair::start_joiner(
             keys,
             record,
@@ -2165,22 +2178,36 @@ impl AppState {
         std::fs::create_dir_all(&self.0.paths.dir)?;
         keylet_platform::devkeys::save(&self.0.paths.dir, &id, &keys)
             .map_err(|_| ApiError::internal("The device keys could not be saved."))?;
-        let joined = KeyletVault::join(
+        // The seeds `joiner_record` made; a pairing from before has none (a classic join).
+        let seeds = self.pair_pq().clone();
+        let store: Arc<dyn core::PqKeyStore> = match &seeds {
+            Some(s) => s.clone(),
+            None => self.key_store_for(&id),
+        };
+        // A Welcome from an upgraded vault makes a vault on its post-quantum chain (ADR 0013 V10).
+        let joined = KeyletVault::join_with_key_store(
             self.0.paths.vault_file.to_string_lossy().into_owned(),
             welcome,
             password.to_owned(),
             kdf_class(),
             keys.to_vec(),
             export,
+            store,
         );
         let v = match joined {
             Ok(v) => v,
             Err(e) => {
                 let _ = keylet_platform::devkeys::delete(&self.0.paths.dir, &id);
+                self.discard_pair_seeds();
                 session.cancel();
                 return Err(e.into());
             }
         };
+        // The seeds now belong to this vault. If the move fails they stay under the pending name
+        // and this device lacks its post-quantum keys until it is paired again.
+        if let Some(s) = self.pair_pq().take() {
+            let _ = s.adopt(&id);
+        }
         self.install(v);
         self.0.pair.lock().unwrap_or_else(|e| e.into_inner()).take();
         session.done();
@@ -2545,6 +2572,11 @@ fn install_manifests() -> Vec<NmBrowser> {
         }],
     }
 }
+
+mod cutover;
+
+#[cfg(test)]
+mod cutover_tests;
 
 #[cfg(test)]
 mod items_tests;
@@ -3266,6 +3298,93 @@ mod tests {
         // The joiner's vault opens again with the same keys.
         b.lock().unwrap();
         b.unlock("shared pass".into()).unwrap();
+    }
+
+    #[test]
+    fn a_device_pairs_onto_an_upgraded_vault() {
+        let sa = Arc::new(Collect::default());
+        let sb = Arc::new(Collect::default());
+        let (_da, a) = state_with(sa.clone());
+        let (_db, b) = state_with(sb.clone());
+        a.create_vault("chain pass".into()).unwrap();
+        a.add_item(draft("From A", "pw-a")).unwrap();
+        let p = a.upgrade_preview().unwrap();
+        assert!(p.blocked.is_none() && p.invitees.is_empty());
+        a.upgrade_start("chain pass".into(), p.invitees).unwrap();
+
+        let (code, port) = a.pair_start_net(0).unwrap();
+        b.pair_join_net(&code, vec![([127, 0, 0, 1], port).into()])
+            .unwrap();
+        wait_for("both emoji screens", || {
+            sa.pair_phase().is_some_and(|(p, _)| p == "confirm")
+                && sb.pair_phase().is_some_and(|(p, _)| p == "confirm")
+        });
+        a.pair_confirm(true, "chain pass".into()).unwrap();
+        b.pair_confirm(true, "chain pass".into()).unwrap();
+        assert_eq!(b.status().unwrap().state, VaultState::Unlocked);
+
+        // A vault on the chain only, under seeds that moved from the pending name to the vault id.
+        let st = b.cutover_status().unwrap();
+        assert_eq!(st.phase, dto::ProtectionPhase::Upgraded);
+        assert!(st.has_device_keys);
+        let id = b.status().unwrap().vault_id.unwrap();
+        let dir = b.0.paths.dir.clone();
+        for slot in keylet_platform::pqkeys::Slot::ALL {
+            assert!(
+                keylet_platform::pqkeys::load(&dir, &id, slot)
+                    .unwrap()
+                    .is_some()
+            );
+        }
+        let pending = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("pending-"))
+            .count();
+        assert_eq!(pending, 0, "no pending seeds are left");
+        let titles: Vec<_> = b
+            .list(false, None, None)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| i.title)
+            .collect();
+        assert_eq!(titles, ["From A"]);
+        // The sponsor names the new device on the chain.
+        let rows = a.chain_devices().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|d| !d.this_device && d.name.is_some()));
+        b.lock().unwrap();
+        b.unlock("chain pass".into()).unwrap();
+        assert_eq!(
+            b.cutover_status().unwrap().phase,
+            dto::ProtectionPhase::Upgraded
+        );
+    }
+
+    #[test]
+    fn a_cancelled_join_leaves_no_seeds() {
+        let (_da, a) = state_with(Arc::new(NullShell));
+        let (_db, b) = state_with(Arc::new(NullShell));
+        a.create_vault("cancel pass".into()).unwrap();
+        let (code, port) = a.pair_start_net(0).unwrap();
+        b.pair_join_net(&code, vec![([127, 0, 0, 1], port).into()])
+            .unwrap();
+        let seeds = || {
+            std::fs::read_dir(&b.0.paths.dir)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter(|e| e.file_name().to_string_lossy().starts_with(".keylet-pq-"))
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        if crate::pqkeys::REAL {
+            assert_eq!(seeds(), 2, "the joiner made its seeds for the record");
+        }
+        b.pair_cancel();
+        assert_eq!(seeds(), 0);
+        a.pair_cancel();
     }
 
     #[test]

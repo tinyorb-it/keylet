@@ -132,9 +132,9 @@ impl From<PlatformError> for ApiError {
                 "Quick unlock is no longer valid. Use your password.",
             ),
             PlatformError::Io(_) => Self::new("io", "A file could not be read or written."),
-            PlatformError::InvalidVaultId | PlatformError::Platform(_) => {
-                Self::internal(e.to_string())
-            }
+            PlatformError::InvalidVaultId
+            | PlatformError::Occupied
+            | PlatformError::Platform(_) => Self::internal(e.to_string()),
         }
     }
 }

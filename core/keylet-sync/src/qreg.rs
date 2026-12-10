@@ -14,6 +14,7 @@
 //!   cutoff 0 here is void, wherever it came from (CU9); a purge voids the item whatever record
 //!   brought it in (V7).
 
+use crate::SETTINGS_ITEM_ID;
 use crate::hlc::Hlc;
 use crate::qbody::{CarryWrite, KeyFp, QBody, QRec, QSnapshot};
 use crate::qchain::{ChainId, QGenesis, SnapshotRef};
@@ -348,9 +349,25 @@ impl QContent {
             .collect()
     }
 
-    /// The item states (registers with history, floors applied).
+    /// The chain's history policy (ADR 0010 B and C): the "Save account history" timeline of
+    /// the settings item, as the old engine reads it, plus the purge floors.
+    pub fn history_policy(&self) -> HistoryPolicy {
+        let mut settings = ItemState::new(SETTINGS_ITEM_ID);
+        for w in self
+            .writes
+            .values()
+            .filter(|w| w.item_id == SETTINGS_ITEM_ID)
+        {
+            settings.put(w.field, Write::new(w.hlc, w.device, w.value.get().clone()));
+        }
+        let settings = (!self.purged.contains(&SETTINGS_ITEM_ID)).then_some(&settings);
+        HistoryPolicy::from_settings(settings).with_floors(self.floors.clone())
+    }
+
+    /// The item states (registers with history, the history policy and floors applied, as the
+    /// old engine's rebuild: ADR 0013 build note 3e-4).
     pub fn items(&self) -> BTreeMap<ItemId, ItemState> {
-        let policy = HistoryPolicy::keep_all().with_floors(self.floors.clone());
+        let policy = self.history_policy();
         let mut out: BTreeMap<ItemId, ItemState> = BTreeMap::new();
         for w in self.writes.values() {
             out.entry(w.item_id)

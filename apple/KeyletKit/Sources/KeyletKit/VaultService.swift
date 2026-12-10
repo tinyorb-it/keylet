@@ -213,17 +213,29 @@ public actor VaultService {
             } catch {
                 throw VaultError.storage("device keys could not be saved")
             }
+            // The seeds were made before the vault id was known: file them under it before the
+            // join, as the keys above (ADR 0013 build note 3e-4), so a joined vault never has its
+            // seeds stranded under the pending name. No vault exists yet, so seeds already under
+            // this id are an earlier membership's leftovers.
+            let seeds: KeychainPqKeyStore
+            do {
+                try request.pqKeys.delete(vaultID: id)
+                seeds = try request.pqKeys.adopt(request.pqStore, vaultID: id)
+            } catch {
+                try? deviceKeys.delete(vaultID: id)
+                try? request.pqStore.deleteAll()
+                try? request.pqKeys.delete(vaultID: id)
+                throw VaultError.storage("post-quantum keys could not be saved")
+            }
             do {
                 generation += 1
                 let joined = try KeyletVault.joinWithKeyStore(
                     path: url.path, welcome: welcome, password: password, class: kdfClass,
-                    deviceKeys: request.deviceKeys, export: export, keyStore: request.pqStore)
-                // The seeds were made before the vault id was known: file them under it now.
-                _ = try? request.pqKeys.adopt(request.pqStore, vaultID: id)
+                    deviceKeys: request.deviceKeys, export: export, keyStore: seeds)
                 vault = adopt(joined)
             } catch {
                 try? deviceKeys.delete(vaultID: id)
-                try? request.pqStore.deleteAll()
+                try? seeds.deleteAll()
                 throw error
             }
         } catch { throw VaultError(error) }

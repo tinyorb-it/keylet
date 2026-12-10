@@ -1596,3 +1596,38 @@ Step 3e, part 3, for the Windows and Linux desktop app (Tauri). Built and tested
 **Open.**
 1. **Linux** keeps the seeds in a file, so it is not a real keystore. The upgrade there says "no secure keystore", and a Linux PC can't join an upgraded vault. Moving the seeds into the Secret Service (as `devkeys` does) is left for later.
 2. If moving a joiner's seeds under the vault id fails after a successful join, they stay under the pending name, and the device has no post-quantum keys until it is paired again.
+
+## Build note 3e-4 (closing the gaps of 3e-1…3e-3, 2026-12-10)
+
+The "not built" and "open" items of build notes 3e-1 to 3e-3, in core first and then in the apps where an existing screen already calls them. No new cryptography: every key, seal and signature below is one CRYPTO already defines, in a new place. Formats are in CRYPTO §6.7 ("Password change on a q-chain", and the Recovery Kit paragraph).
+
+**What each gap became.**
+1. **Password change on a crossed vault reaches the other devices.** The design is silent, so it follows the old chain (ADR 0003 §13) one for one:
+   - a q `password_change` (0x13, admin block under ASKq, strict rule) carries, per member of the chain, ADR 0003 §13's `salt, params, LUK, admin wrap` sealed to its q DKPK (`Sealed 0x11`, new ctx `keylet/v3/q-pw-delivery`); the admin wrap is ASKq's `admin_wrap_q`, plus the old admin key's wrap when the author holds it;
+   - ordering as the old chain: the change sorts above every change held, the highest key wins, a marker per chain never goes down, the author marks its own;
+   - the recipient applies it to its header and to that chain's `q_keys` row, so the new password opens the database and ASKq;
+   - pending invitees get a re-issued invite under the new password (they still obey the old chain's change, V4, so their invite must match it); a device keeps up to 4 invites per chain, newest tried first;
+   - the change re-wraps every local row by opening it with the old password, so a change after a quick unlock no longer drops ASKq.
+2. **History purge and "Save account history" on the q-chain.** The three ADR 0010 purges are q `history_purge` records under ASKq (an `All`/`Items` floor is the record's own HLC, as the engine's; a relayed purge keeps its floor; a `Field` floor ahead of the clock is refused as on the engine). The chain's item states apply the settings item's history timeline the way the engine's rebuild does, and `account_history_enabled` reads the chain once crossed.
+3. **A Recovery Kit unlock restores the chain keys.** `recover` now loads the cutover state:
+   - with the chain's Kit: VKq, ASKq and the key ring come from the q seals, the chain's row is re-wrapped under the new password, and (`q_after_recovery`, once the q keys are attached; the FFI calls it) a pending q change is marked applied and the new password goes to the members as a q `password_change`;
+   - with the old Kit (no chain Kit yet): VKq comes back from the quick-unlock seal; ASKq doesn't (see 3f-2).
+4. **Joiner seeds.** Apple and desktop now move the pending seeds under the vault id *before* the join, as the device keys are saved first; a failed move aborts the pairing (nothing joined), a failed join deletes them. Leftover seeds under that id (an earlier membership; no vault exists, since joining needs none) are deleted first, so the joined vault always signs with the keys its record named.
+5. **Linux.** `keylet-platform::pqkeys` keeps each seed as a Secret Service item `{app, vault: ns, kind: "pq-mldsa" | "pq-xwing"}`, like the device keys. `pqkeys::secure()` is true on Windows and on Linux when a Secret Service answers and unlocks (checked once per process); the desktop store reports a real keystore exactly then. With no Secret Service the seeds stay in 0600 files and the upgrade still says "no secure keystore".
+
+**Choices the ADR didn't settle (for the 3f review).**
+1. **Recipient parameters for a device paired onto the chain.** Its KDF parameters are on no record other devices hold (the q `device_add` has no `kdf`). Rather than change the add format, the payload carries one entry per distinct class row plus the author's own parameters (at most 4, each one Argon2 run on the author); the recipient still takes only an entry equal to its own parameters, so ADR 0003 §13's property holds. Alternative: put `kdf` in the q `device_add`.
+2. **Old Kit recovery leaves ASKq out of reach.** The old Kit seals only the old VK and old admin key. The recovered device reads the chain but can't sign admin records until another member's q `password_change` delivers `admin_wrap_q` (or the chain Kit is made elsewhere). Its new password isn't sent to the chain's members (no ASKq), as an old-chain recovery without an admin wrap.
+3. **The chain Kit re-seals the header instead of dropping it.** Owner answer 6 says the old Kit is void. 3d voided it by dropping the header's Recovery wraps, which left the new Kit unable to reopen the database (its VK is only in those wraps). Now they are re-sealed to the new RPK: the old RK opens nothing, the new one opens the database and the chain. `has_recovery()` is therefore true after a chain Kit.
+4. **Crossed devices ignore old-chain password changes** (V4's "ignores every old-chain record" applied to 0x13; a quantum forger could otherwise set a crossed device's password). An uncrossed device's own change therefore reaches only uncrossed devices.
+5. **Re-issued invites** are queued to the old mailbox like the originals; they reach a pending device only while it still reads the old mailbox (retirement, V5, is unchanged).
+6. **A q-only vault's stub admin key** loses its wrap at a received change (no other device holds it); nothing on the chain uses it.
+7. **Old admin wrap at a recipient** is replaced by the delivered one, or dropped when the author holds no old admin key (a q-only author): the old wrap is under the old password and can't be opened again. The old admin key only serves removals of never-joined devices on the old chain.
+8. **Secret Service has no create-if-absent.** `store` checks, then creates; two writers racing on one slot is the only gap, and the core reads the seed back before use (C10).
+9. **Devices that already hit the seed-move failure** on a 3e-2/3e-3 build keep their seeds under the pending name and must pair again (the pending seeds are deleted at the next pairing, as before).
+
+**Tests.**
+- `keylet-vault/tests/cutover_gaps.rs` (4): the history setting and all three purges across two devices and a quick unlock; a password change after a quick unlock reaching a joined member, a device paired onto the chain and a pending invitee (which joins with the new password through the re-issued invite), then a change from the q-only device back; crossed devices ignoring an uncrossed device's old-chain change; recovery with the old Kit (VKq, no ASKq), the old Kit void after the chain Kit, recovery with the chain Kit (ASKq back, new password reaches the other member).
+- KeyletKit: `aJoinerMovesItsSeedsBeforeJoiningAndReplacesLeftovers`. src-tauri: `a_device_pairs_onto_an_upgraded_vault` now starts with leftover seeds under the vault id.
+- Core `cargo test --workspace`: 994 passed (7 ignored); clippy `-D warnings` clean; the cutover property harness at its normal settings (10 000 cases) green. src-tauri `cargo test`: 140 passed; clippy clean. KeyletKit `swift test`: 512 passed. Mac and iOS Simulator debug builds succeed.
+- **Linux:** `keylet-platform` passes `cargo check` and `clippy -D warnings` for `x86_64-unknown-linux-gnu` from the Mac; nothing ran against a real Secret Service. Needs a Linux box: the store, the upgrade there, and a Linux joiner.

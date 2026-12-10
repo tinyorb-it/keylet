@@ -8,6 +8,7 @@
 //! | 0x01 `item_put`, 0x04 `item_purge` | as op v1 | no |
 //! | 0x10 `device_add` | `{0: device_id, 1: DPK, 2: [alg ‖ key], 3: HSig}` | yes |
 //! | 0x11 `device_remove`, 0x12 `device_lost` | `{0: target, 1: cutoff, 2: origin, 3: HSig}` | yes |
+//! | 0x13 `password_change` | (3e-4) `{0: [[device_id, delivery]], 1: HSig}` | yes |
 //! | 0x17 `history_purge` | `{0: unsigned v1 body, 1: HSig}` | yes |
 //! | 0x18 `device_wipe` | `{0: target, 1: HSig}` | yes |
 //! | 0x1D `q_enrol` | (3a) `{0: device_id, 1: [alg ‖ key], 2: HSig}` | yes |
@@ -50,6 +51,8 @@ pub const MAX_ROTATE_DELIVERIES: usize = 1024;
 pub const MAX_GRANT_KEYS: usize = 4096;
 /// Largest delivery accepted in a key op (a Sealed 0x10 of [`MAX_GRANT_KEYS`] entries).
 const MAX_DELIVERY_LEN: usize = 5 + 1120 + 16 + 36 * MAX_GRANT_KEYS;
+/// Largest delivery in a q `password_change` (a Sealed 0x11 of up to four payload entries).
+pub const MAX_PW_DELIVERY_LEN: usize = 8192;
 /// Snapshot object format version.
 pub const SNAPSHOT_VERSION: u64 = 1;
 /// Largest sealed `meta` a q `device_add` may carry (as the old chain's device record).
@@ -196,6 +199,12 @@ pub enum QBody {
         /// Item.
         item_id: ItemId,
     },
+    /// `password_change` (0x13, ADR 0003 §13 on a q-chain; build note 3e-4): one sealed
+    /// payload per recipient, to its q DKPK, under ASKq.
+    PasswordChange {
+        /// `(recipient, Sealed 0x11)`, ascending by recipient, unique.
+        deliveries: Vec<(DeviceId, Vec<u8>)>,
+    },
     /// `history_purge` (0x17, ADR 0010) with the v1 scope.
     HistoryPurge {
         /// What it removes.
@@ -248,6 +257,7 @@ impl QBody {
             Self::ItemPut { .. } => OpKind::ItemPut.code(),
             Self::ItemPurge { .. } => OpKind::ItemPurge.code(),
             Self::HistoryPurge { .. } => OpKind::HistoryPurge.code(),
+            Self::PasswordChange { .. } => OpKind::PasswordChange.code(),
             Self::Kit { .. } => qkind::KIT_SET,
             Self::Carry { .. } => qkind::Q_CARRY,
             Self::Rotate { .. } => qkind::Q_VK_ROTATE,
@@ -333,6 +343,15 @@ impl QBody {
                 vec![p(0, bytes(&v1.encode()))]
             }
             Self::Kit { rpk } => vec![p(0, bytes(rpk))],
+            Self::PasswordChange { deliveries } => vec![p(
+                0,
+                Value::Array(
+                    deliveries
+                        .iter()
+                        .map(|(d, b)| Value::Array(vec![bytes(d), bytes(b)]))
+                        .collect(),
+                ),
+            )],
             Self::Carry { writes } => vec![p(0, writes_value(writes))],
             Self::ItemPut { item_id, writes } => {
                 let v1 = OpBody::ItemPut {
@@ -478,6 +497,30 @@ impl QBody {
                     return Err(Error::Malformed("purge floor"));
                 }
                 return Ok((Self::HistoryPurge { scope }, Some(a)));
+            }
+            0x13 => {
+                let (p, a) = admin(2)?;
+                let dl = codec::items(&p[0].1)?;
+                if dl.is_empty() || dl.len() > crate::op::MAX_DELIVERIES {
+                    return Err(Error::Malformed("q password_change deliveries"));
+                }
+                let mut deliveries: Vec<(DeviceId, Vec<u8>)> = Vec::new();
+                for e in dl {
+                    let [d, b] = codec::items(e)? else {
+                        return Err(Error::Malformed("q password_change delivery"));
+                    };
+                    let d: DeviceId = id(d)?;
+                    let b = codec::bytes(b)?;
+                    if deliveries.last().is_some_and(|(l, _)| *l >= d)
+                        || d == op.device_id
+                        || b.is_empty()
+                        || b.len() > MAX_PW_DELIVERY_LEN
+                    {
+                        return Err(Error::Malformed("q password_change delivery"));
+                    }
+                    deliveries.push((d, b.to_vec()));
+                }
+                return Ok((Self::PasswordChange { deliveries }, Some(a)));
             }
             qkind::KIT_SET => {
                 let (p, a) = admin(2)?;

@@ -618,6 +618,9 @@ impl World {
                     origin.clone().eq(&RemoveOrigin::Old)
                 ),
                 QBody::Taint { target } => format!("Taint {}", dev(target)),
+                QBody::PasswordChange { deliveries } => {
+                    format!("PasswordChange {}", deliveries.len())
+                }
                 QBody::Wipe { target } => format!("Wipe {}", dev(target)),
                 QBody::ItemPurge { item_id } => format!("Purge {}", uid(item_id)),
                 b => format!("{:?}", b.kind()),
@@ -2321,6 +2324,9 @@ impl World {
                     }
                 ),
                 QBody::Taint { target } => format!("Taint {}", dev(target)),
+                QBody::PasswordChange { deliveries } => {
+                    format!("PasswordChange {}", deliveries.len())
+                }
                 QBody::Wipe { target } => format!("Wipe {}", dev(target)),
                 QBody::ItemPurge { item_id } => format!("Purge {}", uid(item_id)),
                 QBody::ItemPut { item_id, .. } => format!("Item {}", uid(item_id)),

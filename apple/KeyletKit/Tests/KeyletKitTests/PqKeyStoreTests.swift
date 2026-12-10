@@ -163,4 +163,34 @@ private func tempDir() -> URL {
         try await b.unlock(password: "pw-one")
         #expect(try await b.protectionStatus().hasDeviceKeys)
     }
+
+    /// ADR 0013 build note 3e-4: the seeds move under the vault id before the join, replacing
+    /// leftovers of an earlier membership, so the joined vault signs with the keys its record named.
+    @Test func aJoinerMovesItsSeedsBeforeJoiningAndReplacesLeftovers() async throws {
+        let dirA = tempDir(), dirB = tempDir()
+        defer { for d in [dirA, dirB] { try? FileManager.default.removeItem(at: d) } }
+        let a = try VaultService(pqKeys: .memory(), url: dirA.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        _ = try await a.create(password: "pw-one")
+        try await a.startProtection(reset: false, password: "pw-one", confirmed: [])
+        let id = try await a.vaultID()
+
+        let keychainB = InMemorySeedKeychain()
+        let storesB = PqKeyStores(keychain: keychainB)
+        // Leftover seeds of an earlier membership under this vault id.
+        let stale = try storesB.store(vaultID: id)
+        try stale.store(slot: .mlDsaSeed, secret: Data(repeating: 9, count: 32))
+        try stale.store(slot: .xWingSeed, secret: Data(repeating: 8, count: 32))
+        let b = try VaultService(pqKeys: storesB, url: dirB.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        let req = try VaultService.makeJoinRequest(
+            pqKeys: storesB, kdfClass: .constrained, meta: DeviceMeta(name: "iPad", platform: "iPadOS", model: "iPad"))
+        let fresh = try req.pqStore.load(slot: .mlDsaSeed)
+        let bundle = try await a.sponsor(password: "pw-one", joinerRecord: req.record)
+        try await b.join(req, welcome: bundle.welcome, password: "pw-one", export: bundle.export)
+        #expect(try storesB.store(vaultID: id).load(slot: .mlDsaSeed) == fresh)
+        #expect(keychainB.count == 2, "no pending seeds are left")
+        #expect(try await b.protectionStatus().phase == .upgraded)
+        await b.lock()
+        try await b.unlock(password: "pw-one")
+        #expect(try await b.protectionStatus().hasDeviceKeys)
+    }
 }

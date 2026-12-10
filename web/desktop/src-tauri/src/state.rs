@@ -2180,6 +2180,21 @@ impl AppState {
             .map_err(|_| ApiError::internal("The device keys could not be saved."))?;
         // The seeds `joiner_record` made; a pairing from before has none (a classic join).
         let seeds = self.pair_pq().clone();
+        // ADR 0013 build note 3e-4: the seeds move under the vault id before the join, as the
+        // device keys are saved first, so a join never commits a vault whose seeds are stranded
+        // under the pending name. No vault exists yet, so seeds already under this id are an
+        // earlier membership's leftovers.
+        if let Some(s) = &seeds {
+            let _ = keylet_platform::pqkeys::delete(&self.0.paths.dir, &id);
+            if s.adopt(&id).is_err() {
+                let _ = keylet_platform::devkeys::delete(&self.0.paths.dir, &id);
+                self.discard_pair_seeds();
+                session.cancel();
+                return Err(ApiError::internal(
+                    "The post-quantum keys could not be saved. Pair again.",
+                ));
+            }
+        }
         let store: Arc<dyn core::PqKeyStore> = match &seeds {
             Some(s) => s.clone(),
             None => self.key_store_for(&id),
@@ -2203,11 +2218,8 @@ impl AppState {
                 return Err(e.into());
             }
         };
-        // The seeds now belong to this vault. If the move fails they stay under the pending name
-        // and this device lacks its post-quantum keys until it is paired again.
-        if let Some(s) = self.pair_pq().take() {
-            let _ = s.adopt(&id);
-        }
+        // The seeds already live under the vault id (moved before the join).
+        self.pair_pq().take();
         self.install(v);
         self.0.pair.lock().unwrap_or_else(|e| e.into_inner()).take();
         session.done();
@@ -3311,6 +3323,13 @@ mod tests {
         let p = a.upgrade_preview().unwrap();
         assert!(p.blocked.is_none() && p.invitees.is_empty());
         a.upgrade_start("chain pass".into(), p.invitees).unwrap();
+        // Leftovers of an earlier membership under this vault id on B (build note 3e-4: the
+        // joiner's seeds replace them before the join).
+        let a_id = a.status().unwrap().vault_id.unwrap();
+        std::fs::create_dir_all(&b.0.paths.dir).unwrap();
+        for slot in keylet_platform::pqkeys::Slot::ALL {
+            keylet_platform::pqkeys::store(&b.0.paths.dir, &a_id, slot, &[9; 32]).unwrap();
+        }
 
         let (code, port) = a.pair_start_net(0).unwrap();
         b.pair_join_net(&code, vec![([127, 0, 0, 1], port).into()])
@@ -3330,11 +3349,8 @@ mod tests {
         let id = b.status().unwrap().vault_id.unwrap();
         let dir = b.0.paths.dir.clone();
         for slot in keylet_platform::pqkeys::Slot::ALL {
-            assert!(
-                keylet_platform::pqkeys::load(&dir, &id, slot)
-                    .unwrap()
-                    .is_some()
-            );
+            let seed = keylet_platform::pqkeys::load(&dir, &id, slot).unwrap();
+            assert!(seed.is_some_and(|s| *s != [9; 32]), "the joiner's own seeds");
         }
         let pending = std::fs::read_dir(&dir)
             .unwrap()
@@ -3379,7 +3395,7 @@ mod tests {
                 })
                 .unwrap_or(0)
         };
-        if crate::pqkeys::REAL {
+        if crate::pqkeys::real() {
             assert_eq!(seeds(), 2, "the joiner made its seeds for the record");
         }
         b.pair_cancel();

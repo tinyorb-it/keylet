@@ -14,7 +14,8 @@ use keylet_cbor::Value;
 use keylet_crypto::AdminKey;
 use keylet_crypto::DeviceId;
 use keylet_sync::{
-    Engine, MAX_PURGE_ITEMS, SETTING_ACCOUNT_HISTORY, SETTINGS_ITEM_ID, SETTINGS_ITEM_TYPE,
+    Engine, HistoryPolicy, Hlc, MAX_PURGE_ITEMS, PurgeScope, SETTING_ACCOUNT_HISTORY,
+    SETTINGS_ITEM_ID, SETTINGS_ITEM_TYPE,
 };
 use std::collections::HashMap;
 
@@ -152,7 +153,11 @@ impl UnlockedVault {
     /// (checked like an unlock: a wrong one counts toward the back-off). Other devices apply
     /// it when they next sync, if they run this version or later.
     pub fn purge_history_all(&mut self, password: &str) -> Result<(), Error> {
-        self.purge_history_with(password, |e, admin, now| e.history_purge_all(admin, now))
+        self.purge_history_with(
+            password,
+            PurgeScope::All { floor: Hlc(0) },
+            |e, admin, now| e.history_purge_all(admin, now),
+        )
     }
 
     /// Like [`UnlockedVault::purge_history_all`] for the named items (1 to 1 024).
@@ -163,9 +168,18 @@ impl UnlockedVault {
         if items.iter().any(|i| !self.items.contains_key(i)) {
             return Err(Error::NotFound);
         }
-        let items = items.to_vec();
-        self.purge_history_with(password, move |e, admin, now| {
-            e.history_purge_items(&items, admin, now)
+        let mut ids = items.to_vec();
+        ids.sort_unstable();
+        ids.dedup();
+        if ids.contains(&SETTINGS_ITEM_ID) {
+            return Err(Error::InvalidItem("history purge items"));
+        }
+        let scope = PurgeScope::Items {
+            floor: Hlc(0),
+            ids: ids.clone(),
+        };
+        self.purge_history_with(password, scope, move |e, admin, now| {
+            e.history_purge_items(&ids, admin, now)
         })
     }
 
@@ -185,8 +199,7 @@ impl UnlockedVault {
         }
         let field_id = field.field_id();
         let reg = self
-            .engine
-            .item(item)
+            .item_state(item)
             .and_then(|s| s.field(field_id))
             .ok_or(Error::NotFound)?;
         let chosen = reg
@@ -202,19 +215,32 @@ impl UnlockedVault {
             .find(|w| text_of(w.value.get()) == value)
             .map_or_else(|| chosen.id(), |w| w.id());
         let item = *item;
-        self.purge_history_with(password, move |e, admin, now| {
+        let scope = PurgeScope::Field {
+            floor: newest,
+            item,
+            field: field_id,
+        };
+        self.purge_history_with(password, scope, move |e, admin, now| {
             e.history_purge_field(item, field_id, newest, admin, now)
         })
     }
 
     /// Checks the master password (counting a wrong one toward the back-off), opens the admin
-    /// key for the one call, authors the purge and saves it.
+    /// key for the one call, authors the purge and saves it. Once crossed (ADR 0013 build note
+    /// 3e-4) the purge is `scope` on the q-chain under its ASKq; before, `author` on the old
+    /// engine under the old admin key.
     fn purge_history_with(
         &mut self,
         password: &str,
+        scope: PurgeScope,
         author: impl FnOnce(&mut Engine, &AdminKey, u64) -> Result<Vec<u8>, keylet_sync::Error>,
     ) -> Result<(), Error> {
         self.require_edit()?;
+        if self.q_routed() {
+            drop(self.check_password(password)?);
+            self.q_history_purge(password, scope)?;
+            return self.commit();
+        }
         let mkey = self.check_password(password)?;
         let admin = super::open_admin(&self.meta, &mkey)?;
         drop(mkey);
@@ -227,6 +253,10 @@ impl UnlockedVault {
     /// "Save account history", a vault-wide setting synced to every device (ADR 0010 B).
     /// On unless a device turned it off.
     pub fn account_history_enabled(&self) -> bool {
+        if self.q_routed() {
+            // ADR 0013 build note 3e-4: once crossed, the chain's settings item decides.
+            return HistoryPolicy::from_settings(self.item_state(&SETTINGS_ITEM_ID)).is_on();
+        }
         self.engine.history_policy().is_on()
     }
 

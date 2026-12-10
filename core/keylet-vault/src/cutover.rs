@@ -188,8 +188,14 @@ impl UnlockedVault {
             SponsorMode::Old => return Err(Error::InvalidWelcome),
         };
         let qkeys = joiner_qkeys(joiner)?;
-        let sp =
-            q.sponsor_with_meta(&joiner.device_id, &joiner.dpk, &qkeys, meta, signer, engine_ms())?;
+        let sp = q.sponsor_with_meta(
+            &joiner.device_id,
+            &joiner.dpk,
+            &qkeys,
+            meta,
+            signer,
+            engine_ms(),
+        )?;
         self.save_cutover(q)?;
         let m = &self.meta;
         let (genesis_id, genesis_dpk) = self.engine.genesis();
@@ -229,13 +235,20 @@ impl UnlockedVault {
     /// Commits a new Recovery Kit on the q-chain this device sits on (ADR 0013 V6, owner answer
     /// 6). Phase two of CRYPTO §7.1: the caller made `rk` and showed its kit text, and the person
     /// confirmed they saved it. Writes the `kit_set` under ASKq, seals VKq and ASKq to its RPK
-    /// (kept in `q_recovery`), voids the old chain's Kit (its wraps are dropped from the header)
-    /// and saves the cutover state. The chain's keys must be in `q`.
+    /// (kept in `q_recovery`), voids the old chain's Kit and saves the cutover state. The chain's
+    /// keys must be in `q`.
+    ///
+    /// Build note 3e-4: the old Kit is voided by re-sealing the header's Recovery wraps (VK of
+    /// this device's own database, and `old_admin`, the old chain's admin key, if given) to the
+    /// new Kit instead of dropping them. The old RK then opens nothing, and the new Kit can still
+    /// reopen this device's database at a recovery ([`super::LockedVault::recover`]), which
+    /// without VK it couldn't.
     pub fn commit_q_kit(
         &mut self,
         q: &mut QSync,
         signer: &QSigner<'_>,
         rk: &RecoveryKey,
+        old_admin: Option<&keylet_crypto::AdminKey>,
     ) -> Result<(), Error> {
         let (c, vkq, ask) = q
             .chain_keys()
@@ -261,11 +274,16 @@ impl UnlockedVault {
             )?,
         };
         self.store.put_q_recovery(&row)?;
-        // Owner answer 6: the new Kit voids the old one.
+        // Owner answer 6: the new Kit voids the old one (build note 3e-4: by re-sealing).
         let mut meta = self.meta.clone();
-        meta.recovery_wrap = None;
-        meta.admin_rk_wrap = None;
-        meta.rpk = None;
+        meta.recovery_wrap = Some(super::make_recovery_wrap(
+            &rpk, &self.vk, meta.epoch, &vid, &did,
+        )?);
+        meta.admin_rk_wrap = match old_admin.filter(|a| meta.admin_pk == Some(a.public())) {
+            Some(a) => Some(super::make_admin_rk_wrap(&rpk, a, &vid, &did)?),
+            None => None,
+        };
+        meta.rpk = Some(rpk.as_bytes().to_vec());
         self.store.update_meta(&meta)?;
         self.meta = meta;
         self.save_cutover(q)

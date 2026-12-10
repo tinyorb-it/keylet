@@ -27,7 +27,7 @@ use crate::mailbox::{
     MAX_CONTROLS, MAX_READERS, MAX_SEGMENT, QObject, QSegment, open_segment_v3,
     open_segment_v3_any, seal_segment_v3,
 };
-use crate::op::{OpBody, OpKind};
+use crate::op::{OpBody, OpKind, PurgeScope};
 use crate::qbody::{QBody, RemoveOrigin};
 use crate::qchain::{
     ChainId, GenesisBody, Invitee, QGenesis, QInvite, QKeys, QSlot, kind as qkind, verify_enrolment,
@@ -38,8 +38,9 @@ use crate::vv::VersionVector;
 use keylet_cbor::Value;
 use keylet_crypto::{
     AdminKey, AdminKeyQ, DeviceId, DeviceKeys, DevicePqKey, ED25519_PK_LEN, KdfParams,
-    OpenedInvite, VaultId, VaultKey, XWingKeyPair, XWingPublicKey, aad, mailbox_reader_id,
-    open_vk_delivery, q_mailbox_keys, q_vk_commit, random_bytes, seal_vk_delivery,
+    OpenedInvite, SealedKind, VaultId, VaultKey, XWingKeyPair, XWingPublicKey, aad,
+    mailbox_reader_id, open_sealed, open_vk_delivery, q_mailbox_keys, q_vk_commit, random_bytes,
+    seal_to, seal_vk_delivery,
 };
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
@@ -54,6 +55,32 @@ pub const ARCHIVE_KEEP_MS: u64 = 90 * 24 * 3600 * 1000;
 /// chain key rings, record keys and per-key cursors of the VK rotation; versions 1 and 2 still
 /// load).
 const STATE_VERSION: u64 = 3;
+
+/// Most invites kept per chain (each costs an Argon2 run to try at a password entry).
+pub const MAX_INVITES_PER_CHAIN: usize = 4;
+
+/// Orders q password changes on one chain: `(hlc, author, seq)` (ADR 0003 §13).
+pub type QChangeKey = (Hlc, DeviceId, u64);
+
+/// A q `password_change` waiting to be applied on this device (build note 3e-4).
+pub struct QPendingPassword {
+    /// The chain it is on.
+    pub chain: ChainId,
+    /// Its key (the marker to record once applied or skipped).
+    pub key: QChangeKey,
+    /// The opened payload, if the delivery opened.
+    pub payload: Option<Zeroizing<Vec<u8>>>,
+}
+
+impl core::fmt::Debug for QPendingPassword {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("QPendingPassword")
+            .field("chain", &self.chain)
+            .field("key", &self.key)
+            .field("opened", &self.payload.is_some())
+            .finish()
+    }
+}
 
 /// A key op's delivery to this device: its slot, the keys it names, the sealed box.
 type KeyOpDelivery = ((DeviceId, u64), Vec<KeyId>, Vec<u8>);
@@ -272,7 +299,9 @@ pub struct QSync {
     clock: Clock,
     sides: BTreeMap<ChainId, Side>,
     seen: BTreeMap<ChainId, Vec<u8>>,
-    invites: BTreeMap<ChainId, Vec<u8>>,
+    /// Invites per chain, oldest first (a re-issue after a password change adds one, build note
+    /// 3e-4); at most [`MAX_INVITES_PER_CHAIN`], the newest kept.
+    invites: BTreeMap<ChainId, Vec<Vec<u8>>>,
     enrolled_on: BTreeMap<DeviceId, BTreeSet<ChainId>>,
     old_out: Vec<OldOut>,
     next_out: u64,
@@ -441,7 +470,13 @@ impl QSync {
                         && inv.vault_id == self.vault_id
                         && !self.sides.contains_key(&c)
                     {
-                        self.invites.entry(c).or_insert(b);
+                        let held = self.invites.entry(c).or_default();
+                        if !held.contains(&b) {
+                            held.push(b);
+                            if held.len() > MAX_INVITES_PER_CHAIN {
+                                held.remove(0);
+                            }
+                        }
                     }
                 }
                 QObject::Enrolment(b) => {
@@ -470,8 +505,16 @@ impl QSync {
         now_ms: u64,
     ) -> Result<OpenedInvite, Error> {
         let g = QGenesis::open(self.seen.get(c).ok_or(Error::Malformed("no genesis"))?)?;
-        let inv = QInvite::decode(self.invites.get(c).ok_or(Error::Malformed("no invite"))?)?;
-        let opened = inv.open(&g, dk, &self.me, password)?;
+        let held = self.invites.get(c).ok_or(Error::Malformed("no invite"))?;
+        // Newest first: a re-issue after a password change is the one the current password opens.
+        let mut opened = Err(Error::Malformed("no invite"));
+        for b in held.iter().rev() {
+            opened = QInvite::decode(b).and_then(|inv| inv.open(&g, dk, &self.me, password));
+            if opened.is_ok() {
+                break;
+            }
+        }
+        let opened = opened?;
         let live = engine.old_view();
         let view = self.cut.frozen_view().cloned().unwrap_or(live);
         self.cut.open_genesis(
@@ -719,12 +762,53 @@ impl QSync {
         Ok(n)
     }
 
+    /// Writes an ADR 0010 `history_purge` on chain `c` (build note 3e-4): an `All` or `Items`
+    /// floor becomes the record's own HLC, as the old engine's; a `Field` floor must name a write
+    /// no later than the HLC this record gets. Needs the chain's ASKq.
+    pub fn history_purge(
+        &mut self,
+        c: &ChainId,
+        scope: PurgeScope,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<(), Error> {
+        if let PurgeScope::Field { floor, .. } = &scope {
+            let next = Hlc(self.clock.last().0.saturating_add(1)).max(Hlc::from_ms(now_ms));
+            if *floor > (next, self.me) {
+                return Err(Error::Malformed("purge write ahead of this clock"));
+            }
+        }
+        self.write_with(
+            c,
+            &QBody::HistoryPurge { scope },
+            q_key(c),
+            true,
+            signer,
+            now_ms,
+        )?;
+        Ok(())
+    }
+
     /// Signs one body at key `key` (its epoch goes in the op) and adds it.
     fn write_at(
         &mut self,
         c: &ChainId,
         b: &QBody,
         key: KeyId,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<u64, Error> {
+        self.write_with(c, b, key, false, signer, now_ms)
+    }
+
+    /// [`Self::write_at`]; `own_floor` sets an `All`/`Items` purge floor to the record's HLC (a
+    /// new purge; a relayed one keeps its floor).
+    fn write_with(
+        &mut self,
+        c: &ChainId,
+        b: &QBody,
+        key: KeyId,
+        own_floor: bool,
         signer: &QSigner<'_>,
         now_ms: u64,
     ) -> Result<u64, Error> {
@@ -739,6 +823,30 @@ impl QSync {
             .sides
             .get(c)
             .ok_or(Error::Malformed("chain not opened"))?;
+        // ADR 0010 C review fix 3: an `All`/`Items` purge floor is the record's own HLC.
+        let patched;
+        let b = match b {
+            QBody::HistoryPurge {
+                scope: PurgeScope::All { .. },
+            } if own_floor => {
+                patched = QBody::HistoryPurge {
+                    scope: PurgeScope::All { floor: slot.hlc },
+                };
+                &patched
+            }
+            QBody::HistoryPurge {
+                scope: PurgeScope::Items { ids, .. },
+            } if own_floor => {
+                patched = QBody::HistoryPurge {
+                    scope: PurgeScope::Items {
+                        floor: slot.hlc,
+                        ids: ids.clone(),
+                    },
+                };
+                &patched
+            }
+            other => other,
+        };
         let signed = b.sign(&slot, side.ask.as_ref(), signer.keys, signer.pq)?;
         self.cut.ingest(c, &signed)?;
         if !self
@@ -1437,6 +1545,168 @@ impl QSync {
             VaultKey::from_bytes(*s.vkq.as_ref()?.expose()),
             AdminKeyQ::from_bytes(s.ask.as_ref()?.expose(), &self.vault_id),
         ))
+    }
+
+    // ---- password change (ADR 0003 §13 on a q-chain, build note 3e-4) ----------------------
+
+    /// Every other device active on chain `c` that has a q DKPK there: where a password change
+    /// goes, ascending.
+    pub fn password_recipients(&self, c: &ChainId) -> Vec<DeviceId> {
+        let Some(ch) = self.cut.chain(c) else {
+            return Vec::new();
+        };
+        ch.reg()
+            .active
+            .iter()
+            .filter(|d| **d != self.me && self.q_dkpk(c, d).is_some())
+            .copied()
+            .collect()
+    }
+
+    /// Writes a q `password_change` on chain `c` (ADR 0003 §13 as on the old chain): one
+    /// payload per recipient, each sealed to its q DKPK (`Sealed 0x11`, ctx
+    /// [`aad::q_pw_delivery`]), under ASKq. Its HLC sorts above every password change held on
+    /// `c`, so it wins over every change this device has seen. Recipients must be active there,
+    /// other than this device, without duplicates. Returns the change's key (mark it applied).
+    pub fn change_password(
+        &mut self,
+        c: &ChainId,
+        payloads: Vec<(DeviceId, Zeroizing<Vec<u8>>)>,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<QChangeKey, Error> {
+        let mut payloads = payloads;
+        payloads.sort_by_key(|(d, _)| *d);
+        if payloads.is_empty() || payloads.len() > crate::op::MAX_DELIVERIES {
+            return Err(Error::Malformed("deliveries"));
+        }
+        if payloads.windows(2).any(|w| w[0].0 == w[1].0) {
+            return Err(Error::Malformed("duplicate recipient"));
+        }
+        let ch = self
+            .cut
+            .chain(c)
+            .ok_or(Error::Malformed("chain not opened"))?;
+        if !ch.reg().active.contains(&self.me) {
+            return Err(Error::NotActive);
+        }
+        let top = ch
+            .records()
+            .values()
+            .filter(|r| matches!(r.body, QBody::PasswordChange { .. }))
+            .map(|r| r.hlc)
+            .max();
+        if let Some(top) = top {
+            self.clock.observe(top, now_ms);
+        }
+        let seq = self.cut.next_seq(c);
+        let mut deliveries = Vec::with_capacity(payloads.len());
+        for (r, payload) in &payloads {
+            if *r == self.me {
+                return Err(Error::Malformed("self recipient"));
+            }
+            if !self.cut.reg(c).active.contains(r) {
+                return Err(Error::UnknownDevice);
+            }
+            let pk = self.q_dkpk(c, r).ok_or(Error::UnknownDevice)?;
+            let ctx = aad::q_pw_delivery(c, r, &self.me, seq);
+            let d = seal_to(SealedKind::PasswordWrapDelivery, &pk, payload, &ctx)?;
+            if d.len() > crate::qbody::MAX_PW_DELIVERY_LEN {
+                return Err(Error::Malformed("password delivery too large"));
+            }
+            deliveries.push((*r, d));
+        }
+        let body = QBody::PasswordChange { deliveries };
+        let wrote = self.write_at(c, &body, q_key(c), signer, now_ms)?;
+        let hlc = self
+            .cut
+            .chain(c)
+            .and_then(|ch| ch.records().get(&(self.me, wrote)).map(|r| r.hlc))
+            .ok_or(Error::Malformed("own record did not verify"))?;
+        Ok((hlc, self.me, wrote))
+    }
+
+    /// The password change that counts on chain `c` (the strict rule: its author trusted and
+    /// within its cutoff, as the old chain's `pw_valid`), lists this device and has the highest
+    /// key, if that key is above `marker`. Its payload is opened with this device's q key pair
+    /// `qdk`; `None` if it doesn't open.
+    pub fn pending_password_change(
+        &self,
+        c: &ChainId,
+        qdk: &XWingKeyPair,
+        marker: Option<QChangeKey>,
+    ) -> Option<QPendingPassword> {
+        let ch = self.cut.chain(c)?;
+        let reg = ch.reg();
+        let mut best: Option<(QChangeKey, &[u8])> = None;
+        for r in ch.records().values() {
+            let QBody::PasswordChange { deliveries } = &r.body else {
+                continue;
+            };
+            let Some((_, d)) = deliveries.iter().find(|(x, _)| *x == self.me) else {
+                continue;
+            };
+            if !reg.content_ok(r) {
+                continue;
+            }
+            let key = (r.hlc, r.author, r.seq);
+            if best.is_none_or(|(k, _)| key > k) {
+                best = Some((key, d));
+            }
+        }
+        let (key, delivery) = best?;
+        if marker.is_some_and(|m| key <= m) {
+            return None;
+        }
+        let ctx = aad::q_pw_delivery(c, &self.me, &key.1, key.2);
+        let payload = open_sealed(SealedKind::PasswordWrapDelivery, qdk, delivery, &ctx).ok();
+        Some(QPendingPassword {
+            chain: *c,
+            key,
+            payload,
+        })
+    }
+
+    /// Seals a new invite under `password` to every invitee of chain `c` that hasn't enrolled on
+    /// any chain this device opened (`c` must be the chain it sits on), and queues each for the
+    /// old mailbox (as [`Self::start`] does). After a password change, so a device left behind opens its invite with the new
+    /// password (build note 3e-4). Needs the chain's VKq and ASKq. Returns how many it sealed.
+    pub fn reissue_invites(
+        &mut self,
+        c: &ChainId,
+        password: &str,
+        invite: KdfParams,
+    ) -> Result<usize, Error> {
+        if self.cut.current() != Some(*c) {
+            return Ok(0);
+        }
+        let pending: Vec<DeviceId> = self
+            .pending_invitees()
+            .into_iter()
+            .map(|p| p.device_id)
+            .collect();
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let side = self
+            .sides
+            .get(c)
+            .ok_or(Error::Malformed("chain not opened"))?;
+        let (Some(vkq), Some(ask)) = (side.vkq.as_ref(), side.ask.as_ref()) else {
+            return Err(Error::NoAdminKey);
+        };
+        let g = QGenesis::open(&side.genesis)?;
+        let mut sealed = Vec::new();
+        for x in &pending {
+            if g.body().invitees.iter().any(|i| i.device_id == *x) {
+                sealed.push((*x, QInvite::seal(&g, x, password, invite, ask, vkq)?));
+            }
+        }
+        let n = sealed.len();
+        for (x, i) in sealed {
+            self.queue_old(*c, [x].into(), vec![QObject::Invite(i.encode())]);
+        }
+        Ok(n)
     }
 
     // ---- pairing (V10) ------------------------------------------------------------------------
@@ -2519,7 +2789,7 @@ impl QSync {
             Value::Array(p.old_taint.iter().map(ids).collect()),
             Value::Array(chains),
             list(&self.seen.values().cloned().collect::<Vec<_>>()),
-            list(&self.invites.values().cloned().collect::<Vec<_>>()),
+            list(&self.invites.values().flatten().cloned().collect::<Vec<_>>()),
             Value::Array(
                 self.enrolled_on
                     .iter()
@@ -2638,7 +2908,10 @@ impl QSync {
         for i in codec::items(invites)? {
             let b = codec::bytes(i)?.to_vec();
             let inv = QInvite::decode(&b)?;
-            q.invites.insert(inv.chain_id, b);
+            let held = q.invites.entry(inv.chain_id).or_default();
+            if held.len() < MAX_INVITES_PER_CHAIN {
+                held.push(b);
+            }
         }
         for e in codec::items(enrolled)? {
             let [d, cs] = codec::items(e)? else {
@@ -3062,7 +3335,12 @@ impl QSync {
             if op.kind != OpKind::DeviceAdd.code() {
                 continue;
             }
-            if let Ok((QBody::Add { device_id, dpk: k, .. }, _)) = QBody::decode(&op)
+            if let Ok((
+                QBody::Add {
+                    device_id, dpk: k, ..
+                },
+                _,
+            )) = QBody::decode(&op)
                 && k == *dpk
             {
                 return Ok(device_id);

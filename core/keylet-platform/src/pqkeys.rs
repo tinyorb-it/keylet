@@ -101,7 +101,7 @@ pub fn file_path(dir: &Path, ns: &str, slot: Slot) -> Result<PathBuf> {
 pub fn load(dir: &Path, ns: &str, slot: Slot) -> Result<Option<Zeroizing<Vec<u8>>>> {
     let path = file_path(dir, ns, slot)?;
     #[cfg(target_os = "linux")]
-    if let Some(seed) = keyring::load(ns, slot) {
+    if let Some(seed) = keyring::load(ns, slot)? {
         if seed.len() != SEED_LEN {
             return Err(Error::Invalidated);
         }
@@ -159,7 +159,7 @@ pub fn store(dir: &Path, ns: &str, slot: Slot, seed: &[u8]) -> Result<()> {
     if secure() {
         // The Secret Service has no create-if-absent: check, then create (a race between two
         // writers of one slot is the only gap; the core reads the seed back before use, C10).
-        if keyring::load(ns, slot).is_some() {
+        if !matches!(keyring::load(ns, slot), Ok(None)) {
             return Err(Error::Occupied);
         }
         return keyring::save(ns, slot, seed);
@@ -202,7 +202,7 @@ pub fn adopt(dir: &Path, from: &str, to: &str) -> Result<()> {
     #[cfg(target_os = "linux")]
     for slot in Slot::ALL {
         // Keyring items move by copy then delete (a full slot under `to` is left alone).
-        if let Some(seed) = keyring::load(from, slot) {
+        if let Some(seed) = keyring::load(from, slot)? {
             store(dir, to, slot, &seed)?;
             keyring::delete(from, slot)?;
         }
@@ -220,18 +220,35 @@ pub fn adopt(dir: &Path, from: &str, to: &str) -> Result<()> {
 }
 
 /// Deletes both seeds of `ns` (a removed device, a join that failed). Missing files are fine.
+///
+/// Linux (ADR 0013 3g, N7): the Secret Service items go too. When no Secret Service answers and
+/// no seed file existed (so the seeds, if any, were in the Secret Service), the files are still
+/// removed but the call fails: a wipe must not report success with the seeds possibly left.
 pub fn delete(dir: &Path, ns: &str) -> Result<()> {
     validate_ns(ns)?;
     #[cfg(target_os = "linux")]
-    for slot in Slot::ALL {
-        keyring::delete(ns, slot)?;
-    }
+    let unanswered = {
+        let had_files = Slot::ALL
+            .iter()
+            .any(|s| file_path(dir, ns, *s).is_ok_and(|p| p.exists()));
+        let mut answered = true;
+        for slot in Slot::ALL {
+            answered &= keyring::delete(ns, slot)?;
+        }
+        !answered && !had_files
+    };
     for slot in Slot::ALL {
         match std::fs::remove_file(file_path(dir, ns, slot)?) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(e) => return Err(e.into()),
         }
+    }
+    #[cfg(target_os = "linux")]
+    if unanswered {
+        return Err(Error::Platform(
+            "keyring: no Secret Service answered; post-quantum keys may remain".into(),
+        ));
     }
     Ok(())
 }
@@ -288,23 +305,38 @@ mod keyring {
         .is_ok()
     }
 
-    /// `None` when no keyring answers or the item is missing (the file is then tried).
-    pub fn load(ns: &str, slot: Slot) -> Option<Zeroizing<Vec<u8>>> {
+    enum Found {
+        None,
+        One(Zeroizing<Vec<u8>>),
+        Many,
+    }
+
+    /// `Ok(None)` when no keyring answers or the item is missing (the file is then tried).
+    /// ADR 0013 3g: more than one matching item is refused (a check-then-create race could
+    /// otherwise flip which seed is read later), never resolved by taking the first.
+    pub fn load(ns: &str, slot: Slot) -> Result<Option<Zeroizing<Vec<u8>>>> {
         let attrs = keyring_attributes(ns, slot);
-        run(async move {
+        let found = run(async move {
             let Ok(ring) = oo7::Keyring::new().await else {
-                return Ok(None);
+                return Ok(Found::None);
             };
             ring.unlock().await.map_err(kr)?;
             let items = ring.search_items(&attrs).await.map_err(kr)?;
-            let Some(item) = items.first() else {
-                return Ok(None);
-            };
-            Ok(Some(Zeroizing::new(
-                item.secret().await.map_err(kr)?.to_vec(),
-            )))
-        })
-        .unwrap_or(None)
+            match items.as_slice() {
+                [] => Ok(Found::None),
+                [item] => Ok(Found::One(Zeroizing::new(
+                    item.secret().await.map_err(kr)?.to_vec(),
+                ))),
+                _ => Ok(Found::Many),
+            }
+        });
+        match found {
+            Ok(Found::One(seed)) => Ok(Some(seed)),
+            Ok(Found::Many) => Err(Error::Platform(
+                "keyring: more than one post-quantum key item matches; refusing".into(),
+            )),
+            Ok(Found::None) | Err(_) => Ok(None),
+        }
     }
 
     pub fn save(ns: &str, slot: Slot, seed: &[u8]) -> Result<()> {
@@ -319,14 +351,16 @@ mod keyring {
         })
     }
 
-    /// Deletes the item; no keyring or no item is fine.
-    pub fn delete(ns: &str, slot: Slot) -> Result<()> {
+    /// Deletes every matching item. `Ok(false)` when no keyring answers (the caller decides
+    /// whether that is a failure); no item is fine.
+    pub fn delete(ns: &str, slot: Slot) -> Result<bool> {
         let attrs = keyring_attributes(ns, slot);
         run(async move {
             let Ok(ring) = oo7::Keyring::new().await else {
-                return Ok(());
+                return Ok(false);
             };
-            ring.delete(&attrs).await.map_err(kr)
+            ring.delete(&attrs).await.map_err(kr)?;
+            Ok(true)
         })
     }
 

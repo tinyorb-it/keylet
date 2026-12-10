@@ -934,6 +934,9 @@ pub struct UnlockedVault {
     q_dirty: bool,
     /// Invitees the last password entry removed (V9), for the screens.
     q_last_expired: Vec<DeviceId>,
+    /// ADR 0013 3g (O1): invites the last password entry could not open with the current
+    /// password (the app asks once for the earlier one).
+    q_needs_earlier: Vec<keylet_sync::qchain::ChainId>,
     /// A Recovery Kit unlock that reopened a chain's ASKq: its new password still goes to the
     /// chain's members once the q keys are attached (build note 3e-4).
     q_recovered: bool,
@@ -1202,6 +1205,7 @@ impl UnlockedVault {
             q_only: false,
             q_dirty: false,
             q_last_expired: Vec::new(),
+            q_needs_earlier: Vec::new(),
             q_recovered: false,
             q_unreadable: false,
         };
@@ -2376,7 +2380,13 @@ impl UnlockedVault {
     /// author and holds the admin key also sends the new password to every other active device
     /// in one op; the report says who got it and who was skipped. Any other device changes
     /// only its own header. The header is written with the op in one commit.
+    ///
+    /// ADR 0013 3g (O1): a device that hasn't joined an upgrade under way refuses with
+    /// [`Error::UpgradeUnfinished`] before anything is checked or written.
     pub fn change_password(&mut self, old: &str, new: &str) -> Result<PasswordChangeReport, Error> {
+        if self.q_upgrade_under_way() {
+            return Err(Error::UpgradeUnfinished);
+        }
         let old_mkey = self.check_password(old)?;
         let m = &self.meta;
         let params = KdfParams {

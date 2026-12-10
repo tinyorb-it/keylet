@@ -143,6 +143,10 @@ public final class AppModel {
     public private(set) var chainDevices: [ChainDevice] = []
     /// The "removed automatically" notice was dismissed this session.
     public private(set) var removedNoticeDismissed = false
+    /// ADR 0013 3g (O1): the "previous master password" prompt was answered or put off this session.
+    public private(set) var earlierPasswordDismissed = false
+    /// ADR 0013 3g (O3): a device was removed this session and the "change your master password" notice is up.
+    public private(set) var passwordChangeSuggested = false
     /// True while Argon2 or another vault call is running off the main actor.
     public private(set) var isWorking = false
     public private(set) var errorMessage: String?
@@ -533,6 +537,7 @@ public final class AppModel {
             }
             await refreshQuickUnlock()
             #endif
+            passwordChangeSuggested = false
             scheduleSync()
             return report
         } catch VaultError.wrongPassword {
@@ -750,6 +755,7 @@ public final class AppModel {
             backoff.recordSuccess()
             lockedOutUntil = nil
             authenticatedAt = monotonic()
+            passwordChangeSuggested = true
             await refreshDevices()
             scheduleSync()
             return true
@@ -776,6 +782,7 @@ public final class AppModel {
             backoff.recordSuccess()
             lockedOutUntil = nil
             authenticatedAt = monotonic()
+            passwordChangeSuggested = true
             await refreshDevices()
             scheduleSync()
             return true
@@ -953,6 +960,8 @@ public final class AppModel {
         protection = nil
         chainDevices = []
         removedNoticeDismissed = false
+        earlierPasswordDismissed = false
+        passwordChangeSuggested = false
         lastCopy = nil
         pendingImport?.discard()
         pendingImport = nil
@@ -2028,6 +2037,41 @@ extension AppModel {
 
     /// Hides the "removed automatically" notice for this session.
     public func dismissRemovedNotice() { removedNoticeDismissed = true }
+
+    /// ADR 0013 3g (O1): opens the waiting upgrade invite with the master password used before. `password` is the
+    /// current one. A wrong password counts toward the unlock back-off. True on success (the prompt is then done).
+    public func openInviteWithEarlierPassword(password: String, earlierPassword: String) async -> Bool {
+        guard !isWorking, let chain = protection?.earlierPasswordInvites.first else { return false }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await service.openInviteWithEarlierPassword(
+                chainID: chain, password: password, earlierPassword: earlierPassword)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultProtectionText.earlierWrong
+            return false
+        } catch {
+            handle(error)
+            return false
+        }
+        earlierPasswordDismissed = true
+        await refreshProtection()
+        Task { await syncNow() }
+        return true
+    }
+
+    /// ADR 0013 3g (O1): "Not now" on the previous-password prompt; it comes back at the next password unlock.
+    public func dismissEarlierPassword() { earlierPasswordDismissed = true }
+
+    /// ADR 0013 3g (O3): "Not now" on the "change your master password" notice after a removal.
+    public func dismissPasswordChangeSuggestion() { passwordChangeSuggested = false }
 
     #if DEBUG
     /// Previews and tests: shows a given status.

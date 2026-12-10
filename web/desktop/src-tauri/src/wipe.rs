@@ -139,12 +139,10 @@ impl Eraser {
             Ok(p) => remove(&p, "device keys", &mut failed),
             Err(_) => failed.push("device keys".to_owned()),
         }
-        // Both post-quantum seeds (ADR 0013 C10).
-        for slot in keylet_platform::pqkeys::Slot::ALL {
-            match keylet_platform::pqkeys::file_path(&self.dir, vault_id, slot) {
-                Ok(p) => remove(&p, "post-quantum keys", &mut failed),
-                Err(_) => failed.push("post-quantum keys".to_owned()),
-            }
+        // Both post-quantum seeds (ADR 0013 C10): the files and, on Linux, the Secret Service
+        // items (3g: a Secret Service that doesn't answer is a failed step, N7).
+        if keylet_platform::pqkeys::delete(&self.dir, vault_id).is_err() {
+            failed.push("post-quantum keys".to_owned());
         }
         // The database again: the core did it, but a retry after a failed first run starts here.
         for suffix in ["", "-wal", "-shm", "-journal"] {

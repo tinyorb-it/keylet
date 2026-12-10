@@ -593,13 +593,53 @@ impl Cutover {
             .unwrap_or_else(|| old.removed.clone())
     }
 
-    /// Who it believes the members are: its old view (frozen, V2) and every invite list of a
-    /// chain it opened, minus every device removed in a chain it opened.
+    /// O2 (ADR 0013 3g): authors whose invite lists don't count in full: removed or tainted in
+    /// any chain it opened, or removed in its own old view (CU6b's set: the live view before it
+    /// crosses, the view frozen at its first crossing after). Taints carry each member's old-view
+    /// removals into the chain (CU6b), so devices that learnt of an old removal differently still
+    /// agree on whose lists count (P1).
+    pub fn unlisted_authors(&self, old: &OldView) -> BTreeSet<DeviceId> {
+        let mut gone: BTreeSet<DeviceId> = self.removals().into_iter().map(|s| s.target).collect();
+        gone.extend(self.old_removed(old));
+        gone
+    }
+
+    /// O2 (ADR 0013 3g): the opened chains whose invite lists count in full, those whose author
+    /// is not removed ([`Self::unlisted_authors`]). A removed password holder can still write a
+    /// genesis whose invites open; its list must neither add a device nobody else knows (a
+    /// phantom whose keys it chose) to the CU6 check nor give V1 keys to seal to (its removals
+    /// still count, CU8).
+    fn listing_chains<'a>(
+        &'a self,
+        unlisted: &'a BTreeSet<DeviceId>,
+    ) -> impl Iterator<Item = (&'a ChainId, &'a QChain)> + 'a {
+        self.chains
+            .iter()
+            .filter(move |(_, ch)| !unlisted.contains(&ch.info.author))
+    }
+
+    /// Who it believes the members are: its old view (frozen, V2), the invite list of every
+    /// chain it opened whose author is not removed, and (O2) from a removed author's list only
+    /// the devices it already knows (in its old view's keys, or enrolled on a chain whose author
+    /// is not removed); minus every device removed in a chain it opened. A removed author's list
+    /// still vouches for known members (a chain that leaves one out must explain it, as before:
+    /// the author may have been honest when it wrote the list), but never adds a phantom.
     pub fn candidates(&self, old: &OldView) -> BTreeSet<DeviceId> {
         let gone = self.removed_anywhere();
-        let mut cand = self.view(old).active.clone();
-        for ch in self.chains.values() {
+        let unlisted = self.unlisted_authors(old);
+        let view = self.view(old);
+        let mut cand = view.active.clone();
+        let mut known: BTreeSet<DeviceId> = view.keys.keys().copied().collect();
+        for (_, ch) in self.listing_chains(&unlisted) {
             cand.extend(ch.info.invitees.keys().copied());
+            known.extend(ch.reg().keyed.keys().copied());
+        }
+        for ch in self
+            .chains
+            .values()
+            .filter(|ch| unlisted.contains(&ch.info.author))
+        {
+            cand.extend(ch.info.invitees.keys().filter(|d| known.contains(*d)).copied());
         }
         cand.retain(|d| !gone.contains(d));
         cand
@@ -974,10 +1014,13 @@ impl Cutover {
         }
         // Invited by a chain it opened but enrolled nowhere and unknown to its old view: the
         // keys that chain's invitee table lists (signed by a password holder; the current
-        // chain's first).
+        // chain's first), only from a chain whose author is not removed (O2).
+        let unlisted = self.unlisted_authors(old);
+        let listing: BTreeSet<&ChainId> = self.listing_chains(&unlisted).map(|(c, _)| c).collect();
         self.cur
             .iter()
             .chain(self.chains.keys())
+            .filter(|c| listing.contains(c))
             .find_map(|c| self.chains[c].info.invitees.get(x).cloned())
     }
 
@@ -1031,6 +1074,9 @@ impl Cutover {
         let ch = &self.chains[&cur];
         let reg = ch.reg();
         let gone = self.removed_anywhere();
+        // O2: when the current chain's author is now removed, its invite list no longer counts:
+        // an invitee of it stays only if it enrolled there (or is a candidate below).
+        let drop_list = self.unlisted_authors(old).contains(&ch.info.author);
         let mut invited: BTreeSet<DeviceId> = ch
             .info
             .invitees
@@ -1038,6 +1084,9 @@ impl Cutover {
             .chain(reg.known.iter())
             .copied()
             .filter(|x| !gone.contains(x))
+            .filter(|x| {
+                !drop_list || !ch.info.invitees.contains_key(x) || reg.keyed.contains_key(x)
+            })
             .collect();
         invited.extend(self.candidates(old));
         let mut content = ch.content();

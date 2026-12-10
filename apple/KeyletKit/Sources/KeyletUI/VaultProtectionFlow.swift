@@ -136,6 +136,10 @@ final class VaultProtectionFlow {
 struct VaultProtectionItem: Equatable, Identifiable {
     enum Action: Equatable {
         case upgrade, reset, newKit, dismissRemoved
+        /// ADR 0013 3g (O1): the previous-password prompt, and putting it off.
+        case earlierPassword, dismissEarlier
+        /// ADR 0013 3g (O3): change the master password after a removal, and dismissing that.
+        case changePassword, dismissPasswordChange
     }
 
     let id: String
@@ -144,6 +148,15 @@ struct VaultProtectionItem: Equatable, Identifiable {
     let detail: String?
     let warn: Bool
     let action: Action?
+    /// A second, quieter button ("Not now").
+    var secondary: Action? = nil
+
+    var secondaryTitle: String? {
+        switch secondary {
+        case .dismissEarlier, .dismissPasswordChange: VaultProtectionText.notNow
+        default: nil
+        }
+    }
 
     var actionTitle: String? {
         switch action {
@@ -151,18 +164,23 @@ struct VaultProtectionItem: Equatable, Identifiable {
         case .reset: "Reset…"
         case .newKit: "Make Kit…"
         case .dismissRemoved: "OK"
+        case .earlierPassword: VaultProtectionText.earlierAction
+        case .changePassword: VaultProtectionText.changeAfterRemoveAction
+        case .dismissEarlier, .dismissPasswordChange: VaultProtectionText.notNow
         case nil: nil
         }
     }
 
     static func make(
-        _ p: VaultProtection?, names: [Data: String], now: Date, removedDismissed: Bool
+        _ p: VaultProtection?, names: [Data: String], now: Date, removedDismissed: Bool,
+        earlierDismissed: Bool = false, changeSuggested: Bool = false
     ) -> [VaultProtectionItem] {
         guard let p else { return [] }
         var out: [VaultProtectionItem] = []
         func item(_ id: String, _ symbol: String, _ title: String, _ detail: String?, warn: Bool = false,
-                  _ action: Action? = nil) {
-            out.append(VaultProtectionItem(id: id, symbol: symbol, title: title, detail: detail, warn: warn, action: action))
+                  _ action: Action? = nil, secondary: Action? = nil) {
+            out.append(VaultProtectionItem(
+                id: id, symbol: symbol, title: title, detail: detail, warn: warn, action: action, secondary: secondary))
         }
         switch p.phase {
         case .notStarted:
@@ -184,6 +202,10 @@ struct VaultProtectionItem: Equatable, Identifiable {
             item("unreadable", "exclamationmark.shield", "Upgrade off on this device",
                  "Its upgrade data can't be read. Your items are safe.", warn: true)
         }
+        if !p.earlierPasswordInvites.isEmpty && !earlierDismissed {
+            item("earlier-password", "key.horizontal", VaultProtectionText.earlierTitle,
+                 VaultProtectionText.earlierDetail, warn: true, .earlierPassword, secondary: .dismissEarlier)
+        }
         if let w = p.adminKeyWarning {
             item("admin-key", "exclamationmark.triangle", VaultProtectionText.adminKeyTitle(w, names: names),
                  VaultProtectionText.adminKeyDetail(w, names: names), warn: true, p.hasAdminKey ? .reset : nil)
@@ -195,6 +217,11 @@ struct VaultProtectionItem: Equatable, Identifiable {
         if !p.expiredRemoved.isEmpty && !removedDismissed {
             item("removed-auto", "minus.circle", "Removed automatically",
                  VaultProtectionText.removedAutomatically(p.expiredRemoved, names: names), .dismissRemoved)
+        }
+        if changeSuggested {
+            item("change-password", "key", VaultProtectionText.changeAfterRemoveTitle,
+                 VaultProtectionText.changeAfterRemoveDetail, warn: true, .changePassword,
+                 secondary: .dismissPasswordChange)
         }
         for pending in p.pending.sorted(by: { $0.deadline < $1.deadline }) {
             item("pending-" + pending.deviceID.map { String(format: "%02x", $0) }.joined(), "clock",

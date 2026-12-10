@@ -15,6 +15,20 @@ export const TEXT = {
   newKitDetail: "Your upgraded vault needs its own Recovery Kit.",
   upgradedDone: "Vault protection upgraded. Your other devices join when they next unlock with the master password.",
   resetDone: "Vault keys reset. Your other devices join when they next unlock with the master password.",
+  // 3g (O1): an upgrade invite sealed under the master password used before.
+  earlierTitle: "Enter your previous master password",
+  earlierDetail: "An upgrade invite for this vault was sealed with the master password you used before. Enter it once to finish the upgrade on this device. It is used only for this invite and is never saved.",
+  earlierAction: "Enter…",
+  earlierCurrentField: "Current master password",
+  earlierPreviousField: "Previous master password",
+  earlierSubmit: "Finish upgrade",
+  earlierWrong: "One of the passwords is wrong. Check both and try again.",
+  earlierDone: "Upgrade finished on this device.",
+  // 3g (O3): after a device is removed.
+  changeAfterRemoveTitle: "Change your master password",
+  changeAfterRemoveDetail: "You removed a device. If it may know your master password, change it now: the new password reaches every remaining device.",
+  changeAfterRemoveAction: "Change…",
+  notNow: "Not now",
 } as const;
 
 /** Device names by hex id. */
@@ -114,13 +128,20 @@ export function previewRows(p: ProtectionPreview, thisDevice: string | null, nam
 
 // ---------------------------------------------------------------- Settings rows and vault-list banners
 
-export type ItemAction = "upgrade" | "reset" | "newKit" | "dismissRemoved";
+export type ItemAction =
+  | "upgrade" | "reset" | "newKit" | "dismissRemoved"
+  // 3g: the previous-password prompt (O1) and the password change after a removal (O3), each with "Not now".
+  | "earlierPassword" | "dismissEarlier" | "changePassword" | "dismissPasswordChange";
 
 export const ACTION_TEXT: Record<ItemAction, string> = {
   upgrade: "Upgrade…",
   reset: "Reset…",
   newKit: "Make Kit…",
   dismissRemoved: "OK",
+  earlierPassword: TEXT.earlierAction,
+  dismissEarlier: TEXT.notNow,
+  changePassword: TEXT.changeAfterRemoveAction,
+  dismissPasswordChange: TEXT.notNow,
 };
 
 export interface ProtectionItem {
@@ -131,14 +152,27 @@ export interface ProtectionItem {
   /** A warning: also shown at the top of the vault list. */
   warn: boolean;
   action: ItemAction | null;
+  /** A second, quieter button ("Not now"). */
+  secondary: ItemAction | null;
+}
+
+/** What this session showed or put off (3g). */
+export interface SessionFlags {
+  /** The previous-password prompt was answered or put off (O1); it comes back at the next password unlock. */
+  earlierDismissed?: boolean;
+  /** A device was removed this session and no password change followed (O3). */
+  changeSuggested?: boolean;
 }
 
 /** The vault-protection rows, in order. Empty while locked (`s` null). */
-export function protectionItems(s: ProtectionStatus | null, names: Names, nowMs: number, removedDismissed: boolean): ProtectionItem[] {
+export function protectionItems(
+  s: ProtectionStatus | null, names: Names, nowMs: number, removedDismissed: boolean, flags: SessionFlags = {},
+): ProtectionItem[] {
   if (!s) return [];
   const out: ProtectionItem[] = [];
-  const item = (id: string, icon: string, title: string, detail: string | null, warn = false, action: ItemAction | null = null) =>
-    out.push({ id, icon, title, detail, warn, action });
+  const item = (id: string, icon: string, title: string, detail: string | null, warn = false, action: ItemAction | null = null,
+    secondary: ItemAction | null = null) =>
+    out.push({ id, icon, title, detail, warn, action, secondary });
   switch (s.phase) {
     case "notStarted":
       if (s.upgradeAvailable || s.needsUpdate.length) item("upgrade", "shield", TEXT.upgradeTitle, TEXT.upgradeDetail, false, "upgrade");
@@ -159,12 +193,18 @@ export function protectionItems(s: ProtectionStatus | null, names: Names, nowMs:
       item("unreadable", "alert", "Upgrade off on this device", "Its upgrade data can't be read. Your items are safe.", true);
       break;
   }
+  if ((s.earlierPasswordInvites ?? []).length && !flags.earlierDismissed) {
+    item("earlier-password", "key", TEXT.earlierTitle, TEXT.earlierDetail, true, "earlierPassword", "dismissEarlier");
+  }
   if (s.adminKeyWarning) {
     item("admin-key", "alert", adminKeyTitle(s.adminKeyWarning, names), adminKeyDetail(s.adminKeyWarning, names), true, s.hasAdminKey ? "reset" : null);
   }
   if (s.needsNewRecoveryKit && s.phase === "upgraded") item("new-kit", "lifebuoy", TEXT.newKitTitle, TEXT.newKitDetail, true, "newKit");
   if (s.expiredRemoved.length && !removedDismissed) {
     item("removed-auto", "minus", "Removed automatically", removedAutomatically(s.expiredRemoved, names), false, "dismissRemoved");
+  }
+  if (flags.changeSuggested) {
+    item("change-password", "key", TEXT.changeAfterRemoveTitle, TEXT.changeAfterRemoveDetail, true, "changePassword", "dismissPasswordChange");
   }
   for (const p of [...s.pending].sort((a, b) => a.deadlineMs - b.deadlineMs)) {
     item(`pending-${p.deviceId}`, "clock", nameOf(p.deviceId, names), countdown(p.deadlineMs, nowMs));

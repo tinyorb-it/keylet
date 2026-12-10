@@ -91,6 +91,28 @@ impl AppState {
         Ok(())
     }
 
+    /// ADR 0013 3g (O1): opens the waiting upgrade invite with "the master password you used
+    /// before". `password` is the current one (the invite's keys are kept under it); `earlier`
+    /// is used for this invite only and never stored. A wrong password (either) is
+    /// `wrong_password`. A sync round then carries the join.
+    pub fn open_invite_earlier(&self, password: String, earlier: String) -> ApiResult<()> {
+        let password = Zeroizing::new(password);
+        let earlier = Zeroizing::new(earlier);
+        let v = self.open_vault()?;
+        let chain = v
+            .cutover_status()?
+            .earlier_password_invites
+            .into_iter()
+            .next()
+            .ok_or_else(|| {
+                ApiError::bad_request("No upgrade invite waits for an earlier password.")
+            })?;
+        v.open_invite_with_earlier_password(chain, (*password).clone(), (*earlier).clone())
+            .map_err(refusal)?;
+        self.kick_sync();
+        Ok(())
+    }
+
     /// "Make a new Recovery Kit" for the upgraded vault (V6), step 1: checks the master password,
     /// then makes the kit and returns it once for the screen. Nothing is written yet. The password
     /// is held in memory (zeroized) for step 2, until commit, cancel or lock.

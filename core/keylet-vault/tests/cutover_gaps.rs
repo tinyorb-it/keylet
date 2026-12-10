@@ -386,7 +386,9 @@ fn password_change_reaches_the_chain_and_devices_left_behind() {
 }
 
 /// Gap 1, V4: once crossed, an old-chain password change (a device left behind can still
-/// write one) is ignored; only the chain's own counts.
+/// write one, before the upgrade reaches it) is ignored; only the chain's own counts.
+/// 3g (O1a, F3 path a): that device's invite stays under the earlier password; it asks for it
+/// once, the invite opens, and the chain keys are kept under the device's current password.
 #[test]
 fn crossed_devices_ignore_an_old_chain_password_change() {
     let dir = tempfile::tempdir().unwrap();
@@ -396,17 +398,79 @@ fn crossed_devices_ignore_an_old_chain_password_change() {
     let mut d = pair_old(&mut a, dir.path(), 4);
     rounds(&mut [&mut a, &mut b, &mut d], &mut s, 2);
     let inv = a.v.upgrade_preview().invitees;
-    a.v.upgrade_start(PW, &inv).unwrap();
-    rounds(&mut [&mut a, &mut b, &mut d], &mut s, 2);
+    let c = a.v.upgrade_start(PW, &inv).unwrap();
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
     b.relock();
-    rounds(&mut [&mut a, &mut b, &mut d], &mut s, 3);
-    // D hasn't crossed: its change goes out on the old chain only.
+    rounds(&mut [&mut a, &mut b], &mut s, 3);
+    // D hasn't crossed and hasn't seen the upgrade yet: its change goes out on the old chain
+    // only.
     d.v.change_password(PW, NEW).unwrap();
     rounds(&mut [&mut a, &mut b, &mut d], &mut s, 3);
     for x in [&mut a, &mut b] {
         assert!(!opens(x, NEW));
         unlock_with(x, PW).unwrap();
     }
+    rounds(&mut [&mut a, &mut b, &mut d], &mut s, 2);
+
+    // D's invite was sealed under PW and nobody re-issues it: the current password doesn't
+    // open it, and the status asks once for the earlier one.
+    unlock_with(&mut d, NEW).unwrap();
+    let st = d.v.cutover_status(now());
+    assert_eq!(st.phase, CutoverPhase::JoinPending);
+    assert_eq!(st.earlier_password_invites, vec![c]);
+    assert!(matches!(
+        d.v.q_open_invite_with_earlier_password(&c, NEW, "not it"),
+        Err(Error::WrongPassword)
+    ));
+    assert!(matches!(
+        d.v.q_open_invite_with_earlier_password(&c, "not it", PW),
+        Err(Error::WrongPassword)
+    ));
+    assert!(matches!(
+        d.v.q_open_invite_with_earlier_password(&[9; 32], NEW, PW),
+        Err(Error::UpgradeUnavailable(_))
+    ));
+    let out = d.v.q_open_invite_with_earlier_password(&c, NEW, PW).unwrap();
+    assert_eq!(out.joined, vec![c]);
+    let st = d.v.cutover_status(now());
+    assert_eq!(st.phase, CutoverPhase::Upgraded, "{st:?}");
+    assert!(st.earlier_password_invites.is_empty());
+    // The earlier password isn't kept: the chain keys open under D's current password only.
+    rounds(&mut [&mut a, &mut b, &mut d], &mut s, 3);
+    assert!(!opens(&d, PW));
+    unlock_with(&mut d, NEW).unwrap();
+    let st = d.v.cutover_status(now());
+    assert_eq!(st.chain_id, Some(c));
+    assert!(st.has_admin_key, "ASKq re-wrapped under the current password");
+    a.v.add(Login::new("from a", "me", "pw")).unwrap();
+    rounds(&mut [&mut a, &mut b, &mut d], &mut s, 2);
+    assert!(d.titles().contains(&"from a".to_string()));
+}
+
+/// 3g (O1b): a device that holds an invite but hasn't joined refuses a master-password change
+/// (its invite would stop opening); once it has joined, the change goes through.
+#[test]
+fn a_device_with_an_upgrade_under_way_refuses_a_password_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::default();
+    let mut a = create(dir.path());
+    let mut b = pair_old(&mut a, dir.path(), 2);
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+    let inv = a.v.upgrade_preview().invitees;
+    a.v.upgrade_start(PW, &inv).unwrap();
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+    b.quick();
+    assert_eq!(b.v.cutover_status(now()).phase, CutoverPhase::JoinPending);
+    assert!(matches!(
+        b.v.change_password(PW, NEW),
+        Err(Error::UpgradeUnfinished)
+    ));
+    assert!(opens(&b, PW) && !opens(&b, NEW), "nothing changed");
+    b.relock();
+    assert_eq!(b.v.cutover_status(now()).phase, CutoverPhase::Upgraded);
+    b.v.change_password(PW, NEW).unwrap();
+    // The upgrade's author has crossed: it never refuses.
+    a.v.change_password(PW, NEW).unwrap();
 }
 
 /// Gap 3: a Recovery Kit unlock on a crossed device brings the chain keys back at once. With

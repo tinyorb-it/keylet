@@ -391,6 +391,15 @@ public actor VaultService {
         }
     }
 
+    /// ADR 0013 3g (O1): opens the upgrade invite `chainID` with the master password used before. `password` is
+    /// the current one; `earlierPassword` is used for this invite only and never stored.
+    public func openInviteWithEarlierPassword(chainID: Data, password: String, earlierPassword: String) throws {
+        try refusing {
+            try $0.openInviteWithEarlierPassword(
+                chainId: chainID, password: password, earlierPassword: earlierPassword)
+        }
+    }
+
     /// The post-quantum device list (empty before the upgrade).
     public func chainDevices() throws -> [ChainDevice] {
         try call { try $0.chainDevices().map(ChainDevice.init) }

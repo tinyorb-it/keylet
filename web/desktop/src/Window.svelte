@@ -37,7 +37,7 @@
   import Settings from "./Settings.svelte";
   import ProtectionFlow from "./ProtectionFlow.svelte";
   import ProtectionNotices from "./ProtectionNotices.svelte";
-  import { chainKitAsk, clearProtection, protectionFlow, refreshProtection } from "./protectionState.ts";
+  import { chainKitAsk, clearProtection, protectionDialogAsk, protectionFlow, refreshProtection } from "./protectionState.ts";
   import { customTitleBar, dragRegion } from "./Caption.svelte";
   import { COPY_FLASH_MS, dur } from "./motion.ts";
   import { fade } from "svelte/transition";
@@ -82,6 +82,14 @@
       chainKitAsk.set(false);
       protectionFlow.set(null);
       dlg = "chain-kit";
+    }
+  });
+  // 3g: the previous-password prompt (O1) or Change Password after a removal (O3), asked from a vault-protection row.
+  $effect(() => {
+    const ask = $protectionDialogAsk;
+    if (ask) {
+      protectionDialogAsk.set(null);
+      dlg = ask;
     }
   });
   let sheet = $state<"settings" | "devices" | null>(null);

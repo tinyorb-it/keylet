@@ -281,6 +281,10 @@ pub struct CutoverStatusRecord {
     pub due_for_removal: Vec<Vec<u8>>,
     /// Invitees this device removed at its last password unlock (tell the owner once).
     pub expired_removed: Vec<Vec<u8>>,
+    /// ADR 0013 3g (O1): upgrade invites (chain ids) the current master password didn't open at
+    /// the last password unlock: ask once for "the master password you used before" and call
+    /// `open_invite_with_earlier_password`.
+    pub earlier_password_invites: Vec<Vec<u8>>,
     /// "Make a new Recovery Kit" (V6): the chain has none yet.
     pub needs_new_recovery_kit: bool,
     pub admin_key_warning: Option<AdminKeyWarningRecord>,
@@ -394,6 +398,11 @@ fn status_of(v: &UnlockedVault, now_ms: u64) -> CutoverStatusRecord {
             .collect(),
         due_for_removal: ids(s.due_for_removal),
         expired_removed: ids(s.expired_removed),
+        earlier_password_invites: s
+            .earlier_password_invites
+            .into_iter()
+            .map(|c| c.to_vec())
+            .collect(),
         needs_new_recovery_kit: s.needs_kit,
         admin_key_warning: s.admin_key_warning.map(|w| warning_record(w, &names)),
         has_admin_key: s.has_admin_key,
@@ -512,6 +521,28 @@ impl KeyletVault {
     ) -> Result<Vec<u8>, KeyletError> {
         let confirmed = parse_ids(confirmed)?;
         self.with_unlocked(|v| Ok(v.reset_vault_keys(&password, &confirmed)?.to_vec()))
+    }
+
+    /// ADR 0013 3g (O1): opens the upgrade invite to `chain_id` (from `cutover_status`'s
+    /// `earlier_password_invites`) with "the master password you used before". `password` is the
+    /// current master password (checked first; the invite's keys are kept under it);
+    /// `earlier_password` is used for this invite only, never stored, and wiped after the call.
+    /// A wrong password (either): `WrongPassword`. Run a sync round afterwards.
+    pub fn open_invite_with_earlier_password(
+        &self,
+        chain_id: Vec<u8>,
+        password: String,
+        earlier_password: String,
+    ) -> Result<(), KeyletError> {
+        let password = Zeroizing::new(password);
+        let earlier = Zeroizing::new(earlier_password);
+        let c: [u8; 32] = chain_id.as_slice().try_into().map_err(|_| KeyletError::InvalidInput {
+            message: "chain id must be 32 bytes".into(),
+        })?;
+        self.with_unlocked(|v| {
+            v.q_open_invite_with_earlier_password(&c, &password, &earlier)?;
+            Ok(())
+        })
     }
 
     /// The post-quantum device list (empty before the upgrade; use `devices` then).

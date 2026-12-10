@@ -13,7 +13,8 @@ const DAY = 86_400_000;
 
 const status = (over: Partial<ProtectionStatus> = {}): ProtectionStatus => ({
   phase: "notStarted", chainId: null, upgradeAvailable: false, needsUpdate: [], pending: [], dueForRemoval: [], expiredRemoved: [],
-  needsNewRecoveryKit: false, adminKeyWarning: null, hasAdminKey: false, protectionPaused: false, hasDeviceKeys: true, ...over,
+  earlierPasswordInvites: [], needsNewRecoveryKit: false, adminKeyWarning: null, hasAdminKey: false, protectionPaused: false,
+  hasDeviceKeys: true, ...over,
 });
 const ids = (s: ProtectionStatus | null, dismissed = false) => protectionItems(s, names, NOW, dismissed).map((i) => i.id);
 
@@ -103,4 +104,30 @@ test("blocked sentences", () => {
 test("names come from both lists, ignoring blanks", () => {
   const m = namesFrom([{ id: A, name: "Laptop" }, { id: B, name: "  " }], [{ id: A, name: "Old laptop" }, { id: C, name: null }]);
   assert.deepEqual([...m], [[A, "Old laptop"]]);
+});
+
+test("3g O1: an invite under the previous password asks once, with Not now", () => {
+  const s = status({ phase: "joinPending", earlierPasswordInvites: ["dd".repeat(32)] });
+  const items = protectionItems(s, names, NOW, false);
+  assert.deepEqual(items.map((i) => i.id), ["join", "earlier-password"]);
+  const e = items[1]!;
+  assert.equal(e.title, "Enter your previous master password");
+  assert.equal(e.detail, TEXT.earlierDetail);
+  assert.equal(e.warn, true);
+  assert.equal(e.action, "earlierPassword");
+  assert.equal(e.secondary, "dismissEarlier");
+  assert.deepEqual(protectionItems(s, names, NOW, false, { earlierDismissed: true }).map((i) => i.id), ["join"]);
+});
+
+test("3g O3: a password change is suggested after a removal until changed or put off", () => {
+  assert.deepEqual(ids(status({ phase: "upgraded" })), ["on"]);
+  const items = protectionItems(status({ phase: "upgraded" }), names, NOW, false, { changeSuggested: true });
+  assert.deepEqual(items.map((i) => i.id), ["on", "change-password"]);
+  const c = items[1]!;
+  assert.equal(c.title, "Change your master password");
+  assert.equal(c.detail, TEXT.changeAfterRemoveDetail);
+  assert.equal(c.action, "changePassword");
+  assert.equal(c.secondary, "dismissPasswordChange");
+  // Before the upgrade too: removals happen on every vault.
+  assert.deepEqual(protectionItems(status(), names, NOW, false, { changeSuggested: true }).map((i) => i.id), ["change-password"]);
 });

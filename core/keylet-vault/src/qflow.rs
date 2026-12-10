@@ -302,6 +302,10 @@ pub struct CutoverStatus {
     pub due_for_removal: Vec<DeviceId>,
     /// Invitees the last password entry removed ("Expired: pair again").
     pub expired_removed: Vec<DeviceId>,
+    /// ADR 0013 3g (O1): invites the last password entry couldn't open with the current
+    /// password: the app asks once for "the master password you used before"
+    /// ([`UnlockedVault::q_open_invite_with_earlier_password`]).
+    pub earlier_password_invites: Vec<ChainId>,
     /// A new Recovery Kit is needed (V6, N6).
     pub needs_kit: bool,
     /// O8 analogue.
@@ -660,6 +664,69 @@ impl UnlockedVault {
         self.q_password_entry_at(password, engine_ms())
     }
 
+    /// ADR 0013 3g (O1b): an upgrade is under way and this device hasn't joined it.
+    pub(super) fn q_upgrade_under_way(&self) -> bool {
+        self.q.as_ref().is_some_and(QSync::upgrade_under_way)
+    }
+
+    /// ADR 0013 3g (O1a): opens the invite to `chain` with `earlier`, "the master password you
+    /// used before", when it doesn't open with the current one. `current` is checked first
+    /// (wrong: [`Error::WrongPassword`]); the invite's keys are re-wrapped under `current` only;
+    /// `earlier` is used for this invite and never stored. Then the usual password entry runs
+    /// with `current` (join, move, relay). An `earlier` that doesn't open it:
+    /// [`Error::WrongPassword`]; no such invite waits: [`Error::UpgradeUnavailable`].
+    pub fn q_open_invite_with_earlier_password(
+        &mut self,
+        chain: &ChainId,
+        current: &str,
+        earlier: &str,
+    ) -> Result<QEntryOutcome, Error> {
+        self.q_open_invite_with_earlier_password_at(chain, current, earlier, engine_ms())
+    }
+
+    /// [`Self::q_open_invite_with_earlier_password`] at `now`.
+    #[doc(hidden)]
+    pub fn q_open_invite_with_earlier_password_at(
+        &mut self,
+        chain: &ChainId,
+        current: &str,
+        earlier: &str,
+        now: u64,
+    ) -> Result<QEntryOutcome, Error> {
+        drop(self.check_password(current)?);
+        if !self
+            .q
+            .as_ref()
+            .is_some_and(|q| q.pending_invites().contains(chain))
+        {
+            return Err(Error::UpgradeUnavailable("no upgrade invite waits for that password"));
+        }
+        let Some(d) = self.qdev.as_ref() else {
+            return Err(Error::QKeysUnavailable);
+        };
+        let Some(q) = self.q.as_mut() else {
+            return Err(Error::UpgradeUnavailable("no upgrade invite waits for that password"));
+        };
+        let signer = d.signer(self.engine.device_keys());
+        let dk = self.engine.device_keys().dkpk_pair();
+        let opened = q
+            .open_invite(&self.engine, chain, earlier, dk, now)
+            .or_else(|_| q.open_invite(&self.engine, chain, earlier, signer.qdk, now))
+            .map_err(|_| Error::WrongPassword)?;
+        let own = KdfParams {
+            m_kib: self.meta.kdf_m,
+            t: self.meta.kdf_t,
+            p: self.meta.kdf_p,
+        };
+        let w = opened.into_local(current, own, &self.meta.vault_id, chain, &self.meta.device_id)?;
+        self.put_q_keys(chain, &w)?;
+        let mut out = self.q_password_entry_at(current, now)?;
+        if !out.joined.contains(chain) {
+            out.joined.insert(0, *chain);
+        }
+        Ok(out)
+    }
+
     /// [`Self::q_password_entry`] at `now` (tests of the 90-day limit, B-T8).
     #[doc(hidden)]
     pub fn q_password_entry_at(
@@ -697,6 +764,7 @@ impl UnlockedVault {
                 && self.q.as_ref().is_some_and(|q| q.cutover().crossed()),
         };
         self.q_last_expired.clone_from(&out.expired);
+        self.q_needs_earlier = self.q.as_ref().map_or_else(Vec::new, QSync::pending_invites);
         self.q_seal_local()?;
         self.q_persist()?;
         Ok(out)
@@ -1495,6 +1563,7 @@ impl UnlockedVault {
                 pending: Vec::new(),
                 due_for_removal: Vec::new(),
                 expired_removed: Vec::new(),
+                earlier_password_invites: Vec::new(),
                 needs_kit: false,
                 admin_key_warning: None,
                 has_admin_key: false,
@@ -1526,6 +1595,12 @@ impl UnlockedVault {
             pending,
             due_for_removal,
             expired_removed: self.q_last_expired.clone(),
+            earlier_password_invites: self
+                .q_needs_earlier
+                .iter()
+                .filter(|c| q.pending_invites().contains(c))
+                .copied()
+                .collect(),
             needs_kit: cur.is_some() && q.needs_kit(),
             admin_key_warning: cur.and_then(|c| self.admin_key_warning(q, &c)),
             has_admin_key: cur.is_some_and(|c| q.has_admin_key(&c)),

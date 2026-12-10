@@ -47,6 +47,35 @@ private let now = Date(timeIntervalSince1970: 1_800_000_000)
         VaultProtectionItem.make(p, names: names, now: now, removedDismissed: dismissed).map(\.id)
     }
 
+    /// ADR 0013 3g (O1): an invite under the previous password asks once; "Not now" puts it off for the session.
+    @Test func earlierPasswordPromptShowsOnceWithNotNow() {
+        let p = VaultProtection(phase: .joinPending, earlierPasswordInvites: [Data(repeating: 7, count: 32)])
+        let items = VaultProtectionItem.make(p, names: names, now: now, removedDismissed: false)
+        #expect(items.map(\.id) == ["join", "earlier-password"])
+        #expect(items[1].title == "Enter your previous master password")
+        #expect(items[1].detail == VaultProtectionText.earlierDetail)
+        #expect(items[1].warn)
+        #expect(items[1].action == .earlierPassword)
+        #expect(items[1].secondary == .dismissEarlier)
+        #expect(items[1].secondaryTitle == "Not now")
+        #expect(VaultProtectionItem.make(p, names: names, now: now, removedDismissed: false, earlierDismissed: true)
+            .map(\.id) == ["join"])
+    }
+
+    /// ADR 0013 3g (O3): after a removal the app suggests a password change, before or after the upgrade.
+    @Test func passwordChangeSuggestedAfterRemoval() {
+        let items = VaultProtectionItem.make(
+            VaultProtection(phase: .upgraded), names: names, now: now, removedDismissed: false, changeSuggested: true)
+        #expect(items.map(\.id) == ["on", "change-password"])
+        #expect(items[1].title == "Change your master password")
+        #expect(items[1].action == .changePassword)
+        #expect(items[1].actionTitle == "Change…")
+        #expect(items[1].secondary == .dismissPasswordChange)
+        #expect(VaultProtectionItem.make(
+            VaultProtection(phase: .notStarted), names: names, now: now, removedDismissed: false, changeSuggested: true)
+            .map(\.id) == ["change-password"])
+    }
+
     @Test func nothingWhileLockedOrNotOffered() {
         #expect(ids(nil).isEmpty)
         #expect(ids(VaultProtection(phase: .notStarted, upgradeAvailable: false)).isEmpty)

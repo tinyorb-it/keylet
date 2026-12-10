@@ -104,6 +104,10 @@ pub enum Error {
     /// doesn't sponsor, because the new device would land on the closed chain (ADR 0013 V10).
     #[error("finish upgrading this vault on this device first")]
     UpgradePending,
+    /// ADR 0013 3g (O1): this device hasn't joined an upgrade that is under way, so it doesn't
+    /// change the master password (its invite would stop opening).
+    #[error("finish the upgrade on this device first")]
+    UpgradeUnfinished,
     /// This device has crossed to a q-chain: it pairs only onto that chain
     /// ([`crate::UnlockedVault::sponsor_on_chain`], ADR 0013 V10), never onto the old one.
     #[error("this vault was upgraded; pair with the upgraded flow")]

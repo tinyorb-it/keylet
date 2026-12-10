@@ -1138,15 +1138,14 @@ fn snapshot_object_is_canonical_and_bound_to_the_genesis() {
     assert!(QSnapshot::decode(&unsorted.encode()).is_err());
 }
 
-/// ADR 0013 3f, open question 2 (documents today's behaviour; flip it once the owner decides).
-/// A thief who knows the password and is already removed (cutoff 0) on the honest chain writes a
-/// new genesis inviting an honest device and a phantom device 9 whose keys it chose. The invite
-/// opens (the thief knows the password). CU6 reads the invite list of **every** opened chain,
-/// so 9 becomes a candidate: the honest chain fails the list check, the honest device is asked to
-/// re-cut, and V1's third key source seals 9's invite to the thief's keys. Only the owner's
-/// device-list confirmation stands between the thief and a seat on the re-cut chain.
+/// ADR 0013 3f F2, fixed in 3g (owner answer O2). A thief who knows the password and is already
+/// removed (cutoff 0) on the honest chain writes a new genesis inviting an honest device and a
+/// phantom device 9 whose keys it chose. The invite opens (the thief knows the password). CU6
+/// and V1's third key source read invite lists only of chains whose author is not removed, so
+/// 9 is no candidate, the honest chain keeps its level, nothing asks for a re-cut, and no plan
+/// seals to the thief's keys. The removed author's chain still counts for its removals (CU8).
 #[test]
-fn f3_phantom_invitee_of_a_removed_authors_chain_forces_a_recut_that_invites_it() {
+fn f3_phantom_invitee_of_a_removed_authors_chain_is_ignored() {
     let old = old_view(&[1, 2, 3]);
     let a = info(1, 1, &[2, 3], NOW, &[]);
     let mut c = opened(2, &[&a]);
@@ -1155,14 +1154,72 @@ fn f3_phantom_invitee_of_a_removed_authors_chain_forces_a_recut_that_invites_it(
     // 1 removes the thief 3 with cutoff 0.
     c.insert(&a.chain_id, remove(1, 1, 3, 0, RemoveOrigin::Chain(a.chain_id)));
     assert_eq!(c.choose(&old), Decision::Stay);
+    let before = c.level(&old, &a.chain_id);
     // The removed thief's chain: invites 2 and a phantom 9.
     let t = info(9, 3, &[2, 9], NOW + 10, &[]);
     c.open(t.clone(), None, &Byte, NOW + 10).unwrap();
     assert_eq!(c.level(&old, &t.chain_id), 0, "its author is removed");
-    assert!(c.candidates(&old).contains(&id(9)), "the phantom is a candidate");
-    assert_eq!(c.level(&old, &a.chain_id), 0, "the honest chain fails CU6");
-    assert_eq!(c.choose(&old), Decision::Recut);
+    assert!(
+        !c.candidates(&old).contains(&id(9)),
+        "a removed author's list makes no candidate"
+    );
+    assert_eq!(c.level(&old, &a.chain_id), before, "the honest chain passes CU6");
+    assert_eq!(c.choose(&old), Decision::Stay, "no re-cut is forced");
+    assert_eq!(
+        c.invite_keys(&old, &id(9)),
+        None,
+        "V1 takes no keys from a removed author's invitee table"
+    );
+    // Even a re-cut the owner asks for ("Reset vault keys") can't seal to the thief's keys.
     let plan = c.plan_recut(&old, [2; 32]).unwrap();
-    let k9 = plan.invitees.get(&id(9)).expect("the re-cut invites the phantom");
-    assert_eq!(k9.dkpk, dev(9).row().dkpk, "sealed to the keys the thief chose");
+    assert!(!plan.invitees.contains_key(&id(9)));
+    // The same chain by an author who is not removed still lists 9 (the rule is the author).
+    let mut c2 = opened(2, &[&a]);
+    c2.enrol(&old, &a.chain_id, &dev(2).qkeys(), false);
+    c2.insert(&a.chain_id, enrol(2, 1));
+    c2.open(t.clone(), None, &Byte, NOW + 10).unwrap();
+    assert!(c2.candidates(&old).contains(&id(9)));
+    assert_eq!(c2.invite_keys(&old, &id(9)).unwrap().dkpk, dev(9).row().dkpk);
+}
+
+/// O2 before crossing: a device that hasn't crossed lives on its old view; a thief removed there
+/// (the usual case: a stolen device removed before the cutover) writes a genesis inviting a
+/// phantom. The phantom makes no candidate, the honest chain stays acceptable, and a cutover
+/// started from the old view seals nothing to the thief's keys.
+#[test]
+fn o2_phantom_invitee_of_an_author_removed_in_the_old_view_is_ignored_before_crossing() {
+    let mut old = old_view(&[1, 2]);
+    old.keys.insert(id(3), dev(3).old_keys());
+    old.removed.insert(id(3));
+    let a = info(1, 1, &[2], NOW, &[3]);
+    let t = info(9, 3, &[2, 9], NOW + 10, &[]);
+    let c = opened(2, &[&a, &t]);
+    assert_eq!(c.level(&old, &t.chain_id), 0, "CU6b: its author is removed");
+    assert!(!c.candidates(&old).contains(&id(9)));
+    assert!(c.list_ok(&old, &a.chain_id));
+    assert_eq!(c.choose(&old), Decision::Move(a.chain_id));
+    assert_eq!(c.invite_keys(&old, &id(9)), None);
+    let plan = c.plan_from_old(&old, [1; 32]);
+    assert!(!plan.invitees.contains_key(&id(9)) && !plan.unsealable.contains(&id(9)));
+}
+
+/// O2, the other half: a removed author's list still vouches for devices the reader knows. Here
+/// honest 1 wrote its chain before an (honest) removal; the thief 4 then removed honest 3 on the
+/// old chain and writes a chain that leaves 3 out. 1's list is the reader's only evidence that 3
+/// is a member: the thief's chain must still fail CU6. 1's list adds no phantom (9).
+#[test]
+fn o2_a_removed_authors_list_still_vouches_for_known_members() {
+    let mut old = old_view(&[2, 4]);
+    for n in [1, 3] {
+        old.keys.insert(id(n), dev(n).old_keys());
+        old.removed.insert(id(n));
+    }
+    let a = info(1, 1, &[2, 3, 4, 9], NOW, &[]);
+    let t = info(4, 4, &[2], NOW + 10, &[]);
+    let c = opened(2, &[&a, &t]);
+    let cand = c.candidates(&old);
+    assert!(cand.contains(&id(3)), "known to the old view, listed by 1");
+    assert!(!cand.contains(&id(9)), "a phantom is never added by a removed author's list");
+    assert!(!c.list_ok(&old, &t.chain_id), "the thief's chain must explain leaving 3 out");
+    assert_eq!(c.level(&old, &t.chain_id), 0);
 }

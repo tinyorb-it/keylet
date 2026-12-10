@@ -1011,6 +1011,8 @@ pub struct ProtectionStatus {
     pub pending: Vec<PendingInvitee>,
     pub due_for_removal: Vec<String>,
     pub expired_removed: Vec<String>,
+    /// ADR 0013 3g (O1): upgrade invites (chain ids, hex) the current password didn't open.
+    pub earlier_password_invites: Vec<String>,
     pub needs_new_recovery_kit: bool,
     pub admin_key_warning: Option<AdminKeyWarning>,
     pub has_admin_key: bool,
@@ -1047,6 +1049,7 @@ impl ProtectionStatus {
                 .collect(),
             due_for_removal: hexes(&s.due_for_removal),
             expired_removed: hexes(&s.expired_removed),
+            earlier_password_invites: hexes(&s.earlier_password_invites),
             needs_new_recovery_kit: s.needs_new_recovery_kit,
             admin_key_warning: s.admin_key_warning.map(|w| AdminKeyWarning {
                 removed_holders: hexes(&w.removed_holders),

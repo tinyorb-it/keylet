@@ -3,10 +3,14 @@
   // banners, "Make a new Recovery Kit" and the other warnings, each with its one action. Settings shows every row.
   import Icon from "./Icon.svelte";
   import { ACTION_TEXT, protectionItems } from "./protection.ts";
-  import { performProtection, protection, removedDismissed } from "./protectionState.ts";
+  import { earlierDismissed, passwordChangeSuggested, performProtection, protection, removedDismissed } from "./protectionState.ts";
 
   const items = $derived(
-    $protection ? protectionItems($protection.status, $protection.names, Date.now(), $removedDismissed).filter((i) => i.warn) : [],
+    $protection
+      ? protectionItems($protection.status, $protection.names, Date.now(), $removedDismissed, {
+          earlierDismissed: $earlierDismissed, changeSuggested: $passwordChangeSuggested,
+        }).filter((i) => i.warn)
+      : [],
   );
 </script>
 
@@ -18,8 +22,15 @@
         <div class="pq-text">
           <p class="pq-title">{it.title}</p>
           {#if it.detail}<p class="pq-detail">{it.detail}</p>{/if}
-          {#if it.action}
-            <button type="button" class="secondary small" aria-label="{it.title}: {ACTION_TEXT[it.action]}" onclick={() => performProtection(it.action!)}>{ACTION_TEXT[it.action]}</button>
+          {#if it.action || it.secondary}
+            <div class="pq-actions">
+              {#if it.action}
+                <button type="button" class="secondary small" aria-label="{it.title}: {ACTION_TEXT[it.action]}" onclick={() => performProtection(it.action!)}>{ACTION_TEXT[it.action]}</button>
+              {/if}
+              {#if it.secondary}
+                <button type="button" class="ghost small" aria-label="{it.title}: {ACTION_TEXT[it.secondary]}" onclick={() => performProtection(it.secondary!)}>{ACTION_TEXT[it.secondary]}</button>
+              {/if}
+            </div>
           {/if}
         </div>
       </div>
@@ -34,5 +45,5 @@
   .pq-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; align-items: flex-start; }
   .pq-title { margin: 0; font-weight: 600; color: var(--keylet-ink); }
   .pq-detail { margin: 0; color: var(--keylet-ink-2); font-size: 12px; line-height: 1.35; }
-  .pq-text button { margin-top: 3px; }
+  .pq-actions { display: flex; gap: 6px; margin-top: 3px; flex-wrap: wrap; }
 </style>

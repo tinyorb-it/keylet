@@ -365,6 +365,8 @@ export interface ProtectionStatus {
   dueForRemoval: string[];
   /** Removed at this device's last password unlock ("Removed automatically"). */
   expiredRemoved: string[];
+  /** 3g (O1): upgrade invites (chain ids) the current master password didn't open: ask once for the previous one. */
+  earlierPasswordInvites: string[];
   /** "Make a new Recovery Kit": the upgraded vault has none yet. */
   needsNewRecoveryKit: boolean;
   /** O8: removed devices still hold the admin key. */
@@ -527,6 +529,9 @@ export const resetPreview = () => call<ProtectionPreview>("reset_preview");
 export const upgradeStart = (password: string, confirmed: string[]) => call<void>("upgrade_start", { password, confirmed });
 /** "Reset vault keys": as `upgradeStart`. */
 export const resetStart = (password: string, confirmed: string[]) => call<void>("reset_start", { password, confirmed });
+/** 3g (O1): opens the waiting upgrade invite with the master password used before (`password` is the current one).
+ * `wrong_password` when either is wrong. Neither is kept. */
+export const openInviteEarlier = (password: string, earlier: string) => call<void>("open_invite_earlier", { password, earlier });
 /** "Make a new Recovery Kit" for the upgraded vault, step 1 (checks the master password): the kit, once, for the screen. */
 export const chainKitBegin = (password: string) => call<RecoveryKit>("chain_kit_begin", { password });
 /** Step 2, after the person saved it: it becomes the upgraded vault's kit. */

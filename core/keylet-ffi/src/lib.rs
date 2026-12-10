@@ -216,6 +216,12 @@ impl From<keylet_vault::Error> for KeyletError {
                           password to finish the upgrade, then pair."
                     .into(),
             },
+            // ADR 0013 3g (O1b): same wording on every app.
+            E::UpgradeUnfinished => Self::InvalidInput {
+                message: "Finish the upgrade on this device first: unlock it with your master \
+                          password, then change the password."
+                    .into(),
+            },
             E::ChainSponsorRequired => Self::InvalidInput {
                 message: "This vault was upgraded. Update Keylet on this device to pair new \
                           devices."

@@ -537,10 +537,10 @@ private struct VaultProtectionSettings: View {
     @Environment(\.openVaultWindow) private var openVaultWindow
     @State private var mode: VaultProtectionMode?
     @State private var kitAfterFlow = false
+    @State private var askingEarlier = false
 
     var body: some View {
-        let items = VaultProtectionItem.make(
-            model.protection, names: model.deviceNames, now: .now, removedDismissed: model.removedNoticeDismissed)
+        let items = model.protectionItems(names: model.deviceNames)
         Group {
             if !items.isEmpty {
                 SettingsCard(title: "Vault protection") {
@@ -549,6 +549,11 @@ private struct VaultProtectionSettings: View {
                             symbol: item.symbol, hue: item.warn ? SettingsHue.amber : SettingsHue.indigo,
                             title: item.title, detail: item.detail, warn: item.warn
                         ) {
+                            if let secondary = item.secondary, let title = item.secondaryTitle {
+                                SettingsActionButton(title: title, identifier: "settings.protection.\(item.id).dismiss") {
+                                    perform(secondary)
+                                }
+                            }
                             if let action = item.action, let title = item.actionTitle {
                                 SettingsActionButton(title: title, identifier: "settings.protection.\(item.id)") {
                                     perform(action)
@@ -570,7 +575,12 @@ private struct VaultProtectionSettings: View {
             .frame(minWidth: 440, minHeight: 380)
             .tint(KeyletTokens.Colors.lining)
         }
-        .onChange(of: model.sessionID) { mode = nil; kitAfterFlow = false }
+        .sheet(isPresented: $askingEarlier) {
+            EarlierPasswordSheet(model: model) { askingEarlier = false }
+                .frame(minWidth: 440, minHeight: 380)
+                .tint(KeyletTokens.Colors.lining)
+        }
+        .onChange(of: model.sessionID) { mode = nil; kitAfterFlow = false; askingEarlier = false }
     }
 
     private func perform(_ action: VaultProtectionItem.Action) {
@@ -579,6 +589,13 @@ private struct VaultProtectionSettings: View {
         case .reset: mode = .reset
         case .newKit: openKit()
         case .dismissRemoved: model.dismissRemovedNotice()
+        case .earlierPassword: askingEarlier = true
+        case .dismissEarlier: model.dismissEarlierPassword()
+        case .changePassword:
+            model.dismissPasswordChangeSuggestion()
+            model.changePasswordRequested = true
+            openVaultWindow()
+        case .dismissPasswordChange: model.dismissPasswordChangeSuggestion()
         }
     }
 

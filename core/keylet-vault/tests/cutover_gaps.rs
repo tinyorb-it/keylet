@@ -533,7 +533,10 @@ fn the_chain_kit_reaches_every_member_and_voids_the_old_kit_there() {
         Err(Error::WrongRecoveryKey | Error::NoRecovery)
     ));
     // A password unlock gives A its own q-chain seals (ASKq is reachable now).
-    a.v = LockedVault::open(&a.path).unwrap().unlock(PW, keys(1)).unwrap();
+    a.v = LockedVault::open(&a.path)
+        .unwrap()
+        .unlock(PW, keys(1))
+        .unwrap();
     a.v.attach_q_device(qdev(1));
     a.v.q_password_entry(PW).unwrap();
     rounds(&mut [&mut a, &mut b], &mut s, 1);
@@ -549,6 +552,25 @@ fn the_chain_kit_reaches_every_member_and_voids_the_old_kit_there() {
     a.v = v;
     let st = a.v.cutover_status(now());
     assert_eq!(st.chain_id, Some(c));
-    assert!(st.has_admin_key, "ASKq comes back with the chain's Kit on A too");
+    assert!(
+        st.has_admin_key,
+        "ASKq comes back with the chain's Kit on A too"
+    );
     assert!(a.titles().contains(&"from a".to_string()));
+
+    // V6 on every member: once A removes the setter B, B's Kit is void on A as well. It opens
+    // nothing there any more (not the header, not the chain seals), and A is asked for a Kit.
+    let b_id = b.id();
+    a.v.remove_and_wipe("recovered on a", &[b_id]).unwrap();
+    rounds(&mut [&mut a], &mut s, 1);
+    assert!(a.v.cutover_status(now()).needs_kit);
+    assert!(!a.v.has_recovery());
+    let v = std::mem::replace(&mut a.v, placeholder());
+    drop(v.lock());
+    assert!(matches!(
+        LockedVault::open(&a.path)
+            .unwrap()
+            .recover(&rk.kit_text(), "x", keys(1)),
+        Err(Error::WrongRecoveryKey | Error::NoRecovery)
+    ));
 }

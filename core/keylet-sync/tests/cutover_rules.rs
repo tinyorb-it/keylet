@@ -1202,3 +1202,24 @@ fn o2_phantom_invitee_of_an_author_removed_in_the_old_view_is_ignored_before_cro
     let plan = c.plan_from_old(&old, [1; 32]);
     assert!(!plan.invitees.contains_key(&id(9)) && !plan.unsealable.contains(&id(9)));
 }
+
+/// O2, the other half: a removed author's list still vouches for devices the reader knows. Here
+/// honest 1 wrote its chain before an (honest) removal; the thief 4 then removed honest 3 on the
+/// old chain and writes a chain that leaves 3 out. 1's list is the reader's only evidence that 3
+/// is a member: the thief's chain must still fail CU6. 1's list adds no phantom (9).
+#[test]
+fn o2_a_removed_authors_list_still_vouches_for_known_members() {
+    let mut old = old_view(&[2, 4]);
+    for n in [1, 3] {
+        old.keys.insert(id(n), dev(n).old_keys());
+        old.removed.insert(id(n));
+    }
+    let a = info(1, 1, &[2, 3, 4, 9], NOW, &[]);
+    let t = info(4, 4, &[2], NOW + 10, &[]);
+    let c = opened(2, &[&a, &t]);
+    let cand = c.candidates(&old);
+    assert!(cand.contains(&id(3)), "known to the old view, listed by 1");
+    assert!(!cand.contains(&id(9)), "a phantom is never added by a removed author's list");
+    assert!(!c.list_ok(&old, &t.chain_id), "the thief's chain must explain leaving 3 out");
+    assert_eq!(c.level(&old, &t.chain_id), 0);
+}

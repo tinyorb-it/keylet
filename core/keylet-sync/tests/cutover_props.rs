@@ -21,9 +21,12 @@
 //! - **The old chain.** Each replica's old view is computed with the model's old registry
 //!   (everything the forger writes counts) and handed to the real code as an [`OldView`].
 //!
-//! 3g (owner answer O2): in a quarter of its geneses the thief also invites a phantom device 7
-//! under keys it chose; an honest device that counts the thief removed must never list it or
-//! seal to it (unless an honest list already carried it, the insider limit).
+//! 3g (owner answer O2): once an honest device has removed the thief (old chain or q-chain), a
+//! quarter of the thief's geneses also invite a phantom device 7 under keys the thief chose; an
+//! honest device that counts the thief removed must never list it or seal to it (unless an
+//! honest list already carried it, the insider limit). A thief nobody removed yet planting a
+//! phantom is the insider case (it can list any device, as it can pair one); with a forged DKPK
+//! (R1) it splits honest devices with or without O2, so it is not generated (ADR 0013 3g, F6).
 //!
 //! `CUT_CASES` (default 2 500 per seed, four seeds: 10 000 cases in a normal run) and `CUT_SEED`:
 //! `CUT_CASES=100000 CUT_SEED=1 cargo test --release -p keylet-sync --test cutover_props long -- --ignored --nocapture`
@@ -809,10 +812,7 @@ impl World {
             // phantom a thief chain invited, unless an honest list already carried it.
             let t = self.thief.map(id);
             let rep = &self.reps[&d];
-            let mut unlisted = rep.cut.removed_anywhere();
-            if rep.cut.current().is_none() {
-                unlisted.extend(rep.cut.old_removed(&self.old_view(d)));
-            }
+            let unlisted = rep.cut.unlisted_authors(&self.old_view(d));
             if t.is_some_and(|t| unlisted.contains(&t)) && !self.ph_listed {
                 let how = if invitees.contains_key(&id(PH)) {
                     "sealed an invite to"
@@ -1195,10 +1195,7 @@ impl World {
             if self.is_honest(d) && self.chains[c].invited.contains(&PH) {
                 let rep = &self.reps[&d];
                 let a = id(self.chains[c].author);
-                let mut unlisted = rep.cut.removed_anywhere();
-                if rep.cut.current().is_none() {
-                    unlisted.extend(rep.cut.old_removed(&self.old_view(d)));
-                }
+                let unlisted = rep.cut.unlisted_authors(&self.old_view(d));
                 if unlisted.contains(&a) {
                     self.note("O2: honest device opened a removed thief's phantom chain");
                 }
@@ -1704,7 +1701,7 @@ impl World {
                 }
                 let old = self.old_view(x);
                 let mut table = BTreeMap::new();
-                if arg2 % 4 == 3 {
+                if arg2 % 4 == 3 && self.removed_by_honest(x) {
                     // 3g (O2): a phantom invitee under keys the thief chose.
                     table.insert(
                         id(PH),
@@ -2773,6 +2770,9 @@ fn run(cases: u64, seed: u64) -> Stats {
         let c = gen_case(&mut rng);
         let w = run_case(&c);
         if let Some(f) = &w.fail {
+            if std::env::var("CUT_NO_SHRINK").is_ok() {
+                panic!("seed {seed} case {i} failed: {f}");
+            }
             let m = minimise(c.clone());
             let wm = run_case(&m);
             panic!(

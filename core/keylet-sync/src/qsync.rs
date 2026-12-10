@@ -391,6 +391,13 @@ impl QSync {
             && !self.deleted
     }
 
+    /// ADR 0013 3g (O1b): an upgrade is under way and this device hasn't crossed (it holds an
+    /// invite or has seen a genesis). Such a device refuses a master-password change: a change
+    /// here would leave its invites under a password it no longer has (F3 path a).
+    pub fn upgrade_under_way(&self) -> bool {
+        !self.cut.crossed() && (!self.invites.is_empty() || !self.seen.is_empty())
+    }
+
     /// Chains whose genesis and an invite to this device arrived, not yet opened.
     pub fn pending_invites(&self) -> Vec<ChainId> {
         self.invites

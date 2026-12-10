@@ -385,6 +385,13 @@ impl UnlockedVault {
 
     /// QK9: re-seals the q-chain Recovery seal of VKq with every chain key this device now holds,
     /// while the Kit it sealed to still counts (a removed setter's Kit gets no new keys, V6).
+    ///
+    /// ADR 0013 3f fix: every member follows the Kit that counts, not only its setter (owner
+    /// answer 6). The header's `recovery_wrap` (this database's VK) is re-sealed to the counting
+    /// RPK as soon as the `kit_set` is seen, so the old Kit stops opening this device; the old
+    /// admin key's `admin_rk_wrap` is dropped and re-sealed at the next password unlock
+    /// (`reseal_admin_rk`). The q-chain seals of VKq, the ring and ASKq follow once this device
+    /// holds ASKq (a password unlock).
     fn reseal_q_kit(&mut self, q: &QSync) -> Result<(), Error> {
         let Some(c) = q.cutover().current() else {
             return Ok(());
@@ -392,23 +399,49 @@ impl UnlockedVault {
         let Some((_, counting)) = q.kit() else {
             return Ok(());
         };
-        let ring = q.chain_ring(&c);
-        if ring.is_empty() {
-            return Ok(());
+        let rpk = XWingPublicKey::from_bytes(&counting)?;
+        let (vid, did) = (self.meta.vault_id, self.meta.device_id);
+        if self.meta.rpk.as_deref() != Some(counting.as_slice()) {
+            let mut meta = self.meta.clone();
+            meta.recovery_wrap = Some(super::make_recovery_wrap(
+                &rpk, &self.vk, meta.epoch, &vid, &did,
+            )?);
+            meta.admin_rk_wrap = None;
+            meta.rpk = Some(counting.clone());
+            self.store.update_meta(&meta)?;
+            self.meta = meta;
         }
-        let Some(mut row) = self
+        let existing = self
             .store
             .q_recovery()?
             .into_iter()
-            .find(|r| r.chain_id == c && r.rpk == counting)
-        else {
+            .find(|r| r.chain_id == c && r.rpk == counting);
+        let Some((_, vkq, ask)) = q.chain_keys() else {
             return Ok(());
         };
-        let Some((_, vkq, _)) = q.chain_keys() else {
+        let ring = q.chain_ring(&c);
+        let Some(mut row) = existing else {
+            self.store.put_q_recovery(&QRecoveryRow {
+                chain_id: c,
+                rpk: counting,
+                recovery_wrap: seal_to(
+                    SealedKind::RecoveryVk,
+                    &rpk,
+                    &kit_plain(&vkq, &ring),
+                    &aad_rk_wrap_q(&vid, &c, &did),
+                )?,
+                admin_rk_wrap: seal_to(
+                    SealedKind::RecoveryAdmin,
+                    &rpk,
+                    ask.expose(),
+                    &aad_rk_admin_q(&vid, &c, &did),
+                )?,
+            })?;
             return Ok(());
         };
-        let rpk = XWingPublicKey::from_bytes(&row.rpk)?;
-        let (vid, did) = (self.meta.vault_id, self.meta.device_id);
+        if ring.is_empty() {
+            return Ok(());
+        }
         row.recovery_wrap = seal_to(
             SealedKind::RecoveryVk,
             &rpk,

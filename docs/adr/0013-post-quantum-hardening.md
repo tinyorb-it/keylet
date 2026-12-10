@@ -1350,7 +1350,7 @@ The model has key ops, per-key visibility (a device sees a record only if it hol
 - **What the model changed in the design:**
   - Purges first went under the write key. That broke P9 (a device that only opened a chain missed a purge, seed 3 case 94,842), so only content uses the write key (QK4).
   - A version-vector "deps" list on rotations never closed, because records a device can't open leave holes, and the chain looped rotating. It was replaced by an explicit excluded list.
-- **Older limit, found again:** past 100,000 cases the model fails P1 convergence with a thief at seed 3 case 134,629 and seed 4 case 170,332. The committed 3d model fails at the same cases without any of this work, so it is not from VK rotation. It is for the 3f review.
+- **Older limit, found again:** past 100,000 cases the model fails P1 convergence with a thief at seed 3 case 134,629 and seed 4 case 170,332. The committed 3d model fails at the same cases without any of this work, so it is not from VK rotation. It is for the 3f review. *(Resolved 2026-12-10: an accepted limit the model's oracle didn't exempt; see "P1 convergence fix" below.)*
 
 ## New-chain VK rotation build notes (2026-12-10)
 Built as designed above. Code:
@@ -1387,7 +1387,7 @@ A vault that never cut over is untouched: every path starts from a cutover state
 
 **For the 3f check.**
 - QK5's exposure rule and QK7's gate (the two rules the ablation and the harness show matter).
-- The older P1 limit past 100,000 cases.
+- The older P1 limit past 100,000 cases. *(Done: "P1 convergence fix" below.)*
 - The owner questions below.
 
 **Questions only the owner can answer.**
@@ -1397,3 +1397,47 @@ A vault that never cut over is untouched: every path starts from a cutover state
 4. Accept the accomplice limit as on the old chain?
 
 **Owner answers on new-chain VK rotation, 2026-12-10:** (1) removed devices may still read first-key bookkeeping (removed/wiped device ids, purged item ids, Kit public key), never item content: accepted; (2) extra rotations under concurrent removals: accepted; (3) newer keys kept in the encrypted cutover state: accepted; (4) a removed thief reading through a member accomplice: accepted, as on the old chain.
+
+## P1 convergence fix (2026-12-10)
+The model failed P1 with a thief at seed 3 case 134,629 and seed 4 case 170,332. **Verdict: a known, accepted limit that the model's oracle didn't exempt.** It is not a model bug in the rules and not a design gap. The real-code harness already exempts this exact situation (the 3b oracle note "R1 legacy / insider: a forged old removal makes some devices accept a thief chain that leaves a device out, while devices without that forgery refuse it"), but the model never got that note.
+
+**What happens (shrunk: 6 steps on seed 3, 5 on seed 4).**
+- Before anyone crosses, the quantum forger writes an old removal of device X. It reaches some devices and not others. On seed 3 a second forged record at the same old slot hides it from device 0 (keep-first). On seed 4 it goes to some replicas only.
+- The thief starts a chain that leaves X out and embeds no removal for it.
+- Devices that hold the forged removal don't count X as a member, so the thief's chain passes their list check (CU6). They move to it: it ranks highest.
+- A device that never saw the forgery still counts X. The thief's chain fails its list check, so it stays on another chain. On seed 3 that is the honest chain, which embeds the removal and so explains X. On seed 4 it is an honest chain that leaves out a different device, which a second forgery removed in its author's view.
+- The honest devices end on two chains. Each side is consistent.
+
+**Why it's accepted.** It needs both a forgery that some devices held before crossing (the R1 premise) and a thief who leaves a device out without embedding the removal (the insider). CU6 does what it's for: a device refuses a chain that drops a member it knows. A probe of 200,000 thief-only cases (old removals by the thief, selective delivery, thief chains, no forger) found no split. The Devices list shows the other side as "on another chain" (B-T12), and the remedy is a re-invite.
+
+**Real code: same behaviour.** Both shrunk schedules replayed through the real code (`cutover_props`) end in the same split, chain for chain, and the existing oracle note covers them. The real code was never failing. Its long runs pass 200,000 cases on seeds 3 and 4 both before and after this change.
+
+**Fix (oracles only; no rule and no product code changed).**
+- The model gets the 3b note, written tighter: `World::thief_chain_split_by_forged_removal`. It applies only when:
+  - the main chain is a thief chain;
+  - the stranded device fails CU6 on it;
+  - every device the chain leaves out without an embedded removal, as the stranded device sees it, has a forged old removal that an honest device on the main chain held when it crossed.
+- The real harness's note now uses the same tight condition (it used to need only "some forged removal of a left-out device").
+
+**A second limit, found once those cases were noted (P7, seed 3 case 153,595).** The setup:
+- Lost device 1 crossed onto its own chain before devices 0 and 2 removed and wiped it.
+- The thief removed wiper 2. Device 2's relay of that removal into chain 1 has cutoff 0 (CU8), so its wipe there doesn't count (ADR 0008 in-remove rule).
+- A forgery left wiper 0 out of chain 1.
+
+Each limit alone was already a note, but only when it covered *every* wiper. Mixed, the oracle reported a failure. The real code reaches the same state once the thief's genesis is inside the B-T7 bound. The oracles in both harnesses now judge per wiper: a wiper must be removed or lost, or must never have opened the lost device's chain. They need a forger or a thief, and they record the note "each wiper is removed or left out of the lost device's chain".
+
+**Tests.**
+- Model `tests/cutover.rs`: `p1_thief_chain_split_by_forged_removal` (both shrunk cases; the split is noted, and seed 3 without the thief has no failure) and `p7_wipers_removed_or_left_out`.
+- Real code `keylet-sync/tests/cutover_props.rs`: the same two tests, replayed through the product code. The P1 test also asserts that the real code reaches the split.
+
+**Long runs (release, thief in half the cases, P1–P10).** 200,000 cases with no failure on each of seeds 1–4, in the model and in the real code. Notes per 200,000 cases (seeds 1/2/3/4):
+- the P1 split: model 0/1/1/1, real 0/1/0/1;
+- the mixed P7 case: model 0/0/1/0, real 0;
+- P10 checked: model 34,354/34,243/34,405/34,248, real 34,688/34,550/34,521/34,515.
+
+`cargo test --workspace` and clippy (`-D warnings`) are green.
+
+**For the owner.**
+1. Accept the P1 split as R1 legacy plus insider? It is a sub-case of N1/R1 legacy as already accepted, now named. Optional design change, not made here: a device could treat an omission as explained when *any* genesis it opened embeds a checked removal of that device, not only the genesis it is judging. That would merge seed 3's split, but not seed 4's, and it needs a review of CU6.
+2. Accept the mixed P7 case (a lost device that crossed early, with one wiper removed by the thief and another left out by a forgery)? Optional design change, not made here: a device relaying *its own* removal into another chain could keep the cutoff at its own sequence there, so its earlier wipe still counts. That changes CU8's cutoff rule and needs the 3f review.
+

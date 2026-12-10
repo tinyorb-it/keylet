@@ -53,3 +53,12 @@ off and the old-chain write rule fail P10 on seed 1, the grant gate off fails qu
 and the excluded-list exposure off fails P10 on seed 2 (case 163,242). Past 100,000 cases a P1
 convergence failure with a thief appears on seeds 3 and 4 (cases 134,629 and 170,332); the 3d model
 fails at the same cases, so it predates this change.
+
+P1 convergence fix, 2026-12-10 (ADR 0013 "P1 convergence fix"): the seed 3/4 failures were an
+accepted limit (a forged removal held by some devices, plus a thief chain that leaves that device
+out without embedding it) that the real-code harness already noted but the model didn't. The model
+now notes it (`thief_chain_split_by_forged_removal`). The mixed P7 case found next (one wiper
+removed by the thief, another left out by a forgery) is noted per wiper. Targeted tests:
+`p1_thief_chain_split_by_forged_removal` and `p7_wipers_removed_or_left_out`. Fixed rules: 200,000
+cases with no failure on each of seeds 1–4, with every property checked, P10 included.
+

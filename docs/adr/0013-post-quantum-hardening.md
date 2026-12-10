@@ -1715,3 +1715,9 @@ An adversarial re-check of the built clean cutover before release, by a reviewer
 - New: `keylet-vault` `cutover_gaps::the_chain_kit_reaches_every_member_and_voids_the_old_kit_there`; `keylet-sync` `cutover_rules::f3_phantom_invitee_of_a_removed_authors_chain_forces_a_recut_that_invites_it`, `cutover_props::p11_change_applied_before_its_authors_removal`, and P11 inside every property run.
 - Core `cargo test --workspace`: 996 passed (7 ignored); clippy `-D warnings` clean. src-tauri `cargo test` re-run against the changed core: 140 passed (bundle sidecars stubbed for the build only). KeyletKit `swift test` not re-run (no Swift change; the Kit change is core-side and reaches the apps through the FFI unchanged).
 - Still open from earlier notes: P3-10 timings on a real phone; the Windows and Linux items of 3e-3/3e-4.
+
+**Owner answers on the 3f questions, 2026-12-10:**
+- O1: ask once for "the master password you used before" when an invite will not open (used for that invite only, never stored); a device that has not upgraded refuses a password change while an upgrade is under way.
+- O2: device-list checks and the extra key source read invite lists only from chains whose author has not been removed; re-run the model, the harness and the ablation.
+- O3: keep as built; the app suggests a password change after every removal.
+- Also accepted: the 3f decisions on the deferred items (P1 tweaks not adopted, V1 key source kept as restricted by O2, old-chain `wiped` accepted, VK rotation as built, 3e-4 choices accepted). The KDF settings move into the chain `device_add` at the next format change. The two Linux keystore fixes ship with the Linux check.

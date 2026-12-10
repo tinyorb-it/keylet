@@ -1443,3 +1443,96 @@ Each limit alone was already a note, but only when it covered *every* wiper. Mix
 
 
 **Owner answer, 2026-12-10:** the P1 split (R1 legacy forgery + thief) and the mixed wipe case are accepted as named; the two optional tweaks (CU6 "any opened genesis explains an omission", CU8 relay cutoff) are decided in the 3f review. Build continues with 3e.
+
+## Build note 3e-1 (core and FFI for the clean cutover, 2026-12-10)
+
+Step 3e, part 1: what the app screens call, with no screens. The vault flow is in `keylet-vault/src/qflow.rs` and the UniFFI layer in `keylet-ffi/src/cutover.rs`. Nothing here adds crypto. Every key, seal and signature is one already fixed in 3a–3d and the VK rotation notes.
+
+**What was built.**
+- **Key storage (C10).** `QKeyStore` in the vault and the `PqKeyStore` foreign trait in the FFI hold two 32-byte seeds per device and vault:
+  - ξ for ML-DSA-65, through `ensure_pq_seed` unchanged;
+  - the seed of the q-chain X-Wing key.
+
+  Seeds are made only in a store that says it is a real keystore. A file store can hold moved seeds but never makes them. `MemQKeyStore` and `MemoryPqKeyStore` are the test implementations.
+- **"Upgrade vault protection" (CU1).**
+  - `upgrade_preview` returns the invitees, the devices that must be re-paired, the devices that need an update, and a block reason.
+  - `upgrade_start(password, confirmed)` starts the chain. It refuses a list that no longer matches (`DeviceListChanged`).
+  - "Reset vault keys" (`reset_preview` / `reset_vault_keys`) is the same flow for a re-cut.
+- **Unlock.**
+  - A password unlock opens each chain's local re-wraps: VKq under the LUK, ASKq under AWKq.
+  - The FFI then attaches the platform keys and runs the master-password entry: open invites, V9 removals, follow a better chain, relay.
+  - A quick unlock reopens VKq from a local record (see deviation 3).
+- **Sync.**
+  - Mailbox reads, receives, plans, uploads and acks are split by key between the old engine and `QSync`.
+  - A changed server binding calls `reset_delivery`.
+  - Lock, wipe and `wiped` reports run on the q-chain for crossed devices. `LockAll` sends on both mailboxes while the old one is live (before retirement).
+  - The sync round and the FFI wipe calls see a q-chain wipe order.
+- **Content.** Once crossed, item writes, reads and edit rights come from the chain.
+- **Pairing (V10).**
+  - `sponsor_q` / FFI `sponsor_on_chain` pair a device onto the chain. `sponsor` routes there on `ChainSponsorRequired`.
+  - The joiner calls `joiner_record_pq` (classic record plus key 7), then `join_with_key_store`. A v2 Welcome makes a q-only vault (`Vault::join_chain`).
+- **App data.** `cutover_status` returns:
+  - the phase;
+  - the chain id;
+  - whether the upgrade is offered;
+  - the devices that need an update;
+  - pending invitees with their 90-day deadlines;
+  - the invitees due for removal and those just removed;
+  - the new-Recovery-Kit flag (V6);
+  - the O8 warning;
+  - whether this device holds ASKq;
+  - O9 "paused".
+
+  `chain_devices` lists devices with their names, joined state, chain, who added them and their wipe state. `begin_chain_recovery_kit` / `commit_chain_recovery_kit` make the chain's kit.
+
+**Deviations and readings (for the 3f review).**
+1. **Protocol 3 is the cutover gate.**
+   - `PROTOCOL` is 3, and `Capability::CleanCutover` means protocol ≥ 3.
+   - The superseded gradual-design gate `OP_V2_MIN_PROTOCOL` moved to 4, so the old chain keeps writing op v1.
+   - B-T15: a device that publishes no caps, or a lower protocol, blocks the upgrade (`DevicesNeedUpdate`) and is listed.
+2. **The device name in the q `device_add`.**
+   - The add gets an optional body key 3, `meta`: the joiner's name, platform and model, sealed with the MetaKey under VKq at epoch 0, at most 4096 bytes. The admin block moves to key 4 when key 3 is present.
+   - Epoch 0 means a device removed later can still read names that were added before.
+   - The name is bookkeeping, not a secret. The alternative, sealing it under the current ring key, would need a new derivation, so it was not used.
+3. **Quick unlock keeps VKq locally.** Each chain's VKq is kept in a local record under the old LRK, sealed for quick unlock. This is the same exposure as the ring keys already in the cutover state. ASKq stays password-only, so admin actions after a quick unlock ask for the password.
+4. **One extra Argon2 run per chain row** at a password unlock, to check the row's password wrap. P3-10 timings on a phone are still to be measured.
+5. **Invite cost.** Invite Argon2 is capped at the Desktop class (V8), so a phone can open an invite a desktop sealed.
+6. **Both device keys open invites.**
+   - `password_entry` tries the classic DKPK first, then the device's q X-Wing key.
+   - A re-cut seals invites to crossed devices under their enrolment key (Q4), which only the second one opens. This is a fix the 3d tests did not reach.
+7. **O8 mapping.**
+   - The literal trigger ("the admin key rotated away from everyone but one device") can't happen: CU3 has no ASKq rotation.
+   - Instead it shows when removed devices held ASKq (O6: they keep it), together with the devices those holders added after their removal could have been relayed.
+   - The remedy shown is "Reset vault keys".
+8. **O9 mapping.** "Paused" is a crossed device whose chain is out: the chain choice gives Recut or StartFromOld, or a Move to a chain it has no keys for. The next password entry moves it on, or the preview offers the reset.
+9. **An unreadable cutover state** (damaged, or from another vault) turns the cutover off on that device (`Unreadable`) and is left as it is. The unlock does not fail.
+10. **The q-only vault** (a device paired onto a chain) keeps a local old-engine stub under its own random VK. The stub holds the header, the local records and the archive state, and is never synced. It has no old Recovery Kit; the chain kit (V6) is the vault's kit.
+11. **LockAll** reports the larger of the q and old recipient counts.
+
+**Tests.**
+- `keylet-vault/tests/cutover_flow.rs`:
+  - `key_store_follows_c10`;
+  - an end-to-end run covering offer, preview, start, content, join at relock, quick unlock, pairing onto the chain into a q-only vault with its name, lock all, remove, reset vault keys with the CU9 check, and the password-change re-wrap;
+  - **B-T8**, `bt8_day_90_removes_only_unjoined_invitees`: concurrent A/B chains, and only the unjoined invitee is removed after day 90;
+  - **B-T15**, `bt15_devices_on_an_older_keylet_need_an_update`;
+  - an unupgraded vault is unchanged.
+- `keylet-sync/tests/cutover_mailbox.rs`: `bt15_an_unpatched_build_ignores_invites_and_q_segments`.
+- `keylet-ffi` `cutover::tests`:
+  - upgrade, relock, chain kit, `sponsor` onto the chain, and a q-only joiner that reopens from disk;
+  - a file store gives a classic joiner record and makes no seeds.
+- `cargo test --workspace`: 987 passed. Clippy with `-D warnings`: clean.
+
+**Not built yet (core).**
+1. **A password change on a crossed vault** re-wraps this device's rows only. Other devices keep the old password for invites and rows. Propagating it is the same open question as before the cutover.
+2. **History purge on the q-chain** is not routed: it fails `ReadOnly`. The account-history setting still reads the old engine.
+3. **Recovery Kit unlock of the chain** (`open_q_recovery`, then set a new password and add the ring keys) is not wired into `recover`. A recovered device gets its chain keys again only at the next password entry.
+4. **Item state** is recomputed from the chain after every write. Fine at test sizes; measure it at P3-10.
+
+**What is left for the UI (part 2).** The calls above all exist. The UI part covers:
+- the Settings entry "Upgrade vault protection", with its device-list confirmation and the "Needs an update" rows;
+- the 90-day countdown and the "removed automatically" notice;
+- the "Make a new Recovery Kit" prompt;
+- the O8 banner, with "Reset vault keys" as its action;
+- the O9 "Post-quantum protection paused" banner;
+- pairing screens that use `joiner_record_pq` and `join_with_key_store`;
+- platform `PqKeyStore` implementations: Keychain on Apple, the credential store on Windows. The `WipeExecutor` must delete both slots.

@@ -220,7 +220,7 @@ final class Rig {
     init(unlocked: Bool = true) async throws {
         dir = FileManager.default.temporaryDirectory
             .appending(path: "keylet-ext-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
-        service = try VaultService(url: dir.appending(path: "vault.keyletdb"), kdfClass: .constrained)
+        service = try VaultService(pqKeys: .memory(), url: dir.appending(path: "vault.keyletdb"), kdfClass: .constrained)
         _ = try await service.create(password: "correct horse")
         if !unlocked { await service.lock() }
         core = ExtensionBridgeCore(

@@ -61,7 +61,7 @@ import Testing
     private func makeService() throws -> (VaultService, URL) {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "keylet-recovery-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
-        return (try VaultService(url: dir.appending(path: "vault.keyletdb"), kdfClass: .constrained), dir)
+        return (try VaultService(pqKeys: .memory(), url: dir.appending(path: "vault.keyletdb"), kdfClass: .constrained), dir)
     }
 
     private let item = LoginInput(

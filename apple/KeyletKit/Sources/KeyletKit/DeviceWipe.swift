@@ -6,6 +6,7 @@ import Synchronization
 /// outside the database:
 ///
 /// - the device-key item (`DeviceKeyStore`; on the Mac today the `FileDeviceKeyStore` file),
+/// - both post-quantum seeds in the Keychain (ADR 0013 C10),
 /// - the quick-unlock blobs and PIN counter. Each blob holds the only copy of its Secure Enclave
 ///   key's handle (`dataRepresentation`, no Keychain item), so deleting the blob deletes the key
 ///   that opens the wrap,
@@ -18,14 +19,17 @@ import Synchronization
 /// database.
 public final class LocalWipeExecutor: WipeExecutor, Sendable {
     private let deviceKeys: any DeviceKeyStore
+    private let pqKeys: PqKeyStores?
     private let directory: URL
     private let extra = Mutex<[URL]>([])
 
     /// - Parameters:
     ///   - deviceKeys: The store this device's keys are kept in.
+    ///   - pqKeys: Where this device's post-quantum seeds are kept.
     ///   - directory: The vault's directory: quick-unlock blobs and the favicon cache live there.
-    public init(deviceKeys: any DeviceKeyStore, directory: URL) {
+    public init(deviceKeys: any DeviceKeyStore, pqKeys: PqKeyStores? = nil, directory: URL) {
         self.deviceKeys = deviceKeys
+        self.pqKeys = pqKeys
         self.directory = directory
     }
 
@@ -50,6 +54,9 @@ public final class LocalWipeExecutor: WipeExecutor, Sendable {
             }
         }
         do { try deviceKeys.delete(vaultID: vaultId) } catch { failed.append("device keys") }
+        if let pqKeys {
+            do { try pqKeys.delete(vaultID: vaultId) } catch { failed.append("post-quantum keys") }
+        }
         #if os(macOS)
         for url in QuickUnlockStore(directory: directory).files(vaultID: vaultId) { remove(url) }
         #endif

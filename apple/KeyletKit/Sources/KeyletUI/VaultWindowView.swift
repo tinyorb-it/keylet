@@ -299,12 +299,13 @@ private struct VaultBrowser: View {
         .safeAreaBar(edge: .top, spacing: 0) {
             VStack(spacing: KeyletTokens.Spacing.sm) {
                 if !model.canEdit { ReadOnlyBanner() }
+                if model.hasProtectionWarnings { VaultProtectionPanel(model: model, warningsOnly: true) }
                 if let notice = model.newTypesNotice {
                     NewTypesBanner(notice: notice) { model.newTypesNotice = nil }
                 }
             }
             .padding(.horizontal, KeyletTokens.Spacing.md)
-            .padding(.top, (!model.canEdit || model.newTypesNotice != nil) ? KeyletTokens.Spacing.md : 0)
+            .padding(.top, (!model.canEdit || model.newTypesNotice != nil || model.hasProtectionWarnings) ? KeyletTokens.Spacing.md : 0)
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             if bulk.isActive && scope.allowsBulk {

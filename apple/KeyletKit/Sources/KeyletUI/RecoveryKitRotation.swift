@@ -26,6 +26,9 @@ final class RecoveryKitRotation {
     /// Set when storing the confirmed kit failed; the kit stays on screen so the person can try again.
     private(set) var commitError: String?
     let replacing: Bool
+    /// The upgraded vault's kit (ADR 0013 V6): made without the password, stored with it, so the
+    /// password is kept until the kit is stored or cancelled. No warning: no chain kit exists yet.
+    let chain: Bool
     @ObservationIgnored private let model: AppModel
     @ObservationIgnored private var hasPending = false
     @ObservationIgnored private var started = false
@@ -35,10 +38,11 @@ final class RecoveryKitRotation {
     /// - Parameters:
     ///   - replacing: true when a kit exists, so the person is warned that it will stop working.
     ///   - requirePassword: false for the offer right after recovery, where the password was just set.
-    init(model: AppModel, replacing: Bool, requirePassword: Bool = true, warn: Bool? = nil) {
+    init(model: AppModel, replacing: Bool, requirePassword: Bool = true, warn: Bool? = nil, chain: Bool = false) {
         self.model = model
-        self.replacing = replacing
-        if requirePassword {
+        self.replacing = replacing && !chain
+        self.chain = chain
+        if requirePassword || chain {
             stage = .password
         } else if warn ?? replacing {
             stage = .warning
@@ -75,8 +79,13 @@ final class RecoveryKitRotation {
 
     private func begin() async {
         stage = .working
-        let kit = await model.beginRecoveryRotation(password: password)
-        password = nil
+        let kit: String?
+        if chain {
+            kit = await model.beginChainRecoveryKit()
+        } else {
+            kit = await model.beginRecoveryRotation(password: password)
+            password = nil
+        }
         if let kit {
             hasPending = true
             stage = .kit(kit)
@@ -90,12 +99,16 @@ final class RecoveryKitRotation {
         guard case .kit(let kit) = stage else { return }
         stage = .committing
         commitError = nil
-        if await model.commitRecoveryRotation() {
+        let stored = chain
+            ? await model.commitChainRecoveryKit(password: password ?? "")
+            : await model.commitRecoveryRotation()
+        if stored {
             password = nil
             hasPending = false
             stage = .done
         } else {
-            commitError = model.errorMessage ?? "Something went wrong. Your current Recovery Kit still works."
+            commitError = model.errorMessage
+                ?? (chain ? "Something went wrong. Please try again." : "Something went wrong. Your current Recovery Kit still works.")
             stage = .kit(kit)
         }
     }
@@ -105,7 +118,8 @@ final class RecoveryKitRotation {
         password = nil
         guard hasPending else { return }
         hasPending = false
-        await model.cancelRecoveryRotation()
+        // A chain kit is only held in memory until stored; the next one replaces it.
+        if !chain { await model.cancelRecoveryRotation() }
     }
 
     /// For `onDisappear`, which can't await.
@@ -116,6 +130,7 @@ final class RecoveryKitRotation {
     }
 
     var successMessage: String {
-        replacing ? "Your new Recovery Kit is ready. The old one no longer works." : "Your Recovery Kit is ready."
+        if chain { return "Your new Recovery Kit is ready. Use it for your upgraded vault." }
+        return replacing ? "Your new Recovery Kit is ready. The old one no longer works." : "Your Recovery Kit is ready."
     }
 }

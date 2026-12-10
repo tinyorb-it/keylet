@@ -7,7 +7,7 @@ import Testing
     private func makeService() throws -> (VaultService, URL) {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "keylet-history-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let service = try VaultService(url: dir.appending(path: "vault.keyletdb"), kdfClass: .constrained)
+        let service = try VaultService(pqKeys: .memory(), url: dir.appending(path: "vault.keyletdb"), kdfClass: .constrained)
         return (service, dir)
     }
 

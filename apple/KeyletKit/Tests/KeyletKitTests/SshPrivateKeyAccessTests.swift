@@ -8,7 +8,7 @@ import Testing
     private func makeService() async throws -> (VaultService, URL, String) {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "keylet-ssh-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let service = try VaultService(url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        let service = try VaultService(pqKeys: .memory(), url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
         _ = try await service.create(password: password)
         let id = try await service.generateSshKey(title: "deploy", comment: nil)
         return (service, dir, id)

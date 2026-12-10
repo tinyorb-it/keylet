@@ -72,7 +72,7 @@ private func tempDir() -> URL {
 }
 
 private func service(_ dir: URL) throws -> VaultService {
-    try VaultService(url: dir.appending(path: "vault.keyletdb"), kdfClass: .constrained)
+    try VaultService(pqKeys: .memory(), url: dir.appending(path: "vault.keyletdb"), kdfClass: .constrained)
 }
 
 private func login(_ title: String) -> LoginInput {
@@ -87,7 +87,7 @@ private func pairedServices() async throws -> (VaultService, VaultService, [URL]
     let a = try service(dirA), b = try service(dirB)
     _ = try await a.create(password: "pw-one")
     try await a.add(login("Shared"))
-    let req = try VaultService.makeJoinRequest(kdfClass: .constrained)
+    let req = try VaultService.makeJoinRequest(pqKeys: .memory(), kdfClass: .constrained)
     let bundle = try await a.sponsor(password: "pw-one", joinerRecord: req.record)
     try await b.join(req, welcome: bundle.welcome, password: "pw-one", export: bundle.export)
     return (a, b, [dirA, dirB])
@@ -132,7 +132,7 @@ private func pairedServices() async throws -> (VaultService, VaultService, [URL]
         defer { [dirA, dirB].forEach { try? FileManager.default.removeItem(at: $0) } }
         let a = try service(dirA), b = try service(dirB)
         _ = try await a.create(password: "pw-one")
-        let req = try VaultService.makeJoinRequest(kdfClass: .constrained)
+        let req = try VaultService.makeJoinRequest(pqKeys: .memory(), kdfClass: .constrained)
         let bundle = try await a.sponsor(password: "pw-one", joinerRecord: req.record)
         await #expect(throws: VaultError.wrongPassword) {
             try await b.join(req, welcome: bundle.welcome, password: "nope", export: bundle.export)
@@ -147,7 +147,7 @@ private func pairedServices() async throws -> (VaultService, VaultService, [URL]
         defer { [dirA, dirB].forEach { try? FileManager.default.removeItem(at: $0) } }
         let a = try service(dirA), b = try service(dirB)
         _ = try await a.create(password: "pw-one")
-        let req = try VaultService.makeJoinRequest(kdfClass: .constrained)
+        let req = try VaultService.makeJoinRequest(pqKeys: .memory(), kdfClass: .constrained)
         let bundle = try await a.sponsor(password: "pw-one", joinerRecord: req.record)
         var bad = bundle.export
         for i in bad.indices { bad[i] ^= 0xA5 }
@@ -177,7 +177,7 @@ private func pairedServices() async throws -> (VaultService, VaultService, [URL]
     @Test func joinWhereVaultExistsFails() async throws {
         let (a, _, dirs) = try await pairedServices()
         defer { dirs.forEach { try? FileManager.default.removeItem(at: $0) } }
-        let req = try VaultService.makeJoinRequest(kdfClass: .constrained)
+        let req = try VaultService.makeJoinRequest(pqKeys: .memory(), kdfClass: .constrained)
         let bundle = try await a.sponsor(password: "pw-one", joinerRecord: req.record)
         await #expect(throws: VaultError.vaultAlreadyExists) {
             try await a.join(req, welcome: bundle.welcome, password: "pw-one", export: bundle.export)
@@ -185,7 +185,7 @@ private func pairedServices() async throws -> (VaultService, VaultService, [URL]
     }
 
     @Test func joinRequestRedactsKeys() throws {
-        let req = try VaultService.makeJoinRequest(kdfClass: .constrained)
+        let req = try VaultService.makeJoinRequest(pqKeys: .memory(), kdfClass: .constrained)
         #expect(!"\(req)".contains(req.deviceKeys.base64EncodedString()))
         #expect(String(describing: req).contains("redacted"))
     }
@@ -317,7 +317,7 @@ private final class RedirectStubProtocol: URLProtocol, @unchecked Sendable {
         let dirA = tempDir(), dirB = tempDir()
         let a = try service(dirA), b = try service(dirB)
         _ = try await a.create(password: "pw-one")
-        let req = try VaultService.makeJoinRequest(kdfClass: .constrained, meta: phone)
+        let req = try VaultService.makeJoinRequest(pqKeys: .memory(), kdfClass: .constrained, meta: phone)
         let bundle = try await a.sponsor(password: "pw-one", joinerRecord: req.record)
         try await b.join(req, welcome: bundle.welcome, password: "pw-one", export: bundle.export)
         return (a, b, [dirA, dirB])

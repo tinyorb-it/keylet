@@ -11,6 +11,8 @@ public actor VaultService {
     public let url: URL
     private let kdfClass: KdfClass
     private let deviceKeys: any DeviceKeyStore
+    /// This device's post-quantum seeds, one pair per vault (ADR 0013 C10).
+    public nonisolated let pqKeys: PqKeyStores
     /// Deletes this device's files outside the database when a remote wipe runs (ADR 0008 §3).
     /// The app adds its extension pairing files with `addFiles`.
     public nonisolated let wipeExecutor: LocalWipeExecutor
@@ -24,7 +26,10 @@ public actor VaultService {
     ///   - kdfClass: Argon2id class used when creating a vault. Defaults per platform.
     ///   - deviceKeys: Where this device's keys live (ADR 0003 §1). Defaults to the development
     ///     `FileDeviceKeyStore` next to the vault file.
+    ///   - pqKeys: Where the post-quantum seeds live (ADR 0013 C10). Defaults to the Keychain;
+    ///     tests pass `.memory()`.
     public init(
+        pqKeys: PqKeyStores = .keychain,
         url: URL? = nil, kdfClass: KdfClass = VaultLocation.defaultKdfClass,
         deviceKeys: (any DeviceKeyStore)? = nil
     ) throws {
@@ -38,13 +43,19 @@ public actor VaultService {
         self.kdfClass = kdfClass
         let keyStore = deviceKeys ?? FileDeviceKeyStore(directory: resolved.deletingLastPathComponent())
         self.deviceKeys = keyStore
-        wipeExecutor = LocalWipeExecutor(deviceKeys: keyStore, directory: resolved.deletingLastPathComponent())
+        self.pqKeys = pqKeys
+        wipeExecutor = LocalWipeExecutor(
+            deviceKeys: keyStore, pqKeys: pqKeys, directory: resolved.deletingLastPathComponent())
     }
 
     /// Every vault handle gets the wipe executor before its first unlock: the core wipes at
-    /// unlock when it holds an order for this device.
+    /// unlock when it holds an order for this device. It also gets this device's post-quantum key
+    /// store; an unlock attaches (and if needed makes) the seeds.
     private func adopt(_ v: KeyletVault) -> KeyletVault {
         try? v.setWipeExecutor(executor: wipeExecutor)
+        if let id = try? v.vaultId(), let store = try? pqKeys.store(vaultID: id) {
+            try? v.setKeyStore(keyStore: store)
+        }
         return v
     }
 
@@ -172,13 +183,18 @@ public actor VaultService {
         return VaultError(error)
     }
 
-    /// Joiner side, step one: fresh device keys and the record to give the sponsor.
+    /// Joiner side, step one: fresh device keys and the record to give the sponsor. The record
+    /// carries this device's post-quantum keys (made in `pqKeys` under a pending name), so an
+    /// upgraded vault can pair it onto its chain (ADR 0013 V10); a classic vault ignores them.
     public static func makeJoinRequest(
+        pqKeys: PqKeyStores = .keychain,
         kdfClass: KdfClass = VaultLocation.defaultKdfClass, meta: DeviceMeta = .current
     ) throws -> JoinRequest {
         do {
             let keys = try generateDeviceKeys()
-            return JoinRequest(deviceKeys: keys, record: try joinerRecord(deviceKeys: keys, class: kdfClass, meta: meta.record))
+            let pending = pqKeys.pendingJoinStore()
+            let record = try joinerRecordPq(deviceKeys: keys, class: kdfClass, meta: meta.record, keyStore: pending)
+            return JoinRequest(deviceKeys: keys, record: record, pqKeys: pqKeys, pqStore: pending)
         } catch { throw VaultError(error) }
     }
 
@@ -199,11 +215,15 @@ public actor VaultService {
             }
             do {
                 generation += 1
-                vault = adopt(try KeyletVault.join(
+                let joined = try KeyletVault.joinWithKeyStore(
                     path: url.path, welcome: welcome, password: password, class: kdfClass,
-                    deviceKeys: request.deviceKeys, export: export))
+                    deviceKeys: request.deviceKeys, export: export, keyStore: request.pqStore)
+                // The seeds were made before the vault id was known: file them under it now.
+                _ = try? request.pqKeys.adopt(request.pqStore, vaultID: id)
+                vault = adopt(joined)
             } catch {
                 try? deviceKeys.delete(vaultID: id)
+                try? request.pqStore.deleteAll()
                 throw error
             }
         } catch { throw VaultError(error) }
@@ -334,6 +354,52 @@ public actor VaultService {
     /// password. Removing this device throws `VaultError.invalidInput`.
     public func removeDevice(id: Data, password: String, lost: Bool) throws {
         try call { try $0.removeDevice(password: password, deviceId: id, lost: lost) }
+    }
+
+    // MARK: Vault protection (ADR 0013 clean cutover)
+
+    /// Where this device is in the move to post-quantum protection. Cheap; unlocked only.
+    public func protectionStatus() throws -> VaultProtection {
+        try call { VaultProtection(try $0.cutoverStatus()) }
+    }
+
+    /// "Upgrade vault protection" (or, with `reset`, "Reset vault keys"): whether it can run and
+    /// the devices to confirm. Writes nothing.
+    public func protectionPreview(reset: Bool) throws -> VaultProtectionPreview {
+        try refusing { VaultProtectionPreview(reset ? try $0.resetPreview() : try $0.upgradePreview()) }
+    }
+
+    /// Starts the upgrade (or the reset) for the devices the owner confirmed: the preview's
+    /// `invitees`. A list that no longer matches throws `refused` ("Review it again").
+    public func startProtection(reset: Bool, password: String, confirmed: [Data]) throws {
+        _ = try refusing {
+            reset
+                ? try $0.resetVaultKeys(password: password, confirmed: confirmed)
+                : try $0.upgradeVaultProtection(password: password, confirmed: confirmed)
+        }
+    }
+
+    /// The post-quantum device list (empty before the upgrade).
+    public func chainDevices() throws -> [ChainDevice] {
+        try call { try $0.chainDevices().map(ChainDevice.init) }
+    }
+
+    /// "Make a new Recovery Kit" for the upgraded vault, step one: the kit text to show once.
+    public func beginChainRecoveryKit() throws -> String {
+        try call { try $0.beginChainRecoveryKit() }
+    }
+
+    /// Step two, after the person confirmed they saved it: makes it the vault's kit.
+    public func commitChainRecoveryKit(password: String) throws {
+        try refusing { try $0.commitChainRecoveryKit(password: password) }
+    }
+
+    /// `call`, but a refusal from the core keeps its sentence for people.
+    private func refusing<T>(_ body: (KeyletVault) throws -> T) throws -> T {
+        guard let vault else { throw VaultError.locked }
+        do { return try body(vault) } catch KeyletError.InvalidInput(let message) {
+            throw VaultError.refused(message)
+        } catch { throw VaultError(error) }
     }
 
     // MARK: Lock all and remote wipe (ADR 0008)
@@ -744,6 +810,9 @@ public struct RemoteLock: Equatable, Sendable {
 public struct JoinRequest: Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let deviceKeys: Data
     public let record: Data
+    /// Where this device's post-quantum seeds were made, under a pending name until it joins.
+    let pqKeys: PqKeyStores
+    let pqStore: KeychainPqKeyStore
     public var description: String { "JoinRequest(deviceKeys: <redacted>, record: \(record.count) bytes)" }
     public var debugDescription: String { description }
 }

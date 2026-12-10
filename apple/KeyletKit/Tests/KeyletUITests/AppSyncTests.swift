@@ -61,7 +61,7 @@ private final class StubTransport: HTTPTransport, @unchecked Sendable {
     ) throws -> (AppModel, URL) {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "keyletui-sync-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let service = try VaultService(url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        let service = try VaultService(pqKeys: .memory(), url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
         let model = AppModel(
             service: service, settings: KeyletSettings(defaults: suite), clipboard: InMemoryClipboard(),
             syncTransport: transport, syncSettings: SyncSettings(defaults: suite))

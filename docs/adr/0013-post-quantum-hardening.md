@@ -1536,3 +1536,26 @@ Step 3e, part 1: what the app screens call, with no screens. The vault flow is i
 - the O9 "Post-quantum protection paused" banner;
 - pairing screens that use `joiner_record_pq` and `join_with_key_store`;
 - platform `PqKeyStore` implementations: Keychain on Apple, the credential store on Windows. The `WipeExecutor` must delete both slots.
+
+## Build note 3e-2 (Apple app screens for the clean cutover, 2026-12-10)
+
+Step 3e, part 2, for the Mac and iPhone apps. Shared code is in KeyletKit and KeyletUI.
+
+**What was built.**
+- **Key storage (C10).** `KeychainPqKeyStore` (`PqKeyStore.swift`) keeps the two seeds per vault as generic-password items:
+  - after first unlock, this device only, `kSecAttrSynchronizable` off;
+  - reports itself as a real keystore;
+  - uses the data-protection keychain. A Mac build with no team ID lacks the entitlement (`errSecMissingEntitlement`), so it falls back to the login keychain.
+
+  `LocalWipeExecutor` deletes both seeds. A joiner makes its seeds under a pending name, because it doesn't know the vault id yet. After `join_with_key_store` they move under the vault id.
+- **Pairing.** `makeJoinRequest` always uses `joiner_record_pq`, and `join` always uses `join_with_key_store`. A classic vault ignores the extra keys. The sponsor side is unchanged: `sponsor` routes onto the chain by itself.
+- **Settings → Vault protection** (`VaultProtectionFlow`, `VaultProtectionViews`, and a Mac card in `MacSettings`):
+  - Upgrade vault protection or Reset vault keys shows the preview's device list, with "Needs an update" rows that block the start, then asks for the master password;
+  - a list that changed in the meantime reloads with the core's sentence;
+  - the 90-day countdown per pending device, and the "Removed automatically" notice;
+  - Make a new Recovery Kit, using the existing kit sheet in a chain mode (`begin/commit_chain_recovery_kit`);
+  - the O8 "Admin key held only by …" banner and the O9 "Post-quantum protection paused" banner, both with Reset. The vault list also shows these warnings.
+
+**Tests.** KeyletKit `swift test`: 511 passed. That includes the Keychain store against memory and the real Keychain, the wipe, the pending-seed move, upgrade, chain kit and joiner through `VaultService`, plus the item and row mapping and both flows on a real vault.
+
+**Open.** On a Mac build with no team ID, the login-keychain fallback can prompt after an ad-hoc rebuild. A signed build uses the data-protection keychain.

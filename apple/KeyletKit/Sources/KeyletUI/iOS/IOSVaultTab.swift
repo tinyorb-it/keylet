@@ -29,6 +29,13 @@ struct IOSVaultTab: View {
                         .listRowBackground(Color.clear)
                         .listRowSeparator(.hidden)
                 }
+                if model.hasProtectionWarnings {
+                    VaultProtectionPanel(model: model, warningsOnly: true)
+                        .listRowInsets(EdgeInsets(top: KeyletTokens.Spacing.md, leading: KeyletTokens.Spacing.md,
+                                                  bottom: KeyletTokens.Spacing.sm, trailing: KeyletTokens.Spacing.md))
+                        .listRowBackground(Color.clear)
+                        .listRowSeparator(.hidden)
+                }
                 if !isSearching, let hero = model.hero {
                     HeroView(model: model, item: hero.item, reason: hero.reason)
                         .listRowInsets(EdgeInsets())

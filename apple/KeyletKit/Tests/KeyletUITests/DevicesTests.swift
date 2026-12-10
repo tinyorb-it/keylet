@@ -8,8 +8,8 @@ import KeyletKit
     private let password = "correct horse battery staple"
 
     private func makeModel(url: URL, keys: (any DeviceKeyStore)? = nil) throws -> AppModel {
-        let service = try keys.map { try VaultService(url: url, kdfClass: .constrained, deviceKeys: $0) }
-            ?? VaultService(url: url, kdfClass: .constrained)
+        let service = try keys.map { try VaultService(pqKeys: .memory(), url: url, kdfClass: .constrained, deviceKeys: $0) }
+            ?? VaultService(pqKeys: .memory(), url: url, kdfClass: .constrained)
         let defaults = TestDefaults.make("keyletui-devices")
         return AppModel(service: service, settings: KeyletSettings(defaults: defaults),
                         clipboard: InMemoryClipboard(), syncSettings: SyncSettings(defaults: defaults))
@@ -23,7 +23,7 @@ import KeyletKit
     /// Sponsors a device that never joins.
     @discardableResult
     private func addDevice(_ model: AppModel, name: String) async throws -> Data {
-        let request = try VaultService.makeJoinRequest(
+        let request = try VaultService.makeJoinRequest(pqKeys: .memory(),
             meta: DeviceMeta(name: name, platform: "iPadOS", model: "iPad14,1"))
         _ = try await model.service.sponsor(password: password, joinerRecord: request.record)
         await model.refreshDevices()

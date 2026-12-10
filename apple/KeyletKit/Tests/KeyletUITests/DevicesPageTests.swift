@@ -10,7 +10,7 @@ import KeyletKit
     private let password = "correct horse battery staple"
 
     private func makeModel(url: URL, defaults: UserDefaults = TestDefaults.make("keyletui-devpage")) throws -> AppModel {
-        let service = try VaultService(url: url, kdfClass: .constrained)
+        let service = try VaultService(pqKeys: .memory(), url: url, kdfClass: .constrained)
         return AppModel(service: service, settings: KeyletSettings(defaults: defaults),
                         clipboard: InMemoryClipboard(), syncSettings: SyncSettings(defaults: defaults))
     }
@@ -33,7 +33,7 @@ import KeyletKit
     @Test func aWrongPasswordAdmitsNobodyAndCountsTowardTheBackoff() async throws {
         let (model, dir) = try await newModel()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let request = try VaultService.makeJoinRequest(meta: DeviceMeta(name: "New iPad", platform: "iPadOS", model: "iPad14,1"))
+        let request = try VaultService.makeJoinRequest(pqKeys: .memory(), meta: DeviceMeta(name: "New iPad", platform: "iPadOS", model: "iPad14,1"))
         #expect(await model.admit(joinerRecord: request.record, password: "not it") == nil)
         #expect(model.errorMessage == VaultError.wrongPassword.errorDescription)
         #expect(model.devices.count == 1)
@@ -46,7 +46,7 @@ import KeyletKit
     @Test func theRightPasswordAdmitsTheDeviceAndThePairedRefreshShowsIt() async throws {
         let (model, dir) = try await newModel()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let request = try VaultService.makeJoinRequest(meta: DeviceMeta(name: "New iPad", platform: "iPadOS", model: "iPad14,1"))
+        let request = try VaultService.makeJoinRequest(pqKeys: .memory(), meta: DeviceMeta(name: "New iPad", platform: "iPadOS", model: "iPad14,1"))
         let bundle = try #require(await model.admit(joinerRecord: request.record, password: password))
         #expect(!bundle.welcome.isEmpty && !bundle.export.isEmpty)
         #expect(model.errorMessage == nil)
@@ -106,13 +106,13 @@ import KeyletKit
         defer { try? FileManager.default.removeItem(at: dir) }
         let defaults = TestDefaults.make("keyletui-devseen")
         var clock = Date(timeIntervalSince1970: 1_800_000_000)
-        let service = try VaultService(url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        let service = try VaultService(pqKeys: .memory(), url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
         let model = AppModel(
             service: service, settings: KeyletSettings(defaults: defaults), clipboard: InMemoryClipboard(),
             now: { clock }, syncSettings: SyncSettings(defaults: defaults))
         await model.start()
         await model.createVault(password: password)
-        let request = try VaultService.makeJoinRequest(meta: DeviceMeta(name: "iPad", platform: "iPadOS", model: "iPad14,1"))
+        let request = try VaultService.makeJoinRequest(pqKeys: .memory(), meta: DeviceMeta(name: "iPad", platform: "iPadOS", model: "iPad14,1"))
         _ = try await service.sponsor(password: password, joinerRecord: request.record)
         await model.refreshDevices()
         let other = try #require(model.devices.first { !$0.isThisDevice })

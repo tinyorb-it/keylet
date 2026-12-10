@@ -59,12 +59,16 @@ public struct VaultProtection: Equatable, Sendable {
     /// O9.
     public var paused: Bool
     public var hasDeviceKeys: Bool
+    /// ADR 0013 3g (O1): upgrade invites (chain ids) the current master password didn't open: ask once for the
+    /// master password used before.
+    public var earlierPasswordInvites: [Data]
 
     public init(
         phase: Phase = .notStarted, upgradeAvailable: Bool = false, needsUpdate: [Data] = [],
         pending: [Pending] = [], dueForRemoval: [Data] = [], expiredRemoved: [Data] = [],
         needsNewRecoveryKit: Bool = false, adminKeyWarning: AdminKeyWarning? = nil,
-        hasAdminKey: Bool = false, paused: Bool = false, hasDeviceKeys: Bool = true
+        hasAdminKey: Bool = false, paused: Bool = false, hasDeviceKeys: Bool = true,
+        earlierPasswordInvites: [Data] = []
     ) {
         self.phase = phase
         self.upgradeAvailable = upgradeAvailable
@@ -77,6 +81,7 @@ public struct VaultProtection: Equatable, Sendable {
         self.hasAdminKey = hasAdminKey
         self.paused = paused
         self.hasDeviceKeys = hasDeviceKeys
+        self.earlierPasswordInvites = earlierPasswordInvites
     }
 
     init(_ r: CutoverStatusRecord) {
@@ -101,7 +106,8 @@ public struct VaultProtection: Equatable, Sendable {
                         AddedDevice(deviceID: $0.deviceId, sponsor: $0.sponsor, at: date($0.atMs), name: $0.meta?.name)
                     })
             },
-            hasAdminKey: r.hasAdminKey, paused: r.protectionPaused, hasDeviceKeys: r.hasDeviceKeys)
+            hasAdminKey: r.hasAdminKey, paused: r.protectionPaused, hasDeviceKeys: r.hasDeviceKeys,
+            earlierPasswordInvites: r.earlierPasswordInvites)
     }
 
     /// The vault is on a post-quantum chain (or paused on one), so "Reset vault keys" applies.
@@ -192,6 +198,22 @@ public enum VaultProtectionText {
     public static let newKitDetail = "Your upgraded vault needs its own Recovery Kit."
     public static let upgradedDone = "Vault protection upgraded. Your other devices join when they next unlock with the master password."
     public static let resetDone = "Vault keys reset. Your other devices join when they next unlock with the master password."
+
+    // ADR 0013 3g: the same wording on every app (desktop: `web/desktop/src/protection.ts`).
+    /// O1: an upgrade invite sealed under the master password used before.
+    public static let earlierTitle = "Enter your previous master password"
+    public static let earlierDetail = "An upgrade invite for this vault was sealed with the master password you used before. Enter it once to finish the upgrade on this device. It is used only for this invite and is never saved."
+    public static let earlierAction = "Enter…"
+    public static let earlierCurrentField = "Current master password"
+    public static let earlierPreviousField = "Previous master password"
+    public static let earlierSubmit = "Finish upgrade"
+    public static let earlierWrong = "One of the passwords is wrong. Check both and try again."
+    public static let earlierDone = "Upgrade finished on this device."
+    /// O3: after a device is removed.
+    public static let changeAfterRemoveTitle = "Change your master password"
+    public static let changeAfterRemoveDetail = "You removed a device. If it may know your master password, change it now: the new password reaches every remaining device."
+    public static let changeAfterRemoveAction = "Change…"
+    public static let notNow = "Not now"
 
     /// A device's name, or a stand-in.
     public static func name(_ id: Data, in names: [Data: String]) -> String {

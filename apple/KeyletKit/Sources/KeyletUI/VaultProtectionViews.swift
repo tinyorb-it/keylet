@@ -172,8 +172,7 @@ struct VaultProtectionNotices: View {
     var warningsOnly = false
 
     var body: some View {
-        let items = VaultProtectionItem.make(
-            model.protection, names: model.deviceNames, now: .now, removedDismissed: model.removedNoticeDismissed)
+        let items = model.protectionItems(names: model.deviceNames)
             .filter { !warningsOnly || $0.warn }
         if !items.isEmpty {
             VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
@@ -189,12 +188,19 @@ struct VaultProtectionNotices: View {
                             if let detail = item.detail {
                                 Text(detail).keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                             }
-                            if let action = item.action, let title = item.actionTitle {
-                                Button(title) { perform(action) }
-                                    .buttonStyle(KeyletButtonStyle())
-                                    .padding(.top, KeyletTokens.Spacing.xs)
-                                    .accessibilityIdentifier("protection.\(item.id)")
+                            HStack(spacing: KeyletTokens.Spacing.sm) {
+                                if let action = item.action, let title = item.actionTitle {
+                                    Button(title) { perform(action) }
+                                        .buttonStyle(KeyletButtonStyle())
+                                        .accessibilityIdentifier("protection.\(item.id)")
+                                }
+                                if let secondary = item.secondary, let title = item.secondaryTitle {
+                                    Button(title) { perform(secondary) }
+                                        .buttonStyle(.borderless)
+                                        .accessibilityIdentifier("protection.\(item.id).dismiss")
+                                }
                             }
+                            .padding(.top, KeyletTokens.Spacing.xs)
                         }
                         .layoutPriority(1)
                         Spacer(minLength: 0)
@@ -235,9 +241,27 @@ struct VaultProtectionPanel: View {
     @State private var mode: VaultProtectionMode?
     @State private var kit: RecoveryKitRequest?
     @State private var kitAfterFlow = false
+    @State private var askingEarlier = false
+    @State private var changingPassword = false
 
     var body: some View {
         VaultProtectionNotices(model: model, perform: perform, warningsOnly: warningsOnly)
+            .sheet(isPresented: $askingEarlier) {
+                EarlierPasswordSheet(model: model) { askingEarlier = false }
+                    .tint(KeyletTokens.Colors.lining)
+                    #if os(iOS)
+                    .privacyCover()
+                    #else
+                    .frame(minWidth: 420, minHeight: 360)
+                    #endif
+            }
+            #if os(iOS)
+            .sheet(isPresented: $changingPassword) {
+                ChangePasswordView(model: model) { changingPassword = false }
+                    .tint(KeyletTokens.Colors.lining)
+                    .privacyCover()
+            }
+            #endif
             .sheet(item: $mode, onDismiss: {
                 if kitAfterFlow { kitAfterFlow = false; kit = .chain }
             }) { m in
@@ -259,7 +283,9 @@ struct VaultProtectionPanel: View {
                     .privacyCover()
                     #endif
             }
-            .onChange(of: model.sessionID) { mode = nil; kit = nil; kitAfterFlow = false }
+            .onChange(of: model.sessionID) {
+                mode = nil; kit = nil; kitAfterFlow = false; askingEarlier = false; changingPassword = false
+            }
     }
 
     private func perform(_ action: VaultProtectionItem.Action) {
@@ -268,6 +294,16 @@ struct VaultProtectionPanel: View {
         case .reset: mode = .reset
         case .newKit: kit = .chain
         case .dismissRemoved: model.dismissRemovedNotice()
+        case .earlierPassword: askingEarlier = true
+        case .dismissEarlier: model.dismissEarlierPassword()
+        case .changePassword:
+            model.dismissPasswordChangeSuggestion()
+            #if os(macOS)
+            model.changePasswordRequested = true
+            #else
+            changingPassword = true
+            #endif
+        case .dismissPasswordChange: model.dismissPasswordChangeSuggestion()
         }
     }
 }
@@ -275,7 +311,13 @@ struct VaultProtectionPanel: View {
 extension AppModel {
     /// A vault-protection warning is up (paused, admin key, a kit to make, …): the vault views show it.
     var hasProtectionWarnings: Bool {
-        VaultProtectionItem.make(protection, names: [:], now: .now, removedDismissed: removedNoticeDismissed)
-            .contains(where: \.warn)
+        protectionItems(names: [:]).contains(where: \.warn)
+    }
+
+    /// The vault-protection rows for what this session has shown or dismissed.
+    func protectionItems(names: [Data: String]) -> [VaultProtectionItem] {
+        VaultProtectionItem.make(
+            protection, names: names, now: .now, removedDismissed: removedNoticeDismissed,
+            earlierDismissed: earlierPasswordDismissed, changeSuggested: passwordChangeSuggested)
     }
 }

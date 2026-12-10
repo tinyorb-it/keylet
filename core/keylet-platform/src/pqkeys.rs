@@ -4,8 +4,13 @@
 //! - **Windows:** `<dir>/.keylet-pq-<slot>-<ns>.bin` = `0x01 || u16be len || DPAPI(seed)` (user
 //!   scope, no UI), the same layout and protection as the device keys ([`crate::devkeys`]). A raw
 //!   seed file is never accepted on Windows.
-//! - **Other systems:** the same path holding the raw 32 bytes, 0600. Only Windows counts this
-//!   store as a secure keystore ([`SECURE`]); the app decides what to do elsewhere.
+//! - **Linux:** a Secret Service item per seed, `{app: "app.keylet.Keylet", vault: <ns>, kind:
+//!   "pq-mldsa" | "pq-xwing"}`, as the device keys ([`crate::devkeys`]; ADR 0013 build note
+//!   3e-4). With no Secret Service the seeds fall back to the 0600 file below, and the store is
+//!   not a secure keystore ([`secure`] is false), so the core never makes seeds there.
+//! - **Other systems:** the same path holding the raw 32 bytes, 0600. Only Windows and a Linux
+//!   system with a Secret Service count as a secure keystore ([`secure`]); the app decides what
+//!   to do elsewhere.
 //!
 //! `ns` is the vault id, or a `pending-<32 hex>` name for a joiner that doesn't know the vault id
 //! yet ([`pending_ns`]); [`adopt`] moves the seeds under the vault id after the join.
@@ -21,8 +26,31 @@ use zeroize::Zeroizing;
 /// Size of each seed.
 pub const SEED_LEN: usize = 32;
 
-/// True where this store is OS-protected (DPAPI). Elsewhere it is a plain 0600 file.
+/// True where this store is always OS-protected (DPAPI). See [`secure`] for Linux.
 pub const SECURE: bool = cfg!(windows);
+
+/// True if seeds stored now are OS-protected: DPAPI on Windows; on Linux, a Secret Service that
+/// answers and unlocks (checked once per process). Elsewhere a plain 0600 file.
+pub fn secure() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        static UP: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+        *UP.get_or_init(keyring::available)
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        SECURE
+    }
+}
+
+/// Attributes of a seed's Secret Service item: `{app, vault: ns, kind: "pq-<slot>"}`.
+pub fn keyring_attributes(ns: &str, slot: Slot) -> [(&'static str, String); 3] {
+    [
+        ("app", crate::quick::KEYRING_APP.into()),
+        ("vault", ns.into()),
+        ("kind", format!("pq-{}", slot.as_str())),
+    ]
+}
 
 /// Which seed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -72,6 +100,13 @@ pub fn file_path(dir: &Path, ns: &str, slot: Slot) -> Result<PathBuf> {
 /// replaced: the seed may still matter).
 pub fn load(dir: &Path, ns: &str, slot: Slot) -> Result<Option<Zeroizing<Vec<u8>>>> {
     let path = file_path(dir, ns, slot)?;
+    #[cfg(target_os = "linux")]
+    if let Some(seed) = keyring::load(ns, slot) {
+        if seed.len() != SEED_LEN {
+            return Err(Error::Invalidated);
+        }
+        return Ok(Some(seed));
+    }
     let raw = match std::fs::read(&path) {
         Ok(b) => Zeroizing::new(b),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -120,6 +155,15 @@ pub fn store(dir: &Path, ns: &str, slot: Slot, seed: &[u8]) -> Result<()> {
     if path.exists() {
         return Err(Error::Occupied);
     }
+    #[cfg(target_os = "linux")]
+    if secure() {
+        // The Secret Service has no create-if-absent: check, then create (a race between two
+        // writers of one slot is the only gap; the core reads the seed back before use, C10).
+        if keyring::load(ns, slot).is_some() {
+            return Err(Error::Occupied);
+        }
+        return keyring::save(ns, slot, seed);
+    }
     let bytes = wrap(seed)?;
     std::fs::create_dir_all(dir)?;
     let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
@@ -155,6 +199,14 @@ fn link_new(from: &Path, to: &Path) -> Result<()> {
 /// Moves the seeds of `from` (a pending name) under `to` (the vault id). A slot already full
 /// under `to` is [`Error::Occupied`]: nothing there is replaced, and `from` keeps its seed.
 pub fn adopt(dir: &Path, from: &str, to: &str) -> Result<()> {
+    #[cfg(target_os = "linux")]
+    for slot in Slot::ALL {
+        // Keyring items move by copy then delete (a full slot under `to` is left alone).
+        if let Some(seed) = keyring::load(from, slot) {
+            store(dir, to, slot, &seed)?;
+            keyring::delete(from, slot)?;
+        }
+    }
     for slot in Slot::ALL {
         let src = file_path(dir, from, slot)?;
         let dst = file_path(dir, to, slot)?;
@@ -169,6 +221,11 @@ pub fn adopt(dir: &Path, from: &str, to: &str) -> Result<()> {
 
 /// Deletes both seeds of `ns` (a removed device, a join that failed). Missing files are fine.
 pub fn delete(dir: &Path, ns: &str) -> Result<()> {
+    validate_ns(ns)?;
+    #[cfg(target_os = "linux")]
+    for slot in Slot::ALL {
+        keyring::delete(ns, slot)?;
+    }
     for slot in Slot::ALL {
         match std::fs::remove_file(file_path(dir, ns, slot)?) {
             Ok(()) => {}
@@ -181,6 +238,8 @@ pub fn delete(dir: &Path, ns: &str) -> Result<()> {
 
 /// Deletes every pending joiner's seeds in `dir` (left by a pairing that never finished).
 pub fn delete_pending(dir: &Path) {
+    #[cfg(target_os = "linux")]
+    keyring::delete_pending();
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -189,6 +248,104 @@ pub fn delete_pending(dir: &Path) {
         if n.starts_with(".keylet-pq-") && n.contains(PENDING) {
             let _ = std::fs::remove_file(e.path());
         }
+    }
+}
+
+#[cfg(target_os = "linux")]
+mod keyring {
+    use super::{PENDING, Slot, keyring_attributes};
+    use crate::{Error, Result};
+    use std::future::Future;
+    use zeroize::Zeroizing;
+
+    const LABEL: &str = "Keylet post-quantum key";
+
+    fn run<T: Send>(f: impl Future<Output = Result<T>> + Send) -> Result<T> {
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(Error::Io)?
+                    .block_on(f)
+            })
+            .join()
+            .unwrap_or_else(|_| Err(Error::Platform("keyring thread panicked".into())))
+        })
+    }
+
+    fn kr<E: std::fmt::Display>(e: E) -> Error {
+        Error::Platform(format!("keyring: {e}"))
+    }
+
+    /// A Secret Service answers and unlocks.
+    pub fn available() -> bool {
+        run(async {
+            let ring = oo7::Keyring::new().await.map_err(kr)?;
+            ring.unlock().await.map_err(kr)?;
+            Ok(())
+        })
+        .is_ok()
+    }
+
+    /// `None` when no keyring answers or the item is missing (the file is then tried).
+    pub fn load(ns: &str, slot: Slot) -> Option<Zeroizing<Vec<u8>>> {
+        let attrs = keyring_attributes(ns, slot);
+        run(async move {
+            let Ok(ring) = oo7::Keyring::new().await else {
+                return Ok(None);
+            };
+            ring.unlock().await.map_err(kr)?;
+            let items = ring.search_items(&attrs).await.map_err(kr)?;
+            let Some(item) = items.first() else {
+                return Ok(None);
+            };
+            Ok(Some(Zeroizing::new(item.secret().await.map_err(kr)?.to_vec())))
+        })
+        .unwrap_or(None)
+    }
+
+    pub fn save(ns: &str, slot: Slot, seed: &[u8]) -> Result<()> {
+        let attrs = keyring_attributes(ns, slot);
+        let seed = Zeroizing::new(seed.to_vec());
+        run(async move {
+            let ring = oo7::Keyring::new().await.map_err(kr)?;
+            ring.unlock().await.map_err(kr)?;
+            ring.create_item(LABEL, &attrs, seed, false)
+                .await
+                .map_err(kr)
+        })
+    }
+
+    /// Deletes the item; no keyring or no item is fine.
+    pub fn delete(ns: &str, slot: Slot) -> Result<()> {
+        let attrs = keyring_attributes(ns, slot);
+        run(async move {
+            let Ok(ring) = oo7::Keyring::new().await else {
+                return Ok(());
+            };
+            ring.delete(&attrs).await.map_err(kr)
+        })
+    }
+
+    /// Deletes every pending joiner's seed items (best effort).
+    pub fn delete_pending() {
+        let _ = run(async {
+            let Ok(ring) = oo7::Keyring::new().await else {
+                return Ok(());
+            };
+            ring.unlock().await.map_err(kr)?;
+            let app = [("app", crate::quick::KEYRING_APP)];
+            for item in ring.search_items(&app).await.map_err(kr)? {
+                let attrs = item.attributes().await.map_err(kr)?;
+                let pending = attrs.get("vault").is_some_and(|v| v.starts_with(PENDING))
+                    && attrs.get("kind").is_some_and(|k| k.starts_with("pq-"));
+                if pending {
+                    item.delete().await.map_err(kr)?;
+                }
+            }
+            Ok(())
+        });
     }
 }
 

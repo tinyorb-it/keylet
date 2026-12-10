@@ -2,19 +2,21 @@
 //! `keylet_platform::pqkeys` next to the device keys: DPAPI blobs on Windows, the same as the
 //! device keys there.
 //!
-//! Only a real keystore makes seeds. That is Windows (DPAPI), and macOS debug builds, which are for
-//! development only and keep 0600 files like their device keys. Linux keeps its seeds in a file
-//! too, so it counts as no keystore: an upgrade there says "no secure keystore", and a Linux PC
-//! can't join an upgraded vault until the Secret Service holds these seeds (ADR 0013 build note
-//! 3e-3).
+//! Only a real keystore makes seeds. That is Windows (DPAPI), Linux with a Secret Service (the
+//! seeds are keyring items, as the device keys; ADR 0013 build note 3e-4), and macOS debug builds,
+//! which are for development only and keep 0600 files like their device keys. A Linux system with
+//! no Secret Service keeps files and counts as no keystore: an upgrade there says "no secure
+//! keystore".
 
 use keylet_ffi::{KeyletError, PqKeySlot, PqKeyStore};
 use keylet_platform::pqkeys::{self, Slot};
 use std::path::PathBuf;
 use std::sync::Mutex;
 
-/// Whether this build's store counts as a real keystore.
-pub const REAL: bool = pqkeys::SECURE || cfg!(all(target_os = "macos", debug_assertions));
+/// Whether this system's store counts as a real keystore.
+pub fn real() -> bool {
+    pqkeys::secure() || cfg!(all(target_os = "macos", debug_assertions))
+}
 
 fn slot(s: PqKeySlot) -> Slot {
     match s {
@@ -47,7 +49,7 @@ impl DesktopPqKeyStore {
         Self {
             dir,
             ns: Mutex::new(vault_id.to_owned()),
-            real: REAL,
+            real: real(),
         }
     }
 
@@ -57,7 +59,7 @@ impl DesktopPqKeyStore {
         Ok(Self {
             ns: Mutex::new(pqkeys::pending_ns().map_err(err)?),
             dir,
-            real: REAL,
+            real: real(),
         })
     }
 
@@ -127,7 +129,7 @@ mod tests {
         // A second handle on the same vault sees the same seed.
         let again = DesktopPqKeyStore::for_vault(dir.path().to_path_buf(), VID);
         assert_eq!(again.load(PqKeySlot::MlDsaSeed).unwrap(), Some(vec![7; 32]));
-        assert_eq!(s.is_real_keystore(), REAL);
+        assert_eq!(s.is_real_keystore(), real());
     }
 
     #[test]

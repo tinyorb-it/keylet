@@ -21,6 +21,10 @@
 //! - **The old chain.** Each replica's old view is computed with the model's old registry
 //!   (everything the forger writes counts) and handed to the real code as an [`OldView`].
 //!
+//! 3g (owner answer O2): in a quarter of its geneses the thief also invites a phantom device 7
+//! under keys it chose; an honest device that counts the thief removed must never list it or
+//! seal to it (unless an honest list already carried it, the insider limit).
+//!
 //! `CUT_CASES` (default 2 500 per seed, four seeds: 10 000 cases in a normal run) and `CUT_SEED`:
 //! `CUT_CASES=100000 CUT_SEED=1 cargo test --release -p keylet-sync --test cutover_props long -- --ignored --nocapture`
 
@@ -44,6 +48,8 @@ type Dev = u8;
 type Uid = u64;
 const F: Dev = 9;
 const ACC: Dev = 8;
+/// 3g (O2): the phantom device a thief chain invites under keys the thief chose.
+const PH: Dev = 7;
 const BASE_MS: u64 = 1_800_000_000_000;
 
 // ---------- ids and keys ----------
@@ -306,6 +312,9 @@ struct World {
     content_writes: Vec<ContentWrite>,
     /// 3f: the last abstract password value handed out.
     pw_counter: u32,
+    /// 3g (O2): an honest genesis listed the phantom while its author did not count the thief
+    /// removed (the insider limit); from then on the phantom travels in honest lists.
+    ph_listed: bool,
 }
 
 fn cid(i: usize) -> ChainId {
@@ -358,6 +367,7 @@ impl World {
             rkey: BTreeMap::new(),
             content_writes: vec![],
             pw_counter: 0,
+            ph_listed: false,
         }
     }
     fn now_ms(&self) -> u64 {
@@ -794,6 +804,29 @@ impl World {
                 "R1 legacy: a forged device was invited (offline password test, R4-equivalent)",
             );
         }
+        if !thief && invited.contains(&PH) {
+            // O2: an honest device that counts the thief removed never lists (or seals to) the
+            // phantom a thief chain invited, unless an honest list already carried it.
+            let t = self.thief.map(id);
+            let rep = &self.reps[&d];
+            let mut unlisted = rep.cut.removed_anywhere();
+            if rep.cut.current().is_none() {
+                unlisted.extend(rep.cut.old_removed(&self.old_view(d)));
+            }
+            if t.is_some_and(|t| unlisted.contains(&t)) && !self.ph_listed {
+                let how = if invitees.contains_key(&id(PH)) {
+                    "sealed an invite to"
+                } else {
+                    "listed"
+                };
+                self.fail(format!(
+                    "O2: honest device {d} {how} the removed thief's phantom {PH}"
+                ));
+            } else {
+                self.ph_listed = true;
+                self.note("insider: phantom listed by an author that did not count the thief removed");
+            }
+        }
         let c = self.chains.len();
         let mut table = invitees.clone();
         table.insert(
@@ -1159,6 +1192,17 @@ impl World {
                 continue;
             }
             self.load(d, c);
+            if self.is_honest(d) && self.chains[c].invited.contains(&PH) {
+                let rep = &self.reps[&d];
+                let a = id(self.chains[c].author);
+                let mut unlisted = rep.cut.removed_anywhere();
+                if rep.cut.current().is_none() {
+                    unlisted.extend(rep.cut.old_removed(&self.old_view(d)));
+                }
+                if unlisted.contains(&a) {
+                    self.note("O2: honest device opened a removed thief's phantom chain");
+                }
+            }
         }
     }
 
@@ -1660,6 +1704,17 @@ impl World {
                 }
                 let old = self.old_view(x);
                 let mut table = BTreeMap::new();
+                if arg2 % 4 == 3 {
+                    // 3g (O2): a phantom invitee under keys the thief chose.
+                    table.insert(
+                        id(PH),
+                        InviteeKeys {
+                            dpk: k(PH).dpk,
+                            dkpk: k(PH).dkpk,
+                        },
+                    );
+                    self.note("O2: thief genesis with a phantom invitee");
+                }
                 let mut uns = BTreeSet::new();
                 for i in invited.iter().filter(|i| **i != x) {
                     match self.reps[&x].cut.invite_keys(&old, &id(*i)) {

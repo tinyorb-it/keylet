@@ -1643,6 +1643,16 @@ impl World {
                     self.note("R1 legacy / insider: wiper and lost device ended on chains that leave each other out");
                     continue;
                 }
+                // The two limits above, mixed (ADR 0013 "P1 convergence fix", found with it):
+                // each wiper is either removed or lost (its wipe counts nowhere the lost device
+                // reads, ADR 0008) or never opened the lost device's chain (left out of it).
+                let mixed = wipers.iter().all(|w| {
+                    !self.is_honest(*w) || removed_by_any(*w) || self.reps[w].wiped || self.stolen.contains(w) || rep.cur.map_or(false, |c| !self.reps[w].opened.contains(&c))
+                });
+                if mixed && rep.cur.is_some() && (self.thief.is_some() || self.old_all.iter().any(|r| r.forged)) {
+                    self.note("R1 legacy / insider: each wiper is removed or left out of the lost device's chain");
+                    continue;
+                }
                 if self.thief_equiv {
                     self.note("divergence under thief equivocation (ADR 0003 trust limit)");
                     continue;
@@ -1692,6 +1702,10 @@ impl World {
                     let ma = self.chains[main].author;
                     if !self.list_ok(d, main) && self.old_all.iter().any(|r| r.forged && r.op == OldOp::Add(F)) {
                         self.note("R1 legacy: a device forged before it crossed made it refuse the main chain (list check)");
+                        continue;
+                    }
+                    if self.thief_chain_split_by_forged_removal(d, main) {
+                        self.note("R1 legacy / insider: a forged old removal let devices accept a thief chain that leaves a device out; others refuse it (CU6)");
                         continue;
                     }
                     if self.old_all.iter().any(|r| r.forged && r.op == OldOp::Remove(ma)) {
@@ -1917,6 +1931,27 @@ impl World {
                 }
             }
         }
+    }
+
+    /// P1 oracle (ADR 0013 "P1 convergence fix", the 3b oracle note): `d` refuses the thief's
+    /// main chain only because of its list check (CU6), and every device the chain leaves out
+    /// without an embedded removal, as `d` sees it, is the target of a forged old removal. The
+    /// devices on `main` crossed holding that forgery (R1 premise) and the thief left the device
+    /// out without embedding it (insider); `d` never saw the forgery, so it refuses, as CU6 says.
+    pub fn thief_chain_split_by_forged_removal(&self, d: Dev, main: usize) -> bool {
+        let ch = &self.chains[main];
+        if !ch.thief || self.list_ok(d, main) {
+            return false;
+        }
+        let explained: BTreeSet<Dev> = ch.emb.iter().filter_map(|r| if let OldOp::Remove(t) = r.op { Some(t) } else { None }).collect();
+        let uncovered: Vec<Dev> = self.candidates(d).into_iter().filter(|x| !ch.invited.contains(x) && !explained.contains(x)).collect();
+        // ... and an honest device on `main` crossed holding a forged removal of each of them.
+        let held_forged = |x: Dev| {
+            self.honest().into_iter().any(|h| {
+                self.reps[&h].cur == Some(main) && self.reps[&h].frozen.as_ref().map_or(false, |f| f.values().any(|r| r.forged && r.op == OldOp::Remove(x)))
+            })
+        };
+        !uncovered.is_empty() && uncovered.iter().all(|x| held_forged(*x))
     }
 
     /// Every honest removal of t was written by a device that was later lost or wiped (it stops

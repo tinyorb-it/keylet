@@ -1708,6 +1708,37 @@ impl World {
             _ => None,
         }
     }
+    /// P1 oracle (ADR 0013 "P1 convergence fix", the 3b note): `d` refuses the thief's main
+    /// chain only through its list check (CU6), and every device the chain leaves out without
+    /// an embedded removal, as `d` sees it, has a forged old removal that an honest device on
+    /// `main` held when it crossed (R1 premise); the thief left it out without embedding it.
+    fn thief_chain_split_by_forged_removal(&self, d: Dev, main: usize) -> bool {
+        let ch = &self.chains[main];
+        if !ch.thief || self.list_ok(d, main) {
+            return false;
+        }
+        let rep = &self.reps[&d];
+        let explained = rep
+            .cut
+            .chain(&cid(main))
+            .map(|c| c.explained.clone())
+            .unwrap_or_default();
+        let uncovered: Vec<Dev> = Self::set(&rep.cut.candidates(&self.old_view(d)))
+            .into_iter()
+            .filter(|x| !ch.invited.contains(x) && !explained.contains(&id(*x)))
+            .collect();
+        let held_forged = |x: Dev| {
+            self.honest().into_iter().any(|h| {
+                self.cur(h) == Some(main)
+                    && self.reps[&h]
+                        .frozen_old
+                        .as_ref()
+                        .is_some_and(|f| f.values().any(|r| r.forged && r.op == OldOp::Remove(x)))
+            })
+        };
+        !uncovered.is_empty() && uncovered.iter().all(|x| held_forged(*x))
+    }
+
     fn removed_by_honest(&self, d: Dev) -> bool {
         self.q_all.iter().any(|(c, r)| {
             self.is_honest(dev(&r.author))
@@ -1809,6 +1840,24 @@ impl World {
                     self.note("R1 legacy / insider: wiper and lost device ended on chains that leave each other out");
                     continue;
                 }
+                // The two limits above, mixed (ADR 0013 "P1 convergence fix", found with it):
+                // each wiper is either removed or lost, or never opened the lost device's chain.
+                let mixed = wipers.iter().all(|w| {
+                    !self.is_honest(*w)
+                        || removed_by_any(*w)
+                        || self.reps[w].wiped
+                        || self.stolen.contains(w)
+                        || self
+                            .cur(*d)
+                            .is_some_and(|c| self.reps[w].cut.chain(&cid(c)).is_none())
+                });
+                if mixed
+                    && self.cur(*d).is_some()
+                    && (self.thief.is_some() || self.old_all.iter().any(|r| r.forged))
+                {
+                    self.note("R1 legacy / insider: each wiper is removed or left out of the lost device's chain");
+                    continue;
+                }
                 if self.thief_equiv {
                     self.note("divergence under thief equivocation (ADR 0003 trust limit)");
                     continue;
@@ -1886,8 +1935,7 @@ impl World {
                         self.note("R1 legacy: a device forged before it crossed made it refuse the main chain (list check)");
                         continue;
                     }
-                    let left_out_forged = self.old_all.iter().any(|r| r.forged && matches!(r.op, OldOp::Remove(x) if !self.chains[main].invited.contains(&x)));
-                    if self.chains[main].thief && left_out_forged && !self.list_ok(d, main) {
+                    if self.thief_chain_split_by_forged_removal(d, main) {
                         self.note("R1 legacy / insider: a forged old removal let devices accept a thief chain that leaves a device out; others refuse it (CU6)");
                         continue;
                     }
@@ -2511,4 +2559,159 @@ fn props_seed_4() {
 #[ignore]
 fn long() {
     run(env("CUT_CASES", 100_000), env("CUT_SEED", 1));
+}
+
+/// P1 convergence fix (ADR 0013): the model's two shrunk counterexamples (seed 3 case 134,629,
+/// seed 4 case 170,332) replayed through the real code. A forged old removal reaches some devices
+/// before they cross; the thief's chain leaves that device out without embedding the removal;
+/// devices that never saw the forgery refuse it (CU6). The accepted split must never be a P1
+/// failure, and every other property still holds.
+#[test]
+fn p1_thief_chain_split_by_forged_removal() {
+    let seed3 = Case {
+        n: 4,
+        thief: true,
+        steps: vec![
+            Step::Forge {
+                kind: 154,
+                author: 239,
+                target: 97,
+                to: 32,
+            },
+            Step::Forge {
+                kind: 151,
+                author: 4,
+                target: 109,
+                to: 196,
+            },
+            Step::Honest {
+                dev: 11,
+                act: 133,
+                arg: 78,
+            },
+            Step::Deliver {
+                to: 234,
+                n: 79,
+                seed: 604_900_260,
+            },
+            Step::Honest {
+                dev: 119,
+                act: 107,
+                arg: 19,
+            },
+            Step::Thief {
+                kind: 151,
+                arg: 253,
+                arg2: 253,
+            },
+        ],
+    };
+    let seed4 = Case {
+        n: 5,
+        thief: true,
+        steps: vec![
+            Step::Forge {
+                kind: 19,
+                author: 143,
+                target: 17,
+                to: 246,
+            },
+            Step::Forge {
+                kind: 103,
+                author: 100,
+                target: 65,
+                to: 123,
+            },
+            Step::Thief {
+                kind: 51,
+                arg: 134,
+                arg2: 118,
+            },
+            Step::Honest {
+                dev: 41,
+                act: 121,
+                arg: 40,
+            },
+            Step::Honest {
+                dev: 106,
+                act: 78,
+                arg: 82,
+            },
+        ],
+    };
+    for (name, c) in [("seed 3", seed3), ("seed 4", seed4)] {
+        let w = run_case(&c);
+        assert_eq!(w.fail, None, "{name}:\n{}", w.dump());
+        // The real code ends in the model's split: the device that never saw the forgery
+        // stays on the other chain, and the oracle notes it as the accepted limit.
+        assert!(
+            w.notes
+                .keys()
+                .any(|k| k.contains("a forged old removal let devices accept a thief chain")),
+            "{name}: {:?}",
+            w.notes
+        );
+        let mut honest_only = c.clone();
+        honest_only.thief = false;
+        assert_eq!(
+            run_case(&honest_only).fail,
+            None,
+            "{name} without the thief"
+        );
+    }
+}
+
+/// Found by the model's long run once the P1 cases above were noted (seed 3 case 153,595), with
+/// the thief's genesis inside the B-T7 bound so the real code takes it: lost device 1 crossed
+/// onto its own chain before 0 and 2 removed and wiped it; the thief removed wiper 2 (its relay
+/// into chain 1 has cutoff 0, so its wipe there is void, ADR 0008) and a forgery left wiper 0
+/// out of chain 1. Each limit alone is noted; mixed, they must be noted too.
+#[test]
+fn p7_wipers_removed_or_left_out() {
+    let c = Case {
+        n: 4,
+        thief: true,
+        steps: vec![
+            Step::Forge {
+                kind: 247,
+                author: 45,
+                target: 128,
+                to: 33,
+            },
+            Step::Thief {
+                kind: 11,
+                arg: 151,
+                arg2: 1,
+            },
+            Step::Honest {
+                dev: 88,
+                act: 247,
+                arg: 168,
+            },
+            Step::Thief {
+                kind: 163,
+                arg: 37,
+                arg2: 110,
+            },
+            Step::Honest {
+                dev: 212,
+                act: 48,
+                arg: 106,
+            },
+            Step::Honest {
+                dev: 108,
+                act: 104,
+                arg: 180,
+            },
+        ],
+    };
+    let w = run_case(&c);
+    assert_eq!(w.fail, None, "{}", w.dump());
+    assert!(
+        w.notes.contains_key(
+            "R1 legacy / insider: each wiper is removed or left out of the lost device's chain"
+        ),
+        "{:?}",
+        w.notes
+    );
 }

@@ -87,3 +87,74 @@ fn cutover_one_switch() {
         None => println!("seed {seed}: no failure in {cases} cases"),
     }
 }
+
+/// P1 convergence fix (ADR 0013): the two shrunk counterexamples found past 100,000 cases (seed 3
+/// case 134,629; seed 4 case 170,332). A forged old removal reaches some devices before they
+/// cross, the thief starts a chain that leaves that device out without embedding the removal,
+/// and devices that never saw the forgery refuse it (CU6). Accepted (R1 legacy / insider, the 3b
+/// oracle note); the split must be noted, never reported as a P1 failure, and the rest checked.
+#[test]
+fn p1_thief_chain_split_by_forged_removal() {
+    let seed3 = Case {
+        n: 4,
+        thief: true,
+        steps: vec![
+            Step::Forge { kind: 154, author: 239, target: 97, to: 32 },
+            Step::Forge { kind: 151, author: 4, target: 109, to: 196 },
+            Step::Honest { dev: 11, act: 133, arg: 78 },
+            Step::Deliver { to: 234, n: 79, seed: 604_900_260 },
+            Step::Honest { dev: 119, act: 107, arg: 19 },
+            Step::Thief { kind: 151, arg: 253, arg2: 253 },
+        ],
+    };
+    let w = run_case(Rules::fixed(), &seed3);
+    assert_eq!(w.fail, None, "{}", w.dump());
+    assert!(w.notes.keys().any(|k| k.contains("a forged old removal let devices accept a thief chain")), "{:?}", w.notes);
+    // Ground truth of the split: device 0 never saw the forged removal of 1 and refuses chain 1.
+    assert!(w.thief_chain_split_by_forged_removal(0, 1));
+    // Without the thief's chain nothing splits.
+    let mut honest_only = seed3.clone();
+    honest_only.thief = false;
+    assert_eq!(run_case(Rules::fixed(), &honest_only).fail, None);
+
+    // Seed 4: the forger removes 2 in some views and (in the thief's name) 0 in others; the
+    // thief's chain leaves 0 out, so device 1, which never saw that removal, refuses it.
+    let seed4 = Case {
+        n: 5,
+        thief: true,
+        steps: vec![
+            Step::Forge { kind: 19, author: 143, target: 17, to: 246 },
+            Step::Forge { kind: 103, author: 100, target: 65, to: 123 },
+            Step::Thief { kind: 51, arg: 134, arg2: 118 },
+            Step::Honest { dev: 41, act: 121, arg: 40 },
+            Step::Honest { dev: 106, act: 78, arg: 82 },
+        ],
+    };
+    let w = run_case(Rules::fixed(), &seed4);
+    assert_eq!(w.fail, None, "{}", w.dump());
+    assert!(w.thief_chain_split_by_forged_removal(1, 0), "{}", w.dump());
+}
+
+/// Found by the long run once the P1 cases above were noted (seed 3 case 153,595): lost device 1
+/// crossed onto its own chain before devices 0 and 2 removed and wiped it. The thief removed
+/// wiper 2 (its relay of that removal into chain 1 has cutoff 0, so its wipe there is void, ADR
+/// 0008), and a forgery left wiper 0 out of chain 1. Each limit alone is already noted; mixed,
+/// they must be noted too, not reported as a P7 failure.
+#[test]
+fn p7_wipers_removed_or_left_out() {
+    let c = Case {
+        n: 4,
+        thief: true,
+        steps: vec![
+            Step::Forge { kind: 247, author: 45, target: 128, to: 33 },
+            Step::Thief { kind: 11, arg: 151, arg2: 180 },
+            Step::Honest { dev: 88, act: 247, arg: 168 },
+            Step::Thief { kind: 163, arg: 37, arg2: 110 },
+            Step::Honest { dev: 212, act: 48, arg: 106 },
+            Step::Honest { dev: 108, act: 104, arg: 180 },
+        ],
+    };
+    let w = run_case(Rules::fixed(), &c);
+    assert_eq!(w.fail, None, "{}", w.dump());
+    assert!(w.notes.contains_key("R1 legacy / insider: each wiper is removed or left out of the lost device's chain"), "{:?}", w.notes);
+}

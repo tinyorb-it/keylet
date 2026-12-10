@@ -37,4 +37,4 @@ await Promise.all([
 for (const f of ["manifest.json", "popup.html", "menu.html", "savebar.html", "passkey.html"]) cpSync(f, `dist/${f}`);
 cpSync("icons", "dist/icons", { recursive: true });
 cpSync("../ui/src/tokens.css", "dist/tokens.css");
-console.log("@tuck/extension: wrote dist/");
+console.log("@keylet/extension: wrote dist/");

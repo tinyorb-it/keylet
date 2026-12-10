@@ -3,4 +3,4 @@ import { cpSync, mkdirSync } from "node:fs";
 
 mkdirSync("dist", { recursive: true });
 cpSync("src/tokens.css", "dist/tokens.css");
-console.log("@tuck/ui: wrote dist/tokens.css");
+console.log("@keylet/ui: wrote dist/tokens.css");

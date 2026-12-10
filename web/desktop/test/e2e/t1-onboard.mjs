@@ -42,7 +42,7 @@ await shot(main, "kit");
 check("open disabled until saved", await main.getByRole("button", { name: "Open my vault" }).isDisabled());
 await main.getByLabel("I saved my Recovery Key somewhere safe.").check();
 await main.getByRole("button", { name: "Open my vault" }).click();
-await main.getByRole("button", { name: "New login" }).first().waitFor();
+await main.getByRole("button", { name: "New item" }).first().waitFor();
 await sleep(500);
 await shot(main, "empty-vault");
 check("vault window opens", true);

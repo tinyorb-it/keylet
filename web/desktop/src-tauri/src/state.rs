@@ -1,31 +1,37 @@
 //! `AppState`: everything the commands do, with no window or Tauri types in it (windows are behind
 //! [`Shell`]). Commands in `commands.rs` are thin wrappers, so this is what the tests exercise.
 
+use crate::agents::{Agents, ExtCore};
 use crate::bridge::{Hub, HubUi, VaultSlot};
 use crate::clip::Clip;
 use crate::dto::{
-    self, DeviceInfo, ExtDevice, Field, ImportPreview, ImportResult, ItemDetail, ItemDraft,
-    ItemSummary, NmBrowser, Page, PassphraseOptions, PasswordOptions, QuickMethodId,
-    QuickMethodInfo, RecoveryKit, Strength, TotpCode, VaultState, VaultStatus,
+    self, DeviceInfo, ExportReport, ExtDevice, Field, GeneratorKind, GeneratorRow, HistoryRow,
+    ImportPreview, ImportResult, ItemDetail, ItemDraft, ItemHistory, ItemKind, ItemSummary,
+    LockAllOutcome, NmBrowser, Page, PassphraseOptions, PasswordOptions, QuickMethodId,
+    QuickMethodInfo, RecoveryKit, RemoteLockNotice, Strength, TotpCode, VaultState, VaultStatus,
 };
 use crate::error::{ApiError, ApiResult};
 use crate::files;
+use crate::kinds::{CollectionInfo, Counts, NewTypesNotice, OtherDraft, Scopes};
 use crate::pair::{self, PairHost};
 use crate::plugin::{PluginRegistry, SystemRegistry};
 use crate::quick;
 use crate::settings::{Settings, SettingsPatch};
 use crate::shell::Shell;
 use crate::sync::{self, Driver, SyncHost, SyncStatus, Transport};
+use crate::transfer::{self, TransferCounts};
+use crate::wipe::{Eraser, HelloKey, SystemHello};
+use keylet_ext_host::{BridgeCore, ExtStore, ServerConfig, ServerHandle, UsageStore};
+use keylet_ffi::{
+    self as core, DeviceMetaRecord, ExportFormat, KdfClass, KeyletError, KeyletVault,
+    PendingImport, SyncReportRecord,
+};
+use keylet_pair::code::WordCode;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tuck_ext_host::{BridgeCore, ExtStore, ServerConfig, ServerHandle, UsageStore};
-use tuck_ffi::{
-    self as core, DeviceMetaRecord, ExportFormat, KdfClass, PendingImport, TuckError, TuckVault,
-};
-use tuck_pair::code::WordCode;
 use zeroize::Zeroizing;
 
 /// The browser extension's fixed ID (same file the extension build and `keylet-nm` read).
@@ -81,16 +87,22 @@ fn unix_secs() -> u64 {
 }
 
 struct Ext {
-    core: BridgeCore<VaultSlot, HubUi>,
+    core: ExtCore,
     server: Option<ServerHandle>,
 }
 
 struct Pending {
     import: Arc<PendingImport>,
     skipped: u32,
+    /// What the file held, by kind, when it was read (the sentence after the commit uses it).
+    counts: TransferCounts,
 }
 
-/// Where the app keeps things. `vault_file` is `<dir>/vault.tuckdb` unless `--vault-path` (debug).
+/// A fresh check of the person (Windows Hello): `Ok(true)` verified, `Ok(false)` cancelled or
+/// failed, `Err` when there is no Hello. Replaced in tests.
+pub type Verifier = Arc<dyn Fn(&str, Option<isize>) -> keylet_platform::Result<bool> + Send + Sync>;
+
+/// Where the app keeps things. `vault_file` is `<dir>/vault.keyletdb` unless `--vault-path` (debug).
 #[derive(Debug, Clone)]
 pub struct Paths {
     pub vault_file: PathBuf,
@@ -99,6 +111,9 @@ pub struct Paths {
     pub settings_file: PathBuf,
     /// The sync server address (`sync.json`, next to the settings).
     pub sync_file: PathBuf,
+    /// The favicon cache's folder. It lives in the app's cache folder, so a remote wipe needs to
+    /// be told where (`with_icons_dir`).
+    pub icons_dir: PathBuf,
 }
 
 impl Paths {
@@ -108,10 +123,17 @@ impl Paths {
             .map_or_else(|| PathBuf::from("."), Path::to_path_buf);
         Self {
             vault_file,
-            dir,
             settings_file: config_dir.join("settings.json"),
             sync_file: config_dir.join("sync.json"),
+            icons_dir: dir.join("site-icons"),
+            dir,
         }
+    }
+
+    /// Where the favicon cache is kept (the app's cache folder).
+    pub fn with_icons_dir(mut self, dir: PathBuf) -> Self {
+        self.icons_dir = dir;
+        self
     }
 }
 
@@ -126,12 +148,30 @@ struct Inner {
     next_import: AtomicU64,
     /// Unix ms of the last command that needed the vault; the idle lock reads it.
     last_activity: AtomicI64,
+    /// Unix ms of the last unlock: the clock of the "Stay unlocked 1/4/8 hours" choices.
+    unlocked_at: AtomicI64,
     nm: Mutex<Option<Vec<NmBrowser>>>,
     sync: Mutex<Option<Arc<Driver>>>,
     pair: Mutex<Option<Arc<pair::Session>>>,
     plugin: Mutex<Arc<dyn PluginRegistry>>,
     /// One push of passkey metadata to Windows at a time.
     plugin_sync: Mutex<()>,
+    /// The fresh check before an SSH private key is copied (ADR 0011 section 11).
+    verifier: Arc<Mutex<Verifier>>,
+    /// The Agent Bridge (ADR 0009): `keylet-agent` connections, prompts and grants.
+    agents: Agents,
+    /// What deletes this device's files, keys and Hello credential when it is removed (ADR 0008).
+    eraser: Arc<Eraser>,
+    /// This device was removed and erased itself: every command answers `device_removed` until
+    /// `removal_ack`.
+    wiped: AtomicBool,
+    /// "Locked from <device> at <time>", until the next unlock.
+    remote_lock: Mutex<Option<RemoteLockNotice>>,
+    /// The master password between the two steps of the upgraded vault's Recovery Kit (ADR 0013
+    /// V6), until commit, cancel or lock.
+    chain_kit_pw: Mutex<Option<Zeroizing<String>>>,
+    /// A joiner's post-quantum seeds, under a pending name until the vault id is known.
+    pair_pq: Mutex<Option<Arc<crate::pqkeys::DesktopPqKeyStore>>>,
 }
 
 #[derive(Clone)]
@@ -139,12 +179,26 @@ pub struct AppState(Arc<Inner>);
 
 impl AppState {
     pub fn new(paths: Paths, shell: Arc<dyn Shell>) -> Self {
+        Self::with_hello(paths, shell, Arc::new(SystemHello))
+    }
+
+    /// `new`, with another Windows Hello key store (tests).
+    pub fn with_hello(paths: Paths, shell: Arc<dyn Shell>, hello: Arc<dyn HelloKey>) -> Self {
         let settings = Settings::load(&paths.settings_file);
+        let eraser = Arc::new(Eraser::new(
+            paths.dir.clone(),
+            paths.icons_dir.clone(),
+            hello,
+        ));
         let hub = Arc::new(Hub::new(
             Arc::clone(&shell),
             Arc::new(Clip::default()),
             settings.clipboard_clear_seconds,
         ));
+        let verifier: Arc<Mutex<Verifier>> = Arc::new(Mutex::new(Arc::new(|message, hwnd| {
+            keylet_platform::quick::verify_user(message, hwnd)
+        })));
+        let agents = Agents::new(Arc::clone(&hub), Arc::clone(&shell), Arc::clone(&verifier));
         let state = Self(Arc::new(Inner {
             paths,
             slot: Arc::new(VaultSlot::default()),
@@ -155,11 +209,25 @@ impl AppState {
             imports: Mutex::new(HashMap::new()),
             next_import: AtomicU64::new(1),
             last_activity: AtomicI64::new(now_ms()),
+            unlocked_at: AtomicI64::new(now_ms()),
             nm: Mutex::new(None),
             sync: Mutex::new(None),
             pair: Mutex::new(None),
             plugin: Mutex::new(Arc::new(SystemRegistry)),
             plugin_sync: Mutex::new(()),
+            verifier,
+            agents,
+            eraser,
+            wiped: AtomicBool::new(false),
+            remote_lock: Mutex::new(None),
+            chain_kit_pw: Mutex::new(None),
+            pair_pq: Mutex::new(None),
+        }));
+        // The agent bridge reaches the vault the way the commands do: the file is opened on first use.
+        let weak = Arc::downgrade(&state.0);
+        state.0.agents.set_vault_provider(Arc::new(move || {
+            let s = Self(weak.upgrade()?);
+            s.handle().ok().flatten()
         }));
         // Logins and passkeys the extension writes sync and reach Windows' passkey list too.
         let weak = Arc::downgrade(&state.0);
@@ -178,8 +246,18 @@ impl AppState {
         &self.0.shell
     }
 
+    /// The favicon cache's folder.
+    pub fn icons_dir(&self) -> &Path {
+        &self.0.paths.icons_dir
+    }
+
     pub fn hub(&self) -> &Arc<Hub> {
         &self.0.hub
+    }
+
+    /// The Agent Bridge (Settings > Agents, the approval prompts).
+    pub fn agents(&self) -> &Agents {
+        &self.0.agents
     }
 
     pub fn settings(&self) -> Settings {
@@ -197,25 +275,49 @@ impl AppState {
     // ------------------------------------------------------------ vault handle
 
     /// The vault handle, opening the file on first use. `None` when there is no vault yet.
-    fn handle(&self) -> ApiResult<Option<Arc<TuckVault>>> {
+    fn handle(&self) -> ApiResult<Option<Arc<KeyletVault>>> {
         if let Some(v) = self.0.slot.handle() {
             return Ok(Some(v));
         }
         if !self.0.paths.vault_file.is_file() {
             return Ok(None);
         }
-        let v = TuckVault::open(self.0.paths.vault_file.to_string_lossy().into_owned())?;
-        self.0.slot.set(Arc::clone(&v));
+        let v = KeyletVault::open(self.0.paths.vault_file.to_string_lossy().into_owned())?;
+        self.install(Arc::clone(&v));
         Ok(Some(v))
     }
 
-    fn handle_or_no_vault(&self) -> ApiResult<Arc<TuckVault>> {
+    /// Puts a vault handle in the shared slot, with the wipe executor set: a device that was
+    /// removed erases itself at its next unlock or sync round (ADR 0008 section 3).
+    fn install(&self, v: Arc<KeyletVault>) {
+        let eraser: Arc<dyn core::WipeExecutor> = self.0.eraser.clone();
+        let _ = v.set_wipe_executor(eraser);
+        // This device's post-quantum seeds (ADR 0013 C10), before any unlock.
+        if let Ok(id) = v.vault_id() {
+            let _ = v.set_key_store(self.key_store_for(&id));
+        }
+        self.0.slot.set(v);
+    }
+
+    fn handle_or_no_vault(&self) -> ApiResult<Arc<KeyletVault>> {
         self.handle()?
             .ok_or_else(|| ApiError::new("no_vault", "There is no vault yet."))
     }
 
+    /// What the site-icon cache keys come from: this vault's id and its unlock secret. `None` while
+    /// locked. (Not activity: icons loading in the background must not hold the idle lock off.)
+    pub fn icon_key(&self) -> Option<(String, Zeroizing<[u8; 32]>)> {
+        let v = self.handle().ok().flatten()?;
+        if !v.is_unlocked() {
+            return None;
+        }
+        let secret = Zeroizing::new(v.unlock_secret().ok()?);
+        let key: [u8; 32] = secret.as_slice().try_into().ok()?;
+        Some((v.vault_id().ok()?, Zeroizing::new(key)))
+    }
+
     /// The vault, which must be unlocked. Counts as activity for the idle lock.
-    fn open_vault(&self) -> ApiResult<Arc<TuckVault>> {
+    fn open_vault(&self) -> ApiResult<Arc<KeyletVault>> {
         let v = self.handle()?.ok_or_else(ApiError::locked)?;
         if !v.is_unlocked() {
             return Err(ApiError::locked());
@@ -230,6 +332,8 @@ impl AppState {
 
     fn unlocked_event(&self) {
         self.touch();
+        self.0.unlocked_at.store(now_ms(), Ordering::Relaxed);
+        *self.0.remote_lock.lock().unwrap_or_else(|e| e.into_inner()) = None;
         self.sync_passkeys_async();
         self.invalidate_sync();
         self.kick_sync();
@@ -248,23 +352,40 @@ impl AppState {
     // ------------------------------------------------------------ vault commands
 
     pub fn status(&self) -> ApiResult<VaultStatus> {
+        let none = |state| VaultStatus {
+            state,
+            vault_id: None,
+            quick: Vec::new(),
+            quick_needs_password: false,
+            keyring_warning: false,
+            remote_lock: None,
+        };
+        if self.0.wiped.load(Ordering::SeqCst) {
+            return Ok(none(VaultState::Removed));
+        }
         let Some(v) = self.handle()? else {
-            return Ok(VaultStatus {
-                state: VaultState::None,
-                vault_id: None,
-                quick: Vec::new(),
-                keyring_warning: false,
-            });
+            return Ok(none(VaultState::None));
         };
         let id = v.vault_id()?;
-        let quick = files::enabled_quick(&self.0.paths.dir, &id);
+        let enabled = files::enabled_quick(&self.0.paths.dir, &id);
+        // "Require master password after restart": the methods stay turned on but are not offered.
+        let wait = !enabled.is_empty() && !self.quick_allowed(&id);
+        let quick = if wait { Vec::new() } else { enabled };
         Ok(VaultStatus {
+            quick_needs_password: wait,
             state: if v.is_unlocked() {
                 VaultState::Unlocked
             } else {
                 VaultState::Locked
             },
             keyring_warning: files::device_keys_in_file(&self.0.paths.dir, &id),
+            remote_lock: self
+                .0
+                .remote_lock
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone()
+                .filter(|_| !v.is_unlocked()),
             vault_id: Some(id),
             quick,
         })
@@ -282,7 +403,7 @@ impl AppState {
         let id = core::new_vault_id()?;
         // The keys are saved first, so a crash never leaves a vault whose keys were lost (ADR 0003).
         let keys = self.device_keys(&id)?;
-        let v = TuckVault::create(
+        let v = KeyletVault::create(
             self.0.paths.vault_file.to_string_lossy().into_owned(),
             (*password).clone(),
             kdf_class(),
@@ -293,7 +414,8 @@ impl AppState {
         let kit = v
             .take_recovery_kit()
             .ok_or_else(|| ApiError::internal("No Recovery Key was made."))?;
-        self.0.slot.set(v);
+        self.install(v);
+        self.note_password_unlock(&id);
         self.unlocked_event();
         Ok(RecoveryKit {
             key: kit,
@@ -304,22 +426,52 @@ impl AppState {
 
     pub fn unlock(&self, password: String) -> ApiResult<VaultStatus> {
         let password = Zeroizing::new(password);
+        self.refuse_when_wiped()?;
         let v = self.handle_or_no_vault()?;
         let keys = self.device_keys(&v.vault_id()?)?;
         let was = v.is_unlocked();
-        v.unlock((*password).clone(), keys.to_vec())?;
+        v.unlock((*password).clone(), keys.to_vec())
+            .map_err(|e| self.unlock_failed(&v, e))?;
+        self.note_password_unlock(&v.vault_id()?);
         if !was {
             self.unlocked_event();
         }
         self.status()
     }
 
+    /// Whether Windows Hello and Windows sign-in may be offered now. With "Require master password
+    /// after restart" on, only while the computer has not restarted since the master password was
+    /// last typed (ADR 0005 section 8); it fails closed when either boot time is unknown.
+    fn quick_allowed(&self, vault_id: &str) -> bool {
+        if !self.settings().require_master_after_restart {
+            return true;
+        }
+        crate::boot::same_boot(
+            files::password_boot(&self.0.paths.dir, vault_id),
+            crate::boot::boot_time_ms(now_ms()),
+        )
+    }
+
+    /// The master password was just typed correctly: remember which boot of the computer that was.
+    /// Recorded whatever the setting says, so turning it on later doesn't force a first prompt.
+    fn note_password_unlock(&self, vault_id: &str) {
+        if let Some(boot) = crate::boot::boot_time_ms(now_ms()) {
+            let _ = files::set_password_boot(&self.0.paths.dir, vault_id, boot);
+        }
+    }
+
     pub fn unlock_quick(&self, method: QuickMethodId) -> ApiResult<VaultStatus> {
+        self.refuse_when_wiped()?;
         let v = self.handle_or_no_vault()?;
         let id = v.vault_id()?;
         let dir = &self.0.paths.dir;
         if !files::enabled_quick(dir, &id).contains(&method) {
             return Err(ApiError::unsupported("Quick unlock is not turned on."));
+        }
+        if !self.quick_allowed(&id) {
+            return Err(ApiError::unsupported(
+                "Windows restarted. Type your master password once, then quick unlock works again.",
+            ));
         }
         let hwnd = self.0.shell.main_hwnd();
         let luk = match quick::unlock(method, dir, &id, hwnd) {
@@ -334,12 +486,12 @@ impl AppState {
         let was = v.is_unlocked();
         match v.unlock_with_secret(luk.to_vec(), keys.to_vec()) {
             Ok(()) => {}
-            Err(TuckError::WrongPassword) => {
+            Err(KeyletError::WrongPassword) => {
                 // The password changed since: every wrap is stale (ADR 0005).
                 self.wipe_quick(&id);
-                return Err(TuckError::WrongPassword.into());
+                return Err(KeyletError::WrongPassword.into());
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(self.unlock_failed(&v, e)),
         }
         if !was {
             self.unlocked_event();
@@ -351,8 +503,16 @@ impl AppState {
     pub fn lock(&self) -> ApiResult<()> {
         self.invalidate_sync();
         self.cancel_pair();
+        self.chain_kit_cancel();
         if let Some(v) = self.0.slot.handle() {
             v.lock()?;
+            // Whatever sheet was open is gone with the lock; a lock that waited for it is now
+            // done, and the unlock screen says who asked for it.
+            if let Ok(Some(rec)) = v.set_admin_sheet_open(false) {
+                *self.0.remote_lock.lock().unwrap_or_else(|e| e.into_inner()) =
+                    Some(RemoteLockNotice::from_core(&rec));
+                let _ = v.take_remote_lock();
+            }
         }
         self.0
             .imports
@@ -368,6 +528,8 @@ impl AppState {
         {
             ext.core.lock_changed(true);
         }
+        // Every agent grant ends with the lock (ADR 0009 section 3).
+        self.0.agents.locked();
         self.0.shell.emit("vault-locked", serde_json::Value::Null);
         Ok(())
     }
@@ -384,12 +546,15 @@ impl AppState {
     pub fn recover(&self, recovery_key: String, new_password: String) -> ApiResult<VaultStatus> {
         let key = Zeroizing::new(recovery_key);
         let new = Zeroizing::new(new_password);
+        self.refuse_when_wiped()?;
         let v = self.handle_or_no_vault()?;
         let id = v.vault_id()?;
         let keys = self.device_keys(&id)?;
-        v.recover((*key).clone(), (*new).clone(), keys.to_vec())?;
+        v.recover((*key).clone(), (*new).clone(), keys.to_vec())
+            .map_err(|e| self.unlock_failed(&v, e))?;
         // A new password makes every old wrap stale.
         self.wipe_quick(&id);
+        self.note_password_unlock(&id);
         self.unlocked_event();
         self.status()
     }
@@ -403,46 +568,91 @@ impl AppState {
         let v = self.open_vault()?;
         v.change_password((*current).clone(), (*next).clone())?;
         self.wipe_quick(&v.vault_id()?);
+        self.note_password_unlock(&v.vault_id()?);
         self.kick_sync();
         Ok(())
     }
 
-    pub fn recovery_kit(&self, password: String) -> ApiResult<RecoveryKit> {
+    /// Whether this vault has a Recovery Key at all (a vault from before recovery existed has none).
+    pub fn has_recovery(&self) -> ApiResult<bool> {
+        Ok(self.handle_or_no_vault()?.has_recovery())
+    }
+
+    /// Step 1 of "Make a new Recovery Kit" (round 8 #37): makes a new key and keeps it in memory
+    /// only. Nothing is written, so the current kit keeps working until `recovery_commit`. The key
+    /// is returned once for the screen and is never stored (CRYPTO §7.1). Needs the master password.
+    pub fn recovery_begin(&self, password: String) -> ApiResult<RecoveryKit> {
         let password = Zeroizing::new(password);
         let v = self.open_vault()?;
-        let kit = v.begin_recovery_rotation(Some((*password).clone()))?;
-        v.commit_recovery_rotation()?;
+        let kit = Zeroizing::new(v.begin_recovery_rotation(Some((*password).clone()))?);
         Ok(RecoveryKit {
-            key: kit,
+            key: (*kit).clone(),
             vault_id: v.vault_id()?,
             created_at: dto::iso8601(dto::now_secs()),
         })
+    }
+
+    /// Step 2, once the person has saved the new key: only now does the old kit stop working.
+    pub fn recovery_commit(&self) -> ApiResult<()> {
+        self.open_vault()?.commit_recovery_rotation()?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    /// Drops the pending key (cancel, close, lock): the current kit is untouched.
+    pub fn recovery_cancel(&self) -> ApiResult<()> {
+        if let Some(v) = self.handle()?.filter(|v| v.is_unlocked()) {
+            v.cancel_recovery_rotation()?;
+        }
+        Ok(())
     }
 
     pub fn verify_password(&self, password: String) -> ApiResult<bool> {
         let password = Zeroizing::new(password);
         match self.open_vault()?.verify_password((*password).clone()) {
             Ok(ok) => Ok(ok),
-            Err(TuckError::WrongPassword) => Ok(false),
+            Err(KeyletError::WrongPassword) => Ok(false),
             Err(e) => Err(e.into()),
         }
     }
 
     // ------------------------------------------------------------ items
 
-    fn passkey_flag(v: &TuckVault, id: &str) -> bool {
+    fn passkey_flag(v: &KeyletVault, id: &str) -> bool {
         v.get(id.to_owned()).is_ok_and(|r| r.passkey.is_some())
     }
 
-    fn summaries(v: &TuckVault, rows: &[core::ItemSummary]) -> Vec<ItemSummary> {
+    fn summaries(v: &KeyletVault, rows: &[core::ItemSummary]) -> Vec<ItemSummary> {
         rows.iter()
-            .map(|r| ItemSummary::from_core(r, Self::passkey_flag(v, &r.id)))
+            .map(|r| {
+                let passkey = r.kind == core::ItemKind::Login && Self::passkey_flag(v, &r.id);
+                ItemSummary::from_core(r, passkey)
+            })
             .collect()
     }
 
+    /// Whether `r` belongs in a list narrowed to a kind and/or one collection.
+    fn in_scope(r: &core::ItemSummary, kind: Option<ItemKind>, collection: Option<&str>) -> bool {
+        kind.is_none_or(|k| ItemKind::from_core(r.kind) == k)
+            && collection.is_none_or(|c| r.collections.iter().any(|x| x == c))
+    }
+
+    /// Every kind, newest first.
     pub fn list(
         &self,
         trashed: bool,
+        cursor: Option<String>,
+        limit: Option<u32>,
+    ) -> ApiResult<Page<ItemSummary>> {
+        self.list_in(trashed, None, None, cursor, limit)
+    }
+
+    /// The list of one sidebar entry: a kind (None = All Items) and/or one collection.
+    pub fn list_in(
+        &self,
+        trashed: bool,
+        kind: Option<ItemKind>,
+        collection: Option<String>,
         cursor: Option<String>,
         limit: Option<u32>,
     ) -> ApiResult<Page<ItemSummary>> {
@@ -450,7 +660,7 @@ impl AppState {
         let mut rows: Vec<core::ItemSummary> = v
             .list()?
             .into_iter()
-            .filter(|r| r.trashed == trashed)
+            .filter(|r| r.trashed == trashed && Self::in_scope(r, kind, collection.as_deref()))
             .collect();
         rows.sort_by(|a, b| {
             b.modified_ms
@@ -472,28 +682,56 @@ impl AppState {
         })
     }
 
+    /// Search over every kind, inside the sidebar entry the person is in. The core decides what
+    /// matches: titles, logins' sites and users, identities' names, card holders, SSH comments
+    /// and secure note bodies, never a secret field (ADR 0011 section 6).
     pub fn search(&self, query: String, limit: Option<u32>) -> ApiResult<Vec<ItemSummary>> {
+        self.search_in(query, None, None, limit)
+    }
+
+    pub fn search_in(
+        &self,
+        query: String,
+        kind: Option<ItemKind>,
+        collection: Option<String>,
+        limit: Option<u32>,
+    ) -> ApiResult<Vec<ItemSummary>> {
         let v = self.open_vault()?;
         let limit = limit.map_or(DEFAULT_PAGE, |l| (l as usize).clamp(1, MAX_PAGE));
         let rows: Vec<_> = v
             .search(query)?
             .into_iter()
-            .filter(|r| !r.trashed)
+            .filter(|r| !r.trashed && Self::in_scope(r, kind, collection.as_deref()))
             .take(limit)
             .collect();
         Ok(Self::summaries(&v, &rows))
     }
 
+    /// The detail of any kind. A card's number, an identity's ID numbers and an SSH key's private
+    /// half are flags only: `reveal_field` and `copy_field` read them.
+    fn detail_of(v: &KeyletVault, id: &str) -> ApiResult<ItemDetail> {
+        let id = id.to_owned();
+        Ok(match v.item_kind(id.clone())? {
+            core::ItemKind::Login => {
+                ItemDetail::from_record(&v.get(id.clone())?).in_collections(v.item_collections(id)?)
+            }
+            core::ItemKind::Note => ItemDetail::from_note(&v.get_note(id)?),
+            core::ItemKind::Card => ItemDetail::from_card(&v.get_card(id)?),
+            core::ItemKind::Identity => ItemDetail::from_identity(&v.get_identity(id)?),
+            core::ItemKind::SshKey => ItemDetail::from_ssh(&v.get_ssh_key(id)?),
+        })
+    }
+
     pub fn get_item(&self, id: String) -> ApiResult<ItemDetail> {
-        let r = self.open_vault()?.get(id)?;
-        Ok(ItemDetail::from_record(&r))
+        let v = self.open_vault()?;
+        Self::detail_of(&v, &id)
     }
 
     pub fn add_item(&self, draft: ItemDraft) -> ApiResult<ItemDetail> {
         let v = self.open_vault()?;
         let id = v.add(draft.into_input(None))?;
         self.kick_sync();
-        Ok(ItemDetail::from_record(&v.get(id)?))
+        Self::detail_of(&v, &id)
     }
 
     pub fn update_item(&self, id: String, draft: ItemDraft) -> ApiResult<ItemDetail> {
@@ -501,7 +739,263 @@ impl AppState {
         let base = v.get(id.clone())?;
         v.update(id.clone(), draft.into_input(Some(&base)))?;
         self.passkeys_changed();
-        Ok(ItemDetail::from_record(&v.get(id)?))
+        Self::detail_of(&v, &id)
+    }
+
+    /// A new secure note, card, identity or SSH key (the key is made by `ssh_key_generate` or
+    /// `ssh_key_import`; a bare SSH draft is `bad_request`).
+    pub fn add_other(&self, draft: OtherDraft) -> ApiResult<ItemDetail> {
+        let v = self.open_vault()?;
+        let id = match draft {
+            OtherDraft::Note(d) => v.add_note(d.into_input(None))?,
+            OtherDraft::Card(d) => v.add_card(d.into_input(None))?,
+            OtherDraft::Identity(d) => v.add_identity(d.into_input(None))?,
+            OtherDraft::SshKey(_) => {
+                return Err(ApiError::bad_request(
+                    "Generate a key or import one to make an SSH key.",
+                ));
+            }
+        };
+        self.kick_sync();
+        Self::detail_of(&v, &id)
+    }
+
+    /// Saves the edits of a secure note, card, identity or SSH key (its title, notes, star and
+    /// comment: the key never changes). Omitted text fields keep their value.
+    pub fn update_other(&self, id: String, draft: OtherDraft) -> ApiResult<ItemDetail> {
+        let v = self.open_vault()?;
+        match draft {
+            OtherDraft::Note(d) => {
+                let input = d.into_input(Some(&v.get_note(id.clone())?));
+                v.update_note(id.clone(), input)?;
+            }
+            OtherDraft::Card(d) => {
+                let input = d.into_input(Some(&v.get_card(id.clone())?));
+                v.update_card(id.clone(), input)?;
+            }
+            OtherDraft::Identity(d) => {
+                let input = d.into_input(Some(&v.get_identity(id.clone())?));
+                v.update_identity(id.clone(), input)?;
+            }
+            OtherDraft::SshKey(d) => {
+                let base = v.get_ssh_key(id.clone())?;
+                v.update_ssh_key(
+                    id.clone(),
+                    d.title.trim().to_owned(),
+                    d.notes.unwrap_or(base.notes),
+                    d.favorite.unwrap_or(base.favorite),
+                    d.comment,
+                )?;
+            }
+        }
+        self.kick_sync();
+        Self::detail_of(&v, &id)
+    }
+
+    /// Makes an ed25519 key in the core. `comment` is published wherever the public key goes;
+    /// it defaults to the title.
+    pub fn ssh_key_generate(
+        &self,
+        title: String,
+        comment: Option<String>,
+    ) -> ApiResult<ItemDetail> {
+        let v = self.open_vault()?;
+        let comment = comment
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty());
+        let id = v.ssh_key_generate(title.trim().to_owned(), comment)?;
+        self.kick_sync();
+        Self::detail_of(&v, &id)
+    }
+
+    /// Imports an OpenSSH private key the person pasted or picked. A protected key needs its
+    /// passphrase (`ssh_passphrase_required`, `ssh_wrong_passphrase`); neither it nor the key is
+    /// kept anywhere but the vault.
+    pub fn ssh_key_import(
+        &self,
+        title: String,
+        private_key: String,
+        passphrase: Option<String>,
+        comment: Option<String>,
+    ) -> ApiResult<ItemDetail> {
+        let v = self.open_vault()?;
+        let comment = comment
+            .map(|c| c.trim().to_owned())
+            .filter(|c| !c.is_empty());
+        let passphrase = passphrase.filter(|p| !p.is_empty());
+        let id = v.ssh_key_import(title.trim().to_owned(), private_key, passphrase, comment)?;
+        self.kick_sync();
+        Self::detail_of(&v, &id)
+    }
+
+    /// Copies an SSH private key in Rust, after a fresh check of the person: Windows Hello, or the
+    /// master password when none is given and Hello isn't available (`password_required`). The key
+    /// never reaches the page, and a refused check reads nothing from the vault (ADR 0011 section 11).
+    pub fn ssh_private_copy(&self, id: String, password: Option<String>) -> ApiResult<()> {
+        let v = self.open_vault()?;
+        if v.item_kind(id.clone())? != core::ItemKind::SshKey {
+            return Err(ApiError::bad_request("That isn't an SSH key."));
+        }
+        let pem = match password.filter(|p| !p.is_empty()) {
+            // The core checks the password with the same throttle as an unlock.
+            Some(p) => Zeroizing::new(v.ssh_key_private(id, p)?),
+            None => {
+                let verify = self
+                    .0
+                    .verifier
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone();
+                match verify("Copy this SSH private key", self.0.shell.main_hwnd()) {
+                    // The core can't see this check: nothing else may call the unchecked read.
+                    Ok(true) => Zeroizing::new(v.ssh_key_private_after_local_auth(id)?),
+                    Ok(false) => return Err(ApiError::new("cancelled", "Cancelled.")),
+                    Err(_) => {
+                        return Err(ApiError::new(
+                            "password_required",
+                            "Windows Hello isn't available. Enter your master password.",
+                        ));
+                    }
+                }
+            }
+        };
+        self.0.hub.copy(&pem);
+        Ok(())
+    }
+
+    /// Replaces the fresh-check step (tests).
+    pub fn set_verifier(&self, verifier: Verifier) {
+        *self.0.verifier.lock().unwrap_or_else(|e| e.into_inner()) = verifier;
+    }
+
+    // ------------------------------------------------------------ collections (ADR 0011 section 5)
+
+    /// The sidebar in one answer: counts for every entry and the collections in order.
+    pub fn scopes(&self) -> ApiResult<Scopes> {
+        let v = self.open_vault()?;
+        let mut c = Counts::default();
+        for r in v.list()? {
+            if r.trashed {
+                c.trash += 1;
+                continue;
+            }
+            c.all += 1;
+            match r.kind {
+                core::ItemKind::Login => {
+                    c.login += 1;
+                    c.codes += u32::from(r.has_totp);
+                }
+                core::ItemKind::Note => c.note += 1,
+                core::ItemKind::Card => c.card += 1,
+                core::ItemKind::Identity => c.identity += 1,
+                core::ItemKind::SshKey => c.ssh_key += 1,
+            }
+        }
+        let collections: Vec<CollectionInfo> = v
+            .collections()?
+            .iter()
+            .map(CollectionInfo::from_core)
+            .collect();
+        c.trash += u32::try_from(collections.iter().filter(|x| x.trashed).count()).unwrap_or(0);
+        Ok(Scopes {
+            counts: c,
+            collections,
+        })
+    }
+
+    fn collection_info(v: &KeyletVault, id: &str) -> ApiResult<CollectionInfo> {
+        v.collections()?
+            .iter()
+            .find(|c| c.id == id)
+            .map(CollectionInfo::from_core)
+            .ok_or_else(ApiError::not_found)
+    }
+
+    /// A new collection at the end of the sidebar. `icon` and `color` are keys of the fixed Keylet
+    /// sets ("" = the default).
+    pub fn collection_create(
+        &self,
+        name: String,
+        icon: String,
+        color: String,
+    ) -> ApiResult<CollectionInfo> {
+        let v = self.open_vault()?;
+        let id = v.create_collection(name.trim().to_owned(), icon, color)?;
+        self.kick_sync();
+        Self::collection_info(&v, &id)
+    }
+
+    pub fn collection_update(
+        &self,
+        id: String,
+        name: String,
+        icon: String,
+        color: String,
+    ) -> ApiResult<CollectionInfo> {
+        let v = self.open_vault()?;
+        v.update_collection(id.clone(), name.trim().to_owned(), icon, color)?;
+        self.kick_sync();
+        Self::collection_info(&v, &id)
+    }
+
+    /// Moves a collection to just after `after` (a collection id), or to the top when none.
+    pub fn collection_move(&self, id: String, after: Option<String>) -> ApiResult<()> {
+        self.open_vault()?.move_collection(id, after)?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    /// To the Trash; its items are not touched.
+    pub fn collection_trash(&self, id: String) -> ApiResult<()> {
+        self.open_vault()?.trash_collection(id)?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    pub fn collection_restore(&self, id: String) -> ApiResult<()> {
+        self.open_vault()?.restore_collection(id)?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    pub fn collection_delete_forever(&self, id: String) -> ApiResult<()> {
+        self.open_vault()?.delete_collection_forever(id)?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    /// "Add to…", the chips in a detail and a drop on a collection: adds every item to every
+    /// collection of `add` and removes it from every one of `remove`. Returns how many items changed.
+    pub fn set_collections(
+        &self,
+        item_ids: Vec<String>,
+        add: Vec<String>,
+        remove: Vec<String>,
+    ) -> ApiResult<u32> {
+        let v = self.open_vault()?;
+        let n = v.set_collections(item_ids, add, remove)?;
+        if n > 0 {
+            self.kick_sync();
+        }
+        Ok(n)
+    }
+
+    /// The one-time notice after the first note, card, identity, SSH key or collection is made:
+    /// other devices may not show them yet. `None` once it has been shown, and while this is the
+    /// vault's only device (asked again on the next new kind). Returning it counts as shown.
+    pub fn new_types_notice(&self) -> ApiResult<Option<NewTypesNotice>> {
+        let v = self.open_vault()?;
+        if self.settings().new_types_notice_shown {
+            return Ok(None);
+        }
+        let Some(notice) = NewTypesNotice::make(&v.devices()?) else {
+            return Ok(None);
+        };
+        self.settings_set(&SettingsPatch {
+            new_types_notice_shown: Some(true),
+            ..Default::default()
+        })?;
+        Ok(Some(notice))
     }
 
     pub fn trash(&self, id: String) -> ApiResult<()> {
@@ -516,41 +1010,218 @@ impl AppState {
         Ok(())
     }
 
-    pub fn delete_forever(&self, id: String) -> ApiResult<()> {
-        self.open_vault()?.delete_forever(id)?;
+    /// "Delete forever" needs the master password (ADR 0010 R2); a wrong one counts toward the same
+    /// back-off as unlocking.
+    pub fn delete_forever(&self, id: String, password: String) -> ApiResult<()> {
+        let password = Zeroizing::new(password);
+        self.open_vault()?.delete_forever(id, (*password).clone())?;
         self.passkeys_changed();
         Ok(())
     }
 
-    pub fn empty_trash(&self) -> ApiResult<u32> {
+    /// Items need the master password (one check for all of them); a Trash that holds only
+    /// collections does not.
+    pub fn empty_trash(&self, password: Option<String>) -> ApiResult<u32> {
+        let password = password.map(Zeroizing::new);
         let v = self.open_vault()?;
+        let ids: Vec<String> = v
+            .list()?
+            .into_iter()
+            .filter(|r| r.trashed)
+            .map(|r| r.id)
+            .collect();
         let mut n = 0;
-        for r in v.list()?.into_iter().filter(|r| r.trashed) {
-            v.delete_forever(r.id)?;
+        if !ids.is_empty() {
+            let Some(password) = password else {
+                return Err(ApiError::bad_request(
+                    "Enter your master password to delete items for good.",
+                ));
+            };
+            n += ids.len() as u32;
+            v.delete_forever_many(ids, (*password).clone())?;
+        }
+        // Collections in the Trash go too; their items were never touched.
+        for c in v
+            .collections()?
+            .into_iter()
+            .filter(|c| c.trashed_ms.is_some())
+        {
+            v.delete_collection_forever(c.id)?;
             n += 1;
         }
         self.passkeys_changed();
         Ok(n)
     }
 
+    /// Moves each item to the Trash (bulk selection). Returns how many moved; the first failure
+    /// stops with that error, and the ones before it stay trashed.
+    pub fn trash_many(&self, ids: Vec<String>) -> ApiResult<u32> {
+        let v = self.open_vault()?;
+        let mut n = 0;
+        let result = ids.into_iter().try_for_each(|id| {
+            v.trash(id)?;
+            n += 1;
+            Ok::<(), ApiError>(())
+        });
+        if n > 0 {
+            self.passkeys_changed();
+        }
+        result.map(|()| n)
+    }
+
+    /// Writes the favourite flag of one item of any kind, leaving every other field as it is.
+    fn set_favorite(v: &KeyletVault, id: &str, on: bool) -> ApiResult<()> {
+        let id = id.to_owned();
+        match v.item_kind(id.clone())? {
+            core::ItemKind::Login => {
+                let base = v.get(id.clone())?;
+                if base.favorite != on {
+                    let draft = ItemDraft {
+                        title: base.title.clone(),
+                        favorite: Some(on),
+                        ..ItemDraft::default()
+                    };
+                    v.update(id, draft.into_input(Some(&base)))?;
+                }
+            }
+            core::ItemKind::Note => {
+                let b = v.get_note(id.clone())?;
+                if b.favorite != on {
+                    v.update_note(
+                        id,
+                        core::NoteInput {
+                            title: b.title,
+                            body: b.body,
+                            favorite: on,
+                        },
+                    )?;
+                }
+            }
+            core::ItemKind::Card => {
+                let b = v.get_card(id.clone())?;
+                if b.favorite != on {
+                    v.update_card(
+                        id,
+                        core::CardInput {
+                            title: b.title,
+                            holder: b.holder,
+                            brand: b.brand,
+                            number: b.number,
+                            expiry_month: b.expiry_month,
+                            expiry_year: b.expiry_year,
+                            code: b.code,
+                            notes: b.notes,
+                            favorite: on,
+                        },
+                    )?;
+                }
+            }
+            core::ItemKind::Identity => {
+                let b = v.get_identity(id.clone())?;
+                if b.favorite != on {
+                    v.update_identity(
+                        id,
+                        core::IdentityInput {
+                            title: b.title,
+                            name_title: b.name_title,
+                            first_name: b.first_name,
+                            middle_name: b.middle_name,
+                            last_name: b.last_name,
+                            address1: b.address1,
+                            address2: b.address2,
+                            address3: b.address3,
+                            city: b.city,
+                            region: b.region,
+                            postal_code: b.postal_code,
+                            country: b.country,
+                            email: b.email,
+                            phone: b.phone,
+                            company: b.company,
+                            username: b.username,
+                            national_id: b.national_id,
+                            passport: b.passport,
+                            license: b.license,
+                            notes: b.notes,
+                            favorite: on,
+                        },
+                    )?;
+                }
+            }
+            core::ItemKind::SshKey => {
+                let b = v.get_ssh_key(id.clone())?;
+                if b.favorite != on {
+                    v.update_ssh_key(id, b.title, b.notes, on, None)?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Stars (or un-stars) each item (bulk selection, and the star in a detail). Only the
+    /// favourite flag changes.
+    pub fn favorite_many(&self, ids: Vec<String>, on: bool) -> ApiResult<u32> {
+        let v = self.open_vault()?;
+        let mut n = 0;
+        let result = ids.into_iter().try_for_each(|id| {
+            Self::set_favorite(&v, &id, on)?;
+            n += 1;
+            Ok::<(), ApiError>(())
+        });
+        if n > 0 {
+            self.kick_sync();
+        }
+        result.map(|()| n)
+    }
+
+    /// "Save account history" (ADR 0010 B): one setting for the whole vault, synced to every device.
+    pub fn account_history(&self) -> ApiResult<bool> {
+        Ok(self.open_vault()?.account_history_enabled()?)
+    }
+
+    /// Turns "Save account history" on or off; returns what is now in force. A read-only device
+    /// can't change it (`denied`).
+    pub fn set_account_history(&self, on: bool) -> ApiResult<bool> {
+        let v = self.open_vault()?;
+        v.set_account_history(on)?;
+        self.kick_sync();
+        Ok(v.account_history_enabled()?)
+    }
+
     /// The text of one field. Empty is `bad_request`. For `totp` this is the current code.
     fn field_value(
-        v: &TuckVault,
+        v: &KeyletVault,
         id: &str,
         field: Field,
         reveal: bool,
     ) -> ApiResult<Zeroizing<String>> {
-        let r = v.get(id.to_owned())?;
-        let value = match field {
-            Field::Username => r.username.clone(),
-            Field::Password => r.password.clone(),
-            Field::Url => r.urls.first().cloned().unwrap_or_default(),
-            Field::Notes => r.notes.clone(),
-            Field::Totp if reveal => r.totp.clone().unwrap_or_default(),
-            Field::Totp => v
-                .totp(id.to_owned(), unix_secs())?
-                .map(|c| c.code)
-                .unwrap_or_default(),
+        let wrong = || ApiError::bad_request("That item doesn't have that field.");
+        let id_owned = id.to_owned();
+        let value = match (v.item_kind(id_owned.clone())?, field) {
+            (core::ItemKind::Login, _) => {
+                let r = v.get(id_owned)?;
+                match field {
+                    Field::Username => r.username.clone(),
+                    Field::Password => r.password.clone(),
+                    Field::Url => r.urls.first().cloned().unwrap_or_default(),
+                    Field::Notes => r.notes.clone(),
+                    Field::Totp if reveal => r.totp.clone().unwrap_or_default(),
+                    Field::Totp => v
+                        .totp(id.to_owned(), unix_secs())?
+                        .map(|c| c.code)
+                        .unwrap_or_default(),
+                    _ => return Err(wrong()),
+                }
+            }
+            (core::ItemKind::Note, Field::Body | Field::Notes) => v.get_note(id_owned)?.body,
+            (core::ItemKind::Card, Field::CardNumber) => v.get_card(id_owned)?.number,
+            (core::ItemKind::Card, Field::CardCode) => v.get_card(id_owned)?.code,
+            (core::ItemKind::Card, Field::Notes) => v.get_card(id_owned)?.notes,
+            (core::ItemKind::Identity, Field::NationalId) => v.get_identity(id_owned)?.national_id,
+            (core::ItemKind::Identity, Field::Passport) => v.get_identity(id_owned)?.passport,
+            (core::ItemKind::Identity, Field::License) => v.get_identity(id_owned)?.license,
+            (core::ItemKind::Identity, Field::Notes) => v.get_identity(id_owned)?.notes,
+            (core::ItemKind::SshKey, Field::Notes) => v.get_ssh_key(id_owned)?.notes,
+            _ => return Err(wrong()),
         };
         let value = Zeroizing::new(value);
         if value.is_empty() {
@@ -583,6 +1254,143 @@ impl AppState {
         Ok(Self::field_value(&v, &id, field, true)?.to_string())
     }
 
+    // ------------------------------------------------------------ account history (#35)
+
+    /// The History card of a login: past values (secrets stay here until asked for), the vault's
+    /// "Save account history" setting, and whether this device may restore a value.
+    pub fn item_history(&self, id: String) -> ApiResult<ItemHistory> {
+        let v = self.open_vault()?;
+        let entries = v.item_history(id)?;
+        Ok(ItemHistory {
+            enabled: v.account_history_enabled()?,
+            can_restore: v.can_edit(),
+            rows: entries.iter().map(HistoryRow::from_core).collect(),
+        })
+    }
+
+    fn history_entry(v: &KeyletVault, id: &str, key: &str) -> ApiResult<core::HistoryEntryRecord> {
+        v.item_history(id.to_owned())?
+            .into_iter()
+            .find(|e| HistoryRow::key_of(e) == key)
+            .ok_or_else(|| ApiError::new("not_found", "That earlier value isn't there anymore."))
+    }
+
+    /// An earlier value in clear, for the eye button.
+    pub fn history_reveal(&self, id: String, key: String) -> ApiResult<String> {
+        let v = self.open_vault()?;
+        let e = Self::history_entry(&v, &id, &key)?;
+        Ok(e.value.clone())
+    }
+
+    /// Copies an earlier value in Rust (history-excluded, auto-cleared).
+    pub fn history_copy(&self, id: String, key: String) -> ApiResult<()> {
+        let v = self.open_vault()?;
+        let e = Self::history_entry(&v, &id, &key)?;
+        let value = Zeroizing::new(e.value.clone());
+        if value.is_empty() {
+            return Err(ApiError::bad_request("That field was empty."));
+        }
+        self.0.hub.copy(&value);
+        Ok(())
+    }
+
+    /// Writes an earlier value back as the current one: an ordinary edit, so the value it
+    /// replaces becomes history in turn (ADR 0003 §4).
+    pub fn history_restore(&self, id: String, key: String) -> ApiResult<ItemDetail> {
+        let v = self.open_vault()?;
+        let e = Self::history_entry(&v, &id, &key)?;
+        let base = v.get(id.clone())?;
+        let mut input = core::LoginInput {
+            title: base.title.clone(),
+            username: base.username.clone(),
+            password: base.password.clone(),
+            urls: base.urls.clone(),
+            notes: base.notes.clone(),
+            totp: base.totp.clone(),
+            favorite: base.favorite,
+        };
+        match e.field {
+            core::HistoryFieldRecord::Title => input.title = e.value.clone(),
+            core::HistoryFieldRecord::Username => input.username = e.value.clone(),
+            core::HistoryFieldRecord::Password => input.password = e.value.clone(),
+            core::HistoryFieldRecord::Urls => {
+                input.urls = e
+                    .value
+                    .lines()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(str::to_owned)
+                    .collect();
+            }
+            core::HistoryFieldRecord::Notes => input.notes = e.value.clone(),
+            core::HistoryFieldRecord::Totp => {
+                input.totp = Some(e.value.clone()).filter(|t| !t.trim().is_empty());
+            }
+        }
+        v.update(id.clone(), input)?;
+        self.passkeys_changed();
+        Ok(ItemDetail::from_record(&v.get(id)?))
+    }
+
+    // ------------------------------------------------------------ generator history (#26)
+
+    /// The values this device remembers, newest first. The values stay in Rust.
+    pub fn generator_history(&self) -> ApiResult<Vec<GeneratorRow>> {
+        Ok(self
+            .open_vault()?
+            .generator_history()?
+            .into_iter()
+            .map(|e| GeneratorRow {
+                at_ms: e.at_ms,
+                kind: match e.kind {
+                    core::GeneratorKindRecord::Password => GeneratorKind::Password,
+                    core::GeneratorKindRecord::Passphrase => GeneratorKind::Passphrase,
+                },
+            })
+            .collect())
+    }
+
+    fn generator_value(v: &KeyletVault, at_ms: i64) -> ApiResult<Zeroizing<String>> {
+        v.generator_history()?
+            .into_iter()
+            .find(|e| e.at_ms == at_ms)
+            .map(|e| Zeroizing::new(e.value.clone()))
+            .ok_or_else(|| ApiError::new("not_found", "That value isn't in the history anymore."))
+    }
+
+    pub fn generator_reveal(&self, at_ms: i64) -> ApiResult<String> {
+        let v = self.open_vault()?;
+        Ok(Self::generator_value(&v, at_ms)?.to_string())
+    }
+
+    pub fn generator_copy(&self, at_ms: i64) -> ApiResult<()> {
+        let v = self.open_vault()?;
+        let value = Self::generator_value(&v, at_ms)?;
+        self.0.hub.copy(&value);
+        Ok(())
+    }
+
+    /// Remembers a value the person copied from the generator or saved from Generate. Never
+    /// called for a slider tick or a new roll. Not synced.
+    pub fn generator_record(&self, value: &str, kind: GeneratorKind) -> ApiResult<()> {
+        if value.is_empty() || value.len() > 4096 {
+            return Ok(());
+        }
+        self.open_vault()?.record_generated(
+            value.to_owned(),
+            match kind {
+                GeneratorKind::Password => core::GeneratorKindRecord::Password,
+                GeneratorKind::Passphrase => core::GeneratorKindRecord::Passphrase,
+            },
+        )?;
+        Ok(())
+    }
+
+    pub fn generator_clear(&self) -> ApiResult<()> {
+        self.open_vault()?.clear_generator_history()?;
+        Ok(())
+    }
+
     pub fn totp_codes(&self, ids: Option<Vec<String>>) -> ApiResult<Vec<TotpCode>> {
         let v = self.open_vault()?;
         let rows: Vec<core::ItemSummary> = match ids {
@@ -591,6 +1399,9 @@ impl AppState {
                 .filter_map(|id| v.get(id.clone()).ok().map(|r| (id, r)))
                 .map(|(id, r)| core::ItemSummary {
                     id,
+                    kind: core::ItemKind::Login,
+                    subtitle: r.username.clone(),
+                    collections: Vec::new(),
                     title: r.title,
                     primary_host: r.urls.first().and_then(|u| crate::dto::host_of(u)),
                     username: r.username,
@@ -600,7 +1411,11 @@ impl AppState {
                     trashed: r.trashed_ms.is_some(),
                 })
                 .collect(),
-            None => v.list()?.into_iter().filter(|r| !r.trashed).collect(),
+            None => v
+                .list()?
+                .into_iter()
+                .filter(|r| r.kind == core::ItemKind::Login && !r.trashed)
+                .collect(),
         };
         let now = unix_secs();
         Ok(rows
@@ -636,7 +1451,7 @@ impl AppState {
 
     // ------------------------------------------------------------ import / export
 
-    /// `password` opens an encrypted `.tuck` archive or a password-protected Bitwarden file. Without
+    /// `password` opens an encrypted `.keylet` archive or a password-protected Bitwarden file. Without
     /// it those fail `archive_password_required`; a wrong one fails `archive_wrong_password`, which
     /// is a different code from `wrong_password` so the UI never treats it as an unlock attempt.
     pub fn import_begin(&self, path: String, password: Option<String>) -> ApiResult<ImportPreview> {
@@ -648,12 +1463,23 @@ impl AppState {
             "import-{}",
             self.0.next_import.fetch_add(1, Ordering::Relaxed)
         );
+        let counts = TransferCounts {
+            logins: pending.login_count(),
+            passkeys: pending.passkey_count(),
+            notes: pending.note_count(),
+            cards: pending.card_count(),
+            identities: pending.identity_count(),
+            ssh_keys: pending.ssh_key_count(),
+            collections: pending.collection_count(),
+        };
         let preview = ImportPreview {
             import_id: id.clone(),
             source: dto::format_name(pending.format()).to_owned(),
-            count: pending.login_count(),
+            count: counts.logins,
             duplicates: 0,
-            warnings: dto::skip_warnings(&skipped),
+            warnings: transfer::skip_notes(&skipped),
+            counts,
+            summary: counts.sentence(),
         };
         let mut g = self.0.imports.lock().unwrap_or_else(|e| e.into_inner());
         for old in g.drain() {
@@ -664,6 +1490,7 @@ impl AppState {
             Pending {
                 import: pending,
                 skipped: dto::skip_total(&skipped),
+                counts,
             },
         );
         Ok(preview)
@@ -680,17 +1507,22 @@ impl AppState {
             .ok_or_else(ApiError::not_found)?;
         let r = v.import_commit(p.import)?;
         self.passkeys_changed();
+        self.kick_sync();
         Ok(ImportResult {
             added: r.added,
             skipped: p.skipped,
             duplicates: r.duplicates_skipped,
+            other_added: r.other_items_added,
+            collections_added: r.collections_added,
+            summary: transfer::added(&r, &p.counts),
+            notes: transfer::added_notes(&r),
         })
     }
 
     /// Re-authenticates with the master password. The format follows the extension:
-    /// `.json` Bitwarden JSON, `.tuck` an encrypted archive (the master password is its password),
+    /// `.json` Bitwarden JSON, `.keylet` an encrypted archive (the master password is its password),
     /// anything else CSV.
-    pub fn export(&self, path: String, password: String) -> ApiResult<u32> {
+    pub fn export(&self, path: String, password: String) -> ApiResult<ExportReport> {
         let password = Zeroizing::new(password);
         let v = self.open_vault()?;
         let ext = Path::new(&path)
@@ -699,11 +1531,15 @@ impl AppState {
             .map(str::to_ascii_lowercase);
         let (format, export_pw) = match ext.as_deref() {
             Some("json") => (ExportFormat::BitwardenJson, None),
-            Some("tuck") => (ExportFormat::TuckArchive, Some((*password).clone())),
+            Some("keylet") => (ExportFormat::KeyletArchive, Some((*password).clone())),
             _ => (ExportFormat::Csv, None),
         };
         let s = v.export_to_file(path, format, (*password).clone(), export_pw)?;
-        Ok(s.logins)
+        Ok(ExportReport {
+            count: s.logins + s.notes + s.cards + s.identities + s.ssh_keys,
+            summary: transfer::exported(&s),
+            left_out: transfer::left_out(&s),
+        })
     }
 
     // ------------------------------------------------------------ quick unlock
@@ -734,9 +1570,10 @@ impl AppState {
         }
         let v = self.open_vault()?;
         if !v.verify_password((*password).clone())? {
-            return Err(TuckError::WrongPassword.into());
+            return Err(KeyletError::WrongPassword.into());
         }
         let id = v.vault_id()?;
+        self.note_password_unlock(&id); // the password was just checked
         let secret = Zeroizing::new(v.unlock_secret()?);
         let luk: Zeroizing<[u8; 32]> = Zeroizing::new(
             secret
@@ -795,6 +1632,12 @@ impl AppState {
     /// not inside an async task. A failure (the socket is taken, say) leaves the app running
     /// without the bridge.
     pub fn start_ext(&self) {
+        self.start_ext_in(None);
+    }
+
+    /// `start_ext` on the sockets of `namespace` (DEBUG builds only: tests run beside a real
+    /// Keylet). The agent bridge listens on its own pipe next to the extension's.
+    pub fn start_ext_in(&self, namespace: Option<&str>) {
         let ui = Arc::new(HubUi(Arc::clone(&self.0.hub)));
         let store = ExtStore::new(&self.0.paths.dir);
         let usage = Arc::new(UsageStore::open(self.0.paths.dir.join("ext-usage.json")));
@@ -805,9 +1648,10 @@ impl AppState {
             env!("CARGO_PKG_VERSION"),
         )
         .with_usage(usage);
-        let server = match ext_server_config() {
+        core.set_preferences(self.settings().extension_prefs());
+        let server = match ext_server_config(namespace) {
             Ok(cfg) => {
-                tauri::async_runtime::block_on(async { tuck_ext_host::start(core.clone(), cfg) })
+                tauri::async_runtime::block_on(async { keylet_ext_host::start(core.clone(), cfg) })
                     .map_err(|e| eprintln!("keylet: extension bridge is off: {e}"))
                     .ok()
             }
@@ -816,10 +1660,26 @@ impl AppState {
                 None
             }
         };
+        // The agent bridge shares the extension's channel for the browser half of a fill.
+        self.0.agents.start(namespace, core.clone());
         *self.0.ext.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ext { core, server });
     }
 
+    /// Tells the extension's sessions that Settings > Autofill changed (they ask `prefs` again).
+    fn push_extension_prefs(&self, s: &Settings) {
+        if let Some(ext) = self
+            .0
+            .ext
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            ext.core.set_preferences(s.extension_prefs());
+        }
+    }
+
     pub fn stop_ext(&self) {
+        self.0.agents.stop();
         let ext = self.0.ext.lock().unwrap_or_else(|e| e.into_inner()).take();
         if let Some(Ext {
             server: Some(s), ..
@@ -995,6 +1855,202 @@ impl AppState {
         Ok(())
     }
 
+    // ------------------------------------------------------------ lock all and remote wipe (ADR 0008)
+
+    /// "Lock all devices" (section 2): queues the request, sends it in a sync round now, and locks
+    /// this device too when `include_self`. No password. At most one per 30 seconds.
+    pub fn lock_all_devices(&self, include_self: bool) -> ApiResult<LockAllOutcome> {
+        let v = self.open_vault()?;
+        let said = |message: String| LockAllOutcome {
+            message,
+            locked_self: false,
+            recipients: 0,
+            unconfirmed: 0,
+            sent: false,
+        };
+        // This device locks after the round, not inside the core: a round already running when the
+        // request was queued may end before it sends it.
+        let queued = match v.lock_all_devices(false) {
+            Ok(q) => q,
+            Err(KeyletError::TooManyAttempts { retry_after_ms }) => {
+                let secs = retry_after_ms.div_ceil(1000).max(1);
+                let unit = if secs == 1 { "second" } else { "seconds" };
+                return Ok(said(format!(
+                    "You just locked all devices. Try again in {secs} {unit}."
+                )));
+            }
+            Err(KeyletError::ReadOnly) => {
+                return Ok(said(
+                    "This device can't lock the others: it isn't an active device of this vault."
+                        .to_owned(),
+                ));
+            }
+            Err(e) => return Err(e.into()),
+        };
+        let syncing = self.server().is_some();
+        let mut sent = false;
+        if syncing && let Some(d) = self.driver() {
+            // Waits for a round already running, then runs one that carries the request.
+            let before = now_ms();
+            let st = d.run_now();
+            sent = st.last_error.is_none() && st.last_synced_at.is_some_and(|t| t >= before);
+        }
+        let locked_self = include_self && self.is_unlocked();
+        if locked_self {
+            self.lock()?;
+        }
+        Ok(LockAllOutcome {
+            message: lock_all_summary(queued.recipients, queued.unconfirmed, sent, syncing),
+            locked_self,
+            recipients: queued.recipients,
+            unconfirmed: queued.unconfirmed,
+            sent,
+        })
+    }
+
+    /// An admin sheet (remove, wipe, change password) opened or closed. While one is open a remote
+    /// lock waits (review S3), so a thief's lock loop can't interrupt the owner removing their
+    /// device; closing it applies a waiting lock.
+    pub fn admin_sheet(&self, open: bool) -> ApiResult<()> {
+        let Some(v) = self.0.slot.handle() else {
+            return Ok(());
+        };
+        if let Some(rec) = v.set_admin_sheet_open(open)? {
+            self.after_remote_lock(&rec);
+        }
+        Ok(())
+    }
+
+    /// Another device locked this one (the core already dropped every key): clear a copied
+    /// secret, close the Pocket, end the extension sessions, and keep the notice for the unlock
+    /// screen.
+    fn after_remote_lock(&self, rec: &core::RemoteLockRecord) {
+        if let Some(v) = self.0.slot.handle() {
+            let _ = v.take_remote_lock();
+        }
+        self.0.hub.clear_clipboard();
+        self.0.shell.hide_pocket();
+        *self.0.remote_lock.lock().unwrap_or_else(|e| e.into_inner()) =
+            Some(RemoteLockNotice::from_core(rec));
+        let _ = self.lock();
+    }
+
+    /// Removes the devices `ids`, orders each to erase itself and rotates the vault key, in one
+    /// transaction (section 3). Needs the master password. This device can't be among them.
+    pub fn device_wipe(&self, ids: Vec<String>, password: String) -> ApiResult<()> {
+        let password = Zeroizing::new(password);
+        if ids.is_empty() {
+            return Err(ApiError::bad_request("Choose a device to remove."));
+        }
+        let ids = ids
+            .iter()
+            .map(|id| dto::unhex(id).filter(|b| b.len() == 16))
+            .collect::<Option<Vec<_>>>()
+            .ok_or_else(|| ApiError::bad_request("Bad device id."))?;
+        let v = self.open_vault()?;
+        if v.devices()?
+            .iter()
+            .any(|d| d.this_device && ids.contains(&d.id))
+        {
+            return Err(ApiError::bad_request(
+                "This device can't remove itself. Do it from another device.",
+            ));
+        }
+        v.wipe_devices(ids, (*password).clone())?;
+        self.kick_sync();
+        Ok(())
+    }
+
+    /// This device erased itself (the core's wipe ran): drop what is open, tell Windows, post the
+    /// signed `wiped` report and show the removed screen. Runs once. `retry` runs the platform half
+    /// again first, after it failed.
+    fn after_wipe(&self, retry: bool) {
+        if self.0.wiped.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        if retry
+            && let Some(v) = self.0.slot.handle()
+            && let Err(e) = v.wipe_this_device()
+        {
+            eprintln!("keylet: erasing this device did not finish: {e}");
+        }
+        self.invalidate_sync();
+        self.cancel_pair();
+        self.0
+            .imports
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
+        *self.0.remote_lock.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(ext) = self
+            .0
+            .ext
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
+            ext.core.lock_changed(true);
+        }
+        // The agents, their grants and connections belonged to the vault that was just erased.
+        self.0.agents.reset();
+        // Windows' own passkey list names this vault's sites and users: empty it.
+        if self.settings().windows_passkeys {
+            let s = self.clone();
+            std::thread::spawn(move || {
+                let _one = s.0.plugin_sync.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = s.plugin().sync(&[]);
+            });
+        }
+        self.post_wiped_report();
+        self.0.shell.emit("vault-locked", serde_json::Value::Null);
+        self.0.shell.emit("vault-removed", serde_json::Value::Null);
+    }
+
+    /// The signed `wiped` report goes to the sync server once, best effort: the answers don't
+    /// matter (section 3, step 4).
+    fn post_wiped_report(&self) {
+        let (Some(server), Some(v), Some(d)) = (self.server(), self.0.slot.handle(), self.driver())
+        else {
+            return;
+        };
+        std::thread::spawn(move || {
+            if let Ok(requests) = v.take_wiped_report(server) {
+                d.send_all(&requests);
+            }
+        });
+    }
+
+    /// Every command that would open a removed device's vault answers the same thing.
+    fn refuse_when_wiped(&self) -> ApiResult<()> {
+        if self.0.wiped.load(Ordering::SeqCst) {
+            return Err(ApiError::new(
+                "device_removed",
+                "This device was removed from the vault.",
+            ));
+        }
+        Ok(())
+    }
+
+    /// An unlock failed. If the core found a wipe order and erased this device, show it.
+    fn unlock_failed(&self, v: &KeyletVault, e: KeyletError) -> ApiError {
+        if matches!(e, KeyletError::DeviceRemoved) {
+            self.after_wipe(false);
+        } else if v.is_wiped() {
+            self.after_wipe(true);
+        }
+        e.into()
+    }
+
+    /// The removed screen's button: on to setting Keylet up again (a new vault, or joining one).
+    pub fn removal_ack(&self) -> ApiResult<()> {
+        if self.0.wiped.load(Ordering::SeqCst) {
+            self.0.slot.clear();
+            self.0.agents.reset();
+            self.0.wiped.store(false, Ordering::SeqCst);
+        }
+        Ok(())
+    }
+
     // ------------------------------------------------------------ pairing (6-word code, LAN)
 
     fn pair_host(&self) -> Arc<dyn PairHost> {
@@ -1005,6 +2061,7 @@ impl AppState {
         if let Some(s) = self.0.pair.lock().unwrap_or_else(|e| e.into_inner()).take() {
             s.cancel();
         }
+        self.discard_pair_seeds();
     }
 
     fn set_pair(&self, s: Arc<pair::Session>) {
@@ -1054,7 +2111,7 @@ impl AppState {
             .map_err(|_| ApiError::bad_request("Check the six words and try again."))?;
         self.cancel_pair();
         let keys = Zeroizing::new(core::generate_device_keys()?);
-        let record = core::joiner_record(keys.to_vec(), kdf_class(), Some(device_meta()))?;
+        let record = self.joiner_record(&keys)?;
         let session = pair::start_joiner(
             keys,
             record,
@@ -1111,7 +2168,7 @@ impl AppState {
             .take_artifacts(Duration::from_secs(60))
             .map_err(|e| ApiError::new("pair_failed", e.to_string()))?;
         if !core::welcome_check_password(welcome.clone(), password.to_owned())? {
-            return Err(TuckError::WrongPassword.into());
+            return Err(KeyletError::WrongPassword.into());
         }
         let id = dto::hex(&core::welcome_vault_id(welcome.clone())?);
         let keys = session
@@ -1121,23 +2178,49 @@ impl AppState {
         std::fs::create_dir_all(&self.0.paths.dir)?;
         keylet_platform::devkeys::save(&self.0.paths.dir, &id, &keys)
             .map_err(|_| ApiError::internal("The device keys could not be saved."))?;
-        let joined = TuckVault::join(
+        // The seeds `joiner_record` made; a pairing from before has none (a classic join).
+        let seeds = self.pair_pq().clone();
+        // ADR 0013 build note 3e-4: the seeds move under the vault id before the join, as the
+        // device keys are saved first, so a join never commits a vault whose seeds are stranded
+        // under the pending name. No vault exists yet, so seeds already under this id are an
+        // earlier membership's leftovers.
+        if let Some(s) = &seeds {
+            let _ = keylet_platform::pqkeys::delete(&self.0.paths.dir, &id);
+            if s.adopt(&id).is_err() {
+                let _ = keylet_platform::devkeys::delete(&self.0.paths.dir, &id);
+                self.discard_pair_seeds();
+                session.cancel();
+                return Err(ApiError::internal(
+                    "The post-quantum keys could not be saved. Pair again.",
+                ));
+            }
+        }
+        let store: Arc<dyn core::PqKeyStore> = match &seeds {
+            Some(s) => s.clone(),
+            None => self.key_store_for(&id),
+        };
+        // A Welcome from an upgraded vault makes a vault on its post-quantum chain (ADR 0013 V10).
+        let joined = KeyletVault::join_with_key_store(
             self.0.paths.vault_file.to_string_lossy().into_owned(),
             welcome,
             password.to_owned(),
             kdf_class(),
             keys.to_vec(),
             export,
+            store,
         );
         let v = match joined {
             Ok(v) => v,
             Err(e) => {
                 let _ = keylet_platform::devkeys::delete(&self.0.paths.dir, &id);
+                self.discard_pair_seeds();
                 session.cancel();
                 return Err(e.into());
             }
         };
-        self.0.slot.set(v);
+        // The seeds already live under the vault id (moved before the join).
+        self.pair_pq().take();
+        self.install(v);
         self.0.pair.lock().unwrap_or_else(|e| e.into_inner()).take();
         session.done();
         self.unlocked_event();
@@ -1190,7 +2273,7 @@ impl AppState {
     pub fn plugin_vault(
         &self,
         wait: Duration,
-    ) -> Result<Arc<TuckVault>, keylet_platform::win_passkey::ctap::CtapError> {
+    ) -> Result<Arc<KeyletVault>, keylet_platform::win_passkey::ctap::CtapError> {
         use keylet_platform::win_passkey::ctap::CtapError;
         let v = self
             .handle()
@@ -1218,6 +2301,31 @@ impl AppState {
 
     // ------------------------------------------------------------ browser manifests
 
+    /// Every supported browser: on this computer or not, helper registered or not, paired or not.
+    pub fn browsers(&self) -> Vec<crate::browsers::BrowserRow> {
+        crate::browsers::rows(
+            crate::browsers::host_path().as_deref(),
+            EXTENSION_ID.trim(),
+            &self.ext_list(),
+        )
+    }
+
+    /// Registers the helper for one browser, then lists them all again.
+    pub fn browser_install(&self, id: &str) -> ApiResult<Vec<crate::browsers::BrowserRow>> {
+        crate::browsers::install(
+            id,
+            crate::browsers::host_path().as_deref(),
+            EXTENSION_ID.trim(),
+        )?;
+        let _ = self.nm_install();
+        Ok(self.browsers())
+    }
+
+    /// Opens the extension's store page, or the browser's extensions page, in that browser.
+    pub fn browser_open(&self, id: &str, target: crate::browsers::Target) -> ApiResult<()> {
+        crate::browsers::open(id, target, EXTENSION_ID.trim())
+    }
+
     /// Writes the native-messaging manifests for the browsers that exist (idempotent).
     pub fn nm_install(&self) -> Vec<NmBrowser> {
         let rows = install_manifests();
@@ -1231,11 +2339,57 @@ impl AppState {
         cached.unwrap_or_else(|| self.nm_install())
     }
 
+    // ------------------------------------------------------------ closing to the tray
+
+    /// The person asked to close the full window. The first time, the page shows the "still running
+    /// in the tray" hint and calls [`Self::tray_hint_done`]; after that the window just hides.
+    /// Returns true when it was hidden now.
+    pub fn close_main(&self) -> bool {
+        if self.settings().tray_hint_shown {
+            self.0.shell.hide_main();
+            true
+        } else {
+            self.0.shell.emit("tray-hint", serde_json::Value::Null);
+            false
+        }
+    }
+
+    /// The hint was read: remember that, then hide the window.
+    pub fn tray_hint_done(&self) -> ApiResult<()> {
+        if !self.settings().tray_hint_shown {
+            self.settings_set(&SettingsPatch {
+                tray_hint_shown: Some(true),
+                ..Default::default()
+            })?;
+        }
+        self.0.shell.hide_main();
+        Ok(())
+    }
+
     // ------------------------------------------------------------ settings, idle, session
 
     pub fn settings_set(&self, patch: &SettingsPatch) -> ApiResult<Settings> {
         let old = self.settings();
         let new = old.patched(patch)?;
+        self.apply_settings(&old, new)
+    }
+
+    /// Adds a website to "Blocked websites" (the extension is told at once). `bad_request` with the
+    /// Mac's words when it isn't a website, is already covered, or the list is full.
+    pub fn blocked_site_add(&self, input: &str) -> ApiResult<Settings> {
+        let old = self.settings();
+        let new = old.with_blocked(input)?;
+        self.apply_settings(&old, new)
+    }
+
+    pub fn blocked_site_remove(&self, site: &str) -> ApiResult<Settings> {
+        let old = self.settings();
+        let new = old.without_blocked(site);
+        self.apply_settings(&old, new)
+    }
+
+    /// Carries out the difference between two settings, saves, and keeps the live parts in step.
+    fn apply_settings(&self, old: &Settings, new: Settings) -> ApiResult<Settings> {
         if new.shortcut != old.shortcut {
             crate::shell::parse_shortcut(&new.shortcut).map_err(ApiError::bad_request)?;
             self.0
@@ -1250,6 +2404,9 @@ impl AppState {
         if new.open_at_login != old.open_at_login {
             self.0.shell.set_autostart(new.open_at_login);
         }
+        if new.theme != old.theme {
+            self.0.shell.set_theme(new.theme);
+        }
         new.save(&self.0.paths.settings_file)?;
         self.0
             .hub
@@ -1259,24 +2416,47 @@ impl AppState {
         if new.windows_passkeys && !old.windows_passkeys {
             self.sync_passkeys_async();
         }
+        if new.extension_prefs() != old.extension_prefs() {
+            self.push_extension_prefs(&new);
+        }
         Ok(new)
     }
 
-    /// Called every few seconds: locks once the idle time passes the setting.
+    /// Called every few seconds. Applies "Stay unlocked" (round 8, #9):
+    /// - a fixed choice (1, 4 or 8 hours) locks that long after the unlock and nothing else does;
+    /// - "while I'm using this PC" locks after the idle time with no keyboard, mouse or vault use.
     pub fn idle_tick(&self) {
-        let mins = self.settings().auto_lock_minutes;
-        if mins == 0 || !self.is_unlocked() {
+        self.idle_tick_at(now_ms(), crate::idle::input_idle_ms());
+    }
+
+    /// [`Self::idle_tick`] with the clock and the system's input idle time given (for tests).
+    pub fn idle_tick_at(&self, now: i64, input_idle_ms: Option<i64>) {
+        if !self.is_unlocked() {
             return;
         }
-        let idle_ms = now_ms() - self.0.last_activity.load(Ordering::Relaxed);
-        if idle_ms >= i64::from(mins) * 60_000 {
+        let s = self.settings();
+        let due = if let Some(mins) = s.stay_unlocked.fixed_minutes() {
+            now - self.0.unlocked_at.load(Ordering::Relaxed) >= mins * 60_000
+        } else {
+            if s.auto_lock_minutes == 0 {
+                return;
+            }
+            // Using the PC counts, even if it is not Keylet that is being used.
+            let vault_idle = now - self.0.last_activity.load(Ordering::Relaxed);
+            let idle = input_idle_ms.map_or(vault_idle, |i| i.min(vault_idle));
+            idle >= i64::from(s.auto_lock_minutes) * 60_000
+        };
+        if due {
             let _ = self.lock();
         }
     }
 
-    /// The screen locked or the machine is going to sleep.
+    /// The screen locked (Win+L) or the machine is going to sleep. A fixed "Stay unlocked" choice
+    /// ignores it: that is what the person asked for, and the clock still ends it.
     pub fn session_lock(&self) {
-        if self.settings().lock_on_screen_lock && self.is_unlocked() {
+        let s = self.settings();
+        if s.lock_on_screen_lock && s.stay_unlocked.fixed_minutes().is_none() && self.is_unlocked()
+        {
             let _ = self.lock();
         }
     }
@@ -1286,7 +2466,7 @@ impl AppState {
 struct SyncHostImpl(Weak<Inner>);
 
 impl SyncHost for SyncHostImpl {
-    fn vault(&self) -> Option<Arc<TuckVault>> {
+    fn vault(&self) -> Option<Arc<KeyletVault>> {
         self.0.upgrade()?.slot.handle()
     }
     fn server(&self) -> Option<String> {
@@ -1302,6 +2482,55 @@ impl SyncHost for SyncHostImpl {
             i.shell.emit("sync-changed", serde_json::Value::Null);
         }
     }
+    fn round_ended(&self, report: Option<&SyncReportRecord>) {
+        let Some(i) = self.0.upgrade() else {
+            return;
+        };
+        let app = AppState(i);
+        let Some(v) = app.0.slot.handle() else {
+            return;
+        };
+        // This device was removed and the core erased it in the round. A round that ended with an
+        // error (no report) may have stopped in the platform half: run that again.
+        if v.is_wiped() {
+            app.after_wipe(report.is_none());
+            return;
+        }
+        let Some(r) = report else {
+            return;
+        };
+        // Another device locked this one. A lock that waits for an admin sheet leaves the vault
+        // unlocked: the sheet closing applies it (`admin_sheet`).
+        if let Some(from) = &r.locked_from
+            && !v.is_unlocked()
+        {
+            app.after_remote_lock(from);
+        } else if r.locked_self && !v.is_unlocked() {
+            let _ = app.lock();
+        }
+    }
+}
+
+/// The line under "Lock all devices" (the Mac's wording).
+pub fn lock_all_summary(recipients: u32, unconfirmed: u32, sent: bool, sync_on: bool) -> String {
+    if recipients + unconfirmed == 0 {
+        return "There are no other devices to lock.".to_owned();
+    }
+    if !sync_on {
+        return "Turn on sync to lock your other devices.".to_owned();
+    }
+    let mut text = if sent {
+        "Lock sent. Your other devices lock the next time they sync, within a minute when they're online."
+    } else {
+        "Lock queued. It goes out with the next sync."
+    }
+    .to_owned();
+    match unconfirmed {
+        0 => {}
+        1 => text.push_str(" 1 device can't receive it yet."),
+        n => text.push_str(&format!(" {n} devices can't receive it yet.")),
+    }
+    text
 }
 
 struct PairEmit(Arc<dyn Shell>);
@@ -1314,32 +2543,30 @@ impl PairHost for PairEmit {
     }
 }
 
-fn ext_server_config() -> std::io::Result<ServerConfig> {
+fn ext_server_config(namespace: Option<&str>) -> std::io::Result<ServerConfig> {
     Ok(ServerConfig {
-        name: tuck_ext_host::default_name(None)?,
+        name: keylet_ext_host::default_name(namespace)?,
         #[cfg(windows)]
-        user_sid: Some(tuck_ext_host::address::current_user_sid()?),
+        user_sid: Some(keylet_ext_host::address::current_user_sid()?),
         #[cfg(not(windows))]
         user_sid: None,
     })
 }
 
 fn install_manifests() -> Vec<NmBrowser> {
-    let host = std::env::current_exe().ok().and_then(|p| {
-        let name = if cfg!(windows) {
-            "keylet-nm.exe"
-        } else {
-            "keylet-nm"
-        };
-        p.parent().map(|d| d.join(name))
-    });
-    let Some(host) = host.filter(|h| h.is_file()) else {
+    let Some(host) = crate::browsers::host_path() else {
         return vec![NmBrowser {
             browser: "All browsers".into(),
             installed: false,
             detail: Some("The keylet-nm helper was not found next to Keylet.".into()),
         }];
     };
+    // Windows: only the browsers that are here get a registry key (round 8, #8).
+    #[cfg(windows)]
+    {
+        crate::browsers::install_detected(&host, EXTENSION_ID.trim())
+    }
+    #[cfg(not(windows))]
     match keylet_platform::nmhost::install(&host, EXTENSION_ID.trim()) {
         Ok(report) => report
             .browsers
@@ -1358,6 +2585,20 @@ fn install_manifests() -> Vec<NmBrowser> {
     }
 }
 
+mod cutover;
+
+#[cfg(test)]
+mod cutover_tests;
+
+#[cfg(test)]
+mod items_tests;
+
+#[cfg(test)]
+mod agents_tests;
+
+#[cfg(test)]
+mod wipe_tests;
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1374,6 +2615,8 @@ mod tests {
         fn show_main(&self) {}
         fn show_pocket(&self) {}
         fn hide_pocket(&self) {}
+        fn hide_main(&self) {}
+        fn set_theme(&self, _t: crate::settings::Theme) {}
         fn main_hwnd(&self) -> Option<isize> {
             None
         }
@@ -1390,7 +2633,7 @@ mod tests {
     fn state_with(shell: Arc<dyn Shell>) -> (tempfile::TempDir, AppState) {
         let dir = tempfile::tempdir().unwrap();
         let paths = Paths::new(
-            dir.path().join("vault").join("v.tuckdb"),
+            dir.path().join("vault").join("v.keyletdb"),
             &dir.path().join("cfg"),
         );
         (dir, AppState::new(paths, shell))
@@ -1471,7 +2714,7 @@ mod tests {
         );
         s.restore(a.summary.id.clone()).unwrap();
         s.trash(a.summary.id.clone()).unwrap();
-        assert_eq!(s.empty_trash().unwrap(), 1);
+        assert_eq!(s.empty_trash(Some("correct horse".into())).unwrap(), 1);
         assert_eq!(s.get_item(a.summary.id).unwrap_err().code, "not_found");
 
         // password checks
@@ -1500,9 +2743,33 @@ mod tests {
         s.lock().unwrap();
         assert!(s.unlock("first pass".into()).is_err());
         s.unlock("second pass".into()).unwrap();
-        let again = s.recovery_kit("second pass".into()).unwrap();
+        // A new kit is made in two steps: until it is committed the old one keeps working.
+        assert_eq!(
+            s.recovery_begin("nope".into()).unwrap_err().code,
+            "wrong_password"
+        );
+        let pending = s.recovery_begin("second pass".into()).unwrap();
+        assert_ne!(pending.key, kit.key);
+        s.recovery_cancel().unwrap();
+        assert!(
+            s.recovery_commit().is_err(),
+            "a cancelled kit can't be committed"
+        );
+        let again = s.recovery_begin("second pass".into()).unwrap();
+        s.recovery_commit().unwrap();
         assert_ne!(again.key, kit.key, "a new kit replaces the old one");
+        assert!(s.has_recovery().unwrap());
         s.lock().unwrap();
+        assert_eq!(
+            s.recover(kit.key, "x".into()).unwrap_err().code,
+            "bad_recovery_key",
+            "the old kit stops working at the commit"
+        );
+        assert_eq!(
+            s.recover(pending.key, "x".into()).unwrap_err().code,
+            "bad_recovery_key",
+            "a cancelled key never worked"
+        );
         let st = s.recover(again.key, "third pass".into()).unwrap();
         assert_eq!(st.state, VaultState::Unlocked);
         s.lock().unwrap();
@@ -1510,6 +2777,157 @@ mod tests {
             s.recover("bad".into(), "x".into()).unwrap_err().code,
             "bad_recovery_key"
         );
+    }
+
+    #[test]
+    fn a_pending_kit_is_dropped_by_a_lock_and_never_stored() {
+        let (_d, s) = state_with(Arc::new(NullShell));
+        let kit = s.create_vault("pending pass".into()).unwrap();
+        let pending = s.recovery_begin("pending pass".into()).unwrap();
+        s.lock().unwrap();
+        s.unlock("pending pass".into()).unwrap();
+        assert!(s.recovery_commit().is_err(), "nothing pending after a lock");
+        s.lock().unwrap();
+        // The first kit still opens the vault.
+        assert_eq!(
+            s.recover(pending.key, "x".into()).unwrap_err().code,
+            "bad_recovery_key"
+        );
+        assert!(s.recover(kit.key, "x".into()).is_ok());
+    }
+
+    #[test]
+    fn account_history_lists_reveals_and_restores() {
+        let (_d, s) = state_with(Arc::new(NullShell));
+        s.create_vault("history pass".into()).unwrap();
+        let item = s.add_item(draft("Site", "pw-one")).unwrap();
+        let id = item.summary.id.clone();
+        assert!(s.item_history(id.clone()).unwrap().rows.is_empty());
+        for pw in ["pw-two", "pw-three"] {
+            s.update_item(
+                id.clone(),
+                ItemDraft {
+                    title: "Site".into(),
+                    username: Some(format!("sam-{}", pw.len())),
+                    password: Some(pw.into()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        let h = s.item_history(id.clone()).unwrap();
+        assert!(h.enabled && h.can_restore);
+        let pws: Vec<_> = h
+            .rows
+            .iter()
+            .filter(|r| r.field == dto::HistoryField::Password)
+            .collect();
+        assert_eq!(pws.len(), 2);
+        assert!(
+            pws.iter()
+                .all(|r| r.secret && r.value.is_empty() && !r.empty)
+        );
+        let users: Vec<_> = h
+            .rows
+            .iter()
+            .filter(|r| r.field == dto::HistoryField::Username)
+            .collect();
+        assert_eq!(users.len(), 2);
+        assert!(
+            users
+                .iter()
+                .all(|r| !r.secret && r.value.starts_with("sam"))
+        );
+        assert!(h.rows.iter().all(|r| r.this_device));
+        // The page can only get a secret by asking for one value by its key.
+        let json = serde_json::to_string(&h).unwrap();
+        assert!(!json.contains("pw-one") && !json.contains("pw-two"));
+        let one = pws
+            .iter()
+            .find(|r| s.history_reveal(id.clone(), r.key.clone()).unwrap() == "pw-one")
+            .expect("pw-one is in the history");
+        assert_eq!(
+            s.history_reveal(id.clone(), "password:1:nobody".into())
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+        // Restore is an ordinary edit: the value it replaces joins the history.
+        let back = s.history_restore(id.clone(), one.key.clone()).unwrap();
+        assert!(back.has_password);
+        assert_eq!(
+            s.reveal_field(id.clone(), Field::Password).unwrap(),
+            "pw-one"
+        );
+        let after = s.item_history(id.clone()).unwrap();
+        let revealed: Vec<_> = after
+            .rows
+            .iter()
+            .filter(|r| r.field == dto::HistoryField::Password)
+            .map(|r| s.history_reveal(id.clone(), r.key.clone()).unwrap())
+            .collect();
+        assert!(revealed.contains(&"pw-three".to_owned()), "{revealed:?}");
+        // A username restores too, and the rest of the login is kept.
+        let user = after
+            .rows
+            .iter()
+            .find(|r| r.field == dto::HistoryField::Username && r.value == "sam")
+            .expect("the first username");
+        let d = s.history_restore(id.clone(), user.key.clone()).unwrap();
+        assert_eq!(d.username, "sam");
+        assert_eq!(
+            s.reveal_field(id.clone(), Field::Password).unwrap(),
+            "pw-one"
+        );
+        // A trashed login keeps its history.
+        s.trash(id.clone()).unwrap();
+        assert!(!s.item_history(id).unwrap().rows.is_empty());
+        assert_eq!(
+            s.item_history("00000000000000000000000000000000".into())
+                .unwrap_err()
+                .code,
+            "not_found"
+        );
+    }
+
+    #[test]
+    fn the_generator_history_keeps_fifty_and_clears() {
+        let (_d, s) = state_with(Arc::new(NullShell));
+        s.create_vault("generator pass".into()).unwrap();
+        assert!(s.generator_history().unwrap().is_empty());
+        s.generator_record("", GeneratorKind::Password).unwrap();
+        assert!(
+            s.generator_history().unwrap().is_empty(),
+            "empty is ignored"
+        );
+        for i in 0..55 {
+            s.generator_record(&format!("value-{i}"), GeneratorKind::Password)
+                .unwrap();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        s.generator_record("word-word-word", GeneratorKind::Passphrase)
+            .unwrap();
+        let h = s.generator_history().unwrap();
+        assert_eq!(h.len(), 50, "the core keeps the newest 50");
+        assert_eq!(h[0].kind, GeneratorKind::Passphrase);
+        assert_eq!(s.generator_reveal(h[0].at_ms).unwrap(), "word-word-word");
+        assert_eq!(s.generator_reveal(h[1].at_ms).unwrap(), "value-54");
+        assert!(
+            !serde_json::to_string(&h).unwrap().contains("value-54"),
+            "the list never carries a value"
+        );
+        // The same value again moves up instead of showing twice.
+        std::thread::sleep(Duration::from_millis(2));
+        s.generator_record("value-54", GeneratorKind::Password)
+            .unwrap();
+        let h = s.generator_history().unwrap();
+        assert_eq!(h.len(), 50);
+        assert_eq!(s.generator_reveal(h[0].at_ms).unwrap(), "value-54");
+        assert_eq!(s.generator_reveal(1).unwrap_err().code, "not_found");
+        s.generator_clear().unwrap();
+        assert!(s.generator_history().unwrap().is_empty());
+        s.lock().unwrap();
+        assert_eq!(s.generator_history().unwrap_err().code, "locked");
     }
 
     #[test]
@@ -1526,7 +2944,8 @@ mod tests {
         );
         assert_eq!(
             s.export(out.to_string_lossy().into(), "export pass".into())
-                .unwrap(),
+                .unwrap()
+                .count,
             1
         );
         assert_eq!(
@@ -1587,15 +3006,67 @@ mod tests {
             ..Default::default()
         })
         .unwrap();
-        s.idle_tick();
+        s.idle_tick_at(now_ms(), None);
         assert!(s.is_unlocked(), "not idle yet");
         s.0.last_activity
             .store(now_ms() - 61_000, Ordering::Relaxed);
-        s.idle_tick();
+        s.idle_tick_at(now_ms(), None);
         assert!(!s.is_unlocked());
         s.unlock("idle pass".into()).unwrap();
         s.session_lock();
         assert!(!s.is_unlocked());
+    }
+
+    #[test]
+    fn using_the_pc_keeps_the_vault_unlocked_and_fixed_choices_ignore_win_l() {
+        let (_d, s) = state_with(Arc::new(NullShell));
+        s.create_vault("stay pass".into()).unwrap();
+        s.settings_set(&SettingsPatch {
+            auto_lock_minutes: Some(5),
+            ..Default::default()
+        })
+        .unwrap();
+        let t0 = now_ms();
+        // No Keylet use for 6 minutes, but the person typed 10 seconds ago: still using the PC.
+        s.0.last_activity.store(t0 - 360_000, Ordering::Relaxed);
+        s.idle_tick_at(t0, Some(10_000));
+        assert!(s.is_unlocked(), "recent input anywhere keeps it unlocked");
+        // Nothing touched for 6 minutes anywhere: idle.
+        s.idle_tick_at(t0, Some(360_000));
+        assert!(!s.is_unlocked());
+
+        // 4 hours: Win+L and sleep do not lock, the idle minutes do not apply, the clock does.
+        s.unlock("stay pass".into()).unwrap();
+        s.settings_set(&SettingsPatch {
+            stay_unlocked: Some(crate::settings::StayUnlocked::Hours4),
+            ..Default::default()
+        })
+        .unwrap();
+        s.session_lock();
+        assert!(s.is_unlocked());
+        let t1 = now_ms();
+        s.idle_tick_at(t1 + 3 * 3_600_000, Some(3 * 3_600_000));
+        assert!(s.is_unlocked(), "3 hours of a 4 hour choice");
+        s.idle_tick_at(t1 + 4 * 3_600_000 + 1_000, Some(0));
+        assert!(!s.is_unlocked(), "the clock ends it even while typing");
+    }
+
+    #[test]
+    fn closing_the_window_hints_once_then_just_hides() {
+        let rec = Arc::new(Recorder::default());
+        let (_d, s) = state_with(rec.clone());
+        // First close: nothing is hidden yet; the page is asked to show the hint.
+        assert!(!s.close_main());
+        assert!(rec.0.lock().unwrap().iter().any(|e| e == "tray-hint"));
+        assert!(!s.settings().tray_hint_shown);
+        // The hint was read: remembered, and it survives a restart (the settings file).
+        s.tray_hint_done().unwrap();
+        assert!(s.settings().tray_hint_shown);
+        assert!(Settings::load(&s.0.paths.settings_file).tray_hint_shown);
+        // From then on a close just hides.
+        let before = rec.0.lock().unwrap().len();
+        assert!(s.close_main());
+        assert_eq!(rec.0.lock().unwrap().len(), before, "no second hint");
     }
 
     #[test]
@@ -1637,6 +3108,8 @@ mod tests {
         fn show_main(&self) {}
         fn show_pocket(&self) {}
         fn hide_pocket(&self) {}
+        fn hide_main(&self) {}
+        fn set_theme(&self, _t: crate::settings::Theme) {}
         fn main_hwnd(&self) -> Option<isize> {
             None
         }
@@ -1819,11 +3292,115 @@ mod tests {
         assert_eq!(titles, ["From A"]);
         assert_eq!(a.devices().unwrap().len(), 2);
         assert_eq!(b.devices().unwrap().len(), 2);
+        // The first new kind made on either PC warns about the other one, once (ADR 0011 section 7).
+        let notice = a
+            .new_types_notice()
+            .unwrap()
+            .expect("a second device is warned about");
+        assert!(
+            notice.message.contains("may not have updated Keylet"),
+            "{}",
+            notice.message
+        );
+        assert!(a.settings().new_types_notice_shown);
+        assert_eq!(a.new_types_notice().unwrap(), None, "only once");
+        assert!(b.new_types_notice().unwrap().is_some(), "it is kept per PC");
         assert_eq!(sb.pair_phase().unwrap().0, "done");
         assert_eq!(sa.pair_phase().unwrap().0, "done");
         // The joiner's vault opens again with the same keys.
         b.lock().unwrap();
         b.unlock("shared pass".into()).unwrap();
+    }
+
+    #[test]
+    fn a_device_pairs_onto_an_upgraded_vault() {
+        let sa = Arc::new(Collect::default());
+        let sb = Arc::new(Collect::default());
+        let (_da, a) = state_with(sa.clone());
+        let (_db, b) = state_with(sb.clone());
+        a.create_vault("chain pass".into()).unwrap();
+        a.add_item(draft("From A", "pw-a")).unwrap();
+        let p = a.upgrade_preview().unwrap();
+        assert!(p.blocked.is_none() && p.invitees.is_empty());
+        a.upgrade_start("chain pass".into(), p.invitees).unwrap();
+        // Leftovers of an earlier membership under this vault id on B (build note 3e-4: the
+        // joiner's seeds replace them before the join).
+        let a_id = a.status().unwrap().vault_id.unwrap();
+        std::fs::create_dir_all(&b.0.paths.dir).unwrap();
+        for slot in keylet_platform::pqkeys::Slot::ALL {
+            keylet_platform::pqkeys::store(&b.0.paths.dir, &a_id, slot, &[9; 32]).unwrap();
+        }
+
+        let (code, port) = a.pair_start_net(0).unwrap();
+        b.pair_join_net(&code, vec![([127, 0, 0, 1], port).into()])
+            .unwrap();
+        wait_for("both emoji screens", || {
+            sa.pair_phase().is_some_and(|(p, _)| p == "confirm")
+                && sb.pair_phase().is_some_and(|(p, _)| p == "confirm")
+        });
+        a.pair_confirm(true, "chain pass".into()).unwrap();
+        b.pair_confirm(true, "chain pass".into()).unwrap();
+        assert_eq!(b.status().unwrap().state, VaultState::Unlocked);
+
+        // A vault on the chain only, under seeds that moved from the pending name to the vault id.
+        let st = b.cutover_status().unwrap();
+        assert_eq!(st.phase, dto::ProtectionPhase::Upgraded);
+        assert!(st.has_device_keys);
+        let id = b.status().unwrap().vault_id.unwrap();
+        let dir = b.0.paths.dir.clone();
+        for slot in keylet_platform::pqkeys::Slot::ALL {
+            let seed = keylet_platform::pqkeys::load(&dir, &id, slot).unwrap();
+            assert!(seed.is_some_and(|s| *s != [9; 32]), "the joiner's own seeds");
+        }
+        let pending = std::fs::read_dir(&dir)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().contains("pending-"))
+            .count();
+        assert_eq!(pending, 0, "no pending seeds are left");
+        let titles: Vec<_> = b
+            .list(false, None, None)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|i| i.title)
+            .collect();
+        assert_eq!(titles, ["From A"]);
+        // The sponsor names the new device on the chain.
+        let rows = a.chain_devices().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().any(|d| !d.this_device && d.name.is_some()));
+        b.lock().unwrap();
+        b.unlock("chain pass".into()).unwrap();
+        assert_eq!(
+            b.cutover_status().unwrap().phase,
+            dto::ProtectionPhase::Upgraded
+        );
+    }
+
+    #[test]
+    fn a_cancelled_join_leaves_no_seeds() {
+        let (_da, a) = state_with(Arc::new(NullShell));
+        let (_db, b) = state_with(Arc::new(NullShell));
+        a.create_vault("cancel pass".into()).unwrap();
+        let (code, port) = a.pair_start_net(0).unwrap();
+        b.pair_join_net(&code, vec![([127, 0, 0, 1], port).into()])
+            .unwrap();
+        let seeds = || {
+            std::fs::read_dir(&b.0.paths.dir)
+                .map(|rd| {
+                    rd.flatten()
+                        .filter(|e| e.file_name().to_string_lossy().starts_with(".keylet-pq-"))
+                        .count()
+                })
+                .unwrap_or(0)
+        };
+        if crate::pqkeys::real() {
+            assert_eq!(seeds(), 2, "the joiner made its seeds for the record");
+        }
+        b.pair_cancel();
+        assert_eq!(seeds(), 0);
+        a.pair_cancel();
     }
 
     #[test]
@@ -2147,8 +3724,8 @@ mod tests {
 
         // Ask the sponsor's UDP responder for its TCP port, like a joiner would.
         let probe = {
-            let name = tuck_pair::code::lan_instance_name(&WordCode::parse(&code).unwrap());
-            [b"TUCKPAIR1".as_slice(), name.as_bytes()].concat()
+            let name = keylet_pair::code::lan_instance_name(&WordCode::parse(&code).unwrap());
+            [b"KEYLETPAIR1".as_slice(), name.as_bytes()].concat()
         };
         let udp = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
         udp.set_read_timeout(Some(std::time::Duration::from_secs(5)))
@@ -2186,5 +3763,57 @@ mod tests {
             sa.pair_phase().is_some_and(|(p, _)| p == "confirm")
                 && sb.pair_phase().is_some_and(|(p, _)| p == "confirm")
         });
+    }
+
+    /// ADR 0013 owner answer Q1: a pairing-v1 joiner reaches the handshake (its v1 probe is still
+    /// answered) and the v2 sponsor refuses it with the update message and no emoji.
+    #[test]
+    fn an_old_joiner_is_told_to_update() {
+        use keylet_pair::{Handshake, HelloFields};
+        use std::io::{Read, Write};
+        use std::net::{TcpStream, UdpSocket};
+        let frame = |s: &mut TcpStream, d: &[u8]| {
+            s.write_all(&(d.len() as u32).to_be_bytes()).unwrap();
+            s.write_all(d).unwrap();
+        };
+        let sa = Arc::new(Collect::default());
+        let (_da, a) = state_with(sa.clone());
+        a.create_vault("shared pass".into()).unwrap();
+        let (code, port) = a.pair_start_net(0).unwrap();
+        let code = WordCode::parse(&code).unwrap();
+        let probe = [
+            b"KEYLETPAIR1".as_slice(),
+            keylet_pair::code::lan_instance_name(&code).as_bytes(),
+        ]
+        .concat();
+        let udp = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        udp.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        udp.send_to(&probe, ("127.0.0.1", port)).unwrap();
+        let mut buf = [0u8; 128];
+        let (n, _) = udp.recv_from(&mut buf).unwrap();
+        let tcp_port = u16::from_be_bytes([buf[n - 2], buf[n - 1]]);
+
+        let keys = keylet_crypto::DeviceKeys::generate().unwrap();
+        let fields = HelloFields::from_keys(&keys, [7; 16], "Windows");
+        let (mut hs, msg1) = Handshake::scanner(code.prs(), false, &keys, fields).unwrap();
+        let mut c = TcpStream::connect(("127.0.0.1", tcp_port)).unwrap();
+        frame(&mut c, &msg1);
+        let mut len = [0u8; 4];
+        c.read_exact(&mut len).unwrap();
+        let mut msg2 = vec![0u8; u32::from_be_bytes(len) as usize];
+        c.read_exact(&mut msg2).unwrap();
+        let msg3 = hs.handle(&msg2).unwrap().remove(0);
+        let hello_v1 = hs.v1_hello_frame_for_tests().unwrap();
+        frame(&mut c, &msg3);
+        frame(&mut c, &hello_v1);
+        wait_for("the sponsor refuses", || {
+            sa.pair_phase().is_some_and(|(p, _)| p == "failed")
+        });
+        let (_, p) = sa.pair_phase().unwrap();
+        assert_eq!(
+            p["error"].as_str(),
+            Some("Update Keylet on the other device first.")
+        );
     }
 }

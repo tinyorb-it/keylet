@@ -5,7 +5,7 @@ edition = "2024"
 rust-version = "1.99"
 license = "GPL-3.0-only"
 publish = false
-description = "Keylet for Windows and Linux: the Tauri 2 shell (tray Pocket, window, commands over TuckVault, extension bridge)"
+description = "Keylet for Windows and Linux: the Tauri 2 shell (tray Pocket, window, commands over KeyletVault, extension bridge)"
 
 # Its own workspace: the core workspace must not depend on Tauri.
 [workspace]
@@ -30,31 +30,50 @@ tauri = { version = "=2.12.7", features = ["tray-icon", "image-png"] }
 tauri-plugin-single-instance = "=2.5.5"
 tauri-plugin-autostart = "=2.7.0"
 tauri-plugin-global-shortcut = "=2.4.1"
-tauri-plugin-positioner = { version = "=2.4.0", features = ["tray-icon"] }
 tauri-plugin-dialog = "=2.8.4"
 serde = { version = "=1.0.229", features = ["derive"] }
 serde_json = "=1.0.154"
-tokio = { version = "=1.54.1", features = ["rt", "sync", "time"] }
+tokio = { version = "=1.54.1", features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+# The Agent Bridge listens on its own owner-only pipe (ADR 0009); same version as keylet-ext-host.
+interprocess = { version = "=2.4.3", features = ["tokio"] }
 zeroize = "=1.9.1"
 thiserror = "=2.0.21"
-tuck-ffi = { path = "../../../core/tuck-ffi" }
-tuck-ext-host = { path = "../../../core/tuck-ext-host" }
+keylet-ffi = { path = "../../../core/keylet-ffi" }
+keylet-ext-host = { path = "../../../core/keylet-ext-host" }
+keylet-agent-host = { path = "../../../core/keylet-agent-host" }
 keylet-platform = { path = "../../../core/keylet-platform" }
-tuck-pair = { path = "../../../core/tuck-pair" }
-tuck-crypto = { path = "../../../core/tuck-crypto" }
+keylet-pair = { path = "../../../core/keylet-pair" }
+keylet-crypto = { path = "../../../core/keylet-crypto" }
 url = "=2.5.9"
 sha2 = "=0.11.1"
-tuck-sync = { path = "../../../core/tuck-sync" }
-# Sync transport (ADR 0007 section 9): rustls with the ring provider (no aws-lc, which needs cmake
-# and NASM on Windows) and the platform certificate verifier; no native-tls.
+hkdf = "=0.13.0"
+hmac = "=0.13.0"
+chacha20poly1305 = "=0.11.0"
+keylet-sync = { path = "../../../core/keylet-sync" }
+# Sync transport (ADR 0007 section 9, ADR 0013 section 4.5): rustls with the aws-lc-rs provider,
+# which has the hybrid X25519MLKEM768 group (ring has no ML-KEM), and the platform certificate
+# verifier; no native-tls. aws-lc-sys builds with the cc crate (no cmake) and, on Windows, a
+# prebuilt NASM. `tls12` stays only for the website-icon client (sites that still speak TLS 1.2
+# only); the sync client sets TLS 1.3 as its minimum, so it always offers the hybrid group.
 reqwest = { version = "=0.13.5", default-features = false, features = ["rustls-no-provider", "blocking"] }
-rustls = { version = "=0.23.46", default-features = false, features = ["ring", "std", "tls12"] }
+rustls = { version = "=0.23.46", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+aws-lc-rs = { version = "=1.19.0", default-features = false, features = ["aws-lc-sys", "prebuilt-nasm"] }
 
 [target.'cfg(windows)'.dependencies]
 window-vibrancy = "=0.8.1"
+winreg = "=0.56.0"
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_System_SystemInformation", "Win32_UI_Input_KeyboardAndMouse"] }
+# The Windows Hello key credential, deleted when this device is removed (ADR 0008), and the toast an
+# agent fill shows (ADR 0009). Same version as keylet-platform.
+windows = { version = "=0.62.2", features = ["Foundation", "Security_Credentials", "Data_Xml_Dom", "UI_Notifications"] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"
+# The extension's side of the sealed channel, to play a browser in tests/agent_e2e.rs.
+keylet-ext = { path = "../../../core/keylet-ext", features = ["test-util"] }
+# Plays a pairing-v1 joiner in the old-peer test.
+keylet-pair = { path = "../../../core/keylet-pair", features = ["test-util"] }
+getrandom = "=0.4.3"
 
 # Argon2 is unusably slow at opt-level 0 (same as the core workspace).
 [profile.dev.package.argon2]

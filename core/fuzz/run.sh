@@ -5,13 +5,13 @@ cd "$(dirname "$0")"
 
 SECS="${1:-3600}"
 [ $# -gt 0 ] && shift
-if [ $# -gt 0 ]; then TARGETS=("$@"); else TARGETS=(detect import import_with_password import_tuck); fi
+if [ $# -gt 0 ]; then TARGETS=("$@"); else TARGETS=(detect import import_with_password import_keylet); fi
 
-FIX=../tuck-import/tests/fixtures
+FIX=../keylet-import/tests/fixtures
 mkdir -p logs
 
 # {0: 1, 1: 0, 2: [{0: 0, 16: "t", 17: "u", 18: "p", 19: ["http://a.io"]}]}
-TUCK_SEED='\xa3\x00\x01\x01\x00\x02\x81\xa5\x00\x00\x10\x61t\x11\x61u\x12\x61p\x13\x81\x6bhttp://a.io'
+KEYLET_SEED='\xa3\x00\x01\x01\x00\x02\x81\xa5\x00\x00\x10\x61t\x11\x61u\x12\x61p\x13\x81\x6bhttp://a.io'
 
 for t in "${TARGETS[@]}"; do
   d="corpus/$t"
@@ -19,14 +19,14 @@ for t in "${TARGETS[@]}"; do
   case "$t" in
     detect|import)
       for f in "$FIX"/*; do cp -n "$f" "$d/$(basename "$f")" || true; done ;;
-    import_with_password|import_tuck)
+    import_with_password|import_keylet)
       for f in "$FIX"/*; do
         n="raw_$(basename "$f")"
         [ -e "$d/$n" ] || { printf '\x00'; cat "$f"; } > "$d/$n"
       done
       [ -e "$d/sealed_bitwarden.json" ] || { printf '\x01'; cat "$FIX/bitwarden.json"; } > "$d/sealed_bitwarden.json"
-      if [ "$t" = import_tuck ] && [ ! -e "$d/sealed_cbor_root" ]; then
-        { printf '\x01'; printf "$TUCK_SEED"; } > "$d/sealed_cbor_root"
+      if [ "$t" = import_keylet ] && [ ! -e "$d/sealed_cbor_root" ]; then
+        { printf '\x01'; printf "$KEYLET_SEED"; } > "$d/sealed_cbor_root"
       fi ;;
     *) echo "unknown target: $t" >&2; exit 2 ;;
   esac

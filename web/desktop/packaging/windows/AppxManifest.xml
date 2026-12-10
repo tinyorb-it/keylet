@@ -16,7 +16,7 @@
   xmlns:rescap="http://schemas.microsoft.com/appx/manifest/foundation/windows10/restrictedcapabilities"
   IgnorableNamespaces="uap uap10 com com3 rescap">
 
-  <Identity Name="app.tuck.Keylet" Publisher="CN=Keylet Dev" Version="0.1.0.0" ProcessorArchitecture="x64" />
+  <Identity Name="app.keylet.Keylet" Publisher="CN=Keylet Dev" Version="0.1.0.0" ProcessorArchitecture="x64" />
 
   <Properties>
     <DisplayName>Keylet</DisplayName>

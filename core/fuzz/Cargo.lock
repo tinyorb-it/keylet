@@ -21,6 +21,22 @@ dependencies = [
  "cipher",
  "cpubits",
  "cpufeatures",
+ "zeroize",
+]
+
+[[package]]
+name = "aes-gcm"
+version = "0.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
+dependencies = [
+ "aead",
+ "aes",
+ "cipher",
+ "ctr",
+ "ctutils",
+ "ghash",
+ "zeroize",
 ]
 
 [[package]]
@@ -79,6 +95,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2af50177e190e07a26ab74f8b1efbfe2ef87da2116221318cb1c2e82baf7de06"
 
 [[package]]
+name = "bcrypt-pbkdf"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "144e573728da132683b9488acd528274c790e07fc06ff81ee29f9d8f8b1041e0"
+dependencies = [
+ "blowfish",
+ "pbkdf2",
+ "sha2",
+]
+
+[[package]]
 name = "bit-set"
 version = "0.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -128,10 +155,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "blowfish"
+version = "0.10.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "62ce3946557b35e71d1bbe07ec385073ce9eda05043f95de134eb578fcf1a298"
+dependencies = [
+ "byteorder",
+ "cipher",
+]
+
+[[package]]
 name = "bumpalo"
 version = "3.20.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "87a0cf66fd1eb2fb7b822cb78370d82303750809bc6ba855f3f58e517d3238db"
+
+[[package]]
+name = "byteorder"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
 
 [[package]]
 name = "cbc"
@@ -207,6 +250,7 @@ dependencies = [
  "block-buffer",
  "crypto-common",
  "inout",
+ "zeroize",
 ]
 
 [[package]]
@@ -287,6 +331,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "704a3c26996a80471189265814dbc2c257598b96b8a7feae2d31ace646bb9782"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "ctr"
+version = "0.10.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "baaca1c4b237092596f64d571e9db6ce4109c4ef9742e27590f1709594461f21"
+dependencies = [
+ "cipher",
 ]
 
 [[package]]
@@ -412,6 +465,15 @@ checksum = "ab63b0e2bf4d5928aff72e83a7dace85d7bba5fe12dcc3c5a572d78caffd3f3c"
 dependencies = [
  "derive_builder_core",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "des"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "916a94e407b54f9034d71dd748234cd1e516ced6284009906ae246f177eafe5a"
+dependencies = [
+ "cipher",
 ]
 
 [[package]]
@@ -584,6 +646,16 @@ dependencies = [
  "libc",
  "r-efi",
  "rand_core",
+]
+
+[[package]]
+name = "ghash"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
+dependencies = [
+ "polyval",
+ "zeroize",
 ]
 
 [[package]]
@@ -766,6 +838,147 @@ dependencies = [
 ]
 
 [[package]]
+name = "keylet-cbor"
+version = "0.0.0"
+dependencies = [
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-crypto"
+version = "0.0.0"
+dependencies = [
+ "argon2",
+ "chacha20poly1305",
+ "ed25519-dalek",
+ "getrandom",
+ "hkdf",
+ "hmac",
+ "hpke",
+ "ml-dsa",
+ "sha2",
+ "slh-dsa",
+ "subtle",
+ "thiserror",
+ "unicode-normalization",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-fuzz"
+version = "0.0.0"
+dependencies = [
+ "aes",
+ "cbc",
+ "data-encoding",
+ "hkdf",
+ "hmac",
+ "keylet-crypto",
+ "keylet-import",
+ "libfuzzer-sys",
+ "pbkdf2",
+ "serde_json",
+ "sha2",
+]
+
+[[package]]
+name = "keylet-gen"
+version = "0.0.0"
+dependencies = [
+ "getrandom",
+ "thiserror",
+ "zxcvbn",
+]
+
+[[package]]
+name = "keylet-import"
+version = "0.0.0"
+dependencies = [
+ "aes",
+ "argon2",
+ "cbc",
+ "csv",
+ "data-encoding",
+ "hkdf",
+ "hmac",
+ "keylet-cbor",
+ "keylet-crypto",
+ "keylet-gen",
+ "keylet-otp",
+ "keylet-passkey",
+ "keylet-vault",
+ "pbkdf2",
+ "serde_json",
+ "sha2",
+ "subtle",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-otp"
+version = "0.0.0"
+dependencies = [
+ "data-encoding",
+ "hmac",
+ "sha1",
+ "sha2",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-passkey"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "getrandom",
+ "keylet-cbor",
+ "p256",
+ "psl",
+ "sha2",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-store"
+version = "0.0.0"
+dependencies = [
+ "rusqlite",
+ "thiserror",
+]
+
+[[package]]
+name = "keylet-sync"
+version = "0.0.0"
+dependencies = [
+ "keylet-cbor",
+ "keylet-crypto",
+ "sha2",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
+name = "keylet-vault"
+version = "0.0.0"
+dependencies = [
+ "ed25519-dalek",
+ "keylet-cbor",
+ "keylet-crypto",
+ "keylet-passkey",
+ "keylet-store",
+ "keylet-sync",
+ "psl",
+ "sha2",
+ "ssh-key",
+ "thiserror",
+ "zeroize",
+]
+
+[[package]]
 name = "lazy_static"
 version = "1.5.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -809,6 +1022,22 @@ name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf8baf1c55e62ffcace7a9f06f4bd9cd3f0c4beb022d3b367256b91b87513d98"
+
+[[package]]
+name = "ml-dsa"
+version = "0.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6f6d49c3f3f0e10e18ca975ffda66f8da0ec36521c1d911adcbc521bf0743f5c"
+dependencies = [
+ "crypto-common",
+ "ctutils",
+ "hybrid-array",
+ "module-lattice",
+ "pkcs8",
+ "shake",
+ "signature",
+ "zeroize",
+]
 
 [[package]]
 name = "ml-kem"
@@ -885,6 +1114,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pem-rfc7468"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a6305423e0e7738146434843d1694d621cce767262b2a86910beab705e4493d9"
+dependencies = [
+ "base64ct",
+]
+
+[[package]]
 name = "phc"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -924,6 +1162,19 @@ checksum = "6e2d0073b297041425c7c3df6eb4792d598a15323fe63346852b092eca02904c"
 dependencies = [
  "cpufeatures",
  "universal-hash",
+ "zeroize",
+]
+
+[[package]]
+name = "polyval"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
+dependencies = [
+ "cpubits",
+ "cpufeatures",
+ "universal-hash",
+ "zeroize",
 ]
 
 [[package]]
@@ -1226,6 +1477,26 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c790de23124f9ab44544d7ac05d60440adc586479ce501c1d6d7da3cd8c9cf5"
 
 [[package]]
+name = "slh-dsa"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0dd7976c8380341ee0de5d3f492465e8dd7d4f8a8d77819676346de9143313a8"
+dependencies = [
+ "const-oid",
+ "digest",
+ "hmac",
+ "hybrid-array",
+ "pkcs8",
+ "rand_core",
+ "sha2",
+ "shake",
+ "signature",
+ "typenum",
+ "zerocopy",
+ "zeroize",
+]
+
+[[package]]
 name = "smallvec"
 version = "1.16.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1258,6 +1529,67 @@ checksum = "a6cd504cecbfe7eef649988840f9a6cb768d11085efec138f8e99f160632d867"
 dependencies = [
  "cc",
  "rsqlite-vfs",
+]
+
+[[package]]
+name = "ssh-cipher"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "42f7ada35b05fb4161cf275217828f28a54a3969e6b9abcac53a7d2c3c2a3e19"
+dependencies = [
+ "aead",
+ "aes",
+ "aes-gcm",
+ "chacha20",
+ "cipher",
+ "ctutils",
+ "des",
+ "poly1305",
+ "ssh-encoding",
+ "zeroize",
+]
+
+[[package]]
+name = "ssh-derive"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2d64f0f0fe59922b07ef54d42de9e99321934efdd4655f7bb21944f58eabb60"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 3.0.10",
+]
+
+[[package]]
+name = "ssh-encoding"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd2f11de92cbd35b79a3fd5c8aa71d304e643c1613f8a1fef15978da748bd249"
+dependencies = [
+ "base64ct",
+ "ctutils",
+ "digest",
+ "pem-rfc7468",
+ "ssh-derive",
+ "zeroize",
+]
+
+[[package]]
+name = "ssh-key"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f6bea0e1abf950d9a4512167530a3610fedd97c2c818ef5e14063ee2a4655a27"
+dependencies = [
+ "bcrypt-pbkdf",
+ "ctutils",
+ "ml-dsa",
+ "rand_core",
+ "sec1",
+ "sha2",
+ "signature",
+ "ssh-cipher",
+ "ssh-encoding",
+ "zeroize",
 ]
 
 [[package]]
@@ -1338,142 +1670,6 @@ name = "tinyvec"
 version = "1.13.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
-
-[[package]]
-name = "tuck-cbor"
-version = "0.0.0"
-dependencies = [
- "thiserror",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-crypto"
-version = "0.0.0"
-dependencies = [
- "argon2",
- "chacha20poly1305",
- "ed25519-dalek",
- "getrandom",
- "hkdf",
- "hmac",
- "hpke",
- "sha2",
- "subtle",
- "thiserror",
- "unicode-normalization",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-fuzz"
-version = "0.0.0"
-dependencies = [
- "aes",
- "cbc",
- "data-encoding",
- "hkdf",
- "hmac",
- "libfuzzer-sys",
- "pbkdf2",
- "serde_json",
- "sha2",
- "tuck-crypto",
- "tuck-import",
-]
-
-[[package]]
-name = "tuck-gen"
-version = "0.0.0"
-dependencies = [
- "getrandom",
- "thiserror",
- "zxcvbn",
-]
-
-[[package]]
-name = "tuck-import"
-version = "0.0.0"
-dependencies = [
- "aes",
- "argon2",
- "cbc",
- "csv",
- "data-encoding",
- "hkdf",
- "hmac",
- "pbkdf2",
- "serde_json",
- "sha2",
- "subtle",
- "thiserror",
- "tuck-cbor",
- "tuck-crypto",
- "tuck-gen",
- "tuck-otp",
- "tuck-passkey",
- "tuck-vault",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-otp"
-version = "0.0.0"
-dependencies = [
- "data-encoding",
- "hmac",
- "sha1",
- "sha2",
- "thiserror",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-passkey"
-version = "0.0.0"
-dependencies = [
- "ed25519-dalek",
- "getrandom",
- "p256",
- "psl",
- "sha2",
- "thiserror",
- "tuck-cbor",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-store"
-version = "0.0.0"
-dependencies = [
- "rusqlite",
- "thiserror",
-]
-
-[[package]]
-name = "tuck-sync"
-version = "0.0.0"
-dependencies = [
- "sha2",
- "thiserror",
- "tuck-cbor",
- "tuck-crypto",
- "zeroize",
-]
-
-[[package]]
-name = "tuck-vault"
-version = "0.0.0"
-dependencies = [
- "sha2",
- "thiserror",
- "tuck-cbor",
- "tuck-crypto",
- "tuck-passkey",
- "tuck-store",
- "tuck-sync",
- "zeroize",
-]
 
 [[package]]
 name = "turboshake"
@@ -1671,6 +1867,26 @@ dependencies = [
  "curve25519-dalek",
  "rand_core",
  "zeroize",
+]
+
+[[package]]
+name = "zerocopy"
+version = "0.8.66"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cba8a86aee14fc8cc6c208af60854b3d4ab7185a9a369a12c648faa2716ff42a"
+dependencies = [
+ "zerocopy-derive",
+]
+
+[[package]]
+name = "zerocopy-derive"
+version = "0.8.66"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f89bca3b96ceb3cfcb4572790402f977442270d252b9a8504ebc258760c55f94"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

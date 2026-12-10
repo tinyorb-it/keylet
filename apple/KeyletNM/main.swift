@@ -1,12 +1,21 @@
 // keylet-nm: native-messaging relay between a Chromium extension (stdio) and Keylet.app (Unix socket).
 // A dumb relay: it never sees plaintext vault data (ADR 0006). Plain Foundation + BSD sockets.
+// Strict mode (ADR 0009): the first frame on every app connection is the relay's own
+// {"t":"host","v":1,"automation":bool}, whether the browser that started it runs under automation
+// (BrowserAutomation.swift, shared with KeyletKit). A `host` message from the browser is dropped.
 import AppKit
 import Darwin
 import Foundation
 
-let bundleID = "app.tuck.Tuck"
+let bundleID = "app.keylet.Keylet"
 let maxFromBrowser = 64 * 1024
 let maxToBrowser = 1024 * 1024
+
+/// The browser starts this host directly, so the parent's command line is the browser's.
+let hostFrame: [UInt8] = {
+    let automated = BrowserAutomation.arguments(pid: getppid()).map(BrowserAutomation.isAutomated) ?? false
+    return Array(#"{"t":"host","v":1,"automation":\#(automated)}"#.utf8)
+}()
 
 // MARK: low-level IO
 
@@ -93,7 +102,7 @@ final class Relay: @unchecked Sendable {
                 connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size))
             }
         }
-        if rc != 0 { close(fd); return nil }
+        if rc != 0 || !writeAll(fd, frame(hostFrame, bigEndian: true)) { close(fd); return nil }
         sock = fd
         gen += 1
         let myGen = gen
@@ -164,6 +173,8 @@ while let msg = readFrame(0, bigEndian: false, max: maxFromBrowser) {
     case "launch":
         launchApp()
         relay.toBrowser(#"{"t":"launched"}"#)
+    case "host":
+        break  // Only this relay speaks for the host.
     default:
         relay.forward(msg)
     }

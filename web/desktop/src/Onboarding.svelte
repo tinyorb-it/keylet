@@ -108,7 +108,7 @@
       <p class="kit" aria-label="Recovery Key">{kit.key}</p>
       <button class="secondary" type="button" onclick={copyKit}><Icon name={copied ? "check" : "copy"} />{copied ? "Copied" : "Copy key"}</button>
       <KitPrint keyText={kit.key} vaultId={kit.vaultId} />
-      <label class="check" style="text-transform:none;letter-spacing:0;font-size:13px;color:var(--tuck-ink)">
+      <label class="check" style="text-transform:none;letter-spacing:0;font-size:13px;color:var(--keylet-ink)">
         <input type="checkbox" bind:checked={saved} />I saved my Recovery Key somewhere safe.
       </label>
       {#if error}<p class="notice" role="alert">{error}</p>{/if}

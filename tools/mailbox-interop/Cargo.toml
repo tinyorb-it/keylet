@@ -1,22 +1,22 @@
 [package]
-name = "tuck-mailbox-interop"
+name = "keylet-mailbox-interop"
 version = "0.1.0"
 edition = "2024"
 publish = false
 license = "AGPL-3.0-only"
-description = "Test-only: the core mailbox client against the real Tuck Sync server"
+description = "Test-only: the core mailbox client against the real Keylet Sync server"
 
 [workspace]
 
 [dependencies]
 
 [dev-dependencies]
-tuck-sync = { path = "../../core/tuck-sync" }
-tuck-crypto = { path = "../../core/tuck-crypto", features = ["insecure-test-kdf"] }
-tuck-vault = { path = "../../core/tuck-vault" }
+keylet-sync = { path = "../../core/keylet-sync" }
+keylet-crypto = { path = "../../core/keylet-crypto", features = ["insecure-test-kdf"] }
+keylet-vault = { path = "../../core/keylet-vault" }
 tempfile = "=3.27.0"
-tuck-cbor = { path = "../../core/tuck-cbor" }
-tuck-sync-server = { path = "../../server" }
+keylet-cbor = { path = "../../core/keylet-cbor" }
+keylet-sync-server = { path = "../../server" }
 axum = "0.8"
 http-body-util = "0.1.5"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros"] }

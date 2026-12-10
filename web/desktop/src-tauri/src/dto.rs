@@ -1,8 +1,8 @@
 //! The JSON shapes of `web/desktop/API.md` / `src/api.ts` (camelCase), and the mapping from the
 //! core's records. The core crates stay serde-free (ADR 0007 section 1). No DTO carries a password.
 
+use keylet_ffi as core;
 use serde::{Deserialize, Serialize};
-use tuck_ffi as core;
 
 // ---------------------------------------------------------------- quick unlock ids
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -32,6 +32,45 @@ pub enum VaultState {
     None,
     Locked,
     Unlocked,
+    /// Another device removed this one and it erased its copy (ADR 0008): the window shows
+    /// "This device was removed from the vault" until `removal_ack`.
+    Removed,
+}
+
+/// "Locked from <device> at <time>" (ADR 0008 section 2): another device locked this one. Shown on
+/// the unlock screen until the next unlock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoteLockNotice {
+    /// The sender's name as this device knew it; `None` if it had none.
+    pub device_name: Option<String>,
+    /// Unix ms, this device's clock.
+    pub at_ms: i64,
+}
+
+impl RemoteLockNotice {
+    pub fn from_core(r: &core::RemoteLockRecord) -> Self {
+        Self {
+            device_name: r.device_name.clone(),
+            at_ms: i64::try_from(r.at_ms).unwrap_or(i64::MAX),
+        }
+    }
+}
+
+/// What "Lock all devices" did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LockAllOutcome {
+    /// One sentence for the line under the button.
+    pub message: String,
+    /// This device locked too ("Lock this device too").
+    pub locked_self: bool,
+    /// Other devices confirmed to understand the message.
+    pub recipients: u32,
+    /// Other devices that can't receive it yet (an older version).
+    pub unconfirmed: u32,
+    /// A sync round carried the request out.
+    pub sent: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -40,8 +79,13 @@ pub struct VaultStatus {
     pub state: VaultState,
     pub vault_id: Option<String>,
     pub quick: Vec<QuickMethodId>,
+    /// Quick unlock is turned on but waits for the master password: the computer restarted and
+    /// "Require master password after restart" is on (ADR 0005 section 8). `quick` is empty then.
+    pub quick_needs_password: bool,
     /// Linux with no keyring: the device keys are in a private file (Settings warns).
     pub keyring_warning: bool,
+    /// Another device locked this one (state `locked`); `None` once unlocked.
+    pub remote_lock: Option<RemoteLockNotice>,
 }
 
 /// One device of the vault (the Devices view).
@@ -62,6 +106,26 @@ pub struct DeviceInfo {
     pub equivocation: bool,
     /// This device holds everything the other device has acknowledged.
     pub up_to_date: bool,
+    /// Its remote wipe (ADR 0008 section 3): "Removed — wipe pending", then "reported wiped".
+    pub wipe: WipeInfo,
+    /// It can receive "Lock all devices"; false shows "Can't receive Lock all yet".
+    pub receives_lock_all: bool,
+}
+
+/// Where a removed device's remote wipe stands. Times are Unix ms.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(
+    tag = "state",
+    rename_all = "lowercase",
+    rename_all_fields = "camelCase"
+)]
+pub enum WipeInfo {
+    /// No wipe was ordered.
+    None,
+    /// Ordered at `since_ms`, no report yet.
+    Pending { since_ms: i64 },
+    /// The device reported it wiped itself at `at_ms`. A report, not proof.
+    Reported { at_ms: i64 },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -95,11 +159,7 @@ impl DeviceInfo {
         Self {
             id: hex(&d.id),
             this_device: d.this_device,
-            status: match d.status {
-                core::DeviceStatusRecord::Active => DeviceStatus::Active,
-                core::DeviceStatusRecord::Removed => DeviceStatus::Removed,
-                core::DeviceStatusRecord::Lost => DeviceStatus::Lost,
-            },
+            status: device_status(d.status),
             trusted: d.trusted,
             name: d.meta.as_ref().map(|m| m.name.clone()),
             platform: d.meta.as_ref().map(|m| m.platform.clone()),
@@ -107,8 +167,153 @@ impl DeviceInfo {
             clock_drift: d.clock_drift,
             equivocation: d.equivocation,
             up_to_date: d.up_to_date,
+            wipe: WipeInfo::from_core(d.wipe),
+            receives_lock_all: d.receives_lock_all,
         }
     }
+}
+
+impl WipeInfo {
+    pub fn from_core(w: core::DeviceWipeRecord) -> Self {
+        match w {
+            core::DeviceWipeRecord::None => Self::None,
+            core::DeviceWipeRecord::Pending { since_ms } => Self::Pending {
+                since_ms: ms(since_ms),
+            },
+            core::DeviceWipeRecord::Reported { at_ms } => Self::Reported { at_ms: ms(at_ms) },
+        }
+    }
+}
+
+fn ms(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+fn device_status(s: core::DeviceStatusRecord) -> DeviceStatus {
+    match s {
+        core::DeviceStatusRecord::Active => DeviceStatus::Active,
+        core::DeviceStatusRecord::Removed => DeviceStatus::Removed,
+        core::DeviceStatusRecord::Lost => DeviceStatus::Lost,
+    }
+}
+
+// ---------------------------------------------------------------- history (round 8 #35, #26)
+/// A login field that keeps history. Lowercase, like `Field`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HistoryField {
+    Title,
+    Username,
+    Password,
+    Urls,
+    Notes,
+    Totp,
+}
+
+impl HistoryField {
+    pub fn from_core(f: core::HistoryFieldRecord) -> Self {
+        match f {
+            core::HistoryFieldRecord::Title => Self::Title,
+            core::HistoryFieldRecord::Username => Self::Username,
+            core::HistoryFieldRecord::Password => Self::Password,
+            core::HistoryFieldRecord::Urls => Self::Urls,
+            core::HistoryFieldRecord::Notes => Self::Notes,
+            core::HistoryFieldRecord::Totp => Self::Totp,
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Username => "username",
+            Self::Password => "password",
+            Self::Urls => "urls",
+            Self::Notes => "notes",
+            Self::Totp => "totp",
+        }
+    }
+    /// A secret value stays in Rust until the person asks to see or copy it.
+    pub fn is_secret(self) -> bool {
+        matches!(self, Self::Password | Self::Totp)
+    }
+}
+
+/// One past value of a field. A secret field's `value` is always empty here: `history_reveal` and
+/// `history_copy` read it from the vault by `key`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryRow {
+    /// Names this value for `history_reveal`, `history_copy` and `history_restore`.
+    pub key: String,
+    pub field: HistoryField,
+    pub secret: bool,
+    /// The field was empty then.
+    pub empty: bool,
+    /// The old value (empty for a secret: ask for it).
+    pub value: String,
+    /// Unix ms.
+    pub at_ms: i64,
+    pub device_name: Option<String>,
+    pub this_device: bool,
+}
+
+impl HistoryRow {
+    /// `field:at_ms:device` is unique per write, and it survives a reload or a sync round (an
+    /// index would shift when a new value arrives).
+    pub fn key_of(e: &core::HistoryEntryRecord) -> String {
+        format!(
+            "{}:{}:{}",
+            HistoryField::from_core(e.field).name(),
+            e.at_ms,
+            e.device_id
+        )
+    }
+    pub fn from_core(e: &core::HistoryEntryRecord) -> Self {
+        let field = HistoryField::from_core(e.field);
+        let secret = field.is_secret();
+        Self {
+            key: Self::key_of(e),
+            field,
+            secret,
+            empty: e.value.is_empty(),
+            value: if secret {
+                String::new()
+            } else {
+                e.value.clone()
+            },
+            at_ms: e.at_ms,
+            device_name: e.device_name.clone(),
+            this_device: e.this_device,
+        }
+    }
+}
+
+/// What the History card in a login's detail shows.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemHistory {
+    /// The vault-wide "Save account history" setting.
+    pub enabled: bool,
+    /// This device can write, so a value can be restored (false on a read-only device).
+    pub can_restore: bool,
+    /// Grouped by field in reading order, newest first inside a field.
+    pub rows: Vec<HistoryRow>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GeneratorKind {
+    Password,
+    Passphrase,
+}
+
+/// One remembered generated value. The value stays in Rust: `generator_reveal` and
+/// `generator_copy` read it by `at_ms`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeneratorRow {
+    /// Unix ms. Names the value (the core keeps one entry per value, so it is unique).
+    pub at_ms: i64,
+    pub kind: GeneratorKind,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -120,10 +325,37 @@ pub struct RecoveryKit {
 }
 
 // ---------------------------------------------------------------- items
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
-#[serde(rename_all = "lowercase")]
+/// The five kinds of item (ADR 0011). On the wire: `login`, `note`, `card`, `identity`, `sshKey`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum ItemKind {
     Login,
+    Note,
+    Card,
+    Identity,
+    SshKey,
+}
+
+impl ItemKind {
+    pub fn from_core(k: core::ItemKind) -> Self {
+        match k {
+            core::ItemKind::Login => Self::Login,
+            core::ItemKind::Note => Self::Note,
+            core::ItemKind::Card => Self::Card,
+            core::ItemKind::Identity => Self::Identity,
+            core::ItemKind::SshKey => Self::SshKey,
+        }
+    }
+
+    pub fn to_core(self) -> core::ItemKind {
+        match self {
+            Self::Login => core::ItemKind::Login,
+            Self::Note => core::ItemKind::Note,
+            Self::Card => core::ItemKind::Card,
+            Self::Identity => core::ItemKind::Identity,
+            Self::SshKey => core::ItemKind::SshKey,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -139,6 +371,9 @@ pub struct ItemSummary {
     pub updated_at: i64,
     /// The first website's host, for the site icon (`site_icon`) and the monogram colour.
     pub host: Option<String>,
+    /// The collections the item is in (collection item ids, hex), in sidebar order.
+    pub collections: Vec<String>,
+    pub trashed: bool,
 }
 
 /// The host of a saved website ("https://mail.example.com/x" → "mail.example.com").
@@ -159,9 +394,13 @@ pub fn host_of(url: &str) -> Option<String> {
 }
 
 impl ItemSummary {
-    /// The list row: the user name, or the site when there is none.
+    /// The list row. A login: the user name, or the site when there is none. Any other kind: the
+    /// core's own line ("Visa \u{2022}\u{2022}\u{2022}\u{2022} 4242", an identity's name), never a secret.
     pub fn from_core(s: &core::ItemSummary, has_passkey: bool) -> Self {
-        let subtitle = if s.username.is_empty() {
+        let kind = ItemKind::from_core(s.kind);
+        let subtitle = if kind != ItemKind::Login {
+            s.subtitle.clone()
+        } else if s.username.is_empty() {
             s.primary_host.clone().unwrap_or_default()
         } else {
             s.username.clone()
@@ -170,12 +409,14 @@ impl ItemSummary {
             id: s.id.clone(),
             title: s.title.clone(),
             subtitle,
-            kind: ItemKind::Login,
+            kind,
             has_totp: s.has_totp,
             has_passkey,
             favorite: s.favorite,
             updated_at: s.modified_ms,
             host: s.primary_host.clone(),
+            collections: s.collections.clone(),
+            trashed: s.trashed,
         }
     }
 }
@@ -187,11 +428,25 @@ pub struct ItemDetail {
     pub summary: ItemSummary,
     pub username: String,
     pub urls: Vec<String>,
+    /// A login's notes; a secure note's text; any other kind's notes.
     pub notes: String,
     pub has_password: bool,
+    /// Set for a card, an identity and an SSH key (see `kinds.rs`); none holds a secret.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub card: Option<crate::kinds::CardView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identity: Option<crate::kinds::IdentityView>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ssh: Option<crate::kinds::SshView>,
 }
 
 impl ItemDetail {
+    /// The same detail, in these collections (a login's own record doesn't carry them).
+    pub fn in_collections(mut self, collections: Vec<String>) -> Self {
+        self.summary.collections = collections;
+        self
+    }
+
     /// Never copies the password: only whether one is set.
     pub fn from_record(r: &core::LoginRecord) -> Self {
         let subtitle = if r.username.is_empty() {
@@ -210,11 +465,16 @@ impl ItemDetail {
                 favorite: r.favorite,
                 updated_at: r.modified_ms,
                 host: r.urls.first().and_then(|u| host_of(u)),
+                collections: Vec::new(),
+                trashed: r.trashed_ms.is_some(),
             },
             username: r.username.clone(),
             urls: r.urls.clone(),
             notes: r.notes.clone(),
             has_password: !r.password.is_empty(),
+            card: None,
+            identity: None,
+            ssh: None,
         }
     }
 }
@@ -296,6 +556,14 @@ pub enum Field {
     Totp,
     Url,
     Notes,
+    /// A secure note's text.
+    Body,
+    /// A card's number and security code, an identity's ID numbers (ADR 0011 section 4: secret).
+    CardNumber,
+    CardCode,
+    NationalId,
+    Passport,
+    License,
 }
 
 // ---------------------------------------------------------------- generators
@@ -368,18 +636,45 @@ impl Strength {
 pub struct ImportPreview {
     pub import_id: String,
     pub source: String,
+    /// Logins in the file.
     pub count: u32,
     pub duplicates: u32,
+    /// Plain sentences for what the file holds that won't be imported.
     pub warnings: Vec<String>,
+    /// What the file holds, by kind.
+    pub counts: crate::transfer::TransferCounts,
+    /// "12 logins, 3 secure notes and 4 collections".
+    pub summary: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportResult {
+    /// Logins added.
     pub added: u32,
-    /// Entries in the file that Keylet doesn't import (not logins).
+    /// Entries in the file that Keylet doesn't import.
     pub skipped: u32,
     /// Logins not added because Keylet already holds an exact copy.
     pub duplicates: u32,
+    /// Notes, cards, identities and SSH keys added.
+    pub other_added: u32,
+    pub collections_added: u32,
+    /// "Added 12 logins, 3 secure notes and 4 collections."
+    pub summary: String,
+    /// Duplicates, refused entries and collections that weren't created.
+    pub notes: Vec<String>,
+}
+
+/// What an export wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportReport {
+    /// Items written.
+    pub count: u32,
+    /// "Exported 12 logins (2 with a passkey), 3 secure notes and 4 collections."
+    pub summary: String,
+    /// One sentence for what the format couldn't include, or null.
+    pub left_out: Option<String>,
 }
 
 pub fn format_name(f: core::ImportFormat) -> &'static str {
@@ -390,29 +685,8 @@ pub fn format_name(f: core::ImportFormat) -> &'static str {
         F::ChromeCsv => "Chrome, Edge or Brave (CSV)",
         F::FirefoxCsv => "Firefox (CSV)",
         F::AppleCsv => "Apple Passwords (CSV)",
-        F::TuckArchive => "Keylet archive",
+        F::KeyletArchive => "Keylet archive",
     }
-}
-
-/// Plain-language notes for what the file held that Keylet does not import. Counts only.
-pub fn skip_warnings(s: &core::ImportSkipped) -> Vec<String> {
-    let rows = [
-        (s.notes, "secure note"),
-        (s.cards, "payment card"),
-        (s.identities, "identity"),
-        (s.ssh_keys, "SSH key"),
-        (s.other_types, "entry of another type"),
-        (s.empty, "empty entry"),
-        (s.too_large, "oversized entry"),
-        (s.passkeys_unsupported, "passkey Keylet can't use"),
-    ];
-    rows.iter()
-        .filter(|(n, _)| *n > 0)
-        .map(|(n, what)| {
-            let plural = if *n == 1 { "" } else { "s" };
-            format!("{n} {what}{plural} left out.")
-        })
-        .collect()
 }
 
 pub fn skip_total(s: &core::ImportSkipped) -> u32 {
@@ -424,6 +698,7 @@ pub fn skip_total(s: &core::ImportSkipped) -> u32 {
         + s.empty
         + s.too_large
         + s.passkeys_unsupported
+        + s.invalid
 }
 
 // ---------------------------------------------------------------- quick unlock, extension, browsers
@@ -488,7 +763,10 @@ mod tests {
     fn summary(username: &str, host: Option<&str>) -> core::ItemSummary {
         core::ItemSummary {
             id: "ab".into(),
+            kind: core::ItemKind::Login,
             title: "Example".into(),
+            subtitle: username.into(),
+            collections: Vec::new(),
             username: username.into(),
             primary_host: host.map(Into::into),
             has_totp: true,
@@ -625,7 +903,7 @@ mod tests {
     }
 
     #[test]
-    fn warnings_and_totals() {
+    fn skipped_entries_add_up() {
         let s = core::ImportSkipped {
             notes: 2,
             cards: 1,
@@ -635,12 +913,33 @@ mod tests {
             empty: 0,
             too_large: 0,
             passkeys_unsupported: 0,
+            invalid: 0,
+            fields_dropped: 0,
         };
-        assert_eq!(
-            skip_warnings(&s),
-            vec!["2 secure notes left out.", "1 payment card left out."]
-        );
         assert_eq!(skip_total(&s), 3);
+    }
+
+    #[test]
+    fn kinds_are_camel_case_on_the_wire() {
+        assert_eq!(
+            serde_json::to_string(&ItemKind::SshKey).unwrap(),
+            "\"sshKey\""
+        );
+        assert_eq!(
+            serde_json::from_str::<ItemKind>("\"identity\"").unwrap(),
+            ItemKind::Identity
+        );
+        for k in [
+            ItemKind::Login,
+            ItemKind::Note,
+            ItemKind::Card,
+            ItemKind::Identity,
+            ItemKind::SshKey,
+        ] {
+            assert_eq!(ItemKind::from_core(k.to_core()), k);
+        }
+        let f: Field = serde_json::from_str("\"cardnumber\"").unwrap();
+        assert_eq!(f, Field::CardNumber);
     }
 
     #[test]
@@ -658,5 +957,207 @@ mod tests {
         );
         let f: Field = serde_json::from_str("\"notes\"").unwrap();
         assert_eq!(f, Field::Notes);
+    }
+}
+
+// ---------------------------------------------------------------- vault protection (ADR 0013 3e)
+/// Where this device is in the move to post-quantum protection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProtectionPhase {
+    NotStarted,
+    JoinPending,
+    Upgraded,
+    Paused,
+    Removed,
+    Unreadable,
+}
+
+/// A device with 90 days to join the upgrade.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingInvitee {
+    pub device_id: String,
+    /// Unix ms when its 90 days end.
+    pub deadline_ms: i64,
+}
+
+/// A device added by a removed admin-key holder (the O8 detail).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedDevice {
+    pub device_id: String,
+    pub sponsor: String,
+    pub at_ms: i64,
+    pub name: Option<String>,
+}
+
+/// O8: "Admin key held only by <device>".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminKeyWarning {
+    pub removed_holders: Vec<String>,
+    pub added_by_them: Vec<AddedDevice>,
+}
+
+/// `cutover_status`: everything the vault-protection rows show. Device ids are hex.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtectionStatus {
+    pub phase: ProtectionPhase,
+    pub chain_id: Option<String>,
+    pub upgrade_available: bool,
+    pub needs_update: Vec<String>,
+    pub pending: Vec<PendingInvitee>,
+    pub due_for_removal: Vec<String>,
+    pub expired_removed: Vec<String>,
+    /// ADR 0013 3g (O1): upgrade invites (chain ids, hex) the current password didn't open.
+    pub earlier_password_invites: Vec<String>,
+    pub needs_new_recovery_kit: bool,
+    pub admin_key_warning: Option<AdminKeyWarning>,
+    pub has_admin_key: bool,
+    pub protection_paused: bool,
+    pub has_device_keys: bool,
+}
+
+fn hexes(v: &[Vec<u8>]) -> Vec<String> {
+    v.iter().map(|i| hex(i)).collect()
+}
+
+impl ProtectionStatus {
+    pub fn from_core(s: core::CutoverStatusRecord) -> Self {
+        use core::CutoverPhaseRecord as P;
+        Self {
+            phase: match s.phase {
+                P::NotStarted => ProtectionPhase::NotStarted,
+                P::JoinPending => ProtectionPhase::JoinPending,
+                P::Upgraded => ProtectionPhase::Upgraded,
+                P::Paused => ProtectionPhase::Paused,
+                P::Removed => ProtectionPhase::Removed,
+                P::Unreadable => ProtectionPhase::Unreadable,
+            },
+            chain_id: s.chain_id.as_deref().map(hex),
+            upgrade_available: s.upgrade_available,
+            needs_update: hexes(&s.needs_update),
+            pending: s
+                .pending
+                .iter()
+                .map(|p| PendingInvitee {
+                    device_id: hex(&p.device_id),
+                    deadline_ms: ms(p.deadline_ms),
+                })
+                .collect(),
+            due_for_removal: hexes(&s.due_for_removal),
+            expired_removed: hexes(&s.expired_removed),
+            earlier_password_invites: hexes(&s.earlier_password_invites),
+            needs_new_recovery_kit: s.needs_new_recovery_kit,
+            admin_key_warning: s.admin_key_warning.map(|w| AdminKeyWarning {
+                removed_holders: hexes(&w.removed_holders),
+                added_by_them: w
+                    .added_by_them
+                    .into_iter()
+                    .map(|a| AddedDevice {
+                        device_id: hex(&a.device_id),
+                        sponsor: hex(&a.sponsor),
+                        at_ms: ms(a.at_ms),
+                        name: a.meta.map(|m| m.name),
+                    })
+                    .collect(),
+            }),
+            has_admin_key: s.has_admin_key,
+            protection_paused: s.protection_paused,
+            has_device_keys: s.has_device_keys,
+        }
+    }
+}
+
+/// Why "Upgrade vault protection" or "Reset vault keys" can't run now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProtectionBlock {
+    AlreadyUpgraded,
+    NotUpgraded,
+    JoinPending,
+    DevicesNeedUpdate,
+    ReadOnly,
+    NoKeys,
+}
+
+/// `upgrade_preview` / `reset_preview`: the device list the owner confirms. Pass `invitees` back
+/// to `upgrade_start` / `reset_start` as `confirmed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtectionPreview {
+    pub blocked: Option<ProtectionBlock>,
+    pub invitees: Vec<String>,
+    pub must_repair: Vec<String>,
+    pub needs_update: Vec<String>,
+}
+
+impl ProtectionPreview {
+    pub fn from_core(p: core::UpgradePreviewRecord) -> Self {
+        use core::UpgradeBlockRecord as B;
+        Self {
+            blocked: p.blocked.map(|b| match b {
+                B::AlreadyUpgraded => ProtectionBlock::AlreadyUpgraded,
+                B::NotUpgraded => ProtectionBlock::NotUpgraded,
+                B::JoinPending => ProtectionBlock::JoinPending,
+                B::DevicesNeedUpdate => ProtectionBlock::DevicesNeedUpdate,
+                B::ReadOnly => ProtectionBlock::ReadOnly,
+                B::NoKeys => ProtectionBlock::NoKeys,
+            }),
+            invitees: hexes(&p.invitees),
+            must_repair: hexes(&p.must_repair),
+            needs_update: hexes(&p.needs_update),
+        }
+    }
+}
+
+/// Where a device sits relative to this device's chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChainPlace {
+    Here,
+    Elsewhere,
+    Unknown,
+}
+
+/// One row of `chain_devices`, the post-quantum device list (empty before the upgrade).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainDevice {
+    pub id: String,
+    pub this_device: bool,
+    pub name: Option<String>,
+    pub platform: Option<String>,
+    pub model: Option<String>,
+    pub status: DeviceStatus,
+    /// False: invited, not yet joined.
+    pub joined: bool,
+    pub chain: ChainPlace,
+    pub added_by: Option<String>,
+    pub added_at_ms: Option<i64>,
+    pub wipe: WipeInfo,
+}
+
+impl ChainDevice {
+    pub fn from_core(d: core::ChainDeviceRecord) -> Self {
+        Self {
+            id: hex(&d.id),
+            this_device: d.this_device,
+            name: d.meta.as_ref().map(|m| m.name.clone()),
+            platform: d.meta.as_ref().map(|m| m.platform.clone()),
+            model: d.meta.map(|m| m.model),
+            status: device_status(d.status),
+            joined: d.joined,
+            chain: match d.chain {
+                core::DeviceChainRecord::Here => ChainPlace::Here,
+                core::DeviceChainRecord::Elsewhere { .. } => ChainPlace::Elsewhere,
+                core::DeviceChainRecord::Unknown => ChainPlace::Unknown,
+            },
+            added_by: d.added_by.as_deref().map(hex),
+            added_at_ms: d.added_at_ms.map(ms),
+            wipe: WipeInfo::from_core(d.wipe),
+        }
     }
 }

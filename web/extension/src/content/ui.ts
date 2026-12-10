@@ -3,11 +3,12 @@
 // can neither restyle nor read it, and nothing here changes the page layout. The frames are
 // extension pages (cross-origin to the page): page script can't read or click inside them.
 
+import { isRtl, menuLeft, placeIcon } from "./place.ts";
+
 const Z = "2147483647";
 const KEY_SVG =
-  '<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true"><rect width="20" height="20" rx="6" fill="#5B45E0"/>' +
-  '<circle cx="8" cy="10" r="3" fill="none" stroke="#fff" stroke-width="1.8"/>' +
-  '<path d="M11 10h6M15 10v2.6" stroke="#fff" stroke-width="1.8" stroke-linecap="round" fill="none"/></svg>';
+  '<svg viewBox="0 0 20 20" aria-hidden="true"><rect width="20" height="20" rx="6" fill="#5B45E0"/>' +
+  '<g fill="none" stroke="#fff" stroke-width="1.8" stroke-linecap="round"><circle cx="8" cy="10" r="3"/><path d="M11 10h6M15 10v2.6"/></g></svg>';
 
 interface Shell {
   host: HTMLElement;
@@ -47,7 +48,8 @@ function parseFrameMsg(data: unknown): FrameMsg | null {
 
 export interface Ui {
   syncIcons(targets: HTMLInputElement[], onClick: (field: HTMLInputElement) => void): void;
-  openMenu(field: HTMLInputElement, token: string): void;
+  /** `focus` false: the list opened by itself on focus, so the field keeps the keyboard. */
+  openMenu(field: HTMLInputElement, token: string, focus?: boolean): void;
   closeMenu(): void;
   showSavebar(token: string): void;
   showPasskey(token: string): void;
@@ -66,37 +68,14 @@ export function createUi(): Ui {
   let raf = 0;
   let poll = 0;
 
-  /**
-   * The box the user sees as the field. Some sites (Yahoo) draw the border on a wrapper around a short bare
-   * input; then the icon belongs inside the wrapper's right edge. Only a close wrapper holding no other field counts.
-   */
-  const visualRect = (field: HTMLInputElement): DOMRect => {
-    const r = field.getBoundingClientRect();
-    if (r.height >= 26) return r;
-    let el = field.parentElement;
-    for (let i = 0; el && i < 3; el = el.parentElement, i++) {
-      const w = el.getBoundingClientRect();
-      if (w.height < r.height || w.height > 64 || w.width > r.width + 160 || w.width < r.width) break;
-      const others = [...el.querySelectorAll("input, textarea, select")].filter((x) => x !== field && (x as HTMLInputElement).type !== "hidden");
-      if (others.length) break;
-      if (w.height >= 26) return w;
-    }
-    return r;
-  };
-
   const place = (field: HTMLInputElement, icon: Icon): void => {
-    const r = visualRect(field);
-    const vw = document.documentElement.clientWidth;
-    const vh = document.documentElement.clientHeight;
-    const size = Math.min(20, Math.floor(r.height) - 6);
-    const ok = field.isConnected && r.width >= 110 && size >= 14 && r.bottom > 0 && r.top < vh && r.right > 0 && r.left < vw;
-    if (!ok) {
+    const spot = placeIcon(field, document.documentElement.clientWidth, document.documentElement.clientHeight, icon.host);
+    if (!spot) {
       icon.host.style.setProperty("display", "none", "important");
       return;
     }
     icon.host.style.cssText = `all:initial !important;position:fixed !important;z-index:${Z} !important;display:block !important;` +
-      `left:${Math.round(r.right - size - 6)}px !important;top:${Math.round(r.top + (r.height - size) / 2)}px !important;` +
-      `width:${size}px !important;height:${size}px !important;`;
+      `left:${spot.left}px !important;top:${spot.top}px !important;width:${spot.size}px !important;height:${spot.size}px !important;`;
   };
   const reposition = (): void => {
     raf = 0;
@@ -158,7 +137,7 @@ export function createUi(): Ui {
     const vh = document.documentElement.clientHeight;
     if (!menu.field.isConnected || r.bottom < 0 || r.top > vh) return closeMenu();
     const h = menu.frame.offsetHeight || 64;
-    const left = Math.max(8, Math.min(r.left, vw - MENU_W - 8));
+    const left = menuLeft(r, vw, MENU_W, isRtl(menu.field)); // RTL: the menu hangs from the field's right edge
     const below = r.bottom + 4;
     const top = below + h > vh - 8 && r.top - h - 4 > 8 ? r.top - h - 4 : below;
     menu.host.style.setProperty("left", `${Math.round(left)}px`, "important");
@@ -172,7 +151,7 @@ export function createUi(): Ui {
     menu = null;
   }
 
-  const openMenu: Ui["openMenu"] = (field, token) => {
+  const openMenu: Ui["openMenu"] = (field, token, focus = true) => {
     closeMenu();
     const { host, root } = shell(
       `left:0 !important;top:0 !important;width:${MENU_W}px !important;`,
@@ -189,7 +168,7 @@ export function createUi(): Ui {
       closeMenu();
     };
     const onKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape" && e.isTrusted) closeMenu();
+      if ((e.key === "Escape" || e.key === "Tab") && e.isTrusted) closeMenu();
     };
     const onMsg = (e: MessageEvent): void => {
       if (!menu || e.source !== frame.contentWindow || e.origin !== frameOrigin) return;
@@ -207,7 +186,7 @@ export function createUi(): Ui {
     addEventListener("message", onMsg);
     addEventListener("scroll", onMove, { capture: true, passive: true });
     addEventListener("resize", onMove, { passive: true });
-    frame.addEventListener("load", () => frame.focus());
+    if (focus) frame.addEventListener("load", () => frame.focus());
     menu = {
       host,
       frame,

@@ -1,0 +1,11 @@
+folder,favorite,type,name,notes,fields,reprompt,login_uri,login_username,login_password,login_totp
+Work,1,login,Example,"line one
+line two","pin: 1234
+memo: remember","0","https://a.example.com,https://b.example.com
+https://c.example.com",alice,"pw,with ""quotes""",JBSWY3DPEHPK3PXP
+Notes,1,note,A note,secret,"hint: blue",0,,,,
+,,card,A card,,,0,,,,
+,,identity,Someone,,,0,,,,
+,0,login,,,,0,https://www.Example.org/path,bob,hunter2,bad totp!
+,0,login,,,,0,,,,
+,0,wat,x,,,0,,,,

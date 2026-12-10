@@ -1,5 +1,5 @@
 {
-  "name": "@tuck/desktop-e2e",
+  "name": "@keylet/desktop-e2e",
   "private": true,
   "type": "module",
   "description": "Drives the real Keylet desktop app over WebView2's DevTools port. See lib.mjs.",

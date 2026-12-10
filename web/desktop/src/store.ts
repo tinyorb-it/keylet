@@ -1,5 +1,5 @@
 import { writable } from "svelte/store";
-import { ApiError, siteIcon, vaultStatus, type SiteIcon, type PairRequest, type PasskeyChoose, type PasskeyConfirm, type VaultStatus } from "./api.ts";
+import { adminSheet, ApiError, siteIcon, vaultStatus, type SiteIcon, type PairRequest, type PasskeyChoose, type PasskeyConfirm, type AgentPrompt, type VaultStatus } from "./api.ts";
 
 export const status = writable<VaultStatus | null>(null);
 /** True from "Create vault" until the Recovery Kit is acknowledged. `create_vault` unlocks the
@@ -8,6 +8,25 @@ export const onboarding = writable(false);
 export const pairRequest = writable<PairRequest | null>(null);
 export const passkeyConfirm = writable<PasskeyConfirm | null>(null);
 export const passkeyChoose = writable<PasskeyChoose | null>(null);
+/** Agent Bridge questions waiting for the person, oldest first (ADR 0009). The window answers the first. */
+export const agentPrompts = writable<AgentPrompt[]>([]);
+export const addAgentPrompt = (p: AgentPrompt) => agentPrompts.update((l) => (l.some((x) => x.id === p.id) ? l : [...l, p]));
+export const endAgentPrompt = (id: string) => agentPrompts.update((l) => l.filter((x) => x.id !== id));
+/** The tray's "Lock all devices…" asks the main window to show its question; the window clears it once it has. */
+export const lockAllAsk = writable(false);
+
+let adminOpen = 0;
+/** A sheet that asks for the master password is open (remove, wipe, change password): a remote lock waits while one is
+ * (ADR 0008, review S3). Returns what to call when it closes. Overlapping sheets are counted. */
+export function holdAdminSheet(): () => void {
+  if (adminOpen++ === 0) void adminSheet(true).catch(() => {});
+  let done = false;
+  return () => {
+    if (done) return;
+    done = true;
+    if (--adminOpen === 0) void adminSheet(false).catch(() => {});
+  };
+}
 
 export async function refreshStatus(): Promise<VaultStatus | null> {
   try {
@@ -32,6 +51,10 @@ const MESSAGES: Record<string, string> = {
   network: "Couldn't reach the sync server. Check the address and your connection.",
   pair_failed: "Pairing didn't work. Start again with a new code.",
   io: "Couldn't read or write the vault. Check the disk and try again.",
+  password_required: "Enter your master password to continue.",
+  device_removed: "This device was removed from the vault.",
+  ssh_passphrase_required: "This key is protected. Enter its passphrase.",
+  ssh_wrong_passphrase: "That passphrase doesn't open the key.",
 };
 export function friendly(e: unknown): string {
   // bad_request messages are written for people (the core never puts a secret in one).
@@ -53,7 +76,7 @@ export function hue(key: string): string {
     h ^= k.charCodeAt(i);
     h = Math.imul(h, 16777619) >>> 0;
   }
-  return `var(--tuck-mono-${HUES[h % HUES.length]})`;
+  return `var(--keylet-mono-${HUES[h % HUES.length]})`;
 }
 /** Site icons by host, fetched once per run (the app also caches them on disk). */
 const icons = new Map<string, Promise<SiteIcon | null>>();

@@ -31,6 +31,6 @@ Then start Keylet and turn on the Windows passkey option. The app calls
 `win_passkey::register::add_authenticator`, and Keylet appears under
 Settings > Accounts > Passkeys > Advanced options.
 
-Remove it with `Get-AppxPackage app.tuck.Keylet | Remove-AppxPackage`.
+Remove it with `Get-AppxPackage app.keylet.Keylet | Remove-AppxPackage`.
 
 A shipped build needs a real code-signing certificate (ADR 0007 §7).

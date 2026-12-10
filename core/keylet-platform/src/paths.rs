@@ -38,7 +38,7 @@ fn unix_vault_dir(xdg_data_home: Option<&Path>, home: Option<&Path>) -> Option<P
     }
 }
 
-/// Folder that holds the canonical `app.tuck.nm.json`: `%LOCALAPPDATA%\Keylet` on Windows
+/// Folder that holds the canonical `app.keylet.nm.json`: `%LOCALAPPDATA%\Keylet` on Windows
 /// (the registry keys point at it). On Linux the manifests are copied into each browser's own
 /// folder (see [`crate::nmhost`]), and this is `$XDG_DATA_HOME/keylet`.
 pub fn nm_manifest_dir() -> Option<PathBuf> {

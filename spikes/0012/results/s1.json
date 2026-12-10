@@ -1,0 +1,1655 @@
+[
+ {
+  "name": "github",
+  "kind": "login",
+  "url": "https://github.com/login",
+  "openMs": 30,
+  "finalUrl": "https://github.com/login",
+  "status": "complete",
+  "frames": 1,
+  "runtimeFrames": 1,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 8,
+  "nodes": 31,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 1,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Sign in to GitHub · GitHub",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Username or email address\" e7",
+   "- textbox \"Password\" [password · empty] e9"
+  ],
+  "roles": "link,banner,main,heading,form,label,textbox,button,contentinfo,list,listitem",
+  "userField": "Username or email address",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": "Continue with Google",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": true,
+   "to": "https://accounts.google.com"
+  }
+ },
+ {
+  "name": "github-signup",
+  "kind": "signup",
+  "url": "https://github.com/signup",
+  "openMs": 18,
+  "finalUrl": "https://github.com/signup",
+  "status": "complete",
+  "frames": 3,
+  "runtimeFrames": 3,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 2,
+  "nodes": 12,
+  "truncated": false,
+  "sensitive": [],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 0,
+  "bot": {
+   "flag": "captcha-frame",
+   "hit": null,
+   "title": "github.com",
+   "captchaFrames": [
+    "https://geo.captcha-delivery.com"
+   ]
+  },
+  "textboxes": 0,
+  "inputLines": [],
+  "roles": "iframe,img,button,status,list,listitem",
+  "typeA": "no-field",
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "google",
+  "kind": "login",
+  "url": "https://accounts.google.com/signin",
+  "openMs": 22,
+  "finalUrl": "https://accounts.google.com/v3/signin/identifier?flowName=GlifWebSignIn&flowEntry=ServiceL",
+  "status": "complete",
+  "frames": 3,
+  "runtimeFrames": 3,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 2,
+  "nodes": 19,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Sign in - Google Accounts",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email or phone\" e5",
+   "- combobox \"English (United States)\" [popup] [expanded=false] e11"
+  ],
+  "roles": "progressbar,main,img,heading,textbox,button,link,contentinfo,combobox,list,listitem,iframe",
+  "userField": "Email or phone",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "null->null",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "microsoft",
+  "kind": "login",
+  "url": "https://login.live.com/",
+  "openMs": 28,
+  "finalUrl": "https://login.live.com/",
+  "status": "complete",
+  "frames": 3,
+  "runtimeFrames": 3,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 2,
+  "nodes": 19,
+  "truncated": false,
+  "sensitive": [],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 0,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Sign in",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email or phone number\" e10"
+  ],
+  "roles": "none,presentation,main,form,status,heading,label,textbox,button,contentinfo,link",
+  "userField": "Email or phone number",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "click": {
+   "kind": "menu",
+   "target": "Help and feedback",
+   "ok": true,
+   "domChanged": true,
+   "nodesDelta": 7
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "facebook",
+  "kind": "login",
+  "url": "https://www.facebook.com/login/",
+  "openMs": 14,
+  "finalUrl": "https://web.facebook.com/login/?_rdc=1&_rdr",
+  "status": "complete",
+  "frames": 1,
+  "runtimeFrames": 1,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 81,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Log into Facebook",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email or mobile number\" e7",
+   "- textbox \"Password\" [password · empty] e9"
+  ],
+  "roles": "banner,img,main,heading,form,textbox,label,button,none,link,contentinfo,list,listitem",
+  "userField": "Email or mobile number",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "instagram",
+  "kind": "login",
+  "url": "https://www.instagram.com/accounts/login/",
+  "openMs": 21,
+  "finalUrl": "https://www.instagram.com/accounts/login/",
+  "status": "complete",
+  "frames": 1,
+  "runtimeFrames": 1,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 45,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Login • Instagram",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Mobile number, username or email\" e7",
+   "- textbox \"Password\" [password · empty] e9",
+   "- combobox \"Switch Display Language\" value=\"en\" e45"
+  ],
+  "roles": "banner,img,heading,main,form,textbox,label,button,none,link,contentinfo,combobox",
+  "userField": "Mobile number, username or email",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "x",
+  "kind": "login",
+  "url": "https://x.com/i/flow/login",
+  "openMs": 28,
+  "finalUrl": "https://x.com/i/jf/onboarding/web?mode=login",
+  "status": "complete",
+  "frames": 3,
+  "runtimeFrames": 3,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 2,
+  "nodes": 17,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "X - The Everything App / X",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email or usernameEmail or username\" e12",
+   "- textbox [password · empty] e13"
+  ],
+  "roles": "presentation,dialog,form,button,iframe,label,textbox,link",
+  "userField": "Email or usernameEmail or username",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "null->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": "Continue with AppleContinue with Apple",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": false,
+   "to": "https://x.com"
+  }
+ },
+ {
+  "name": "linkedin",
+  "kind": "login",
+  "url": "https://www.linkedin.com/login",
+  "openMs": 27,
+  "finalUrl": "https://www.linkedin.com/login/",
+  "status": "complete",
+  "frames": 6,
+  "runtimeFrames": 6,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 30,
+  "truncated": false,
+  "sensitive": [
+   "password",
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 2,
+  "bot": {
+   "flag": "captcha-frame",
+   "hit": null,
+   "title": "تسجيل الدخول إلى LinkedIn، تسجيل الدخول | LinkedIn",
+   "captchaFrames": [
+    "https://www.google.com"
+   ]
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"‏البريد الإلكتروني أو رقم الهاتف‏‏\" e15",
+   "- textbox \"‏كلمة المرور‏‏\" [password · empty] e17"
+  ],
+  "roles": "heading,main,link,button,iframe,presentation,label,textbox,checkbox",
+  "userField": "‏البريد الإلكتروني أو رقم الهاتف‏‏",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "null->null",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "menu",
+   "target": "",
+   "ok": true,
+   "domChanged": true,
+   "nodesDelta": 0
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "reddit",
+  "kind": "login",
+  "url": "https://www.reddit.com/login/",
+  "openMs": 27,
+  "finalUrl": "https://www.reddit.com/login/?solution=529ef217a607ff45529ef217a607ff45&js_challenge=1&jsc",
+  "status": "complete",
+  "frames": 6,
+  "runtimeFrames": 5,
+  "injectErr": null,
+  "deadFrames": [
+   "https://www.google.com/search/warmup.html | Could not establish connection. Receiving end does not exist."
+  ],
+  "snapshotMs": 4,
+  "nodes": 21,
+  "truncated": false,
+  "sensitive": [
+   "otp",
+   "otp",
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 63,
+  "pwFields": 1,
+  "bot": {
+   "flag": "captcha-frame",
+   "hit": null,
+   "title": "Welcome to Reddit",
+   "captchaFrames": [
+    "https://www.google.com"
+   ]
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"*\" e10",
+   "- textbox \"*\" [password · empty] e13"
+  ],
+  "roles": "link,banner,heading,iframe,button,label,textbox,dialog,alert,tabpanel,presentation",
+  "userField": "*",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "null->null",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "show-password",
+   "target": "Show password",
+   "ok": true,
+   "domChanged": true,
+   "nodesDelta": 0
+  },
+  "sso": {
+   "target": "Sign in with Apple",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": false,
+   "to": "https://www.reddit.com"
+  }
+ },
+ {
+  "name": "amazon",
+  "kind": "login",
+  "url": "https://www.amazon.com/ap/signin?openid.pape.max_auth_age=0&openid.return_to=https%3A%2F%2Fwww.amazon.com%2F&openid.identity=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.assoc_handle=usflex&openid.mode=checkid_setup&openid.claimed_id=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0%2Fidentifier_select&openid.ns=http%3A%2F%2Fspecs.openid.net%2Fauth%2F2.0",
+  "openMs": 29,
+  "finalUrl": "https://www.amazon.com/ax/claim?arb=ed6c2899-cc71-49cc-94a0-c7339d15496c",
+  "status": "complete",
+  "frames": 2,
+  "runtimeFrames": 1,
+  "injectErr": null,
+  "deadFrames": [
+   "https://www.google.com/search/warmup.html | Could not establish connection. Receiving end does not exist."
+  ],
+  "snapshotMs": 2,
+  "nodes": 16,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Sign in",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Enter mobile number or email\" e6"
+  ],
+  "roles": "link,img,main,heading,form,textbox,button,list,listitem",
+  "userField": "Enter mobile number or email",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "paypal",
+  "kind": "login",
+  "url": "https://www.paypal.com/signin",
+  "openMs": 16,
+  "finalUrl": "https://www.paypal.com/signin?YWRzZGRjYXB0Y2hh=1",
+  "status": "complete",
+  "frames": 7,
+  "runtimeFrames": 7,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 32,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": "captcha-frame",
+   "hit": null,
+   "title": "Log in to your PayPal account",
+   "captchaFrames": [
+    "https://www.paypalobjects.com",
+    "https://www.recaptcha.net"
+   ]
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email or mobile number\" e6"
+  ],
+  "roles": "main,banner,img,heading,form,textbox,label,link,button,list,listitem,contentinfo,iframe",
+  "userField": "Email or mobile number",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "netflix",
+  "kind": "login",
+  "url": "https://www.netflix.com/login",
+  "openMs": 26,
+  "finalUrl": "https://www.netflix.com/jo-en/login?serverState=BgiBxevcAxLgAUZ0HdK7crgSxYJ6QGbRIehFkEudwX",
+  "status": "complete",
+  "frames": 5,
+  "runtimeFrames": 5,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 2,
+  "nodes": 33,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": "captcha",
+   "hit": "captcha",
+   "title": "Netflix",
+   "captchaFrames": [
+    "https://www.google.com"
+   ]
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email or mobile number\" e8",
+   "- textbox \"Password\" [password · empty] e10",
+   "- combobox \"Select language\" value=\"en-JO\" e31"
+  ],
+  "roles": "banner,link,img,form,heading,label,textbox,button,contentinfo,list,listitem,combobox,presentation",
+  "userField": "Email or mobile number",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "spotify",
+  "kind": "login",
+  "url": "https://accounts.spotify.com/en/login",
+  "openMs": 30,
+  "finalUrl": "https://accounts.spotify.com/en/login",
+  "status": "complete",
+  "frames": 4,
+  "runtimeFrames": 4,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 2,
+  "nodes": 15,
+  "truncated": false,
+  "sensitive": [],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 0,
+  "bot": {
+   "flag": "captcha",
+   "hit": "captcha",
+   "title": "Spotify",
+   "captchaFrames": [
+    "https://www.google.com"
+   ]
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email\" e6"
+  ],
+  "roles": "main,banner,heading,form,label,textbox,button,link,alert,presentation",
+  "userField": "Email",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": "Continue with Google",
+   "isLink": true,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": true,
+   "to": "https://accounts.google.com"
+  }
+ },
+ {
+  "name": "discord",
+  "kind": "login",
+  "url": "https://discord.com/login",
+  "openMs": 28,
+  "finalUrl": "https://discord.com/login",
+  "status": "complete",
+  "frames": 2,
+  "runtimeFrames": 2,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 2,
+  "nodes": 18,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Discord",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email or Phone Number\" e8",
+   "- textbox \"Password\" [password · empty] e10"
+  ],
+  "roles": "log,img,form,heading,label,textbox,button",
+  "userField": "Email or Phone Number",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "dropbox",
+  "kind": "login",
+  "url": "https://www.dropbox.com/login",
+  "openMs": 24,
+  "finalUrl": "https://www.dropbox.com/login",
+  "status": "loading",
+  "frames": 14,
+  "runtimeFrames": 13,
+  "injectErr": null,
+  "deadFrames": [
+   "https://www.google.com/search/warmup.html | Could not establish connection. Receiving end does not exist."
+  ],
+  "snapshotMs": 7,
+  "nodes": 127,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": "captcha-frame",
+   "hit": null,
+   "title": "Login or Sign Up",
+   "captchaFrames": [
+    "https://dropboxcaptcha.com"
+   ]
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email\" e13"
+  ],
+  "roles": "navigation,link,list,listitem,button,heading,iframe,img,form,label,textbox,contentinfo",
+  "userField": "Email",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": "Continue with Apple",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": false,
+   "to": "https://www.dropbox.com"
+  }
+ },
+ {
+  "name": "slack",
+  "kind": "login",
+  "url": "https://slack.com/signin",
+  "openMs": 27,
+  "finalUrl": "https://slack.com/signin#/signin",
+  "status": "complete",
+  "frames": 7,
+  "runtimeFrames": 7,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 2,
+  "nodes": 20,
+  "truncated": false,
+  "sensitive": [],
+  "closedRoots": 1,
+  "openRoots": 0,
+  "pwFields": 0,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Login | Slack",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Enter your email address\" e8"
+  ],
+  "roles": "banner,link,img,heading,form,label,textbox,button,contentinfo,alert,log",
+  "userField": "Enter your email address",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": "Google",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": true,
+   "to": "https://accounts.google.com"
+  }
+ },
+ {
+  "name": "salesforce",
+  "kind": "login",
+  "url": "https://login.salesforce.com/",
+  "openMs": 26,
+  "finalUrl": "https://login.salesforce.com/",
+  "status": "complete",
+  "frames": 3,
+  "runtimeFrames": 3,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 8,
+  "nodes": 29,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Log In with Email | Salesforce",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email\" e9"
+  ],
+  "roles": "alert,region,link,img,heading,form,label,textbox,checkbox,button,contentinfo,iframe,main,banner",
+  "userField": "Email",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "null->null",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "apple",
+  "kind": "login",
+  "url": "https://appleid.apple.com/sign-in",
+  "openMs": 28,
+  "finalUrl": "https://account.apple.com/sign-in",
+  "status": "complete",
+  "frames": 3,
+  "runtimeFrames": 3,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 73,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Apple Account: Sign-in and Manage",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email or Phone Number\" e4",
+   "- textbox \"Password\" [password · empty] e5"
+  ],
+  "roles": "application,navigation,list,listitem,link,none,button,label,main,contentinfo,heading,iframe,group,textbox",
+  "userField": "Email or Phone Number",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "null->null",
+  "invalidAfter": false,
+  "frameOfField": "iframe",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": "Apple",
+   "isLink": true,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": true,
+   "to": "https://www.apple.com"
+  }
+ },
+ {
+  "name": "ebay",
+  "kind": "login",
+  "url": "https://signin.ebay.com/ws/eBayISAPI.dll?SignIn",
+  "openMs": 14,
+  "finalUrl": "https://www.ebay.com/splashui/captcha?ap=1&appName=orch&ru=https%3A%2F%2Fsignin.ebay.com%2",
+  "status": "complete",
+  "frames": 4,
+  "runtimeFrames": 4,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 53,
+  "truncated": false,
+  "sensitive": [],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 0,
+  "bot": {
+   "flag": "captcha-frame",
+   "hit": null,
+   "title": "Security Measure | eBay",
+   "captchaFrames": [
+    "https://www.ebay.com",
+    "https://newassets.hcaptcha.com"
+   ]
+  },
+  "textboxes": 0,
+  "inputLines": [],
+  "roles": "banner,link,main,form,heading,iframe,contentinfo,list,listitem,img,alert,button,menu,checkbox",
+  "typeA": "no-field",
+  "click": {
+   "kind": "menu",
+   "target": "EN - English, Select a languag",
+   "ok": true,
+   "domChanged": true,
+   "nodesDelta": 112
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "stackoverflow",
+  "kind": "login",
+  "url": "https://stackoverflow.com/users/login",
+  "openMs": 28,
+  "finalUrl": "https://stackoverflow.com/users/login",
+  "status": "complete",
+  "frames": 1,
+  "runtimeFrames": 1,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 5,
+  "nodes": 39,
+  "truncated": false,
+  "sensitive": [
+   "password",
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 2,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Log In - Stack Overflow",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- combobox \"Search\" [popup] [expanded=false] e14",
+   "- textbox \"Email\" e29",
+   "- textbox \"Password\" [password · empty] e30"
+  ],
+  "roles": "form,banner,link,presentation,listitem,button,search,combobox,navigation,list,label,textbox,dialog",
+  "userField": "Email",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "menu",
+   "target": "",
+   "ok": true,
+   "domChanged": true,
+   "nodesDelta": 36
+  },
+  "sso": {
+   "target": "Log in with Google",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": true,
+   "to": "https://accounts.google.com"
+  }
+ },
+ {
+  "name": "wordpress",
+  "kind": "login",
+  "url": "https://wordpress.com/log-in",
+  "openMs": 29,
+  "finalUrl": "https://wordpress.com/log-in",
+  "status": "complete",
+  "frames": 3,
+  "runtimeFrames": 3,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 20,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Log in — WordPress.com",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"WordPress.com email address or usernameEmail address or username\" e15",
+   "- textbox \"Password\" [password · empty] e17"
+  ],
+  "roles": "link,navigation,heading,main,form,button,label,textbox",
+  "userField": "WordPress.com email address or usernameE",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "show-password",
+   "target": "Show password",
+   "ok": true,
+   "domChanged": true,
+   "nodesDelta": 0
+  },
+  "sso": {
+   "target": "Continue with Google",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": false,
+   "to": "https://wordpress.com"
+  }
+ },
+ {
+  "name": "medium",
+  "kind": "login",
+  "url": "https://medium.com/m/signin",
+  "openMs": 29,
+  "finalUrl": "https://medium.com/m/signin",
+  "status": "complete",
+  "frames": 4,
+  "runtimeFrames": 4,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 2,
+  "nodes": 22,
+  "truncated": false,
+  "sensitive": [],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 0,
+  "bot": {
+   "flag": "captcha-frame",
+   "hit": null,
+   "title": "Medium",
+   "captchaFrames": [
+    "https://www.google.com"
+   ]
+  },
+  "textboxes": 0,
+  "inputLines": [],
+  "roles": "dialog,heading,link,group,button,label,checkbox,presentation",
+  "typeA": "no-field",
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": "Sign in with Google",
+   "isLink": true,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": true,
+   "to": "https://accounts.google.com"
+  }
+ },
+ {
+  "name": "pinterest",
+  "kind": "login",
+  "url": "https://www.pinterest.com/login/",
+  "openMs": 24,
+  "finalUrl": "https://www.pinterest.com/login/",
+  "status": "complete",
+  "frames": 6,
+  "runtimeFrames": 6,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 142,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": "captcha-frame",
+   "hit": null,
+   "title": "Pinterest Login",
+   "captchaFrames": [
+    "https://www.recaptcha.net"
+   ]
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email\" e123",
+   "- textbox \"Password\" [password · empty] e126"
+  ],
+  "roles": "banner,link,main,list,listitem,img,heading,form,label,textbox,switch,button,iframe,presentation",
+  "userField": "Email",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": "Continue with Google",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": false,
+   "to": "https://www.pinterest.com"
+  }
+ },
+ {
+  "name": "tumblr",
+  "kind": "login",
+  "url": "https://www.tumblr.com/login",
+  "openMs": 25,
+  "finalUrl": "https://www.tumblr.com/login",
+  "status": "complete",
+  "frames": 4,
+  "runtimeFrames": 4,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 16,
+  "nodes": 37,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Register - Login",
+   "captchaFrames": []
+  },
+  "textboxes": 2,
+  "inputLines": [
+   "- textbox \"email\" e5",
+   "- textbox \"password\" [password · empty] e6",
+   "- textbox \"Search\" e34"
+  ],
+  "roles": "img,link,banner,form,textbox,status,button,contentinfo,list,listitem,presentation,figure,search",
+  "userField": "email",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": "Continue with Google",
+   "isLink": true,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": true,
+   "to": "https://accounts.google.com"
+  }
+ },
+ {
+  "name": "booking",
+  "kind": "login",
+  "url": "https://account.booking.com/sign-in",
+  "openMs": 24,
+  "finalUrl": "https://account.booking.com/sign-in",
+  "status": "complete",
+  "frames": 6,
+  "runtimeFrames": 6,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 25,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Sign in or create an account | Booking.com",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox [password · empty] e9",
+   "- textbox \"Email address\" e11"
+  ],
+  "roles": "banner,navigation,link,button,presentation,heading,form,textbox,label,group,img,none,iframe",
+  "userField": "Email address",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "menu",
+   "target": "Select your language",
+   "ok": true,
+   "domChanged": true,
+   "nodesDelta": 141
+  },
+  "sso": {
+   "target": "Sign in with Google",
+   "isLink": true,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": false,
+   "to": "https://account.booking.com"
+  }
+ },
+ {
+  "name": "zoom",
+  "kind": "login",
+  "url": "https://zoom.us/signin",
+  "openMs": 18,
+  "finalUrl": "https://zoom.us/signin#/login",
+  "status": "complete",
+  "frames": 5,
+  "runtimeFrames": 5,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 35,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": "captcha",
+   "hit": "captcha",
+   "title": "Sign In | Zoom",
+   "captchaFrames": [
+    "https://www.google.com"
+   ]
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Enter email, Zoom Mail or phone number\" e17"
+  ],
+  "roles": "log,link,main,banner,img,button,heading,form,group,textbox,alertdialog,presentation",
+  "userField": "Enter email, Zoom Mail or phone number",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "null->null",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "click": {
+   "kind": "menu",
+   "target": "Language English",
+   "ok": true,
+   "domChanged": true,
+   "nodesDelta": 18
+  },
+  "sso": {
+   "target": "Sign in with SSO",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": true,
+   "to": "https://zoom.us"
+  }
+ },
+ {
+  "name": "atlassian",
+  "kind": "login",
+  "url": "https://id.atlassian.com/login",
+  "openMs": 26,
+  "finalUrl": "https://id.atlassian.com/login",
+  "status": "complete",
+  "frames": 4,
+  "runtimeFrames": 4,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 45,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": "captcha-frame",
+   "hit": null,
+   "title": "Log in to continue - Log in with Atlassian account",
+   "captchaFrames": [
+    "https://www.recaptcha.net"
+   ]
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email*\" e7"
+  ],
+  "roles": "main,img,heading,form,label,presentation,textbox,checkbox,button,list,listitem,link,contentinfo",
+  "userField": "Email*",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "click": {
+   "kind": "menu",
+   "target": "",
+   "ok": true,
+   "domChanged": true,
+   "nodesDelta": 1
+  },
+  "sso": {
+   "target": "Google",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": true,
+   "to": "https://accounts.google.com"
+  }
+ },
+ {
+  "name": "notion",
+  "kind": "login",
+  "url": "https://www.notion.so/login",
+  "openMs": 27,
+  "finalUrl": "https://app.notion.com/login",
+  "status": "complete",
+  "frames": 3,
+  "runtimeFrames": 3,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 23,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Notion - Log in",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email\" e7",
+   "- textbox [password · empty] e8"
+  ],
+  "roles": "link,main,heading,form,label,textbox,button,status,alert,iframe",
+  "userField": "Email",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "null->null",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "menu",
+   "target": "Language: English (US)",
+   "ok": true,
+   "domChanged": true,
+   "nodesDelta": 47
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "npm",
+  "kind": "login",
+  "url": "https://www.npmjs.com/login",
+  "openMs": 23,
+  "finalUrl": "https://www.npmjs.com/login",
+  "status": "complete",
+  "frames": 2,
+  "runtimeFrames": 1,
+  "injectErr": null,
+  "deadFrames": [
+   "https://www.google.com/search/warmup.html | Could not establish connection. Receiving end does not exist."
+  ],
+  "snapshotMs": 3,
+  "nodes": 23,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "npm | Sign In",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Username\" e17",
+   "- textbox \"Password\" [password · empty] e20"
+  ],
+  "roles": "alert,link,button,main,banner,presentation,form,heading,label,textbox",
+  "userField": "Username",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "true->true",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "show-password",
+   "target": "Toggle between showing and hid",
+   "ok": true,
+   "domChanged": true,
+   "nodesDelta": 1
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "gitlab",
+  "kind": "login",
+  "url": "https://gitlab.com/users/sign_in",
+  "openMs": 21,
+  "finalUrl": "https://gitlab.com/users/sign_in",
+  "status": "complete",
+  "frames": 4,
+  "runtimeFrames": 4,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 3,
+  "nodes": 41,
+  "truncated": false,
+  "sensitive": [
+   "password"
+  ],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 1,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Sign in · GitLab",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Username or primary email\" e7",
+   "- textbox \"Password\" [password · empty] e10",
+   "- combobox \"English\" [popup] [expanded=false] e41"
+  ],
+  "roles": "main,img,heading,form,group,label,textbox,button,link,checkbox,combobox",
+  "userField": "Username or primary email",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "pwTypeRefused": true,
+  "click": {
+   "kind": "show-password",
+   "target": "Reveal password",
+   "ok": true,
+   "domChanged": true,
+   "nodesDelta": 1
+  },
+  "sso": {
+   "target": "Google",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": true,
+   "to": "https://accounts.google.com"
+  }
+ },
+ {
+  "name": "yahoo",
+  "kind": "login",
+  "url": "https://login.yahoo.com/",
+  "openMs": 18,
+  "finalUrl": "https://login.yahoo.com/",
+  "status": "loading",
+  "frames": 31,
+  "runtimeFrames": 31,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 5,
+  "nodes": 30,
+  "truncated": false,
+  "sensitive": [],
+  "closedRoots": 0,
+  "openRoots": 1,
+  "pwFields": 0,
+  "bot": {
+   "flag": "captcha-frame",
+   "hit": null,
+   "title": "Sign in | Yahoo",
+   "captchaFrames": [
+    "https://www.google.com"
+   ]
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Username or email\" e10"
+  ],
+  "roles": "main,banner,img,link,heading,form,label,textbox,alert,checkbox,button,separator,iframe",
+  "userField": "Username or email",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "false->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": "Sign in with Google",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": true,
+   "to": "https://accounts.google.com"
+  }
+ },
+ {
+  "name": "openai",
+  "kind": "login",
+  "url": "https://auth.openai.com/log-in",
+  "openMs": 17,
+  "finalUrl": "https://auth.openai.com/log-in",
+  "status": "complete",
+  "frames": 3,
+  "runtimeFrames": 3,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 2,
+  "nodes": 4,
+  "truncated": false,
+  "sensitive": [],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 0,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Your session has ended - OpenAI",
+   "captchaFrames": []
+  },
+  "textboxes": 0,
+  "inputLines": [],
+  "roles": "heading,link",
+  "typeA": "no-field",
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": null
+  }
+ },
+ {
+  "name": "coinbase",
+  "kind": "login",
+  "url": "https://login.coinbase.com/signin",
+  "openMs": 39,
+  "finalUrl": "https://login.coinbase.com/signin",
+  "status": "complete",
+  "frames": 1,
+  "runtimeFrames": 1,
+  "injectErr": null,
+  "deadFrames": [],
+  "snapshotMs": 2,
+  "nodes": 22,
+  "truncated": false,
+  "sensitive": [],
+  "closedRoots": 0,
+  "openRoots": 0,
+  "pwFields": 0,
+  "bot": {
+   "flag": null,
+   "hit": null,
+   "title": "Coinbase - Sign in",
+   "captchaFrames": []
+  },
+  "textboxes": 1,
+  "inputLines": [
+   "- textbox \"Email\" e7"
+  ],
+  "roles": "navigation,region,button,main,form,heading,textbox,separator,img,list,listitem,link",
+  "userField": "Email",
+  "typeA": "ok",
+  "typeB": "ok",
+  "typeBexec": true,
+  "submitDisabled": "true->false",
+  "invalidAfter": false,
+  "frameOfField": "top",
+  "click": {
+   "kind": "none-found"
+  },
+  "sso": {
+   "target": "Sign in with passkey",
+   "isLink": false,
+   "clicked": true,
+   "newTabs": 0,
+   "navigated": false,
+   "to": "https://login.coinbase.com"
+  }
+ }
+]

@@ -1,4 +1,4 @@
-"""Verifies Tuck's output with py_webauthn. Usage: python verify.py cases.json"""
+"""Verifies Keylet's output with py_webauthn. Usage: python verify.py cases.json"""
 import base64
 import copy
 import json

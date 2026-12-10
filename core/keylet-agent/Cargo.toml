@@ -1,0 +1,22 @@
+[package]
+name = "keylet-agent"
+description = "Keylet Agent Bridge: a stdio MCP server that lets AI agents use logins without seeing them (ADR 0009)"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "keylet-agent"
+path = "src/main.rs"
+
+[dependencies]
+keylet-ext-host = { path = "../keylet-ext-host" }
+interprocess = "=2.4.3"
+serde_json = "=1.0.154"
+
+[dev-dependencies]
+keylet-ffi = { path = "../keylet-ffi" }
+keylet-crypto = { path = "../keylet-crypto", features = ["insecure-test-kdf"] }
+tempfile = "=3.27.0"

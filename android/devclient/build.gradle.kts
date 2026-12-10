@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "app.tuck.devclient"
+    namespace = "app.keylet.devclient"
     compileSdk = 37
 
     defaultConfig {
-        applicationId = "app.tuck.devclient"
+        applicationId = "app.keylet.devclient"
         minSdk = 30
         targetSdk = 37
         versionCode = 1

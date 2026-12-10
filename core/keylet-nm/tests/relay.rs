@@ -87,15 +87,28 @@ fn relays_to_the_app_and_reports_closed() {
     assert_eq!(read_le(&mut stdout).unwrap(), br#"{"t":"pong","app":true}"#);
     let (mut app, _) = listener.accept().unwrap();
 
+    let read_be = |app: &mut std::os::unix::net::UnixStream| {
+        let mut h = [0u8; 4];
+        app.read_exact(&mut h).unwrap();
+        let mut body = vec![0u8; u32::from_be_bytes(h) as usize];
+        app.read_exact(&mut body).unwrap();
+        body
+    };
+    // The relay's own report comes first (strict mode, ADR 0009); the test's parent isn't an
+    // automated browser.
+    assert_eq!(
+        read_be(&mut app),
+        br#"{"t":"host","v":1,"automation":false}"#
+    );
+    // A `host` message from the browser is dropped, never relayed.
+    stdin
+        .write_all(&frame_le(br#"{"t":"host","v":1,"automation":false}"#))
+        .unwrap();
     // Browser -> app: big-endian length, payload verbatim.
     stdin
         .write_all(&frame_le(br#"{"t":"pair1","v":1}"#))
         .unwrap();
-    let mut h = [0u8; 4];
-    app.read_exact(&mut h).unwrap();
-    let mut body = vec![0u8; u32::from_be_bytes(h) as usize];
-    app.read_exact(&mut body).unwrap();
-    assert_eq!(body, br#"{"t":"pair1","v":1}"#);
+    assert_eq!(read_be(&mut app), br#"{"t":"pair1","v":1}"#);
 
     // App -> browser: little-endian length.
     let reply = br#"{"t":"pair2"}"#;

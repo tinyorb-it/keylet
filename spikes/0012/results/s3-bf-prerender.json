@@ -1,0 +1,451 @@
+{
+ "bfcache": [
+  {
+   "withRuntime": false,
+   "tabAfterNav": "http://localhost:4101/bf2.html",
+   "page": {
+    "href": "http://127.0.0.1:4101/bf1.html",
+    "nav": "navigate",
+    "ps": [
+     false,
+     true
+    ]
+   },
+   "runtimeBefore": null,
+   "runtimeAfter": null,
+   "sameRuntimeInstance": null,
+   "refStable": null,
+   "eventsAfterBack": [
+    {
+     "dt": 4,
+     "type": "before",
+     "f": 0,
+     "url": "/bf1.html",
+     "lifecycle": "active"
+    },
+    {
+     "dt": 10,
+     "type": "committed",
+     "f": 0,
+     "url": "/bf1.html",
+     "lifecycle": "active",
+     "tr": "link",
+     "q": [
+      "forward_back"
+     ]
+    },
+    {
+     "dt": 1026,
+     "type": "before",
+     "f": 4,
+     "url": "https://www.google.com/search/warmup.html",
+     "lifecycle": "prerender"
+    },
+    {
+     "dt": 1141,
+     "type": "committed",
+     "f": 4,
+     "url": "https://www.google.com/search/warmup.html",
+     "lifecycle": "prerender",
+     "tr": "generated",
+     "q": [
+      "from_address_bar"
+     ]
+    }
+   ]
+  },
+  {
+   "withRuntime": true,
+   "tabAfterNav": "http://localhost:4101/bf2.html",
+   "page": {
+    "href": "http://127.0.0.1:4101/bf1.html",
+    "nav": "navigate",
+    "ps": [
+     false,
+     true
+    ]
+   },
+   "runtimeBefore": {
+    "nonce": "a9f21faf4b434e83b6eec237a9d609e3",
+    "inj": 1
+   },
+   "runtimeAfter": {
+    "ok": true,
+    "nonce": "a9f21faf4b434e83b6eec237a9d609e3",
+    "inj": 2,
+    "persistedFlag": true,
+    "pageshows": 1
+   },
+   "sameRuntimeInstance": true,
+   "refStable": true,
+   "rectsAfter": 1,
+   "eventsAfterBack": [
+    {
+     "dt": 12,
+     "type": "before",
+     "f": 0,
+     "url": "/bf1.html",
+     "lifecycle": "active"
+    },
+    {
+     "dt": 15,
+     "type": "committed",
+     "f": 0,
+     "url": "/bf1.html",
+     "lifecycle": "active",
+     "tr": "link",
+     "q": [
+      "forward_back"
+     ]
+    },
+    {
+     "dt": 17,
+     "type": "reinject",
+     "f": 0,
+     "url": "",
+     "ok": true
+    },
+    {
+     "dt": 1029,
+     "type": "before",
+     "f": 4,
+     "url": "https://www.google.com/search/warmup.html",
+     "lifecycle": "prerender"
+    },
+    {
+     "dt": 1121,
+     "type": "committed",
+     "f": 4,
+     "url": "https://www.google.com/search/warmup.html",
+     "lifecycle": "prerender",
+     "tr": "generated",
+     "q": [
+      "from_address_bar"
+     ]
+    },
+    {
+     "dt": 1126,
+     "type": "reinject",
+     "f": 4,
+     "url": "",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "withRuntime": false,
+   "tabAfterNav": "http://localhost:4101/bf2.html",
+   "page": {
+    "href": "http://127.0.0.1:4101/bf1.html",
+    "nav": "navigate",
+    "ps": [
+     false,
+     true
+    ]
+   },
+   "runtimeBefore": null,
+   "runtimeAfter": null,
+   "sameRuntimeInstance": null,
+   "refStable": null,
+   "eventsAfterBack": [
+    {
+     "dt": 3,
+     "type": "before",
+     "f": 0,
+     "url": "/bf1.html",
+     "lifecycle": "active"
+    },
+    {
+     "dt": 6,
+     "type": "committed",
+     "f": 0,
+     "url": "/bf1.html",
+     "lifecycle": "active",
+     "tr": "link",
+     "q": [
+      "forward_back"
+     ]
+    },
+    {
+     "dt": 1018,
+     "type": "before",
+     "f": 4,
+     "url": "https://www.google.com/search/warmup.html",
+     "lifecycle": "prerender"
+    },
+    {
+     "dt": 1116,
+     "type": "committed",
+     "f": 4,
+     "url": "https://www.google.com/search/warmup.html",
+     "lifecycle": "prerender",
+     "tr": "generated",
+     "q": [
+      "from_address_bar"
+     ]
+    }
+   ]
+  },
+  {
+   "withRuntime": true,
+   "tabAfterNav": "http://localhost:4101/bf2.html",
+   "page": {
+    "href": "http://127.0.0.1:4101/bf1.html",
+    "nav": "navigate",
+    "ps": [
+     false,
+     true
+    ]
+   },
+   "runtimeBefore": {
+    "nonce": "65972d2dbfd038134d4ac683fa6242d1",
+    "inj": 1
+   },
+   "runtimeAfter": {
+    "ok": true,
+    "nonce": "65972d2dbfd038134d4ac683fa6242d1",
+    "inj": 2,
+    "persistedFlag": true,
+    "pageshows": 1
+   },
+   "sameRuntimeInstance": true,
+   "refStable": true,
+   "rectsAfter": 1,
+   "eventsAfterBack": [
+    {
+     "dt": 3,
+     "type": "before",
+     "f": 0,
+     "url": "/bf1.html",
+     "lifecycle": "active"
+    },
+    {
+     "dt": 5,
+     "type": "committed",
+     "f": 0,
+     "url": "/bf1.html",
+     "lifecycle": "active",
+     "tr": "link",
+     "q": [
+      "forward_back"
+     ]
+    },
+    {
+     "dt": 9,
+     "type": "reinject",
+     "f": 0,
+     "url": "",
+     "ok": true
+    },
+    {
+     "dt": 1016,
+     "type": "before",
+     "f": 4,
+     "url": "https://www.google.com/search/warmup.html",
+     "lifecycle": "prerender"
+    },
+    {
+     "dt": 1115,
+     "type": "committed",
+     "f": 4,
+     "url": "https://www.google.com/search/warmup.html",
+     "lifecycle": "prerender",
+     "tr": "generated",
+     "q": [
+      "from_address_bar"
+     ]
+    },
+    {
+     "dt": 1122,
+     "type": "reinject",
+     "f": 4,
+     "url": "",
+     "ok": true
+    }
+   ]
+  },
+  {
+   "withRuntime": false,
+   "tabAfterNav": "http://localhost:4101/bf2.html",
+   "page": {
+    "href": "http://127.0.0.1:4101/bf1.html",
+    "nav": "navigate",
+    "ps": [
+     false,
+     true
+    ]
+   },
+   "runtimeBefore": null,
+   "runtimeAfter": null,
+   "sameRuntimeInstance": null,
+   "refStable": null,
+   "eventsAfterBack": [
+    {
+     "dt": 3,
+     "type": "before",
+     "f": 0,
+     "url": "/bf1.html",
+     "lifecycle": "active"
+    },
+    {
+     "dt": 6,
+     "type": "committed",
+     "f": 0,
+     "url": "/bf1.html",
+     "lifecycle": "active",
+     "tr": "link",
+     "q": [
+      "forward_back"
+     ]
+    },
+    {
+     "dt": 1019,
+     "type": "before",
+     "f": 4,
+     "url": "https://www.google.com/search/warmup.html",
+     "lifecycle": "prerender"
+    }
+   ]
+  },
+  {
+   "withRuntime": true,
+   "tabAfterNav": "http://localhost:4101/bf2.html",
+   "page": {
+    "href": "http://127.0.0.1:4101/bf1.html",
+    "nav": "navigate",
+    "ps": [
+     false,
+     true
+    ]
+   },
+   "runtimeBefore": {
+    "nonce": "d1d2cf81d58c45643c7155e8ebc92a0a",
+    "inj": 1
+   },
+   "runtimeAfter": {
+    "ok": true,
+    "nonce": "d1d2cf81d58c45643c7155e8ebc92a0a",
+    "inj": 2,
+    "persistedFlag": true,
+    "pageshows": 1
+   },
+   "sameRuntimeInstance": true,
+   "refStable": true,
+   "rectsAfter": 1,
+   "eventsAfterBack": [
+    {
+     "dt": 5,
+     "type": "before",
+     "f": 0,
+     "url": "/bf1.html",
+     "lifecycle": "active"
+    },
+    {
+     "dt": 9,
+     "type": "committed",
+     "f": 0,
+     "url": "/bf1.html",
+     "lifecycle": "active",
+     "tr": "link",
+     "q": [
+      "forward_back"
+     ]
+    },
+    {
+     "dt": 13,
+     "type": "reinject",
+     "f": 0,
+     "url": "",
+     "ok": true
+    },
+    {
+     "dt": 1023,
+     "type": "before",
+     "f": 4,
+     "url": "https://www.google.com/search/warmup.html",
+     "lifecycle": "prerender"
+    },
+    {
+     "dt": 1115,
+     "type": "committed",
+     "f": 4,
+     "url": "https://www.google.com/search/warmup.html",
+     "lifecycle": "prerender",
+     "tr": "generated",
+     "q": [
+      "from_address_bar"
+     ]
+    },
+    {
+     "dt": 1120,
+     "type": "reinject",
+     "f": 4,
+     "url": "",
+     "ok": true
+    }
+   ]
+  }
+ ],
+ "prerender": [
+  {
+   "variant": "none",
+   "prerenderFrameSeen": [
+    "before:prerender",
+    "committed:prerender"
+   ],
+   "reinjectIntoPrerender": [],
+   "activated": true,
+   "log": [
+    {
+     "prerendering": true,
+     "t": 1796549032457
+    },
+    {
+     "activated": true,
+     "activationStart": 3009.699999988079,
+     "t": 1796549035439
+    }
+   ],
+   "runtimeAliveAfter": null,
+   "injections": null,
+   "rects": null,
+   "evAtActivation": [
+    "6ms before f0 active ",
+    "9ms committed f0 active ",
+    "10ms dcl f0 active "
+   ]
+  },
+  {
+   "variant": "inject",
+   "prerenderFrameSeen": [
+    "before:prerender",
+    "committed:prerender"
+   ],
+   "reinjectIntoPrerender": [
+    "f4:true",
+    "f5:true"
+   ],
+   "activated": true,
+   "log": [
+    {
+     "prerendering": true,
+     "t": 1796549038062
+    },
+    {
+     "activated": true,
+     "activationStart": 3021,
+     "t": 1796549041033
+    }
+   ],
+   "runtimeAliveAfter": true,
+   "injections": 2,
+   "rects": 1,
+   "evAtActivation": [
+    "6ms before f0 active ",
+    "9ms committed f0 active ",
+    "9ms dcl f0 active ",
+    "15ms reinject f0  "
+   ]
+  }
+ ]
+}

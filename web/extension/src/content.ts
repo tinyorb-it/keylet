@@ -27,8 +27,15 @@ function sameSiteAsTop(): boolean {
   return true;
 }
 
+const ask = <T>(type: string): Promise<{ ok: boolean; data?: T } | undefined> => chrome.runtime.sendMessage({ type });
+
+/** Asks the background what the owner chose for this site (Settings › Autofill): off = blocked, list = open on focus. */
 function main(): void {
   if (!sameSiteAsTop() || !/^https?:$/.test(location.protocol)) return;
+  ask<{ off?: boolean; list?: boolean }>("prefs").then((r) => void (r?.data?.off || start(r?.data?.list !== false)), () => start(true));
+}
+
+function start(auto: boolean): void {
   const isTop = window === window.top;
   const ui = createUi();
   let detection: Detection = { forms: [], otps: [] };
@@ -49,31 +56,50 @@ function main(): void {
   };
   let filledFp = "";
 
+  const tell = (m: object): void => void chrome.runtime.sendMessage(m).catch(() => {});
   const offers = createOffers(
     () => detection,
-    (c) => {
-      void chrome.runtime.sendMessage({ type: "saveOffer", username: c.username, password: c.password }).catch(() => {});
-    },
+    (c) => tell({ type: "saveOffer", username: c.username, password: c.password, signup: c.signup === true }),
     (pw) => Promise.resolve(filledFp !== "" && fp(pw) === filledFp),
+    {
+      // Two-step logins: the name typed on the first step waits in the background (memory only, ~5 min).
+      remember: (username) => tell({ type: "rememberUser", username }),
+      recall: async () => {
+        const res = await ask<{ username?: unknown }>("recallUser");
+        return res?.ok && typeof res.data?.username === "string" ? res.data.username : "";
+      },
+    },
   );
 
-  const onIcon = (field: HTMLInputElement): void => {
+  const onIcon = (field: HTMLInputElement, focus = true): void => {
     void (async () => {
       try {
-        const res = (await chrome.runtime.sendMessage({ type: "openMenu" })) as { ok: boolean; data?: { token: string } } | undefined;
-        if (res?.ok && res.data?.token) ui.openMenu(field, res.data.token);
+        const res = await ask<{ token: string }>("openMenu");
+        if (res?.ok && res.data?.token) ui.openMenu(field, res.data.token, focus);
       } catch {
         /* extension reloaded: the page keeps working */
       }
     })();
   };
 
+  let href = location.href;
+  const navigated = (): void => {
+    if (location.href === href) return;
+    href = location.href;
+    offers.onNavigate();
+  };
   const rescan = (): void => {
+    navigated(); // SPA route changes always touch the DOM, so this catches history.pushState too
     detection = scan(document);
     ui.syncIcons(iconTargets(detection), onIcon);
     offers.onRescan();
+    const f = document.activeElement;
+    if (!iconTargets(detection).some((t) => t === f)) autoed = null;
+    else if (auto && f !== autoed) onIcon((autoed = f) as HTMLInputElement, false);
   };
 
+  // The focused login field the list already opened for by itself (reset when focus leaves the login fields).
+  let autoed: Element | null = null;
   let timer = 0;
   let first = 0;
   const schedule = (delay = 60): void => {
@@ -101,6 +127,11 @@ function main(): void {
   });
   addEventListener("focusin", () => schedule(60), true);
   addEventListener("pageshow", () => schedule(0));
+  addEventListener("pagehide", () => offers.onPageHide());
+  addEventListener("popstate", navigated);
+  addEventListener("hashchange", navigated);
+  // Chromium's Navigation API also sees history.pushState/replaceState calls made by the page.
+  (window as unknown as { navigation?: EventTarget }).navigation?.addEventListener("navigatesuccess", navigated);
 
   const origin = (e: Event): Element | null => {
     const t = e.composedPath()[0];
@@ -117,11 +148,13 @@ function main(): void {
   addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || !e.isTrusted) return;
     const t = origin(e);
+    if (t) offers.onActivate(t, e.isTrusted);
     if (t?.localName === "input") offers.onSubmitLike(t, e.isTrusted);
   }, true);
   addEventListener("click", (e) => {
     if (!e.isTrusted) return;
     const t = origin(e);
+    if (t) offers.onActivate(t, e.isTrusted);
     const btn = t && looksLikeSubmit(t);
     if (btn) offers.onSubmitLike(btn, e.isTrusted);
   }, true);

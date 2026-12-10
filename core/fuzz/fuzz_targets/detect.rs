@@ -2,5 +2,5 @@
 use libfuzzer_sys::fuzz_target;
 
 fuzz_target!(|data: &[u8]| {
-    let _ = tuck_import::detect(data);
+    let _ = keylet_import::detect(data);
 });

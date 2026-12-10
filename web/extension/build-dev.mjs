@@ -17,4 +17,4 @@ await build({
 });
 cpSync("dev/popup-harness.html", "dist-dev/popup-harness.html");
 cpSync("../ui/src/tokens.css", "dist-dev/tokens.css");
-console.log("@tuck/extension: wrote dist-dev/");
+console.log("@keylet/extension: wrote dist-dev/");

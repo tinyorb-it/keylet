@@ -1,13 +1,13 @@
 # Keylet desktop (Windows and Linux)
 
-The Tauri 2 shell: a tray icon with Pocket, the main window, the vault commands over `TuckVault`, the browser extension bridge, quick unlock, clipboard handling, session lock and (on Windows 11) the passkey plugin. See `docs/adr/0007-windows-linux-desktop.md` and `PLAN.md`.
+The Tauri 2 shell: a tray icon with Pocket, the main window, the vault commands over `KeyletVault`, the browser extension bridge, quick unlock, clipboard handling, session lock and (on Windows 11) the passkey plugin. See `docs/adr/0007-windows-linux-desktop.md` and `PLAN.md`.
 
 ## Layout
 - `src/`: Svelte UI. `build.mjs` bundles it into `dist/`.
 - `src-tauri/`: the Rust app (binary `keylet`) and `tauri.conf.json`.
 - `packaging/windows/`: sparse package manifest, NSIS hooks (`installer-hooks.nsh`).
 - `packaging/linux/`: polkit policy, `.desktop` file and template, AppStream metainfo.
-- `flatpak/app.tuck.Tuck.yml`: Flatpak manifest.
+- `flatpak/app.keylet.Keylet.yml`: Flatpak manifest.
 - `scripts/stage-sidecar.mjs`: builds `keylet-nm` and stages it as the Tauri sidecar.
 
 ## The keylet-nm sidecar
@@ -43,12 +43,12 @@ pnpm run build
 node scripts/stage-sidecar.mjs
 cd src-tauri && cargo tauri build        # bundle/deb/*.deb and bundle/appimage/*.AppImage
 ```
-The `.deb` depends on `libayatana-appindicator3-1` and `libwebkit2gtk-4.1-0`, and installs `/usr/share/polkit-1/actions/app.tuck.Tuck.policy` (action `app.tuck.Tuck.unlock`, `auth_self`). The AppImage cannot install the policy, so it does not offer the "Require my system password" option.
+The `.deb` depends on `libayatana-appindicator3-1` and `libwebkit2gtk-4.1-0`, and installs `/usr/share/polkit-1/actions/app.keylet.Keylet.policy` (action `app.keylet.Keylet.unlock`, `auth_self`). The AppImage cannot install the policy, so it does not offer the "Require my system password" option.
 
 ### Flatpak
 ```sh
 flatpak install flathub org.gnome.Platform//49 org.gnome.Sdk//49 org.freedesktop.Sdk.Extension.rust-stable//25.08 org.freedesktop.Sdk.Extension.node22//25.08
-flatpak-builder --user --install --force-clean build-dir flatpak/app.tuck.Tuck.yml
+flatpak-builder --user --install --force-clean build-dir flatpak/app.keylet.Keylet.yml
 ```
 The manifest builds with network access for now. TODO: offline cargo and node sources. A browser outside the sandbox cannot start the native host inside it, so the Flatpak build cannot pair the extension; Settings says so and points to the `.deb` or AppImage.
 
@@ -60,9 +60,12 @@ The manifest builds with network access for now. TODO: offline cargo and node so
 ```powershell
 cd web/desktop; pnpm run build; cd src-tauri; cargo build    # the debug build embeds dist/
 cd ../test/e2e; npm install; npm test                       # 70 checks, ~4 min; takes focus and moves the mouse (title-bar probe)
+node t6-wave2.mjs                                        # 50 checks for round 8 wave 2: codes copy, generator, list rows, blur, site icons and the encrypted cache, Pocket icons (needs the internet for the icons)
+node t5-round8.mjs                                       # 34 checks for round 8: sidebar, resize snap, Esc, generator, settings, layout shift, close to tray, Pocket on both screens (moves the pointer, sends the shortcut)
+node r8-pocket-shot.mjs                                  # Pocket on the real taskbar, light and dark, into test/screens-round8/
 npm run test:browser                                     # 17 checks: the extension in Playwright Chromium, real native messaging (build web/extension first)
 ```
-Not covered: native file dialogs (export/import call the commands directly), the tray menu, a real Windows Hello prompt, Win+L, extension pairing, and the passkey plugin.
+Round 8 checks use their own vault (`%TEMP%keylet-e2eault-r8`, `r8lib.mjs`) and need the taskbar tray to be on the primary screen. Not covered: native file dialogs (export/import call the commands directly), the tray menu, a real Windows Hello prompt, Win+L, extension pairing, and the passkey plugin.
 
 ## Before you test
 - Verify every `// UNVERIFIED:` in `core/keylet-platform/src/win_passkey/` against `webauthnplugin.h` (Windows SDK 10.0.26100 or later): function names, struct layouts, the `IPluginAuthenticator` vtable order, and the GUIDs. Also check the `com3` extension markup marked UNVERIFIED in `packaging/windows/AppxManifest.xml`. Search with `grep -rn "UNVERIFIED" core/keylet-platform/src/win_passkey web/desktop/packaging`.
@@ -72,7 +75,7 @@ Not covered: native file dialogs (export/import call the commands directly), the
 Installers
 - [ ] NSIS installer runs without an admin prompt, installs per user, and the WebView2 bootstrapper runs if the runtime is missing. Installer is under 15 MB.
 - [ ] `keylet.exe` and `keylet-nm.exe` sit in the same folder. Start menu entry works.
-- [ ] Uninstall removes the app and the sparse package (`Get-AppxPackage app.tuck.Keylet` is empty). With no `.msix` bundled, install and uninstall still succeed.
+- [ ] Uninstall removes the app and the sparse package (`Get-AppxPackage app.keylet.Keylet` is empty). With no `.msix` bundled, install and uninstall still succeed.
 
 Tray, Pocket, window (Steps 3)
 - [ ] First start shows the tray icon and no window flash. Left click opens Pocket; Esc or focus loss closes it. Right click shows the menu.
@@ -81,9 +84,10 @@ Tray, Pocket, window (Steps 3)
 - [ ] Idle memory under 60 MB RSS with the window closed.
 
 Extension pairing (Step 3, ADR 0006)
-- [ ] Install the extension in Chrome and in Edge. Settings > Browser lists both as installed. `reg query HKCU\Software\Google\Chrome\NativeMessagingHosts\app.tuck.nm` and the Edge key point at `%LOCALAPPDATA%\Keylet\app.tuck.nm.json`.
+- [ ] Install the extension in Chrome and in Edge. Settings > Autofill & browsers lists both as installed. `reg query HKCU\Software\Google\Chrome\NativeMessagingHosts\app.keylet.nm` and the Edge key point at `%LOCALAPPDATA%\Keylet\app.keylet.nm.json`.
 - [ ] Pair: the SAS words match in the browser and the app, and Cancel works. Fill, copy, TOTP, save a new login, and passkey create and sign in from the extension.
 - [ ] With the app closed, the extension launches it through `keylet-nm`. A locked vault shows Pocket unlock.
+- [ ] Round 8 #34: block a website in Settings > Autofill & browsers. In the paired browser the key icon, the list and the save offers stop on that site and its subdomains; allow it again and they come back. With "Open the list on focus" off, a click on a login field shows only the key icon.
 - [ ] Check the pipe: `\\.\pipe\keylet-kx-<SID>` exists, and a second Windows user cannot open it.
 
 Quick unlock (Step 4)
@@ -91,6 +95,8 @@ Quick unlock (Step 4)
 - [ ] "Unlock when I sign in to Windows" (DPAPI): off by default, wording explains the trust, works once enabled.
 - [ ] Change the master password: both quick unlock methods are cleared. A wrong password does the same.
 - [ ] Change Password, Recovery Kit, Export and turning methods on still ask for the master password.
+- [ ] Round 8 #34: turn on Settings > Security > Password after restart, then restart Windows (a sign-out is not a restart). The unlock screen says the PC restarted and offers only the password; after typing it once, Windows Hello and Windows sign-in are offered again. (`test/e2e/t7-wave3.mjs` fakes the boot time; only a real restart proves the boot time Windows reports.)
+- [ ] Round 8 #19: Settings with Narrator: each switch reads its visible name and state, the segmented choices read as radio groups, the drawers say expanded or collapsed. On a Windows 11 PC with Mica, the Settings sheet and the bulk bar look right in light and dark.
 
 Clipboard and lock (Steps 5 and 6)
 - [ ] Copy a password: it is not in Win+V clipboard history and not synced to other devices, and it clears after the timeout.
@@ -106,7 +112,7 @@ Sync
 
 ## First-run checklist: Linux (Ubuntu 24.04 GNOME, plus KDE if possible)
 Installers
-- [ ] `sudo apt install ./keylet_*.deb` pulls the two dependencies. `/usr/share/polkit-1/actions/app.tuck.Tuck.policy` exists and `pkaction --action-id app.tuck.Tuck.unlock` lists it. Launcher entry and icon appear. `sudo apt remove keylet` cleans up.
+- [ ] `sudo apt install ./keylet_*.deb` pulls the two dependencies. `/usr/share/polkit-1/actions/app.keylet.Keylet.policy` exists and `pkaction --action-id app.keylet.Keylet.unlock` lists it. Launcher entry and icon appear. `sudo apt remove keylet` cleans up.
 - [ ] The AppImage runs (`chmod +x`), and does not show the polkit option.
 - [ ] Flatpak (if built): starts, shows the tray (needs the AppIndicator extension on GNOME), and says the extension cannot pair.
 
@@ -115,7 +121,7 @@ Tray, Pocket, window
 - [ ] Same vault operations as on Windows. Check Wayland and X11.
 
 Extension pairing
-- [ ] Chrome and Chromium (and Edge, Brave, Vivaldi if present): `~/.config/<browser>/NativeMessagingHosts/app.tuck.nm.json` exists and points at `keylet-nm`. Pair, fill, copy, TOTP, save, passkeys. The extension launches the app when closed.
+- [ ] Chrome and Chromium (and Edge, Brave, Vivaldi if present): `~/.config/<browser>/NativeMessagingHosts/app.keylet.nm.json` exists and points at `keylet-nm`. Pair, fill, copy, TOTP, save, passkeys. The extension launches the app when closed.
 - [ ] Socket `$XDG_RUNTIME_DIR/keylet/kx.sock` is 0600 in a 0700 directory. Unset `XDG_RUNTIME_DIR` and confirm the `~/.local/state/keylet/` fallback.
 
 Quick unlock

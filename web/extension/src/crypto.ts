@@ -136,7 +136,7 @@ export async function loadStaticKey(store: KeyStore = idbKeyStore): Promise<Stat
 }
 
 // ---- pairing (section 2) ----
-/** sas = u32be(HKDF(salt "tuck/v1/ext/pair", ss||E_s||A_s||n_e||n_a, "tuck/v1/ext/sas", 4)) mod 1e6 */
+/** sas = u32be(HKDF(salt "keylet/v1/ext/pair", ss||E_s||A_s||n_e||n_a, "keylet/v1/ext/sas", 4)) mod 1e6 */
 export async function pairSas(
   extPrivate: CryptoKey,
   extPub: Uint8Array,
@@ -145,7 +145,7 @@ export async function pairSas(
   nA: Uint8Array,
 ): Promise<number> {
   const ss = await dh(extPrivate, appPub);
-  const out = await hkdf(utf8("tuck/v1/ext/pair"), concat(ss, extPub, appPub, nE, nA), "tuck/v1/ext/sas", 4);
+  const out = await hkdf(utf8("keylet/v1/ext/pair"), concat(ss, extPub, appPub, nE, nA), "keylet/v1/ext/sas", 4);
   ss.fill(0);
   return new DataView(out.buffer).getUint32(0, false) % 1_000_000;
 }
@@ -165,7 +165,7 @@ function nonce(counter: number): Bytes {
   return n;
 }
 function aad(dir: number): Bytes {
-  return concat(utf8("tuck/v1/ext/m"), Uint8Array.of(dir));
+  return concat(utf8("keylet/v1/ext/m"), Uint8Array.of(dir));
 }
 
 export class SessionError extends Error {}
@@ -268,8 +268,8 @@ export async function deriveSessionSecrets(p: {
   d1.fill(0);
   d2.fill(0);
   d3.fill(0);
-  const th = await sha256(concat(utf8("tuck/v1/ext/session"), p.eStatic, p.aStatic, p.eEph, p.aEph, p.n));
-  const okm = await hkdf(th, ikm, "tuck/v1/ext/keys", 64);
+  const th = await sha256(concat(utf8("keylet/v1/ext/session"), p.eStatic, p.aStatic, p.eEph, p.aEph, p.n));
+  const okm = await hkdf(th, ikm, "keylet/v1/ext/keys", 64);
   ikm.fill(0);
   return { th, okm };
 }

@@ -25,13 +25,14 @@ const step = async (name, fn) => {
 const invoke = async (cmd, args) => { const r = await m.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a).then((v) => ({ ok: v }), (e) => ({ err: JSON.stringify(e) })), [cmd, args]); if ("err" in r) throw new Error(`${cmd}: ${r.err}`); return r.ok; };
 async function unlockWith(pw) {
   await m.getByRole("heading", { name: "Keylet is locked" }).waitFor();
-  await m.getByLabel("Master password").fill(pw);
+  await m.getByLabel("Master password", { exact: true }).fill(pw);
   await m.getByRole("button", { name: "Unlock", exact: true }).click();
   await m.getByRole("complementary", { name: "Vault" }).waitFor({ timeout: 30000 });
 }
-async function settingsTab(t) {
+// Settings is one page now (round 8, #19): the argument names the card the step is about and is kept for reading.
+async function settingsTab(_card) {
   await m.keyboard.press("Control+Comma");
-  await m.getByRole("tab", { name: t }).click();
+  await m.locator(".settings .sx-card").first().waitFor();
   await sleep(300);
 }
 
@@ -40,9 +41,9 @@ await step("unlock", async () => { await unlockWith(PW); check("unlock", true); 
 let key2 = "";
 await step("recovery kit from settings", async () => {
   await settingsTab("Vault");
-  await m.getByRole("button", { name: "Recovery Kit…" }).click();
-  await m.getByLabel("Master password").fill(PW);
-  await m.getByRole("button", { name: "Show", exact: true }).click();
+  await m.getByRole("button", { name: "Make a new Recovery Kit…" }).click();
+  await m.getByLabel("Master password", { exact: true }).fill(PW);
+  await m.getByRole("button", { name: "Make new kit", exact: true }).click();
   key2 = (await m.getByLabel("Recovery Key", { exact: true }).textContent()).trim();
   check("new Recovery Kit shown after re-auth", key2.length > 20);
   check("kit has Print or save as PDF", await m.getByRole("button", { name: "Print or save as PDF" }).isVisible());
@@ -50,7 +51,7 @@ await step("recovery kit from settings", async () => {
   await m.getByRole("button", { name: "Copy", exact: true }).click();
   await sleep(300);
   check("kit copy goes through protected clipboard", ps("Add-Type -AssemblyName System.Windows.Forms; [System.Windows.Forms.Clipboard]::GetDataObject().GetFormats() -join ','").includes("ExcludeClipboardContentFromMonitorProcessing"));
-  await m.getByRole("button", { name: "Done" }).click();
+  await m.getByRole("button", { name: "I've saved it" }).click();
 });
 
 await step("change master password", async () => {
@@ -70,7 +71,7 @@ await step("quick unlock: Windows sign-in", async () => {
   await settingsTab("Unlock");
   const sw = m.getByRole("switch", { name: /Windows sign-in/ }).or(m.getByRole("checkbox", { name: /Windows sign-in/ }));
   await sw.click();
-  await m.getByLabel("Master password").fill(PW);
+  await m.getByLabel("Master password", { exact: true }).fill(PW);
   await m.getByRole("button", { name: /Turn on|Enable|Continue|OK/ }).click();
   await sleep(1500);
   await shot(m, "quick-on");
@@ -85,8 +86,10 @@ await step("quick unlock: Windows sign-in", async () => {
 });
 
 await step("export and import", async () => {
-  const n = await invoke("export", { path: EXPORT, password: PW });
+  const rep = await invoke("export", { path: EXPORT, password: PW });
+  const n = rep.count;
   check("export writes CSV", n === 2 && existsSync(EXPORT), `${n} rows`);
+  check("export says what it wrote and left out nothing", /Exported 2 logins/.test(rep.summary) && rep.leftOut === null, JSON.stringify(rep));
   const csv = readFileSync(EXPORT, "utf8");
   check("CSV has the logins", csv.includes("GitHub") && csv.includes("Example Mail"));
   const prev = await invoke("import_begin", { path: EXPORT });
@@ -120,7 +123,7 @@ await step("pocket", async () => {
 });
 
 await step("devices: add a device", async () => {
-  await m.getByRole("button", { name: "Devices" }).click();
+  await m.getByRole("button", { name: "Devices", exact: true }).click();
   await m.getByRole("button", { name: "Add a device" }).click();
   await sleep(1500);
   const t = await m.locator("body").innerText();
@@ -149,14 +152,14 @@ await step("recover with Recovery Key", async () => {
 
 await step("theme dark", async () => {
   await settingsTab("General");
-  await m.getByLabel(/Appearance|Theme/).selectOption("dark").catch(async () => m.getByRole("button", { name: "Dark" }).click());
+  await m.getByRole("radio", { name: "Dark" }).click();
   await sleep(400);
   await m.keyboard.press("Control+1");
   await sleep(400);
   await shot(m, "dark");
   check("dark theme applies", (await m.evaluate(() => document.documentElement.dataset.theme)) === "dark");
   await settingsTab("General");
-  await m.getByLabel(/Appearance|Theme/).selectOption("system").catch(() => {});
+  await m.getByRole("radio", { name: "System" }).click().catch(() => {});
 });
 
 console.log("\nAPP LOG:", proc.logs.join("").slice(-3000) || "none");

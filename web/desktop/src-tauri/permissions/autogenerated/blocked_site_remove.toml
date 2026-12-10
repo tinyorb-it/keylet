@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-blocked-site-remove"
+description = "Enables the blocked_site_remove command without any pre-configured scope."
+commands.allow = ["blocked_site_remove"]
+
+[[permission]]
+identifier = "deny-blocked-site-remove"
+description = "Denies the blocked_site_remove command without any pre-configured scope."
+commands.deny = ["blocked_site_remove"]

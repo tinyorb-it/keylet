@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>CFBundleIdentifier</key>
-    <string>app.tuck.Tuck</string>
+    <string>app.keylet.Keylet</string>
     <key>CFBundleName</key>
     <string>keylet-nm</string>
     <key>CFBundleVersion</key>

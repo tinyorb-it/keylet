@@ -1,22 +1,24 @@
 [workspace]
 resolver = "3"
 members = [
-    "tuck-crypto",
-    "tuck-cbor",
-    "tuck-vault",
-    "tuck-store",
-    "tuck-sync",
-    "tuck-pair",
-    "tuck-otp",
-    "tuck-gen",
-    "tuck-ext",
-    "tuck-import",
-    "tuck-passkey",
-    "tuck-ffi",
+    "keylet-crypto",
+    "keylet-cbor",
+    "keylet-vault",
+    "keylet-store",
+    "keylet-sync",
+    "keylet-pair",
+    "keylet-otp",
+    "keylet-gen",
+    "keylet-ext",
+    "keylet-import",
+    "keylet-passkey",
+    "keylet-ffi",
     "uniffi-bindgen",
-    "tuck-ble-desktop",
-    "tuck-ext-host",
+    "keylet-ble-desktop",
+    "keylet-ext-host",
     "keylet-nm",
+    "keylet-agent-host",
+    "keylet-agent",
     "keylet-platform",
 ]
 
@@ -36,6 +38,15 @@ opt-level = 3
 opt-level = 3
 [profile.test.package.blake2]
 opt-level = 3
+# bcrypt-pbkdf (OpenSSH key passphrases, ADR 0011) is as slow unoptimised as Argon2.
+[profile.dev.package.bcrypt-pbkdf]
+opt-level = 3
+[profile.dev.package.blowfish]
+opt-level = 3
+[profile.test.package.bcrypt-pbkdf]
+opt-level = 3
+[profile.test.package.blowfish]
+opt-level = 3
 # Signatures and ristretto255 run in every sync/pairing property test; keep them fast in debug.
 [profile.dev.package.curve25519-dalek]
 opt-level = 3
@@ -44,6 +55,38 @@ opt-level = 3
 [profile.test.package.curve25519-dalek]
 opt-level = 3
 [profile.test.package.ed25519-dalek]
+opt-level = 3
+
+# ML-DSA and SLH-DSA (ADR 0013 Phase 3) sign in every q-chain test; SLH-DSA-128s is ~75 ms per
+# signature optimised and ~5 s without. Their generic code is monomorphised in keylet-crypto, so
+# that crate is optimised too (debug assertions stay on).
+[profile.dev.package.keylet-crypto]
+opt-level = 3
+[profile.test.package.keylet-crypto]
+opt-level = 3
+[profile.dev.package.ml-dsa]
+opt-level = 3
+[profile.dev.package.slh-dsa]
+opt-level = 3
+[profile.dev.package.module-lattice]
+opt-level = 3
+[profile.dev.package.shake]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.test.package.ml-dsa]
+opt-level = 3
+[profile.test.package.slh-dsa]
+opt-level = 3
+[profile.test.package.module-lattice]
+opt-level = 3
+[profile.test.package.shake]
+opt-level = 3
+[profile.test.package.keccak]
+opt-level = 3
+[profile.test.package.sha2]
 opt-level = 3
 
 # Mobile static lib: small and fast. Unwinding stays on (no `panic = "abort"`) so UniFFI can

@@ -22,18 +22,18 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
 - Don't touch `apple/`, `android/` or the owner's apps. Commit after each green step (pre-authorised), with the attribution line.
 
 ## Steps
-- [x] **1 `core/tuck-ext-host` + `core/keylet-nm` (sonnet).** These are Rust ports of the Mac bridge, per ADR 0007 §4.
-  - **`tuck-ext-host`:**
-    - It ports `apple/TuckKit/Sources/TuckKit/Extension/{ExtensionBridgeCore,ExtensionStore,ExtensionSocketServer,ExtensionOrigin}.swift`. It has the same ops (`status matches list item fill copy totp generate save_check save_commit active_site passkey_candidates passkey_get passkey_create`), pairing (`pair1/2/3`, `busy`), `open`/session, and the `ev` pushes (`locked unlocked fill`), byte for byte the same JSON.
+- [x] **1 `core/keylet-ext-host` + `core/keylet-nm` (sonnet).** These are Rust ports of the Mac bridge, per ADR 0007 §4.
+  - **`keylet-ext-host`:**
+    - It ports `apple/KeyletKit/Sources/KeyletKit/Extension/{ExtensionBridgeCore,ExtensionStore,ExtensionSocketServer,ExtensionOrigin}.swift`. It has the same ops (`status matches list item fill copy totp generate save_check save_commit active_site passkey_candidates passkey_get passkey_create`), pairing (`pair1/2/3`, `busy`), `open`/session, and the `ev` pushes (`locked unlocked fill`), byte for byte the same JSON.
     - Vault access goes through `trait BridgeVault`, implemented in step 3. UI hooks go through `trait BridgeUi`: `confirm_pairing(name, sas) -> bool` async, `copy(value)`, `active_site()`.
     - The local socket server uses `interprocess` (Linux path + `SO_PEERCRED`, Windows pipe name + DACL + reject-remote + first-instance), with the u32 BE framing and 64 KiB limit. It uses tokio.
-    - Port the cases from `apple/TuckKit/Tests/*/ExtensionBridgeTests.swift` and `ExtensionSiteTests.swift` to Rust tests with a fake `BridgeVault`.
+    - Port the cases from `apple/KeyletKit/Tests/*/ExtensionBridgeTests.swift` and `ExtensionSiteTests.swift` to Rust tests with a fake `BridgeVault`.
   - **`keylet-nm`:**
     - A binary that ports `apple/KeyletNM/main.swift`: stdio native framing (LE) ↔ socket (BE), with the limits, `ping`/`launch`/`noapp`/`closed`, and the origin check against `web/extension/extension-id.txt` (embedded with `include_str!`).
     - On Windows it ignores extra args. It launches the sibling `keylet(.exe)` detached.
     - Add a test that pipes `ping` through the built binary with no app running → `{"t":"pong","app":false}`.
   - Add both crates to `core/Cargo.toml` members.
-  - Done: `cd core && cargo fmt --all --check && cargo clippy -p tuck-ext-host -p keylet-nm --all-targets -- -D warnings && cargo test -p tuck-ext-host -p keylet-nm`.
+  - Done: `cd core && cargo fmt --all --check && cargo clippy -p keylet-ext-host -p keylet-nm --all-targets -- -D warnings && cargo test -p keylet-ext-host -p keylet-nm`.
 - [x] **2 `core/keylet-platform` (sonnet; opus reviews §5 code).** This is ADR 0007 §1 and §5–§6. It has no C deps.
   - **Modules:**
     - `paths`: `vault_dir`, `nm_manifest_dir`, `runtime_socket`.
@@ -48,7 +48,7 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
     - `cargo check -p keylet-platform --target x86_64-pc-windows-msvc && cargo check -p keylet-platform --target x86_64-unknown-linux-gnu`
 - [x] **3 Tauri shell + backend (sonnet).** Needs 1 and 2.
   - `web/desktop/src-tauri`: crate `keylet-desktop`, binary `keylet`, Tauri 2 with the plugins in ADR 0007 §2–§3 (single-instance, autostart, global-shortcut, positioner, dialog) and `window-vibrancy`. Its own Cargo workspace with path deps on core crates and `.cargo/config.toml` target-dir.
-  - **`tauri.conf.json`:** identifier `app.tuck.Tuck`, productName Keylet, the two windows `main` and `pocket` (hidden, frameless, skipTaskbar, 360×560), the CSP from §2, and bundle targets `nsis`, `appimage`, `deb`.
+  - **`tauri.conf.json`:** identifier `app.keylet.Keylet`, productName Keylet, the two windows `main` and `pocket` (hidden, frameless, skipTaskbar, 360×560), the CSP from §2, and bundle targets `nsis`, `appimage`, `deb`.
   - **`capabilities/default.json`:** least privilege.
   - **`AppState`:** `Mutex` around the vault handle, settings (JSON in the config dir), idle timer, ext-host server, clipboard clearer, and session-lock listener → `lock()`.
   - **Commands** (all return DTOs from `dto.rs`, errors as `{code, message}`):
@@ -64,7 +64,7 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
   - DEBUG-only `--vault-path`.
   - Done: `cd web/desktop/src-tauri && cargo clippy --all-targets -- -D warnings && cargo test` on macOS (Tauri builds there). Windows-only `cfg` paths in this crate stay thin and call `keylet-platform`.
 - [x] **4 UI: shell, onboarding, unlock, Pocket (sonnet + `design-taste-frontend` for look only).**
-  - `web/desktop/package.json` (`@tuck/desktop`), `build.mjs` (esbuild + esbuild-svelte, same versions as `web/extension`), `index.html`, and `src/` with a hash router (`#/pocket`, `#/main`).
+  - `web/desktop/package.json` (`@keylet/desktop`), `build.mjs` (esbuild + esbuild-svelte, same versions as `web/extension`), `index.html`, and `src/` with a hash router (`#/pocket`, `#/main`).
   - `src/api.ts` is a typed wrapper over `@tauri-apps/api` `invoke`/`listen` matching step 3's commands.
   - Screens:
     - Onboarding (create vault + Recovery Kit; or "I have Keylet on another device", which is step 6's join).
@@ -79,21 +79,21 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
   - Ctrl shortcuts mirroring the Mac menu commands (HANDOFF: View/Item/Vault) with Ctrl for ⌘.
   - Done: same as step 4, plus `pnpm -C ../extension run typecheck` still passes (no shared-file breakage).
 - [x] **6 Sync + devices (sonnet; opus reviews).**
-  - Port the Mac sync driver (`apple/TuckKit/Sources/TuckKit/{VaultService,HTTPTransport,Devices,DeviceKeyStore,SyncSettings}.swift`) to `src-tauri/src/sync.rs` using `reqwest` (rustls, no native-tls) over `TuckVault`'s join/sponsor/begin_sync/`SyncSession`.
+  - Port the Mac sync driver (`apple/KeyletKit/Sources/KeyletKit/{VaultService,HTTPTransport,Devices,DeviceKeyStore,SyncSettings}.swift`) to `src-tauri/src/sync.rs` using `reqwest` (rustls, no native-tls) over `KeyletVault`'s join/sponsor/begin_sync/`SyncSession`.
   - Event-driven: after an edit, on unlock, and on a 5-minute timer only while unlocked.
   - Add a Devices view in the window (list, remove with re-auth, add a device / join with the 6-word code).
   - Done: `cargo clippy --all-targets -- -D warnings && cargo test` in src-tauri, with a sync unit test against a fake transport. Plus the UI checks.
 - [x] **7 Windows passkey plugin (sonnet; opus reviews).** This is ADR 0007 §7.
   - `keylet-platform::win_passkey`: hand-declared `webauthnplugin.h` bindings if the `windows` crate lacks them, and the COM class factory + `IPluginAuthenticator`.
-  - CTAP2 MakeCredential/GetAssertion CBOR → `tuck-cbor` → a callback trait implemented in src-tauri with `passkey_register`/`passkey_assert`.
+  - CTAP2 MakeCredential/GetAssertion CBOR → `keylet-cbor` → a callback trait implemented in src-tauri with `passkey_register`/`passkey_assert`.
   - Credential metadata sync with Add/RemoveCredentials.
   - `--plugin-activate` startup path.
   - The sparse package `AppxManifest.xml` + register/unregister code.
   - Done: `cargo check -p keylet-platform --target x86_64-pc-windows-msvc` and CBOR round-trip unit tests (they run on the Mac).
 - [x] **8 Packaging (sonnet).**
   - NSIS per-user config that bundles `keylet-nm.exe` as a resource and registers the sparse package when signed.
-  - Linux AppImage + deb with deps and `app.tuck.Tuck.policy`, a `.desktop` file and icons.
-  - `web/desktop/flatpak/app.tuck.Tuck.yml` per ADR 0007 §8.
+  - Linux AppImage + deb with deps and `app.keylet.Keylet.policy`, a `.desktop` file and icons.
+  - `web/desktop/flatpak/app.keylet.Keylet.yml` per ADR 0007 §8.
   - `.github/workflows/desktop.yml` (windows-latest + ubuntu-24.04: pnpm build, `cargo tauri build`, upload artifacts).
   - `web/desktop/README.md` with build steps per OS and the first-run checklist for the testing round.
   - Done: `tauri.conf.json` validates (`pnpm tauri info` or a schema check), the YAML lints (`python3 -c 'import yaml…'`), and the README lists the Windows + Linux first-run checks.
@@ -101,7 +101,7 @@ The runtime round happens later on the owner's PC (T3 linked environment `DESKTO
 
 ## Decisions
 - One Tauri app for both systems. The platform code sits in a C-free crate, so both targets type-check from the Mac.
-- The extension bridge is ported to Rust (`tuck-ext-host`), not shared with Swift. The Mac keeps its Swift bridge, and both implement ADR 0006.
+- The extension bridge is ported to Rust (`keylet-ext-host`), not shared with Swift. The Mac keeps its Swift bridge, and both implement ADR 0006.
 - No PIN on Windows or Linux (Hello already gives one; Linux has no hardware key). ADR 0007 §5.
 - The Windows plugin needs package identity. It works with a self-signed certificate in developer mode until there is a real certificate.
 

@@ -5,10 +5,10 @@
 ## 1. Transport
 - `extension ⇄ (Chrome native messaging, stdio) ⇄ keylet-nm ⇄ (Unix socket) ⇄ Keylet.app`.
 - `keylet-nm` is a small Swift command-line tool embedded at `Keylet.app/Contents/Helpers/keylet-nm`. It is a **dumb relay**: it never sees plaintext (§3 encrypts end to end between the extension and the app).
-- **Socket:** `<app Application Support>/kx.sock`, where Application Support is the sandbox container (`~/Library/Containers/app.tuck.Tuck/Data/Library/Application Support`). Mode 0600. The app removes a stale file before binding. A second app instance that finds a live socket does not steal it.
-- **The host shares the app's container:** it is signed with the App Sandbox entitlement and the code-signing identifier `app.tuck.Tuck`, so it gets the same container and reaches the socket with no "access data from other apps" prompt. Fallback, only if the spike (PLAN step 1) shows that fails: an unsandboxed host connecting to the container path. The result is recorded here.
-- **Spike (2026-11-28):** two separately built command-line tools, each ad-hoc signed with the sandbox entitlement, the same identifier and an embedded `__info_plist` (a sandboxed tool without one dies with SIGTRAP), shared `~/Library/Containers/<id>`. One bound `…/Application Support/kx.sock` and the other connected, with no prompt. The path for `app.tuck.Tuck` is 86 bytes against the 104-byte `sun_path` limit: the app refuses to start the bridge, and logs it, if the path is longer.
-- **Host manifest** `app.tuck.nm.json`: `allowed_origins` = the extension's fixed ID only (the manifest carries a public `key`, so the unpacked ID is stable). It is installed into each Chromium browser's `NativeMessagingHosts` folder that exists (Yab: `~/Library/Application Support/Yab/Chromium/NativeMessagingHosts`, Chrome, Edge, Brave, Arc) by `apple/scripts/install-native-host.sh`.
+- **Socket:** `<app Application Support>/kx.sock`, where Application Support is the sandbox container (`~/Library/Containers/app.keylet.Keylet/Data/Library/Application Support`). Mode 0600. The app removes a stale file before binding. A second app instance that finds a live socket does not steal it.
+- **The host shares the app's container:** it is signed with the App Sandbox entitlement and the code-signing identifier `app.keylet.Keylet`, so it gets the same container and reaches the socket with no "access data from other apps" prompt. Fallback, only if the spike (PLAN step 1) shows that fails: an unsandboxed host connecting to the container path. The result is recorded here.
+- **Spike (2026-11-28):** two separately built command-line tools, each ad-hoc signed with the sandbox entitlement, the same identifier and an embedded `__info_plist` (a sandboxed tool without one dies with SIGTRAP), shared `~/Library/Containers/<id>`. One bound `…/Application Support/kx.sock` and the other connected, with no prompt. The path for `app.keylet.Keylet` is 86 bytes against the 104-byte `sun_path` limit: the app refuses to start the bridge, and logs it, if the path is longer.
+- **Host manifest** `app.keylet.nm.json`: `allowed_origins` = the extension's fixed ID only (the manifest carries a public `key`, so the unpacked ID is stable). It is installed into each Chromium browser's `NativeMessagingHosts` folder that exists (Yab: `~/Library/Application Support/Yab/Chromium/NativeMessagingHosts`, Chrome, Edge, Brave, Arc) by `apple/scripts/install-native-host.sh`.
 - **Framing:**
   - Browser ⇄ host: Chrome's format, a u32 native-endian length then UTF-8 JSON.
   - Host ⇄ app: a u32 **big-endian** length then the same JSON bytes.
@@ -26,8 +26,8 @@
 1. ext → `{"t":"pair1","v":1,"ext_pk":E_s,"n_e":16 B,"name":"Yab"}`. `name` is a label for the app's list (≤ 40 chars, stripped of control characters).
 2. app → `{"t":"pair2","app_pk":A_s,"n_a":16 B}`. Both sides compute:
    - `ss = X25519(·,·)`
-   - `prk = HKDF-Extract(salt = "tuck/v1/ext/pair", ikm = ss ‖ E_s ‖ A_s ‖ n_e ‖ n_a)`
-   - `sas = u32be(HKDF-Expand(prk, "tuck/v1/ext/sas", 4)) mod 1 000 000`, shown as 6 digits zero-padded `123 456`
+   - `prk = HKDF-Extract(salt = "keylet/v1/ext/pair", ikm = ss ‖ E_s ‖ A_s ‖ n_e ‖ n_a)`
+   - `sas = u32be(HKDF-Expand(prk, "keylet/v1/ext/sas", 4)) mod 1 000 000`, shown as 6 digits zero-padded `123 456`
 3. The app shows "A browser wants to connect to Keylet. Does it show **123 456**?" with Allow / Don't Allow. The extension shows the same number and "Confirm in Keylet".
    - On Allow, the app stores `{E_s, name, paired_ms}` in `<container>/…/ext-paired.json` (0600) and replies `{"t":"pair3","ok":true}`. The extension stores `A_s`.
    - Otherwise it replies `{"t":"pair3","ok":false}`.
@@ -40,11 +40,11 @@
   2. The app looks up `E_s`. If it is unknown it replies `{"t":"unpaired"}` and closes. Otherwise it creates the ephemeral key `a_e`, with public `A_e`.
 - **Shared values:**
   - `ikm = X25519(a_e,E_e) ‖ X25519(a_s,E_e) ‖ X25519(a_e,E_s)`. The extension computes the same values as `X25519(e_e,A_e) ‖ X25519(e_e,A_s) ‖ X25519(e_s,A_e)`.
-  - `th = SHA-256("tuck/v1/ext/session" ‖ E_s ‖ A_s ‖ E_e ‖ A_e ‖ n)`.
-  - `okm = HKDF-SHA256(salt = th, ikm, info = "tuck/v1/ext/keys", 64)`, giving `k_e2a = okm[0..32]` and `k_a2e = okm[32..64]`.
+  - `th = SHA-256("keylet/v1/ext/session" ‖ E_s ‖ A_s ‖ E_e ‖ A_e ‖ n)`.
+  - `okm = HKDF-SHA256(salt = th, ikm, info = "keylet/v1/ext/keys", 64)`, giving `k_e2a = okm[0..32]` and `k_a2e = okm[32..64]`.
 - **AEAD:** AES-256-GCM, chosen because WebCrypto has no ChaCha20.
   - Nonce `= 0x00000000 ‖ u64be(counter)`; each direction starts at 0 and adds 1 per message.
-  - AAD `= "tuck/v1/ext/m" ‖ dir`, where `dir` = `0x01` e2a or `0x02` a2e.
+  - AAD `= "keylet/v1/ext/m" ‖ dir`, where `dir` = `0x01` e2a or `0x02` a2e.
   - A frame is `{"t":"m","d":b64u(ct‖tag)}`. The receiver tracks the counter and never takes it from the wire. Any AEAD failure, gap or replay closes the connection.
 - **Confirmation:**
   - The app replies `{"t":"open2","eph":A_e,"conf":b64u(AEAD(k_a2e, counter 0, pt = "", aad))}`. That proves the app holds `a_s`. App messages then use counters from 1.
@@ -56,7 +56,7 @@
 - **Shapes:**
   - Request `{"id":n,"op":"…",…}`.
   - Response `{"id":n,"ok":true,…}` or `{"id":n,"ok":false,"err":"locked|not_found|no_match|bad_request|denied|busy"}`.
-  - Events `{"ev":"locked"|"unlocked"}`.
+  - Events `{"ev":"locked"|"unlocked"|"prefs"}` (`prefs` is §9).
 - **Login ids:** a login's id is `item_id` in arguments and results, because `id` is the request id. List entries (`matches`, `list`) carry it as `id` inside `items`.
 - **Origin rule:** the extension takes `origin` / `frame_origin` from `chrome.tabs` and `sender` (never from page script). Only `https:` and `http:` origins are accepted (http for routers and local dev, as Bitwarden does). Other schemes give `bad_request`. A fill on an `http:` origin is never forced, and the popup marks it "Not secure".
 - **http origins:** `matches(origin)` for an `http:` origin keeps only items with a stored URL that is explicitly `http://` with that exact host (scheme-less stored URLs count as https), so an https-saved login is never offered or filled on a downgraded origin. https origins are unchanged.
@@ -64,6 +64,7 @@
 | op | args | result | rule |
 |---|---|---|---|
 | `status` | – | `locked`, `app_version` | works while locked |
+| `prefs` | – | `blocked:[domain]`, `show_list` | Settings › Autofill (§9). Works while locked |
 | `unlock` | – | `{}` | brings the app's unlock UI forward (Pocket, Touch ID if on). `ev:"unlocked"` follows |
 | `matches` | `origin` | `items:[{id,title,username,has_totp}]` | host from `origin`, core `matches_for_host`: exact host, then the same host ignoring `www.`, then the same registrable domain (public suffix list, private section included; amended 2026-11-28) |
 | `list` | `query?`, `cursor?` | `items:[{id,title}]`, `next?` | 50 per page, titles only (CRYPTO §10) |
@@ -133,3 +134,26 @@ Binary fields are base64url. Errors map to DOMExceptions in the shim:
   Passkey-only items show a passkey badge, and items with a TOTP code show it inline with copy. Typing searches the whole vault as before.
 - **Fill from the menu bar:** a site row's primary action is **Fill in {browser}**. The app sends the sealed event `{"ev":"fill","item_id":…,"origin":…}` to that connection. The extension fills only if its active tab's origin still equals `origin`, using the normal `fill` op (all §4 checks apply). Then the Pocket closes and the browser is activated. Copy actions stay as they are.
 
+
+## 9. Preferences: blocked websites and the inline list (added 2026-12-05, round 8 #34)
+- **Source:** Settings › Autofill in the app. `blocked` is a list of normalised domains (lowercase, no scheme, path,
+  port or `www.`, at most 200); each covers its subdomains and nothing else (`notexample.com` and
+  `example.com.evil.org` are not `example.com`). `show_list` (default true) says whether focusing a login field opens
+  the inline list by itself.
+- **Delivery:** the op `prefs` (no arguments) returns `{blocked, show_list}`. Unlike every other data op it **works while
+  the vault is locked**: the extension must keep a blocked site free of the icon and offers whatever the lock state, and
+  the list is not a secret of the vault (the browser is already paired and authenticated). When the owner changes
+  either setting the app sends the sealed event `{"ev":"prefs"}` to confirmed sessions, and the extension asks again.
+  The extension also asks once after each handshake.
+- **Cache:** the background keeps the last reply in memory and in `chrome.storage.session` (cleared when the browser
+  closes, so a service-worker restart doesn't forget it). Never `storage.local` or `storage.sync`: the list names sites the
+  owner uses, which is not a vault secret but isn't for disk either. With no reply ever (app not running, older app) the
+  defaults apply: nothing blocked, list on.
+- **Enforcement (all in the background except one early exit):** a content script asks `prefs` before it does anything;
+  `off` (the frame's host or the tab's is blocked) makes it stop, so no icon, no list and no save offer. The background
+  also refuses `openMenu` and drops `saveOffer` for a blocked host. Filling by keyboard shortcut or from the popup
+  stays available: that is an explicit action by the owner on the page they are looking at.
+- **List on focus:** with `list` true the content script opens the inline list once when a detected login field gets focus
+  (and again after focus has left the login fields). The list does not take keyboard focus, so typing continues in the
+  field; Esc or Tab closes it.
+- **Tests:** `core/vectors/blocked-sites.json` is read by the app's and the extension's tests, so matching can't drift.

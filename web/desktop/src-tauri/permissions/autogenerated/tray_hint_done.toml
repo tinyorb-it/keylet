@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-tray-hint-done"
+description = "Enables the tray_hint_done command without any pre-configured scope."
+commands.allow = ["tray_hint_done"]
+
+[[permission]]
+identifier = "deny-tray-hint-done"
+description = "Denies the tray_hint_done command without any pre-configured scope."
+commands.deny = ["tray_hint_done"]

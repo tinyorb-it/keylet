@@ -3,28 +3,27 @@
 # for the owner to use day to day. Usage: apple/scripts/install-mac-app.sh [ref]   (default: HEAD)
 #
 # - Builds in a separate, persistent checkout (a detached git worktree under
-#   ~/Library/Caches/TuckBuild), so the main checkout, its xcframework and any session working
+#   ~/Library/Caches/KeyletBuild), so the main checkout, its xcframework and any session working
 #   there are never touched. Rebuilds are incremental (the worktree keeps its own core/target).
 # - Release configuration: no DEBUG launch flags (--vault-path, --seed-demo, ...).
 # - Ad-hoc signed ("sign to run locally"): runs only on this Mac. No Apple team ID yet.
 # - The vault lives in the app's sandbox container, shared with Debug builds (same bundle id):
-#   ~/Library/Containers/app.tuck.Tuck/Data/Library/Application Support/Tuck/
+#   ~/Library/Containers/app.keylet.Keylet/Data/Library/Application Support/Keylet/
 # - "About Keylet" shows the build number = commit count of the ref; `git rev-list` maps it back.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 REF="${1:-HEAD}"
-BUILD="$HOME/Library/Caches/TuckBuild"
+BUILD="$HOME/Library/Caches/KeyletBuild"
 SRC="$BUILD/src"
 DD="$BUILD/DerivedData"
 DEST="/Applications/Keylet.app"
-OLD_DEST="/Applications/Tuck.app"  # the pre-rename copy of the same bundle id
 
 COMMIT="$(git -C "$ROOT" rev-parse --verify "$REF^{commit}")"
 SHORT="${COMMIT:0:7}"
 COUNT="$(git -C "$ROOT" rev-list --count "$COMMIT")"
 
-if pgrep -xq Keylet || pgrep -xq Tuck; then
+if pgrep -xq Keylet; then
   echo "Keylet is running. Quit it (Keylet > Quit) and run this again." >&2
   exit 1
 fi
@@ -44,14 +43,14 @@ echo "Building Keylet $SHORT (build $COUNT) in $SRC"
 cd "$SRC/apple"
 xcodegen generate --quiet
 # Stamp the generated Info.plist of the build copy (never the repo) so About Keylet names the commit.
-PLIST="$SRC/apple/Tuck/Info.plist"
+PLIST="$SRC/apple/Keylet/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleShortVersionString 0.1.0" "$PLIST"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $COUNT" "$PLIST"
-/usr/libexec/PlistBuddy -c "Add :TuckCommit string $SHORT" "$PLIST" 2>/dev/null \
-  || /usr/libexec/PlistBuddy -c "Set :TuckCommit $SHORT" "$PLIST"
+/usr/libexec/PlistBuddy -c "Add :KeyletCommit string $SHORT" "$PLIST" 2>/dev/null \
+  || /usr/libexec/PlistBuddy -c "Set :KeyletCommit $SHORT" "$PLIST"
 LOG="$BUILD/xcodebuild.log"
 # No injected get-task-allow: a debugger must not be able to attach to the vault process.
-if ! xcodebuild -project Tuck.xcodeproj -scheme Tuck -configuration Release \
+if ! xcodebuild -project Keylet.xcodeproj -scheme Keylet -configuration Release \
     -destination 'platform=macOS' -derivedDataPath "$DD" \
     CODE_SIGN_INJECT_BASE_ENTITLEMENTS=NO build >"$LOG" 2>&1; then
   grep -E "error:" "$LOG" | head -20 >&2
@@ -74,10 +73,5 @@ fi
 rm -rf "$DEST"
 ditto "$APP" "$DEST"
 echo "Installed $DEST — Keylet 0.1.0 ($COUNT), commit $SHORT."
-# The old Tuck.app is the same bundle id under its old name; two copies would fight over launch services.
-if [ -d "$OLD_DEST" ]; then
-  rm -rf "$OLD_DEST"
-  echo "Removed the old $OLD_DEST."
-fi
 # Let the browser extension find the relay inside the installed app.
 "$SRC/apple/scripts/install-native-host.sh" "$DEST"

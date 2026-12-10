@@ -8,9 +8,19 @@ license.workspace = true
 description = "Native-messaging host: relays the browser extension (stdio) to the Keylet app (local socket), ADR 0006 and 0007"
 
 [dependencies]
-tuck-ext-host = { path = "../tuck-ext-host" }
+keylet-ext-host = { path = "../keylet-ext-host" }
+keylet-agent-host = { path = "../keylet-agent-host" }
 interprocess = "=2.4.3"
 serde_json = "=1.0.154"
+
+[target.'cfg(windows)'.dependencies]
+# The browser's command line, for strict mode (ADR 0009): walk the process list, read one command line.
+windows-sys = { version = "=0.61.2", features = [
+    "Wdk_System_Threading",
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_Threading",
+] }
 
 [dev-dependencies]
 tempfile = "=3.27.0"

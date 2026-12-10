@@ -300,7 +300,9 @@ mod keyring {
             let Some(item) = items.first() else {
                 return Ok(None);
             };
-            Ok(Some(Zeroizing::new(item.secret().await.map_err(kr)?.to_vec())))
+            Ok(Some(Zeroizing::new(
+                item.secret().await.map_err(kr)?.to_vec(),
+            )))
         })
         .unwrap_or(None)
     }
@@ -405,10 +407,7 @@ mod tests {
         assert!(validate_ns("pending-../x").is_err());
         assert!(store(d, VID, Slot::MlDsa, &[0; 31]).is_err());
         std::fs::write(file_path(d, VID, Slot::XWing).unwrap(), b"junk").unwrap();
-        assert!(matches!(
-            load(d, VID, Slot::XWing),
-            Err(Error::Invalidated)
-        ));
+        assert!(matches!(load(d, VID, Slot::XWing), Err(Error::Invalidated)));
         assert!(matches!(
             store(d, VID, Slot::XWing, &[3; 32]),
             Err(Error::Occupied)
@@ -434,6 +433,9 @@ mod tests {
         assert_eq!(&**load(d, VID, Slot::MlDsa).unwrap().unwrap(), &[4; 32]);
         delete_pending(d);
         assert!(load(d, &q, Slot::MlDsa).unwrap().is_none());
-        assert!(load(d, VID, Slot::MlDsa).unwrap().is_some(), "only pending ones");
+        assert!(
+            load(d, VID, Slot::MlDsa).unwrap().is_some(),
+            "only pending ones"
+        );
     }
 }

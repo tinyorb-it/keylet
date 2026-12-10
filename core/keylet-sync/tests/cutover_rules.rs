@@ -1137,3 +1137,32 @@ fn snapshot_object_is_canonical_and_bound_to_the_genesis() {
     };
     assert!(QSnapshot::decode(&unsorted.encode()).is_err());
 }
+
+/// ADR 0013 3f, open question 2 (documents today's behaviour; flip it once the owner decides).
+/// A thief who knows the password and is already removed (cutoff 0) on the honest chain writes a
+/// new genesis inviting an honest device and a phantom device 9 whose keys it chose. The invite
+/// opens (the thief knows the password). CU6 reads the invite list of **every** opened chain,
+/// so 9 becomes a candidate: the honest chain fails the list check, the honest device is asked to
+/// re-cut, and V1's third key source seals 9's invite to the thief's keys. Only the owner's
+/// device-list confirmation stands between the thief and a seat on the re-cut chain.
+#[test]
+fn f3_phantom_invitee_of_a_removed_authors_chain_forces_a_recut_that_invites_it() {
+    let old = old_view(&[1, 2, 3]);
+    let a = info(1, 1, &[2, 3], NOW, &[]);
+    let mut c = opened(2, &[&a]);
+    c.enrol(&old, &a.chain_id, &dev(2).qkeys(), false);
+    c.insert(&a.chain_id, enrol(2, 1));
+    // 1 removes the thief 3 with cutoff 0.
+    c.insert(&a.chain_id, remove(1, 1, 3, 0, RemoveOrigin::Chain(a.chain_id)));
+    assert_eq!(c.choose(&old), Decision::Stay);
+    // The removed thief's chain: invites 2 and a phantom 9.
+    let t = info(9, 3, &[2, 9], NOW + 10, &[]);
+    c.open(t.clone(), None, &Byte, NOW + 10).unwrap();
+    assert_eq!(c.level(&old, &t.chain_id), 0, "its author is removed");
+    assert!(c.candidates(&old).contains(&id(9)), "the phantom is a candidate");
+    assert_eq!(c.level(&old, &a.chain_id), 0, "the honest chain fails CU6");
+    assert_eq!(c.choose(&old), Decision::Recut);
+    let plan = c.plan_recut(&old, [2; 32]).unwrap();
+    let k9 = plan.invitees.get(&id(9)).expect("the re-cut invites the phantom");
+    assert_eq!(k9.dkpk, dev(9).row().dkpk, "sealed to the keys the thief chose");
+}

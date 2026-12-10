@@ -165,6 +165,30 @@ impl QChain {
         self.reg().content(self.snapshot.as_ref(), &self.recs)
     }
 
+    /// The q `password_change` that counts here for `me` (build note 3e-4, as the old chain's
+    /// `pending_password_change`): among the changes that count under the strict rule and list
+    /// `me`, the one with the highest `(hlc, author, seq)`, with `me`'s sealed delivery.
+    pub fn password_change_for(&self, me: &DeviceId) -> Option<(PwChangeKey, &[u8])> {
+        let reg = self.reg();
+        let mut best: Option<(PwChangeKey, &[u8])> = None;
+        for r in self.recs.values() {
+            let QBody::PasswordChange { deliveries } = &r.body else {
+                continue;
+            };
+            let Some((_, d)) = deliveries.iter().find(|(x, _)| x == me) else {
+                continue;
+            };
+            if !reg.content_ok(r) {
+                continue;
+            }
+            let key = (r.hlc, r.author, r.seq);
+            if best.is_none_or(|(k, _)| key > k) {
+                best = Some((key, d.as_slice()));
+            }
+        }
+        best
+    }
+
     fn insert(&mut self, r: QRec) -> bool {
         let slot = (r.author, r.seq);
         if self.recs.contains_key(&slot) {
@@ -227,6 +251,9 @@ impl QChain {
             .find_map(|s| verify_qrecord(g, &id, signed, s).ok())
     }
 }
+
+/// Orders q password changes on one chain: `(hlc, author, seq)` (ADR 0003 §13).
+pub type PwChangeKey = (Hlc, DeviceId, u64);
 
 /// What a device should do next on a password entry (CU7).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

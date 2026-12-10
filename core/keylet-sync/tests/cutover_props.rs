@@ -218,7 +218,23 @@ struct Chain {
     sealed_bad: BTreeSet<Dev>,
     emb: Vec<OldRec>,
     snap_uids: BTreeSet<Uid>,
+    /// 3f: the passwords its invites were sealed under (the genesis's, then each re-issue after
+    /// its author's password change, build note 3e-4).
+    inv_pw: BTreeSet<u32>,
 }
+
+/// 3f: where a device's current master password came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PwSrc {
+    /// The vault's password from before the cutover.
+    Initial,
+    /// A q `password_change` (its chain and key) it authored or applied.
+    Change(usize, QChangeKey),
+    /// A Recovery Kit unlock that could not reach the chain (old Kit, no ASKq: 3e-4 choice 2).
+    Local,
+}
+
+type QChangeKey = (Hlc, DeviceId, u64);
 
 struct Replica {
     old: BTreeMap<(Dev, u32), OldRec>,
@@ -229,6 +245,12 @@ struct Replica {
     wiped: bool,
     /// Ground truth for V1/V2: the old records it held when it first crossed.
     frozen_old: Option<BTreeMap<(Dev, u32), OldRec>>,
+    /// 3f: its master password (an abstract value), where it came from, the per-chain marker of
+    /// the q password change applied there, and whether it lost ASKq (old-Kit recovery).
+    pw: u32,
+    pw_src: PwSrc,
+    pw_marker: BTreeMap<usize, QChangeKey>,
+    no_askq: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -282,6 +304,8 @@ struct World {
     rkey: BTreeMap<(usize, DeviceId, u64, u32), [u8; 32]>,
     /// P10 entries: (chain, key, content seq slot, devices the honest writer counted removed).
     content_writes: Vec<ContentWrite>,
+    /// 3f: the last abstract password value handed out.
+    pw_counter: u32,
 }
 
 fn cid(i: usize) -> ChainId {
@@ -306,6 +330,10 @@ impl World {
                     seen_removed: BTreeSet::new(),
                     wiped: false,
                     frozen_old: None,
+                    pw: 0,
+                    pw_src: PwSrc::Initial,
+                    pw_marker: BTreeMap::new(),
+                    no_askq: false,
                 },
             );
         }
@@ -329,6 +357,7 @@ impl World {
             trace: false,
             rkey: BTreeMap::new(),
             content_writes: vec![],
+            pw_counter: 0,
         }
     }
     fn now_ms(&self) -> u64 {
@@ -796,6 +825,7 @@ impl World {
             sealed_bad,
             emb,
             snap_uids,
+            inv_pw: [self.reps.get(&d).map_or(0, |r| r.pw)].into(),
         });
         self.by_id.insert(cid(c), c);
         self.inv_all.push(c);
@@ -1110,6 +1140,11 @@ impl World {
             if self.chains[c].sealed_bad.contains(&d) && !check_thief {
                 continue;
             }
+            if self.is_honest(d) && !self.chains[c].inv_pw.contains(&self.reps[&d].pw) {
+                // 3f open question 1: the product's invite doesn't open with this device's
+                // current password; the model lets it open (the person types the earlier one).
+                self.note("3f: invite sealed under an earlier password (needs that password)");
+            }
             let info = self.chains[c].info.clone();
             let now = self.now_ms();
             if self
@@ -1148,6 +1183,161 @@ impl World {
                 self.start_from_old(d);
             }
             Decision::Recut => self.recut(d),
+        }
+    }
+
+    // ---------- 3f: q password changes and Recovery (build note 3e-4) ----------
+
+    /// The q `password_change` that counts on `c` for `d` and is above its marker: the product's
+    /// selection ([`keylet_vault`]'s `q_apply_password_change` through `QChain::password_change_for`).
+    fn pending_pw(&self, d: Dev, c: usize) -> Option<(QChangeKey, u32)> {
+        let rep = &self.reps[&d];
+        let (key, payload) = rep.cut.chain(&cid(c))?.password_change_for(&id(d))?;
+        if rep.pw_marker.get(&c).is_some_and(|m| key <= *m) {
+            return None;
+        }
+        Some((key, u32::from_be_bytes(payload[..4].try_into().ok()?)))
+    }
+
+    /// `change_password` on a crossed vault: one delivery per other keyed member active on the
+    /// chain it sits on, its own marker raised, invites re-issued under the new password.
+    fn change_password(&mut self, d: Dev, c: usize) {
+        if self.cur(d) != Some(c) || self.reps[&d].no_askq {
+            return;
+        }
+        let reg = self.reg(d, c);
+        if !reg.active.contains(&id(d)) {
+            return;
+        }
+        let to: Vec<DeviceId> = reg
+            .active
+            .iter()
+            .filter(|x| **x != id(d) && reg.keyed.contains_key(*x))
+            .copied()
+            .collect();
+        self.pw_counter += 1;
+        let v = self.pw_counter;
+        self.chains[c].inv_pw.insert(v);
+        let rep = self.reps.get_mut(&d).unwrap();
+        rep.pw = v;
+        rep.pw_src = PwSrc::Local;
+        if to.is_empty() {
+            return;
+        }
+        let r = self.write_q(
+            d,
+            c,
+            QBody::PasswordChange {
+                deliveries: to.iter().map(|x| (*x, v.to_be_bytes().to_vec())).collect(),
+            },
+        );
+        let key = (r.hlc, r.author, r.seq);
+        let rep = self.reps.get_mut(&d).unwrap();
+        rep.pw_src = PwSrc::Change(c, key);
+        rep.pw_marker.insert(c, key);
+        self.note("3f: q password change written");
+    }
+
+    /// A Recovery Kit unlock on a crossed vault: the pending change is marked applied (the
+    /// recovered password is the newest decision); with the chain's Kit (it counts, so every
+    /// member holds seals to it once it held ASKq: the 3f fix) ASKq comes back and the new
+    /// password goes to the members; with the old Kit only VKq does (3e-4 choice 2).
+    fn recover(&mut self, d: Dev, c: usize) {
+        if self.cur(d) != Some(c) {
+            return;
+        }
+        if let Some((key, _)) = self.pending_pw(d, c) {
+            self.reps.get_mut(&d).unwrap().pw_marker.insert(c, key);
+        }
+        if self.reps[&d].cut.kit().is_some() {
+            self.reps.get_mut(&d).unwrap().no_askq = false;
+            self.note("3f: recovery with the chain's Kit");
+            self.change_password(d, c);
+        } else {
+            self.pw_counter += 1;
+            let v = self.pw_counter;
+            let rep = self.reps.get_mut(&d).unwrap();
+            rep.pw = v;
+            rep.pw_src = PwSrc::Local;
+            rep.no_askq = true;
+            self.note("3f: recovery with the old Kit (no ASKq, password not shared)");
+        }
+    }
+
+    /// Each round's commit: apply the change that counts and is above the marker.
+    fn apply_passwords(&mut self) {
+        for d in self.honest() {
+            if self.stolen.contains(&d) || self.reps[&d].wiped {
+                continue;
+            }
+            let Some(c) = self.cur(d) else { continue };
+            let Some((key, v)) = self.pending_pw(d, c) else {
+                continue;
+            };
+            if Some(dev(&key.1)) == self.thief {
+                self.note("insider: the thief's password change applied (ADR 0003 §13)");
+            }
+            let rep = self.reps.get_mut(&d).unwrap();
+            rep.pw = v;
+            rep.pw_src = PwSrc::Change(c, key);
+            rep.pw_marker.insert(c, key);
+            rep.no_askq = false;
+        }
+    }
+
+    /// P11 (3f): at quiescence, every honest member sitting on a chain and listed in the change
+    /// that counts there with the highest key holds that change's password, unless named limits
+    /// apply. And a marker never goes down (checked by construction in `pending_pw`).
+    fn check_p11(&mut self) {
+        let honest = self.honest();
+        for &d in &honest {
+            if self.stolen.contains(&d) || self.reps[&d].wiped {
+                continue;
+            }
+            let Some(c) = self.cur(d) else { continue };
+            let ch = self.reps[&d].cut.chain(&cid(c)).unwrap();
+            let reg = ch.reg();
+            if !reg.active.contains(&id(d)) {
+                continue;
+            }
+            let top = ch
+                .records()
+                .values()
+                .filter(|r| matches!(r.body, QBody::PasswordChange { .. }) && reg.content_ok(r))
+                .map(|r| ((r.hlc, r.author, r.seq), r.body.clone()))
+                .max_by_key(|(k, _)| *k);
+            let Some((tk, QBody::PasswordChange { deliveries })) = top else {
+                continue;
+            };
+            let listed = deliveries.iter().any(|(x, _)| *x == id(d));
+            let src = self.reps[&d].pw_src;
+            let src_counts = match src {
+                PwSrc::Change(o, k) if o == c => ch
+                    .records()
+                    .get(&(k.1, k.2))
+                    .is_some_and(|r| reg.content_ok(r)),
+                _ => true,
+            };
+            if src == PwSrc::Change(c, tk) {
+                continue;
+            }
+            if !listed {
+                self.note("P11: not listed in the latest change (joined or moved after it)");
+            } else if src == PwSrc::Local {
+                self.note("P11: old-Kit recovery keeps a password the chain doesn't share");
+            } else if matches!(src, PwSrc::Change(o, _) if o != c) {
+                self.note("P11: a mover keeps the password it brought from another chain");
+            } else if !src_counts {
+                // ADR 0003 §13 as on the old chain: an applied change is never undone. 3f open
+                // question 3.
+                self.note("P11: a change applied before its author's removal arrived (R2-like)");
+            } else if self.thief_equiv {
+                self.note("P11 split under thief equivocation (ADR 0003 trust limit)");
+            } else {
+                self.fail(format!(
+                    "P11 password convergence: {d} on chain {c} has {src:?}, the change that counts is {tk:?}"
+                ));
+            }
         }
     }
 
@@ -1329,11 +1519,15 @@ impl World {
                     );
                 }
             }
-            (Some(c), 6) => {
-                if self.reg(d, c).active.contains(&id(d)) {
-                    self.write_q(d, c, QBody::Kit { rpk: k(d).dkpk });
+            (Some(c), 6) => match arg % 4 {
+                2 => self.change_password(d, c),
+                3 => self.recover(d, c),
+                _ => {
+                    if self.reg(d, c).active.contains(&id(d)) {
+                        self.write_q(d, c, QBody::Kit { rpk: k(d).dkpk });
+                    }
                 }
-            }
+            },
             (Some(_), _) => self.pw_entry(d),
             _ => {}
         }
@@ -1415,6 +1609,7 @@ impl World {
                     sealed_bad: BTreeSet::new(),
                     emb: vec![],
                     snap_uids: BTreeSet::new(),
+                    inv_pw: BTreeSet::new(),
                 });
                 self.by_id.insert(cid(c), c);
                 self.inv_all.push(c);
@@ -1616,7 +1811,12 @@ impl World {
             }
             9 => {
                 if let Some(c) = pick(&opened, arg) {
-                    self.write_q(x, c, QBody::Kit { rpk: k(x).dkpk });
+                    if arg2.is_multiple_of(2) {
+                        self.write_q(x, c, QBody::Kit { rpk: k(x).dkpk });
+                    } else {
+                        // 3f: the insider sets a password it knows (ADR 0003 §13 limit).
+                        self.change_password(x, c);
+                    }
                 }
             }
             _ => {
@@ -1631,6 +1831,7 @@ impl World {
     // ---------- properties ----------
     fn check_step(&mut self) {
         self.run_wipes();
+        self.apply_passwords();
         self.check_p10();
         for d in self.honest() {
             // P4 no downgrade: once enrolled, always on a chain, never a fake one.
@@ -1790,6 +1991,7 @@ impl World {
         if self.chains.iter().all(|c| c.fake) {
             return;
         }
+        self.check_p11();
         let honest = self.honest();
         for d in &honest {
             if !self.removed_by_honest(*d) && self.removed_anywhere(*d).contains(d) {
@@ -2718,6 +2920,74 @@ fn p7_wipers_removed_or_left_out() {
         w.notes.contains_key(
             "R1 legacy / insider: each wiper is removed or left out of the lost device's chain"
         ),
+        "{:?}",
+        w.notes
+    );
+}
+
+/// 3f, P11: device 1, removed on the old chain without knowing it, writes a q password change;
+/// device 2 applies it before the removal reaches it. Once the removal counts the change no
+/// longer counts, but device 2 keeps the password (ADR 0003 §13: an applied change is never
+/// undone, as on the old chain). Shrunk from seed 1 case 2,168. It must be the named limit, not a
+/// P11 failure; and every other property holds.
+#[test]
+fn p11_change_applied_before_its_authors_removal() {
+    let c = Case {
+        n: 4,
+        thief: true,
+        steps: vec![
+            Step::Honest {
+                dev: 188,
+                act: 135,
+                arg: 239,
+            },
+            Step::Deliver {
+                to: 79,
+                n: 156,
+                seed: 1_441_747_060,
+            },
+            Step::Deliver {
+                to: 73,
+                n: 87,
+                seed: 2_322_983_526,
+            },
+            Step::Honest {
+                dev: 21,
+                act: 155,
+                arg: 222,
+            },
+            Step::Honest {
+                dev: 7,
+                act: 4,
+                arg: 118,
+            },
+            Step::Deliver {
+                to: 245,
+                n: 249,
+                seed: 2_755_123_732,
+            },
+            Step::Thief {
+                kind: 152,
+                arg: 3,
+                arg2: 183,
+            },
+            Step::Thief {
+                kind: 129,
+                arg: 172,
+                arg2: 51,
+            },
+            Step::Honest {
+                dev: 73,
+                act: 216,
+                arg: 83,
+            },
+        ],
+    };
+    let w = run_case(&c);
+    assert_eq!(w.fail, None, "{}", w.dump());
+    assert!(
+        w.notes
+            .contains_key("P11: a change applied before its author's removal arrived (R2-like)"),
         "{:?}",
         w.notes
     );

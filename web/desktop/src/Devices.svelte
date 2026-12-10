@@ -5,6 +5,7 @@
     type DeviceInfo, type SyncStatus,
   } from "./api.ts";
   import { friendly } from "./store.ts";
+  import { passwordChangeSuggested } from "./protectionState.ts";
   import Modal from "./Modal.svelte";
   import Menu, { type MenuItem } from "./Menu.svelte";
   import PairDialog from "./PairDialog.svelte";
@@ -84,6 +85,7 @@
     rerr = "";
     try {
       await deviceRemove(removing.id, rpw, lost);
+      passwordChangeSuggested.set(true);
       rpw = "";
       removing = null;
       await load();
@@ -112,6 +114,7 @@
     werr = "";
     try {
       await deviceWipe(wiping.map((d) => d.id), wpw);
+      passwordChangeSuggested.set(true);
       wpw = "";
       wiping = [];
       picked = [];

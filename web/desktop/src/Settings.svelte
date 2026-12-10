@@ -21,7 +21,7 @@
   import SettingsCard from "./SettingsCard.svelte";
   import SettingsRow from "./SettingsRow.svelte";
   import { ACTION_TEXT, protectionItems, TEXT as PQ } from "./protection.ts";
-  import { performProtection, protection, refreshProtection, removedDismissed } from "./protectionState.ts";
+  import { earlierDismissed, passwordChangeSuggested, performProtection, protection, refreshProtection, removedDismissed } from "./protectionState.ts";
 
   let { onaction, ondevices }: { onaction: (k: "change" | "kit" | "import" | "export" | "lock-all") => void; ondevices: () => void } = $props();
 
@@ -86,7 +86,13 @@
     ready = true;
   }
   /** Vault protection (ADR 0013 3e): every row, the same as the Apple apps' Settings. */
-  const pqItems = $derived($protection ? protectionItems($protection.status, $protection.names, Date.now(), $removedDismissed) : []);
+  const pqItems = $derived(
+    $protection
+      ? protectionItems($protection.status, $protection.names, Date.now(), $removedDismissed, {
+          earlierDismissed: $earlierDismissed, changeSuggested: $passwordChangeSuggested,
+        })
+      : [],
+  );
   const PQ_HUE: Record<string, "amber" | "green" | "teal" | "indigo" | "blue"> = { on: "green", upgrade: "indigo", reset: "blue" };
   async function patch(p: Partial<Omit<Settings, "blockedSites">>) {
     await guard(async () => {
@@ -370,6 +376,10 @@
           {#each pqItems as it (it.id)}
             <SettingsRow icon={it.icon} hue={it.warn ? "amber" : (PQ_HUE[it.id] ?? "teal")} title={it.title} detail={it.detail ?? ""} warn={it.warn} data-pq={it.id}>
               {#snippet trailing()}
+                {#if it.secondary}
+                  <button type="button" class="ghost small" aria-label="{it.title}: {ACTION_TEXT[it.secondary]}"
+                    onclick={() => performProtection(it.secondary!)}>{ACTION_TEXT[it.secondary]}</button>
+                {/if}
                 {#if it.action}
                   <button type="button" class="secondary small" aria-label={it.action === "newKit" ? PQ.newKitTitle : it.action === "dismissRemoved" ? "Dismiss" : it.title}
                     onclick={() => performProtection(it.action!)}>{ACTION_TEXT[it.action]}</button>

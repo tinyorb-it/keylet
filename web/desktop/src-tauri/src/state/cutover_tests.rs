@@ -206,4 +206,51 @@ fn commands_need_an_unlocked_vault() {
     assert_eq!(a.app.chain_devices().unwrap_err().code, "locked");
     assert_eq!(a.app.upgrade_preview().unwrap_err().code, "locked");
     assert_eq!(a.app.chain_kit_begin(PW.into()).unwrap_err().code, "locked");
+    assert_eq!(
+        a.app
+            .open_invite_earlier(PW.into(), PW.into())
+            .unwrap_err()
+            .code,
+        "locked"
+    );
+}
+
+/// 3g (O1): the invitee lists no earlier-password invite after a normal join, `open_invite_earlier`
+/// refuses with nothing waiting, and a device with an upgrade under way refuses a password change.
+#[test]
+fn earlier_password_and_no_password_change_mid_upgrade() {
+    let (a, b, _mail) = pair();
+    settle(&a, &b);
+    let p = a.app.upgrade_preview().unwrap();
+    a.app.upgrade_start(PW.into(), p.invitees).unwrap();
+    settle(&a, &b);
+    assert_eq!(
+        b.app.cutover_status().unwrap().phase,
+        ProtectionPhase::JoinPending
+    );
+    let e = b
+        .app
+        .change_password(PW.into(), "another password 1".into())
+        .unwrap_err();
+    assert_eq!(e.code, "bad_request");
+    assert!(
+        e.message
+            .contains("Finish the upgrade on this device first"),
+        "{}",
+        e.message
+    );
+    assert!(
+        b.app
+            .cutover_status()
+            .unwrap()
+            .earlier_password_invites
+            .is_empty()
+    );
+    assert_eq!(
+        b.app
+            .open_invite_earlier(PW.into(), PW.into())
+            .unwrap_err()
+            .code,
+        "bad_request"
+    );
 }

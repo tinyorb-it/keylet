@@ -138,6 +138,16 @@ pub async fn reset_start(
     run(&state, move |s| s.reset_start(password, confirmed)).await
 }
 
+/// ADR 0013 3g (O1): the waiting upgrade invite, opened with the master password used before.
+#[tauri::command]
+pub async fn open_invite_earlier(
+    state: State<'_, AppState>,
+    password: String,
+    earlier: String,
+) -> ApiResult<()> {
+    run(&state, move |s| s.open_invite_earlier(password, earlier)).await
+}
+
 /// "Make a new Recovery Kit" for the upgraded vault, step 1 (checks the master password).
 #[tauri::command]
 pub async fn chain_kit_begin(

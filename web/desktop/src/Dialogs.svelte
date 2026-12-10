@@ -1,15 +1,15 @@
 <script module lang="ts">
-  export type Kind = "change" | "kit" | "chain-kit" | "import" | "export" | "confirm-empty" | "lock-all";
+  export type Kind = "change" | "kit" | "chain-kit" | "import" | "export" | "confirm-empty" | "lock-all" | "earlier";
 </script>
 
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import {
-    ApiError, chainKitBegin, chainKitCancel, chainKitCommit, changePassword, copySecret, estimateStrength, exportVault, importBegin, importCommit, lockAllDevices, recoveryBegin, recoveryCancel, recoveryCommit,
+    ApiError, chainKitBegin, chainKitCancel, chainKitCommit, changePassword, copySecret, openInviteEarlier, estimateStrength, exportVault, importBegin, importCommit, lockAllDevices, recoveryBegin, recoveryCancel, recoveryCommit,
     type ExportReport, type ImportPreview, type ImportResult, type RecoveryKit, type Strength,
   } from "./api.ts";
   import { friendly } from "./store.ts";
-  import { refreshProtection } from "./protectionState.ts";
+  import { earlierDismissed, passwordChangeSuggested, refreshProtection } from "./protectionState.ts";
   import { TEXT } from "./protection.ts";
   import { LOCK_ALL_BODY } from "./devices.ts";
   import Icon from "./Icon.svelte";
@@ -68,11 +68,38 @@
       await changePassword(cur, nw);
       cur = nw = nw2 = "";
       done = true;
+      passwordChangeSuggested.set(false);
       onchanged();
     } catch (err) {
       error = friendly(err);
     }
     busy = false;
+  }
+
+  // ---- 3g (O1): an upgrade invite sealed under the master password used before. Neither password is kept here.
+  let prev = $state("");
+  const canEarlier = $derived(!!cur && !!prev && !busy);
+  async function doEarlier(e: Event) {
+    e.preventDefault();
+    if (!canEarlier) return;
+    busy = true;
+    error = "";
+    try {
+      await openInviteEarlier(cur, prev);
+      cur = prev = "";
+      done = true;
+      earlierDismissed.set(true);
+      void refreshProtection();
+      onchanged();
+    } catch (err) {
+      error = err instanceof ApiError && err.code === "wrong_password" ? TEXT.earlierWrong : friendly(err);
+    }
+    busy = false;
+  }
+  function putOffEarlier() {
+    cur = prev = "";
+    earlierDismissed.set(true);
+    onclose();
   }
 
   // ---- recovery kit
@@ -263,6 +290,26 @@
         <div class="confirm-actions">
           <button class="secondary" type="button" onclick={onclose}>Cancel</button>
           <button class="primary" type="submit" disabled={!canChange}>Change password</button>
+        </div>
+      </form>
+    {/if}
+  </Modal>
+{:else if kind === "earlier"}
+  <Modal title={TEXT.earlierTitle} {onclose} admin>
+    {#if done}
+      <p>{TEXT.earlierDone}</p>
+      <div class="confirm-actions"><button class="primary" onclick={onclose}>Done</button></div>
+    {:else}
+      <form class="mform" onsubmit={doEarlier}>
+        <p class="muted">{TEXT.earlierDetail}</p>
+        <label for="ep-cur">{TEXT.earlierCurrentField}</label>
+        <input id="ep-cur" class="field-in" type="password" autocomplete="current-password" bind:value={cur} />
+        <label for="ep-prev">{TEXT.earlierPreviousField}</label>
+        <input id="ep-prev" class="field-in" type="password" autocomplete="off" bind:value={prev} />
+        {#if error}<p class="notice" role="alert">{error}</p>{/if}
+        <div class="confirm-actions">
+          <button class="secondary" type="button" onclick={putOffEarlier}>{TEXT.notNow}</button>
+          <button class="primary" type="submit" disabled={!canEarlier}>{TEXT.earlierSubmit}</button>
         </div>
       </form>
     {/if}

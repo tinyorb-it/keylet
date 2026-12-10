@@ -84,7 +84,7 @@ import KeyletKit
     private func makeModel(clock: Clock = Clock()) throws -> (AppModel, InMemoryClipboard, URL) {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "keyletui-tests-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let service = try VaultService(url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        let service = try VaultService(pqKeys: .memory(), url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
         let clipboard = InMemoryClipboard()
         let defaults = TestDefaults.make("keyletui-tests")
         let model = AppModel(
@@ -585,7 +585,7 @@ import KeyletKit
     }
 
     private func makeKeyedModel(url: URL, keys: InMemoryDeviceKeyStore) throws -> AppModel {
-        let service = try VaultService(url: url, kdfClass: .constrained, deviceKeys: keys)
+        let service = try VaultService(pqKeys: .memory(), url: url, kdfClass: .constrained, deviceKeys: keys)
         let defaults = TestDefaults.make("keyletui-tests")
         return AppModel(service: service, settings: KeyletSettings(defaults: defaults),
                         clipboard: InMemoryClipboard(), syncSettings: SyncSettings(defaults: defaults))

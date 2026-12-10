@@ -94,10 +94,10 @@ private func tempDir() -> URL {
 /// shared mailbox so each knows the other understands "Lock all devices".
 private func network() async throws -> (a: VaultService, b: VaultService, dirs: [URL], mailbox: MemoryMailbox) {
     let dirA = tempDir(), dirB = tempDir()
-    let a = try VaultService(url: dirA.appending(path: "vault.keyletdb"), kdfClass: .constrained)
-    let b = try VaultService(url: dirB.appending(path: "vault.keyletdb"), kdfClass: .constrained)
+    let a = try VaultService(pqKeys: .memory(), url: dirA.appending(path: "vault.keyletdb"), kdfClass: .constrained)
+    let b = try VaultService(pqKeys: .memory(), url: dirB.appending(path: "vault.keyletdb"), kdfClass: .constrained)
     _ = try await a.create(password: "pw-one", meta: DeviceMeta(name: "Office Mac", platform: "macOS", model: "Mac"))
-    let req = try VaultService.makeJoinRequest(
+    let req = try VaultService.makeJoinRequest(pqKeys: .memory(),
         kdfClass: .constrained, meta: DeviceMeta(name: "Old laptop", platform: "macOS", model: "Mac"))
     let bundle = try await a.sponsor(password: "pw-one", joinerRecord: req.record)
     try await b.join(req, welcome: bundle.welcome, password: "pw-one", export: bundle.export)

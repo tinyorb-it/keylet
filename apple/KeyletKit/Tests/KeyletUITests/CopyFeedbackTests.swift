@@ -54,7 +54,7 @@ import KeyletKit
     private func makeModel() throws -> (AppModel, URL) {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "keyletui-copyfeedback-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let service = try VaultService(url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        let service = try VaultService(pqKeys: .memory(), url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
         let defaults = TestDefaults.make("keyletui-copyfeedback")
         let model = AppModel(
             service: service, settings: KeyletSettings(defaults: defaults),

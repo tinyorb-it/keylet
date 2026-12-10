@@ -70,14 +70,14 @@ import Testing
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appending(path: "vault.keyletdb")
-        let first = try VaultService(url: url, kdfClass: .constrained)
+        let first = try VaultService(pqKeys: .memory(), url: url, kdfClass: .constrained)
         _ = try await first.create(password: "correct horse")
         #expect(await first.canEdit)
         let keyFiles = try FileManager.default.contentsOfDirectory(atPath: dir.path)
             .filter { $0.hasPrefix(".keylet-device-") && $0.hasSuffix(".keys") }
         #expect(keyFiles.count == 1)
 
-        let second = try VaultService(url: url, kdfClass: .constrained)
+        let second = try VaultService(pqKeys: .memory(), url: url, kdfClass: .constrained)
         try await second.unlock(password: "correct horse")
         #expect(await second.canEdit)
         _ = try await second.add(input())
@@ -88,7 +88,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appending(path: "vault.keyletdb")
         let store = InMemoryDeviceKeyStore()
-        let service = try VaultService(url: url, kdfClass: .constrained, deviceKeys: store)
+        let service = try VaultService(pqKeys: .memory(), url: url, kdfClass: .constrained, deviceKeys: store)
         _ = try await service.create(password: "correct horse")
         let id = try KeyletVault.open(path: url.path).vaultId()
         #expect(try store.load(vaultID: id)?.count == 96)
@@ -100,12 +100,12 @@ import Testing
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appending(path: "vault.keyletdb")
         let store = InMemoryDeviceKeyStore()
-        let first = try VaultService(url: url, kdfClass: .constrained, deviceKeys: store)
+        let first = try VaultService(pqKeys: .memory(), url: url, kdfClass: .constrained, deviceKeys: store)
         _ = try await first.create(password: "correct horse")
         try await first.add(input())
         store.removeAll()
 
-        let second = try VaultService(url: url, kdfClass: .constrained, deviceKeys: store)
+        let second = try VaultService(pqKeys: .memory(), url: url, kdfClass: .constrained, deviceKeys: store)
         try await second.unlock(password: "correct horse")
         #expect(await !second.canEdit)
         #expect(try await second.items().count == 1)
@@ -122,7 +122,7 @@ import Testing
     @Test func createLeavesNoVaultWhenKeysCannotBeSaved() async throws {
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let service = try VaultService(
+        let service = try VaultService(pqKeys: .memory(),
             url: dir.appending(path: "vault.keyletdb"), kdfClass: .constrained,
             deviceKeys: FailingStore())
         await #expect(throws: VaultError.self) { try await service.create(password: "correct horse") }

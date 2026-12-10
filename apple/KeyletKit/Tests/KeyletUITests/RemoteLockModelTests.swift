@@ -109,12 +109,12 @@ private extension Data {
     private func pair(clipboardB: InMemoryClipboard = InMemoryClipboard())
         async throws -> (a: AppModel, b: AppModel, dirs: [URL]) {
         let dirA = dir(), dirB = dir()
-        let sa = try VaultService(url: dirA.appending(path: "v.keyletdb"), kdfClass: .constrained)
-        let sb = try VaultService(url: dirB.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        let sa = try VaultService(pqKeys: .memory(), url: dirA.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        let sb = try VaultService(pqKeys: .memory(), url: dirB.appending(path: "v.keyletdb"), kdfClass: .constrained)
         _ = try await sa.create(password: password, meta: DeviceMeta(name: "Office Mac", platform: "macOS", model: "Mac"))
         try await sa.add(LoginInput(
             title: "Bank", username: "me", password: "secret-pw", urls: [], notes: "", totp: nil, favorite: false))
-        let req = try VaultService.makeJoinRequest(
+        let req = try VaultService.makeJoinRequest(pqKeys: .memory(),
             kdfClass: .constrained, meta: DeviceMeta(name: "Old laptop", platform: "macOS", model: "Mac"))
         let bundle = try await sa.sponsor(password: password, joinerRecord: req.record)
         try await sb.join(req, welcome: bundle.welcome, password: password, export: bundle.export)

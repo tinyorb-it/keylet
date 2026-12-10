@@ -69,6 +69,8 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
     case fileExists
     /// Adding a device over the network didn't work; the text is a sentence for people.
     case pairing(String)
+    /// The core refused an upgrade step; the text is a sentence for people.
+    case refused(String)
 
     public var errorDescription: String? {
         switch self {
@@ -112,6 +114,7 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
         case .weakExportPassword: "Choose a stronger export password: at least 10 characters that are hard to guess."
         case .fileExists: "A file with that name already exists."
         case .pairing(let message): message
+        case .refused(let message): message
         case .deviceRemoved: "This device was removed from the vault, and its copy was erased."
         case .readOnly: "This device can't make changes to this vault because its device keys are missing or don't match. You can still view and copy items."
         }

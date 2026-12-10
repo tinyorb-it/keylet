@@ -7,7 +7,7 @@ import Testing
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "keylet-transfer-\(UUID().uuidString)", directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return (try VaultService(url: dir.appending(path: "vault.keyletdb"), kdfClass: .constrained), dir)
+        return (try VaultService(pqKeys: .memory(), url: dir.appending(path: "vault.keyletdb"), kdfClass: .constrained), dir)
     }
 
     private func login(_ title: String) -> LoginInput {

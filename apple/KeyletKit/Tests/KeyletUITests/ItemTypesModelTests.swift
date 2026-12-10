@@ -19,7 +19,7 @@ import KeyletKit
     private func makeRig(auth answer: LocalAuthResult = .approved) async throws -> Rig {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "keyletui-types-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let service = try VaultService(url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        let service = try VaultService(pqKeys: .memory(), url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
         let defaults = TestDefaults.make("keyletui-types")
         let clipboard = InMemoryClipboard()
         let auth = FixedAuthenticator(answer)
@@ -389,7 +389,7 @@ import KeyletKit
         let r = try await makeRig()
         defer { try? FileManager.default.removeItem(at: r.dir) }
         let m = r.model
-        let request = try VaultService.makeJoinRequest(meta: DeviceMeta(name: "Sam's iPad", platform: "iPadOS", model: "iPad14,1"))
+        let request = try VaultService.makeJoinRequest(pqKeys: .memory(), meta: DeviceMeta(name: "Sam's iPad", platform: "iPadOS", model: "iPad14,1"))
         _ = try await m.service.sponsor(password: password, joinerRecord: request.record)
 
         _ = try await addLogin(m, "A login is not a new kind")
@@ -410,7 +410,7 @@ import KeyletKit
         let r = try await makeRig()
         defer { try? FileManager.default.removeItem(at: r.dir) }
         let m = r.model
-        let request = try VaultService.makeJoinRequest(meta: DeviceMeta(name: "Work PC", platform: "Windows", model: "PC"))
+        let request = try VaultService.makeJoinRequest(pqKeys: .memory(), meta: DeviceMeta(name: "Work PC", platform: "Windows", model: "PC"))
         _ = try await m.service.sponsor(password: password, joinerRecord: request.record)
         _ = await m.createCollection(name: "Work", icon: "", color: "")
         #expect(m.newTypesNotice?.deviceNames == ["Work PC"])

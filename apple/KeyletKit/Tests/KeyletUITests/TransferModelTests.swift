@@ -11,7 +11,7 @@ import KeyletKit
         let name = "keyletui-tr-\(UUID().uuidString)"
         let dir = FileManager.default.temporaryDirectory.appending(path: name, directoryHint: .isDirectory)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        let service = try VaultService(url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        let service = try VaultService(pqKeys: .memory(), url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
         let suite = TestDefaults.make(name: name)
         let model = AppModel(
             service: service, settings: KeyletSettings(defaults: suite), clipboard: InMemoryClipboard(),

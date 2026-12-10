@@ -12,7 +12,7 @@ enum PreviewSupport {
             .appendingPathComponent("keylet-preview-\(UUID().uuidString)", isDirectory: true)
         try? VaultLocation.prepareDirectory(dir)
         // Previews can't recover from a missing temp folder; this is DEBUG-only and never touches real data.
-        let service = try! VaultService(
+        let service = try! VaultService(pqKeys: .memory(), 
             url: dir.appendingPathComponent("vault.keyletdb"), deviceKeys: InMemoryDeviceKeyStore())
         let model = AppModel(service: service, clipboard: InMemoryClipboard())
         if seeded {

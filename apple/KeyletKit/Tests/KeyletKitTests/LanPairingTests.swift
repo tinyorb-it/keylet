@@ -28,7 +28,7 @@ struct LanPairingTests {
     @Test func twoVaultsPairAndTheJoinerGetsTheItems() async throws {
         let (dirA, dirB) = (tempDir(), tempDir())
         defer { try? FileManager.default.removeItem(at: dirA); try? FileManager.default.removeItem(at: dirB) }
-        let sponsor = try VaultService(url: dirA.appending(path: "a.keyletdb"), kdfClass: .constrained)
+        let sponsor = try VaultService(pqKeys: .memory(), url: dirA.appending(path: "a.keyletdb"), kdfClass: .constrained)
         _ = try await sponsor.create(password: password, meta: DeviceMeta(name: "Sponsor Mac", platform: "macOS", model: "Mac"))
         _ = try await sponsor.add(LoginInput(title: "Shared", username: "me", password: "pw-pw-pw-pw", urls: [], notes: "", totp: nil, favorite: false))
 
@@ -37,7 +37,7 @@ struct LanPairingTests {
         let code = try #require(sponsoring.code)
         #expect(code.split(separator: " ").count == 6)
 
-        let request = try VaultService.makeJoinRequest(
+        let request = try VaultService.makeJoinRequest(pqKeys: .memory(),
             kdfClass: .constrained, meta: DeviceMeta(name: "Joiner Mac", platform: "macOS", model: "Mac"))
         let joining = try VaultService.startJoinerPairing(code: code, request: request, platform: "macOS")
         defer { joining.cancel() }
@@ -54,7 +54,7 @@ struct LanPairingTests {
         try await sponsoring.deliver(welcome: bundle.welcome, export: bundle.export)
 
         let artifacts = try await joining.takeArtifacts(waitSeconds: 20)
-        let joiner = try VaultService(url: dirB.appending(path: "b.keyletdb"), kdfClass: .constrained)
+        let joiner = try VaultService(pqKeys: .memory(), url: dirB.appending(path: "b.keyletdb"), kdfClass: .constrained)
         try await joiner.join(request, welcome: artifacts.welcome, password: password, export: artifacts.export)
         joining.finish()
 
@@ -74,14 +74,14 @@ struct LanPairingTests {
         let seconds = Int(env["KEYLET_JOIN_SECONDS"] ?? "") ?? 120
         let dir = tempDir()
         defer { try? FileManager.default.removeItem(at: dir) }
-        let request = try VaultService.makeJoinRequest(
+        let request = try VaultService.makeJoinRequest(pqKeys: .memory(),
             kdfClass: .constrained, meta: DeviceMeta(name: "Harness Mac", platform: "macOS", model: "Mac"))
         let joining = try VaultService.startJoinerPairing(code: code, request: request, platform: "macOS")
         defer { joining.cancel() }
         let st = try await waitFor(joining, .confirm)
         print("HARNESS pictures: \(st.sas.joined(separator: " ")) phase=\(st.phase) error=\(st.error ?? "-")")
         let artifacts = try await joining.takeArtifacts(waitSeconds: seconds)
-        let joiner = try VaultService(url: dir.appending(path: "h.keyletdb"), kdfClass: .constrained)
+        let joiner = try VaultService(pqKeys: .memory(), url: dir.appending(path: "h.keyletdb"), kdfClass: .constrained)
         try await joiner.join(request, welcome: artifacts.welcome, password: "correct horse battery staple", export: artifacts.export)
         joining.finish()
         print("HARNESS joined: \(try await joiner.items().count) items, \(try await joiner.devices().count) devices")

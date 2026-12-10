@@ -9,7 +9,7 @@ extension CopyFeedbackTests {
     private func makeHistoryModel() throws -> (AppModel, InMemoryClipboard, URL) {
         let dir = FileManager.default.temporaryDirectory
             .appending(path: "keyletui-history-\(UUID().uuidString)", directoryHint: .isDirectory)
-        let service = try VaultService(url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        let service = try VaultService(pqKeys: .memory(), url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
         let defaults = TestDefaults.make("keyletui-history")
         let clipboard = InMemoryClipboard()
         let model = AppModel(

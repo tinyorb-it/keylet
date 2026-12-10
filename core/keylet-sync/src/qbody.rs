@@ -52,6 +52,8 @@ pub const MAX_GRANT_KEYS: usize = 4096;
 const MAX_DELIVERY_LEN: usize = 5 + 1120 + 16 + 36 * MAX_GRANT_KEYS;
 /// Snapshot object format version.
 pub const SNAPSHOT_VERSION: u64 = 1;
+/// Largest sealed `meta` a q `device_add` may carry (as the old chain's device record).
+pub const MAX_ADD_META: usize = 4096;
 
 fn int(n: u64) -> Value {
     codec::int_value(n)
@@ -155,6 +157,10 @@ pub enum QBody {
         dpk: [u8; ED25519_PK_LEN],
         /// Its ML-DSA-65 and X-Wing keys.
         keys: QKeys,
+        /// Its name, platform and model, sealed by the sponsor under the chain's genesis key
+        /// (ADR 0013 build note 3e-1; the ADR 0003 `meta` seal). Empty: none (body key 3 is then
+        /// absent and the admin block is key 3).
+        meta: Vec<u8>,
     },
     /// `device_remove` (0x11) or `device_lost` (0x12).
     Remove {
@@ -290,11 +296,18 @@ impl QBody {
                 device_id,
                 dpk,
                 keys,
-            } => vec![
-                p(0, bytes(device_id)),
-                p(1, bytes(dpk)),
-                p(2, keys.to_value()),
-            ],
+                meta,
+            } => {
+                let mut v = vec![
+                    p(0, bytes(device_id)),
+                    p(1, bytes(dpk)),
+                    p(2, keys.to_value()),
+                ];
+                if !meta.is_empty() {
+                    v.push(p(3, bytes(meta)));
+                }
+                v
+            }
             Self::Remove {
                 target,
                 cutoff,
@@ -395,12 +408,29 @@ impl QBody {
                 ));
             }
             0x10 => {
-                let (p, a) = admin(4)?;
+                // Key 3 (sealed meta, build note 3e-1) is optional; the admin block is last.
+                let n = match canonical(&op.body)? {
+                    Value::Map(m) => m.len(),
+                    _ => return Err(Error::Malformed("q device_add")),
+                };
+                let (p, a) = admin(if n == 5 { 5 } else { 4 })?;
+                let meta = match p.get(3) {
+                    Some((Value::Int(3), v)) => {
+                        let m = codec::bytes(v)?.to_vec();
+                        if m.is_empty() || m.len() > MAX_ADD_META {
+                            return Err(Error::Malformed("q device_add meta"));
+                        }
+                        m
+                    }
+                    Some(_) => return Err(Error::Malformed("q device_add")),
+                    None => Vec::new(),
+                };
                 return Ok((
                     Self::Add {
                         device_id: id(&p[0].1)?,
                         dpk: codec::array(&p[1].1)?,
                         keys: QKeys::from_value(&p[2].1)?,
+                        meta,
                     },
                     Some(a),
                 ));

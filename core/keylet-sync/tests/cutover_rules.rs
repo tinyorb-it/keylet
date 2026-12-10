@@ -277,6 +277,7 @@ fn cu3_adds_known_without_cutoffs_trusted_only_within() {
                 device_id: id(8),
                 dpk: d8.keys.dpk(),
                 keys: d8.qkeys(),
+                meta: vec![],
             },
         )
     };
@@ -922,6 +923,14 @@ fn op_v3_bodies_round_trip_under_real_signatures() {
             device_id: d8.id,
             dpk: d8.keys.dpk(),
             keys: d8.qkeys(),
+            meta: vec![],
+        },
+        // Build note 3e-1: the joiner's sealed name rides in the add (key 3, admin block last).
+        QBody::Add {
+            device_id: d8.id,
+            dpk: d8.keys.dpk(),
+            keys: d8.qkeys(),
+            meta: vec![0x5a; 40],
         },
         QBody::Remove {
             target: d2.id,

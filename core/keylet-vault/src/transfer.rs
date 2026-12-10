@@ -208,7 +208,7 @@ impl UnlockedVault {
                     writes.push((f, Value::Bool(true)));
                 }
             }
-            if let Err(e) = self.engine.put(id, writes, engine_ms()) {
+            if let Err(e) = self.put_item(id, writes, engine_ms()) {
                 failed = Some(Error::from(e));
                 break;
             }
@@ -266,8 +266,7 @@ impl UnlockedVault {
         n.created_ms = now;
         n.modified_ms = now;
         n.sort_key = self.next_sort_key()?;
-        self.engine
-            .put(id, fields::writes_for_new_collection(&n), engine_ms())?;
+        self.put_item(id, fields::writes_for_new_collection(&n), engine_ms())?;
         // Refresh now: the next imported collection's sort key and name lookup must see it.
         self.refresh(&id);
         Ok(Some((id, true)))

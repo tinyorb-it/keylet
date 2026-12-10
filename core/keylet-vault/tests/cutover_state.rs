@@ -57,7 +57,13 @@ fn a_cutover_state_from_another_vault_does_not_open() {
     drop((v1, v2));
     let a = rusqlite_copy(&p1);
     set_state(&p2, &a);
-    assert!(unlock(&p2).load_cutover().is_err());
+    // The vault still opens (step 3e); the cutover is off and the state is left alone.
+    let mut u = unlock(&p2);
+    assert_eq!(
+        u.cutover_status(0).phase,
+        keylet_vault::CutoverPhase::Unreadable
+    );
+    assert!(u.load_cutover().is_err());
 }
 
 fn rusqlite_copy(p: &Path) -> Vec<u8> {

@@ -61,6 +61,12 @@ pub use cutover::ChainSponsored;
 mod generator;
 #[path = "local.rs"]
 mod local;
+#[path = "qflow.rs"]
+mod qflow;
+pub use qflow::{
+    AdminKeyWarning, ChainDevice, CutoverPhase, CutoverStatus, MemQKeyStore, QDevice,
+    QEntryOutcome, QKeySlot, QKeyStore, UpgradeBlock, UpgradePreview, device_record_q,
+};
 pub use generator::{GENERATOR_HISTORY_CAP, GeneratorEntry, GeneratorKind};
 
 fn engine_ms() -> u64 {
@@ -366,8 +372,41 @@ impl Vault {
         vault_id: [u8; 16],
         device_meta: Option<DeviceMeta>,
     ) -> Result<CreatedVault, Error> {
-        check_fresh_path(path)?;
         let device_id: [u8; 16] = random_bytes()?;
+        let (vault, kit) =
+            Self::create_core(path, password, params, keys, vault_id, device_id, device_meta, true)?;
+        Ok(CreatedVault {
+            vault,
+            recovery_kit: kit.unwrap_or_default(),
+        })
+    }
+
+    /// The database of a device that lives on a q-chain only (ADR 0013 step 3e, see
+    /// [`Vault::join_chain`]): a local old-engine stub under its own random vault key, with no
+    /// Recovery Kit (the chain's Kit is separate, V6). It never syncs.
+    pub(super) fn create_stub(
+        path: &Path,
+        password: &str,
+        params: KdfParams,
+        keys: DeviceKeys,
+        vault_id: [u8; 16],
+        device_id: DeviceId,
+    ) -> Result<UnlockedVault, Error> {
+        Ok(Self::create_core(path, password, params, keys, vault_id, device_id, None, false)?.0)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn create_core(
+        path: &Path,
+        password: &str,
+        params: KdfParams,
+        keys: DeviceKeys,
+        vault_id: [u8; 16],
+        device_id: DeviceId,
+        device_meta: Option<DeviceMeta>,
+        with_recovery: bool,
+    ) -> Result<(UnlockedVault, Option<Zeroizing<String>>), Error> {
+        check_fresh_path(path)?;
         let salt_pw: [u8; 16] = random_bytes()?;
         let vk = VaultKey::generate()?;
         let epoch = 0;
@@ -391,16 +430,24 @@ impl Vault {
         // One Argon2 run gives both LUK and AWK.
         let mkey = derive_mkey(password, &salt_pw, params)?;
         let luk = derive_luk(&mkey, &vault_id, &device_id);
-        let rk = RecoveryKey::generate()?;
-        let rpk = rk.public_key();
+        let rk = if with_recovery {
+            Some(RecoveryKey::generate()?)
+        } else {
+            None
+        };
+        let rpk = rk.as_ref().map(RecoveryKey::public_key);
         let (admin_wrap, admin_rk_wrap) = admin_wraps(
             &admin,
             &mkey,
-            Some(rpk.as_bytes().as_slice()),
+            rpk.as_ref().map(|r| r.as_bytes().as_slice()),
             &vault_id,
             &device_id,
         )?;
         drop(mkey);
+        let recovery_wrap = match &rpk {
+            Some(r) => Some(make_recovery_wrap(r, &vk, epoch, &vault_id, &device_id)?),
+            None => None,
+        };
         let meta = Meta {
             vault_id,
             device_id,
@@ -410,8 +457,8 @@ impl Vault {
             kdf_t: params.t,
             kdf_p: params.p,
             wrap_pw: wrap_vk(&luk, &vk, epoch, &vault_id, &device_id)?,
-            rpk: Some(rpk.as_bytes().to_vec()),
-            recovery_wrap: Some(make_recovery_wrap(&rpk, &vk, epoch, &vault_id, &device_id)?),
+            rpk: rpk.as_ref().map(|r| r.as_bytes().to_vec()),
+            recovery_wrap,
             genesis: Some(Genesis { device_id, dpk }),
             admin_pk: Some(admin.public()),
             admin_wrap: Some(admin_wrap),
@@ -429,10 +476,7 @@ impl Vault {
         let store = create_store(path, &meta, &sealed, &d)?;
         engine.mark_persisted(&d);
         let vault = UnlockedVault::new(store, meta, vk, luk, path.to_owned(), engine);
-        Ok(CreatedVault {
-            vault,
-            recovery_kit: rk.kit_text(),
-        })
+        Ok((vault, rk.map(|k| k.kit_text())))
     }
 
     /// Joins an existing vault from a [`Welcome`] and the export it pins (ADR 0003 §11), with
@@ -649,6 +693,7 @@ impl LockedVault {
         drop(mkey);
         // Best effort: a failed save here must not fail the unlock; the next commit retries.
         let _ = v.settle();
+        v.q_load_or_disable(Some(password));
         Ok(v)
     }
 
@@ -668,6 +713,7 @@ impl LockedVault {
             UnlockedVault::load(store, meta, vk, luk, None, self.path.clone(), keys)?;
         // Best effort, as in `unlock`; `reseal_admin_rk` needs the master key and is skipped.
         let _ = v.settle();
+        v.q_load_or_disable(None);
         Ok(v)
     }
 
@@ -860,6 +906,22 @@ pub struct UnlockedVault {
     recovered_admin: Option<AdminKey>,
     /// Throttles every master-password check on this unlocked vault. Memory only; lock drops it.
     throttle: Mutex<PasswordThrottle>,
+    /// The clean cutover (ADR 0013 step 3e): this device's q state, loaded at unlock (an idle
+    /// one for a vault that never saw a cutover).
+    q: Option<keylet_sync::qsync::QSync>,
+    /// This device's post-quantum keys, from the platform keystore.
+    qdev: Option<qflow::QDevice>,
+    /// The item states of the chain this device sits on, once crossed (the view's source).
+    q_items: Option<std::collections::BTreeMap<keylet_crypto::ItemId, ItemState>>,
+    /// The vault lives on a q-chain only (paired by a crossed sponsor): no old mailbox traffic.
+    q_only: bool,
+    /// The q state changed since it was last saved.
+    q_dirty: bool,
+    /// Invitees the last password entry removed (V9), for the screens.
+    q_last_expired: Vec<DeviceId>,
+    /// The stored cutover state didn't open at unlock: the cutover is off on this device (the
+    /// vault itself still opens; the state is never silently replaced).
+    q_unreadable: bool,
 }
 
 /// Wrong-password back-off: the first 4 failures are free; from the 5th on, the next check must
@@ -1116,7 +1178,18 @@ impl UnlockedVault {
             pending_recovery: None,
             recovered_admin: None,
             throttle: Mutex::new(PasswordThrottle::default()),
+            q: None,
+            qdev: None,
+            q_items: None,
+            q_only: false,
+            q_dirty: false,
+            q_last_expired: Vec::new(),
+            q_unreadable: false,
         };
+        v.q = Some(keylet_sync::qsync::QSync::new(
+            v.meta.vault_id,
+            v.meta.device_id,
+        ));
         v.rebuild_view();
         v
     }
@@ -1399,7 +1472,10 @@ impl UnlockedVault {
         self.collections.clear();
         self.collection_by_m.clear();
         self.purged_by_m.clear();
-        let all: Vec<Tracked> = self.engine.items().filter_map(Self::classify).collect();
+        let all: Vec<Tracked> = match &self.q_items {
+            Some(m) => m.values().filter_map(Self::classify).collect(),
+            None => self.engine.items().filter_map(Self::classify).collect(),
+        };
         for t in all {
             self.track(t);
         }
@@ -1418,7 +1494,7 @@ impl UnlockedVault {
                 }
             }
         }
-        if let Some(t) = self.engine.item(id).and_then(Self::classify) {
+        if let Some(t) = self.item_state(id).and_then(Self::classify) {
             self.track(t);
         }
     }
@@ -1449,7 +1525,10 @@ impl UnlockedVault {
     /// write key changed. A failed write leaves the delta unsaved (and memory at the old
     /// epoch); the next commit carries it.
     fn commit(&mut self) -> Result<(), Error> {
-        let saved = self.commit_rows();
+        let mut saved = self.commit_rows();
+        if saved.is_ok() && self.q_dirty {
+            saved = self.commit_q();
+        }
         // Rows were rewritten or records dropped under a purge: shrink the WAL so the old page
         // images go too (ADR 0010 C). Not done after a failed write; the engine keeps the flag.
         if saved.is_ok() && self.engine.take_checkpoint_due() {
@@ -1460,6 +1539,23 @@ impl UnlockedVault {
             }
         }
         saved
+    }
+
+    /// Saves the vault's own q state (no engine changes: see [`Self::save_cutover`]).
+    fn commit_q(&mut self) -> Result<(), Error> {
+        let Some(q) = self.q.take() else {
+            return Ok(());
+        };
+        let r = if q.is_idle() {
+            Ok(())
+        } else {
+            self.store_cutover_state(&q)
+        };
+        self.q = Some(q);
+        if r.is_ok() {
+            self.q_dirty = false;
+        }
+        r
     }
 
     fn commit_rows(&mut self) -> Result<(), Error> {
@@ -1641,6 +1737,13 @@ impl UnlockedVault {
     }
 
     fn require_edit(&self) -> Result<(), Error> {
+        if self.q_routed() {
+            return if self.q_can_edit() {
+                Ok(())
+            } else {
+                Err(Error::ReadOnly)
+            };
+        }
         if self.engine.can_author() {
             Ok(())
         } else {
@@ -1738,6 +1841,9 @@ impl UnlockedVault {
         lost: bool,
     ) -> Result<(), Error> {
         self.require_edit()?;
+        if self.q_routed() {
+            return self.q_remove_device(password, device, lost);
+        }
         let mkey = self.check_password(password)?;
         let admin = open_admin(&self.meta, &mkey)?;
         drop(mkey);
@@ -1849,7 +1955,15 @@ impl UnlockedVault {
 
     /// One mailbox per key in the ring, with this device's read cursor (ADR 0003 §14).
     pub fn mailbox_reads(&self) -> Vec<MailboxRef> {
-        self.engine.mailbox_reads()
+        let mut r = if self.q_only {
+            Vec::new()
+        } else {
+            self.engine.mailbox_reads()
+        };
+        if let Some(q) = &self.q {
+            r.extend(q.reads());
+        }
+        r
     }
 
     /// Takes in mailbox downloads, saves the result and refreshes the item view. Returns the
@@ -1858,34 +1972,95 @@ impl UnlockedVault {
         &mut self,
         downloads: Vec<Download>,
     ) -> Result<(ReceiveReport, Vec<(KeyId, u64)>), Error> {
-        let (report, acks) = self.engine.mailbox_receive(downloads, engine_ms());
+        let now = engine_ms();
+        let qkeys: HashSet<KeyId> = self
+            .q
+            .as_ref()
+            .map(|q| q.reads().iter().map(|r| r.key).collect())
+            .unwrap_or_default();
+        let (qd, od): (Vec<Download>, Vec<Download>) =
+            downloads.into_iter().partition(|d| qkeys.contains(&d.key));
+        let mut acks: Vec<(KeyId, u64)> = Vec::new();
+        let mut report = ReceiveReport::default();
+        if !self.q_only {
+            if let Some(q) = self.q.as_mut() {
+                acks.extend(q.receive_old(&self.engine, &od));
+            }
+            let (rep, a) = self.engine.mailbox_receive(od, now);
+            report = rep;
+            acks.extend(a);
+        }
+        if let Some(q) = self.q.as_mut() {
+            let got = q.receive_q(&qd, now);
+            acks.extend(got.tops);
+            if got.lock_from.is_some() {
+                report.lock_from = got.lock_from;
+            }
+            report.wiped.extend(got.wiped);
+            q.apply_archive(&mut self.engine, now);
+            self.q_dirty = true;
+        }
+        // One ack per mailbox: the highest id any half opened there.
+        let mut top: std::collections::BTreeMap<KeyId, u64> = std::collections::BTreeMap::new();
+        for (k, t) in acks {
+            let e = top.entry(k).or_insert(0);
+            *e = (*e).max(t);
+        }
         let r = self.commit();
+        self.q_refresh_items();
         self.rebuild_view();
-        r.map(|()| (report, acks))
+        r.map(|()| (report, top.into_iter().collect()))
     }
 
     /// The server accepted our ack up to `upto`. Persisted by the next commit.
     pub fn mailbox_acked(&mut self, key: KeyId, upto: u64) {
-        self.engine.mailbox_acked(key, upto);
+        if let Some(q) = self.q.as_mut()
+            && q.reads().iter().any(|r| r.key == key)
+        {
+            q.acked(key, upto);
+            self.q_dirty = true;
+        } else {
+            self.engine.mailbox_acked(key, upto);
+        }
     }
 
     /// Binds the mailbox state to the server whose normalized URL hashes to `server`; a different
     /// (or unknown) server resets every cursor, held segment and upload in flight.
     pub fn mailbox_bind_server(&mut self, server: [u8; 32]) {
+        if self.engine.mailbox_server() != Some(server)
+            && let Some(q) = self.q.as_mut()
+        {
+            // ADR 0013 3c: the q-mailboxes' counterpart of a server change.
+            q.reset_delivery();
+            self.q_dirty = true;
+        }
         self.engine.mailbox_bind_server(server);
     }
 
     /// Plans this round's uploads. Empty when this device can't author.
     pub fn mailbox_plan(&mut self) -> Result<Vec<PlannedUpload>, Error> {
-        match self.engine.mailbox_plan() {
-            Err(keylet_sync::Error::KeyMismatch | keylet_sync::Error::NotActive) => Ok(Vec::new()),
-            r => Ok(r?),
-        }
+        let mut out = if self.q_only {
+            Vec::new()
+        } else {
+            match self.engine.mailbox_plan() {
+                Err(keylet_sync::Error::KeyMismatch | keylet_sync::Error::NotActive) => Vec::new(),
+                r => r?,
+            }
+        };
+        out.extend(self.q_plan()?);
+        Ok(out)
     }
 
     /// The server stored planned upload `ticket` as segment `id`. Persisted by the next commit.
     pub fn mailbox_uploaded(&mut self, ticket: u64, id: u64) {
-        self.engine.mailbox_uploaded(ticket, id);
+        if ticket & qflow::Q_TICKET != 0 {
+            if let Some(q) = self.q.as_mut() {
+                q.uploaded(ticket & !qflow::Q_TICKET, id);
+                self.q_dirty = true;
+            }
+        } else {
+            self.engine.mailbox_uploaded(ticket, id);
+        }
     }
 
     /// Saves the mailbox cursors and held segments (and anything else unsaved).
@@ -1904,6 +2079,9 @@ impl UnlockedVault {
     /// Whether this device can make changes. `false` when its device keys don't match the key
     /// registered for it: items can still be read.
     pub fn can_edit(&self) -> bool {
+        if self.q_routed() {
+            return self.q_can_edit();
+        }
         self.engine.can_author()
     }
 
@@ -1935,8 +2113,7 @@ impl UnlockedVault {
         let id: [u8; 16] = random_bytes()?;
         let now = now_ms();
         data.set_times(now, now, data.trashed_ms());
-        self.engine
-            .put(id, fields::writes_for_new_item(&data), engine_ms())?;
+        self.put_item(id, fields::writes_for_new_item(&data), engine_ms())?;
         let r = self.commit();
         self.refresh(&id);
         r.map(|()| id)
@@ -1947,7 +2124,7 @@ impl UnlockedVault {
     fn write_item(&mut self, id: &[u8; 16], mut writes: Vec<(u64, Value)>) -> Result<(), Error> {
         let sweep = self.orphan_clears(id, &writes);
         writes.extend(sweep);
-        self.engine.put(*id, writes, engine_ms())?;
+        self.put_item(*id, writes, engine_ms())?;
         let r = self.commit();
         self.refresh(id);
         r
@@ -2028,7 +2205,7 @@ impl UnlockedVault {
         }
         let now = engine_ms();
         for id in ids {
-            self.engine.purge(*id, now)?;
+            self.purge_item(*id, now)?;
         }
         let r = self.commit();
         for id in ids {
@@ -2204,6 +2381,8 @@ impl UnlockedVault {
             }
             _ => PasswordChangeReport::default(),
         };
+        // ADR 0013 3e: the chains' local key wraps follow the password.
+        self.q_rewrap(new)?;
         self.meta = meta;
         self.luk = luk;
         self.meta_dirty = true;

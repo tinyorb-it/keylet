@@ -143,7 +143,7 @@ impl KeyletVault {
     /// Wipes this device if its registry holds a wipe order for it and an executor is set.
     /// Returns true if it wiped. `g` is the locked vault state.
     pub(crate) fn wipe_if_ordered(&self, g: &mut State) -> Result<bool, KeyletError> {
-        let ordered = matches!(&*g, State::Unlocked(v) if v.wipe_order().is_some());
+        let ordered = matches!(&*g, State::Unlocked(v) if v.has_wipe_order());
         if !ordered || self.remote()?.executor.is_none() {
             return Ok(false);
         }
@@ -161,10 +161,13 @@ impl KeyletVault {
             .ok_or_else(|| internal("no wipe executor"))?;
         let (vault_id, path) = match &mut *g {
             State::Unlocked(v) => {
-                let order = v.wipe_order().ok_or(KeyletError::NotFound)?;
+                if !v.has_wipe_order() {
+                    return Err(KeyletError::NotFound);
+                }
                 // Signed with the device key, so before anything is deleted. A failure here
-                // must not stop the wipe: the report is only a courtesy.
-                let report = v.wiped_report(&order).unwrap_or_default();
+                // must not stop the wipe: the report is only a courtesy. A q-chain order
+                // (ADR 0013 step 3d) is reported on the chain's mailbox.
+                let report = v.wiped_report_any().unwrap_or_default();
                 self.remote()?.report = report;
                 (v.vault_id(), v.path().to_path_buf())
             }
@@ -272,7 +275,7 @@ impl KeyletVault {
     pub fn wipe_this_device(&self) -> Result<(), KeyletError> {
         let mut g = self.guard()?;
         match &*g {
-            State::Unlocked(v) if v.wipe_order().is_some() => self.wipe_locked(&mut g),
+            State::Unlocked(v) if v.has_wipe_order() => self.wipe_locked(&mut g),
             State::Wiped { .. } => self.wipe_locked(&mut g),
             State::Unlocked(_) => Err(KeyletError::NotFound),
             _ => Err(KeyletError::Locked),

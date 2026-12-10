@@ -1543,6 +1543,7 @@ impl World {
                             device_id: id(ACC),
                             dpk: k(ACC).dpk,
                             keys: keys(ACC),
+                            meta: vec![],
                         },
                     );
                 }

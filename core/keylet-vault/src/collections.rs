@@ -120,7 +120,7 @@ impl UnlockedVault {
     /// The collections an item is in, in sidebar order. Hidden: memberships of trashed
     /// collections, of purged ones (orphans) and of ones never seen.
     pub fn collections_of(&self, item: &[u8; 16]) -> Vec<[u8; 16]> {
-        let Some(st) = self.engine.item(item) else {
+        let Some(st) = self.item_state(item) else {
             return Vec::new();
         };
         let mut out: Vec<[u8; 16]> = member_fields(st)
@@ -146,7 +146,7 @@ impl UnlockedVault {
         item: &[u8; 16],
         writes: &[(u64, Value)],
     ) -> Vec<(u64, Value)> {
-        let Some(st) = self.engine.item(item) else {
+        let Some(st) = self.item_state(item) else {
             return Vec::new();
         };
         member_fields(st)
@@ -255,8 +255,7 @@ impl UnlockedVault {
         if c.sort_key.is_empty() {
             c.sort_key = self.next_sort_key()?;
         }
-        self.engine
-            .put(id, fields::writes_for_new_collection(&c), engine_ms())?;
+        self.put_item(id, fields::writes_for_new_collection(&c), engine_ms())?;
         let r = self.commit();
         self.refresh(&id);
         r.map(|()| id)
@@ -288,7 +287,7 @@ impl UnlockedVault {
             return Ok(());
         }
         writes.push((id::MODIFIED, Value::Int(i128::from(now_ms()))));
-        self.engine.put(*id, writes, engine_ms())?;
+        self.put_item(*id, writes, engine_ms())?;
         let r = self.commit();
         self.refresh(id);
         r
@@ -327,7 +326,7 @@ impl UnlockedVault {
     pub fn delete_collection_forever(&mut self, id: &[u8; 16]) -> Result<(), Error> {
         self.require_edit()?;
         self.collection(id)?;
-        self.engine.purge(*id, engine_ms())?;
+        self.purge_item(*id, engine_ms())?;
         let r = self.commit();
         self.refresh(id);
         r
@@ -372,7 +371,7 @@ impl UnlockedVault {
             if !self.items.contains_key(item) {
                 return Err(Error::NotFound);
             }
-            let st = self.engine.item(item).ok_or(Error::NotFound)?;
+            let st = self.item_state(item).ok_or(Error::NotFound)?;
             let mut want: BTreeMap<u64, bool> = BTreeMap::new();
             for c in add {
                 want.insert(fields::membership_field(c), true);
@@ -408,7 +407,7 @@ impl UnlockedVault {
         let mut failed = None;
         let mut done = Vec::with_capacity(plan.len());
         for (item, writes) in plan {
-            if let Err(e) = self.engine.put(item, writes, engine_ms()) {
+            if let Err(e) = self.put_item(item, writes, engine_ms()) {
                 failed = Some(Error::from(e));
                 break;
             }

@@ -20,9 +20,13 @@ use keylet_crypto::{DeviceId, ED25519_PK_LEN, SUPPORTED_SIG_ALGS, SUPPORTED_SUIT
 use std::collections::BTreeMap;
 
 /// The protocol version this build publishes. 1 is every build from before `device_caps`;
-/// 2 is this build (reads `device_caps`, op v2 with an Ed25519 block, and device records with
-/// algorithm-tagged keys); 3 will be the first build that verifies the hybrid signatures.
-pub const PROTOCOL: u16 = 2;
+/// 2 reads `device_caps`, op v2 with an Ed25519 block, and device records with
+/// algorithm-tagged keys; 3 is this build: it reads the clean cutover's invites, geneses and
+/// q-segments (ADR 0013 step 3e: "Upgrade vault protection" is offered once every active device
+/// publishes 3).
+pub const PROTOCOL: u16 = 3;
+/// The lowest protocol that takes part in the clean cutover (ADR 0013 CU1 "caps ≥ 3").
+pub const CUTOVER_PROTOCOL: u16 = 3;
 /// The protocol assumed for a device that has published no `device_caps`.
 pub const UNPUBLISHED_PROTOCOL: u16 = 1;
 
@@ -62,6 +66,8 @@ pub enum Capability {
     RecordKeys,
     /// Reads op v2 with a hybrid signature (protocol 3, Phase 3).
     HybridOps,
+    /// Reads clean-cutover invites and q-segments (protocol 3, ADR 0013 CU1).
+    CleanCutover,
     /// Opens this suite byte.
     Suite(u8),
     /// Verifies this signature algorithm.
@@ -77,6 +83,7 @@ impl Capability {
                 protocol >= 2
             }
             Self::HybridOps => protocol >= crate::op::OP_V2_MIN_PROTOCOL,
+            Self::CleanCutover => protocol >= CUTOVER_PROTOCOL,
             Self::Suite(s) => caps.map_or(s == 0x01, |c| c.suites.contains(&s)),
             Self::SigAlg(a) => caps.map_or(a == 0x01, |c| c.algs.contains(&a)),
         }

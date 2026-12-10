@@ -765,6 +765,16 @@ impl Engine {
         &self.id
     }
 
+    /// This device's keys (the Ed25519 half of a q-chain `HSig`, ADR 0013 step 3e).
+    pub fn device_keys(&self) -> &DeviceKeys {
+        &self.keys
+    }
+
+    /// The server the mailbox state is bound to ([`Engine::mailbox_bind_server`]), if any.
+    pub fn mailbox_server(&self) -> Option<[u8; 32]> {
+        self.mailbox_server
+    }
+
     /// The vault id.
     pub fn vault_id(&self) -> &VaultId {
         &self.vault_id

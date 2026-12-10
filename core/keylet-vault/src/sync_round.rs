@@ -249,7 +249,7 @@ impl SyncRound {
                         .report
                         .wiped_reports
                         .saturating_add(u32::try_from(rep.wiped.len()).unwrap_or(u32::MAX));
-                    self.report.wipe_ordered = v.wipe_order().is_some();
+                    self.report.wipe_ordered = v.has_wipe_order();
                     self.report.records_received = self
                         .report
                         .records_received

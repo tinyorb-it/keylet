@@ -202,6 +202,7 @@ impl QChain {
                 device_id,
                 dpk,
                 keys,
+                ..
             } = &r.body
                 && device_id == author
             {
@@ -921,6 +922,7 @@ impl Cutover {
                         device_id,
                         dpk,
                         keys,
+                        ..
                     } if device_id == x && keys.fingerprint() == *k => {
                         return Some(InviteeKeys {
                             dpk: *dpk,

@@ -112,6 +112,12 @@ impl UnlockedVault {
     /// Seals and saves the cutover state, after applying its archive state to the engine.
     pub fn save_cutover(&mut self, q: &mut QSync) -> Result<(), Error> {
         self.apply_cutover(q)?;
+        self.store_cutover_state(q)
+    }
+
+    /// Seals and stores the state as it is (the Kit re-sealed first, QK9), without touching the
+    /// engine: what a commit runs for the vault's own q state.
+    pub(super) fn store_cutover_state(&mut self, q: &QSync) -> Result<(), Error> {
         self.reseal_q_kit(q)?;
         let (epoch, _) = self.engine.write_key();
         let k = Lrk::derive(self.engine.write_vk(), &self.meta.vault_id, epoch);
@@ -163,6 +169,18 @@ impl UnlockedVault {
         q: &mut QSync,
         signer: &QSigner<'_>,
     ) -> Result<ChainSponsored, Error> {
+        self.sponsor_on_chain_meta(password, joiner, Vec::new(), q, signer)
+    }
+
+    /// [`Self::sponsor_on_chain`] with the joiner's sealed `meta` in the q `device_add`.
+    pub(super) fn sponsor_on_chain_meta(
+        &mut self,
+        password: &str,
+        joiner: &DeviceRecord,
+        meta: Vec<u8>,
+        q: &mut QSync,
+        signer: &QSigner<'_>,
+    ) -> Result<ChainSponsored, Error> {
         let mkey = self.check_password(password)?;
         let c = match q.sponsor_mode() {
             SponsorMode::Chain(c) => c,
@@ -170,7 +188,8 @@ impl UnlockedVault {
             SponsorMode::Old => return Err(Error::InvalidWelcome),
         };
         let qkeys = joiner_qkeys(joiner)?;
-        let sp = q.sponsor(&joiner.device_id, &joiner.dpk, &qkeys, signer, engine_ms())?;
+        let sp =
+            q.sponsor_with_meta(&joiner.device_id, &joiner.dpk, &qkeys, meta, signer, engine_ms())?;
         self.save_cutover(q)?;
         let m = &self.meta;
         let (genesis_id, genesis_dpk) = self.engine.genesis();

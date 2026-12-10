@@ -161,11 +161,12 @@ fn caps_publish_once_and_every_replica_agrees() {
         for c in x.device_caps().values() {
             assert_eq!(
                 (c.protocol, &c.suites[..], &c.algs[..]),
-                (2, &[1u8][..], &[1u8][..])
+                (3, &[1u8][..], &[1u8][..])
             );
         }
-        assert!(x.all_active_at_least(2));
-        assert!(!x.all_active_at_least(3));
+        assert!(x.all_active_at_least(3));
+        assert!(!x.all_active_at_least(4));
+        assert_eq!(x.devices_supporting(Capability::CleanCutover).len(), 3);
         assert_eq!(x.devices_supporting(Capability::LockAll).len(), 3);
         assert!(x.devices_supporting(Capability::HybridOps).is_empty());
         assert_eq!(x.op_write_version(), OP_VERSION);
@@ -173,7 +174,7 @@ fn caps_publish_once_and_every_replica_agrees() {
     assert_eq!(e[0].device_caps(), e[1].device_caps());
     assert_eq!(e[1].device_caps(), e[2].device_caps());
     // A capability change publishes again; the latest by seq wins.
-    e[1].override_caps(2, vec![1], vec![1, 2]);
+    e[1].override_caps(3, vec![1], vec![1, 2]);
     assert!(e[1].publish_caps(T0 + 300).unwrap().is_some());
     sync_all(&mut e, T0 + 400);
     for x in &e {
@@ -269,7 +270,7 @@ fn an_old_device_passes_caps_on_unchanged() {
     );
     // Device 3 hears device 1's caps only through the old device 2.
     push(&mut e, 1, 2, T0 + 120);
-    assert_eq!(e[2].device_caps()[&IDS[0]].protocol, 2);
+    assert_eq!(e[2].device_caps()[&IDS[0]].protocol, 3);
     assert_eq!(
         e[2].version_vector().get(&IDS[0]),
         e[0].version_vector().get(&IDS[0])
@@ -331,19 +332,20 @@ fn compaction_keeps_caps() {
     assert_eq!(j.device_caps(), &before);
 }
 
-/// P2-3: op v2 is never written while an active device lacks caps >= 3, and the gate is needed:
+/// P2-3: op v2 is never written while an active device lacks caps >= 4 (the gate moved from 3
+/// to 4 with the clean cutover, build note 3e-1), and the gate is needed:
 /// an old replica fed one v2 record drops it and stalls that author.
 #[test]
 fn op_v2_waits_for_every_active_device() {
-    // Mixed versions: device 3 is a pre-Phase-2 build. Everyone else claims protocol 3.
+    // Mixed versions: device 3 is a pre-Phase-2 build. Everyone else claims protocol 4.
     let mut e = group(3, &[3]);
     for x in e.iter_mut().take(2) {
-        x.override_caps(3, vec![1], vec![1]);
+        x.override_caps(4, vec![1], vec![1]);
         x.publish_caps(T0 + 100).unwrap().unwrap();
     }
     sync_all(&mut e, T0 + 110);
     for x in &e[..2] {
-        assert!(!x.all_active_at_least(3));
+        assert!(!x.all_active_at_least(4));
         assert_eq!(x.op_write_version(), OP_VERSION);
     }
     let r = put(&mut e[0], 1, "still v1", T0 + 120);
@@ -352,7 +354,7 @@ fn op_v2_waits_for_every_active_device() {
     // Without the old device, the gate opens and v2 is written and read.
     let mut e = group(3, &[]);
     for x in e.iter_mut() {
-        x.override_caps(3, vec![1], vec![1]);
+        x.override_caps(4, vec![1], vec![1]);
         x.publish_caps(T0 + 100).unwrap().unwrap();
     }
     sync_all(&mut e, T0 + 110);

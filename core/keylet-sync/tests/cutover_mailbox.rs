@@ -672,3 +672,60 @@ fn an_unchanged_vault_round_trips_with_identical_mailbox_traffic() {
         assert_eq!(with_q.archive(), keylet_sync::engine::Archive::default());
     }
 }
+
+/// B-T15 (sync side): a build from before the cutover (it publishes no protocol 3) gets the
+/// genesis and its invite on the old mailbox and drops them without error: its state doesn't
+/// change, it keeps syncing the old chain, and it never joins. The upgraded device lists it as
+/// not supporting the cutover ("Needs an update") and keeps it pending.
+#[test]
+fn bt15_an_unpatched_build_ignores_invites_and_q_segments() {
+    use keylet_sync::caps::Capability;
+    let mut s = Server::default();
+    let mut devs = group();
+    // Device 5 was added but never ran; now it runs a pre-caps build.
+    let ex = devs[0].e.export();
+    let mut old = Engine::join(
+        V,
+        common::anchor(id(1), keys(1).dpk()),
+        keys(5),
+        vk0(),
+        0,
+        &ex,
+        T0 + 20,
+    )
+    .unwrap();
+    old.emulate_pre_caps();
+    for d in devs.iter_mut() {
+        d.e.publish_caps(T0 + 50).unwrap();
+    }
+    rounds(&mut devs, &mut s, 2, T0 + 100);
+    common::mbserver::round(&mut old, &mut s, T0 + 100);
+    assert!(!devs[0].e.supports(&id(5), Capability::CleanCutover));
+    assert!(devs[0].e.supports(&id(2), Capability::CleanCutover));
+    let c = devs[0].start(T0 + 200);
+    rounds(&mut devs, &mut s, 2, T0 + 300);
+    let before_vv = old.version_vector().clone();
+    let before_items = old.state_bytes();
+    // Its downloads now hold v3 segments (the genesis and its invite): no error, nothing taken.
+    let downs = common::mbserver::downloads(&old, &s);
+    assert!(downs.iter().any(|d| !d.segments.is_empty()));
+    let rep = common::mbserver::round(&mut old, &mut s, T0 + 400);
+    assert_eq!(rep.accepted, 0);
+    assert_eq!(old.version_vector(), &before_vv);
+    assert_eq!(old.state_bytes(), before_items);
+    // It still reads and writes the old chain: its own write reaches an uncrossed peer.
+    old.put(item(77), vec![(1, Value::Int(77))], T0 + 410).unwrap();
+    common::mbserver::round(&mut old, &mut s, T0 + 420);
+    // The author keeps it pending (it never enrols).
+    rounds(&mut devs, &mut s, 2, T0 + 500);
+    assert!(
+        devs[0]
+            .q
+            .pending_invitees()
+            .iter()
+            .any(|p| p.device_id == id(5))
+    );
+    assert_eq!(devs[0].current(), Some(c));
+    // An uncrossed peer (device 4, no password typed yet) still gets the old device's write.
+    assert!(devs[3].e.item(&item(77)).is_some());
+}

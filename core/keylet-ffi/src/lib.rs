@@ -16,6 +16,7 @@ mod big_alloc;
 static GLOBAL: big_alloc::BigAlloc = big_alloc::BigAlloc;
 
 mod agent;
+mod cutover;
 mod items;
 mod pairing;
 mod remote;
@@ -24,12 +25,16 @@ pub use agent::{
     AgentConsentPrompt, AgentDecision, AgentEffect, AgentFillKind, AgentFillOrder, AgentFillSecret,
     AgentGrantInfo, AgentInfo, AgentPeer, AgentReleaseResult, AgentScope,
 };
+pub use cutover::{
+    AddedDeviceRecord, AdminKeyWarningRecord, ChainDeviceRecord, CutoverPhaseRecord,
+    CutoverStatusRecord, DeviceChainRecord, MemoryPqKeyStore, PendingInviteeRecord, PqKeySlot,
+    PqKeyStore, UpgradeBlockRecord, UpgradePreviewRecord, joiner_record_pq,
+};
 pub use remote::{DeviceWipeRecord, LockAllReport, RemoteLockRecord, WipeExecutor};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use keylet_vault::keylet_sync::DeviceRecord;
 use keylet_vault::{
     DeviceKeys, DeviceMeta, DeviceStatus, DeviceSummary, HttpMethod, HttpResponse, ItemData,
     LockedVault, Login, SyncRound, UnlockedVault, Vault, Welcome,
@@ -215,6 +220,14 @@ impl From<keylet_vault::Error> for KeyletError {
                 message: "This vault was upgraded. Update Keylet on this device to pair new \
                           devices."
                     .into(),
+            },
+            // ADR 0013 3e: the upgrade needs this device's PQ keys in a real keystore (C10).
+            E::QKeysUnavailable => Self::InvalidInput {
+                message: "This device can't keep post-quantum keys in a secure keystore.".into(),
+            },
+            E::UpgradeUnavailable(m) => Self::InvalidInput { message: m.into() },
+            E::DeviceListChanged => Self::InvalidInput {
+                message: "The device list changed. Review it again before upgrading.".into(),
             },
             E::KdfMismatch => Self::InvalidInput {
                 message: "the sponsor's record states other KDF parameters".into(),
@@ -456,6 +469,8 @@ pub enum CapabilityRecord {
     RecordKeys,
     /// Reads quantum-safe hybrid signatures (ADR 0013 Phase 3).
     HybridSignatures,
+    /// Can join "Upgrade vault protection" (ADR 0013 clean cutover, protocol 3).
+    CleanCutover,
 }
 
 impl From<CapabilityRecord> for keylet_vault::keylet_sync::Capability {
@@ -467,6 +482,7 @@ impl From<CapabilityRecord> for keylet_vault::keylet_sync::Capability {
             CapabilityRecord::ItemTypes => C::ItemTypes,
             CapabilityRecord::RecordKeys => C::RecordKeys,
             CapabilityRecord::HybridSignatures => C::HybridOps,
+            CapabilityRecord::CleanCutover => C::CleanCutover,
         }
     }
 }
@@ -1061,6 +1077,10 @@ pub struct KeyletVault {
     pending_kit: Mutex<Option<Zeroizing<String>>>,
     /// Remote lock and wipe state (ADR 0008).
     remote: Mutex<remote::RemoteState>,
+    /// This device's post-quantum key store (ADR 0013 C10), from `set_key_store`.
+    key_store: Mutex<Option<Arc<dyn PqKeyStore>>>,
+    /// The chain Recovery Kit from `begin_chain_recovery_kit`, until committed (V6).
+    pending_q_kit: Mutex<Option<keylet_crypto::RecoveryKey>>,
 }
 
 impl KeyletVault {
@@ -1142,6 +1162,8 @@ impl KeyletVault {
             state: Mutex::new(State::Unlocked(Box::new(c.vault))),
             pending_kit: Mutex::new(Some(c.recovery_kit)),
             remote: Mutex::default(),
+            key_store: Mutex::new(None),
+            pending_q_kit: Mutex::new(None),
         }))
     }
 
@@ -1160,6 +1182,8 @@ impl KeyletVault {
             state: Mutex::new(State::Locked(v)),
             pending_kit: Mutex::new(None),
             remote: Mutex::default(),
+            key_store: Mutex::new(None),
+            pending_q_kit: Mutex::new(None),
         }))
     }
 
@@ -1168,7 +1192,8 @@ impl KeyletVault {
         let keys = self::device_keys(device_keys)?;
         let mut g = self.guard()?;
         if let State::Locked(l) = &*g {
-            let u = l.unlock(&password, keys)?;
+            let mut u = l.unlock(&password, keys)?;
+            cutover::after_unlock_q(&mut u, self.key_store().as_ref(), Some(&password));
             *g = State::Unlocked(Box::new(u));
         }
         self.after_unlock(&mut g)
@@ -1202,7 +1227,8 @@ impl KeyletVault {
         let keys = self::device_keys(device_keys)?;
         let mut g = self.guard()?;
         if let State::Locked(l) = &*g {
-            let u = l.unlock_with_luk(keylet_vault::Luk::from_bytes(*bytes), keys)?;
+            let mut u = l.unlock_with_luk(keylet_vault::Luk::from_bytes(*bytes), keys)?;
+            cutover::after_unlock_q(&mut u, self.key_store().as_ref(), None);
             *g = State::Unlocked(Box::new(u));
         }
         self.after_unlock(&mut g)
@@ -1222,7 +1248,8 @@ impl KeyletVault {
         let mut g = self.guard()?;
         match &*g {
             State::Locked(l) => {
-                let u = l.recover(&kit_text, &new_password, keys)?;
+                let mut u = l.recover(&kit_text, &new_password, keys)?;
+                cutover::after_unlock_q(&mut u, self.key_store().as_ref(), None);
                 *g = State::Unlocked(Box::new(u));
                 self.after_unlock(&mut g)
             }
@@ -1668,27 +1695,35 @@ impl KeyletVault {
             state: Mutex::new(State::Unlocked(Box::new(v))),
             pending_kit: Mutex::new(None),
             remote: Mutex::default(),
+            key_store: Mutex::new(None),
+            pending_q_kit: Mutex::new(None),
         }))
     }
 
-    /// Add the device behind `joiner_record` (from its `joiner_record` call) and build the
-    /// Welcome and export for it. Needs the unlocked vault and the master password
-    /// (`WrongPassword` otherwise).
+    /// Add the device behind `joiner_record` (from its `joiner_record` or `joiner_record_pq`
+    /// call) and build the Welcome and export for it. Needs the unlocked vault and the master
+    /// password (`WrongPassword` otherwise). On an upgraded vault it pairs onto the
+    /// post-quantum chain (ADR 0013 V10); the joiner then needs a `joiner_record_pq` record and
+    /// `join_with_key_store`.
     pub fn sponsor(
         &self,
         password: String,
         joiner_record: Vec<u8>,
     ) -> Result<SponsorBundle, KeyletError> {
-        let record =
-            DeviceRecord::decode(&joiner_record).map_err(|_| KeyletError::InvalidInput {
-                message: "invalid joiner record".into(),
-            })?;
-        self.with_unlocked(|v| {
-            let s = v.sponsor(&password, record)?;
-            Ok(SponsorBundle {
+        let record = cutover::decode_record(&joiner_record)?;
+        self.with_unlocked(|v| match v.sponsor(&password, record.clone()) {
+            Ok(s) => Ok(SponsorBundle {
                 welcome: s.welcome.to_vec(),
                 export: s.export.wire,
-            })
+            }),
+            Err(keylet_vault::Error::ChainSponsorRequired) => {
+                let s = v.sponsor_q(&password, &record)?;
+                Ok(SponsorBundle {
+                    welcome: s.welcome.to_vec(),
+                    export: s.export.to_vec(),
+                })
+            }
+            Err(e) => Err(e),
         })
     }
 

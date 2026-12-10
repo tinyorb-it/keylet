@@ -726,6 +726,24 @@ impl UnlockedVault {
         Ok(q.wiped_uploads(order, &signer, engine_ms())?)
     }
 
+    /// True if this device holds a wipe order on either chain (the old one only while it
+    /// honours it, V4).
+    pub fn has_wipe_order(&self) -> bool {
+        self.wipe_order().is_some() || self.q_wipe_order().is_some()
+    }
+
+    /// The signed `wiped` report for whichever order this device holds (the q-chain's first).
+    /// Build it before anything is deleted.
+    pub fn wiped_report_any(&mut self) -> Result<Vec<PlannedUpload>, Error> {
+        if let Some(o) = self.q_wipe_order() {
+            return self.q_wiped_report(&o);
+        }
+        match self.wipe_order() {
+            Some(o) => self.wiped_report(&o),
+            None => Ok(Vec::new()),
+        }
+    }
+
     /// Lock all on the q-chain (crossed devices only). Returns how many members it goes to.
     pub(super) fn q_lock_all(&mut self) -> Result<Option<usize>, Error> {
         if self.q_content_chain().is_none() {

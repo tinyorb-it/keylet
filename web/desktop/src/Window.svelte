@@ -35,6 +35,9 @@
   import Ring from "./Ring.svelte";
   import Scopes from "./Scopes.svelte";
   import Settings from "./Settings.svelte";
+  import ProtectionFlow from "./ProtectionFlow.svelte";
+  import ProtectionNotices from "./ProtectionNotices.svelte";
+  import { chainKitAsk, clearProtection, protectionFlow, refreshProtection } from "./protectionState.ts";
   import { customTitleBar, dragRegion } from "./Caption.svelte";
   import { COPY_FLASH_MS, dur } from "./motion.ts";
   import { fade } from "svelte/transition";
@@ -71,6 +74,14 @@
     if ($lockAllAsk) {
       lockAllAsk.set(false);
       dlg = "lock-all";
+    }
+  });
+  // "Make a new Recovery Kit" for the upgraded vault, asked from Settings, a banner or the upgrade's last step.
+  $effect(() => {
+    if ($chainKitAsk) {
+      chainKitAsk.set(false);
+      protectionFlow.set(null);
+      dlg = "chain-kit";
     }
   });
   let sheet = $state<"settings" | "devices" | null>(null);
@@ -589,7 +600,12 @@
 
   onMount(() => {
     // A sync round, or the browser extension, changed the vault: reload what's listed.
-    const offSync = onSyncChanged(() => void load(selId));
+    const offSync = onSyncChanged(() => {
+      void load(selId);
+      void refreshProtection();
+    });
+    // Vault protection (ADR 0013 3e): its warnings sit at the top of the list.
+    void refreshProtection();
     const offItems = onItemsChanged(() => void load(selId));
     void settingsGet().then((s) => applyTheme(s.theme)).catch(() => {});
     void load();
@@ -602,6 +618,7 @@
       clearTimeout(flashTimer);
       clearTimeout(leaveTimer);
       window.removeEventListener("keydown", onKey);
+      clearProtection();
       void offSync.then((f) => f());
       void offItems.then((f) => f());
     };
@@ -645,6 +662,7 @@
 
     <div class="sb-list" role="region" aria-label={scopeLabel(scope, colls)} style="--head-h:{headH}px"
       onscroll={(e) => (listScrolled = e.currentTarget.scrollTop > 2)}>
+      <ProtectionNotices />
       {#if loaded && ids.length === 0}
         <div class="unavail">
           <Icon name={empty.icon} size={34} />
@@ -812,6 +830,10 @@
       {/if}
     </div>
   </div>
+{/if}
+
+{#if $protectionFlow}
+  <ProtectionFlow mode={$protectionFlow} onclose={() => protectionFlow.set(null)} onkit={() => chainKitAsk.set(true)} />
 {/if}
 
 {#if dlg}

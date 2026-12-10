@@ -15,6 +15,7 @@ use keylet_crypto::{
 };
 use keylet_store::{QKeyRow, QRecoveryRow};
 use keylet_sync::DeviceRecord;
+use keylet_sync::qbody::QBody;
 use keylet_sync::qchain::{ChainId, QKeys};
 use keylet_sync::qsync::{QSigner, QSync, SponsorMode};
 use sha2::{Digest, Sha256};
@@ -385,30 +386,68 @@ impl UnlockedVault {
 
     /// QK9: re-seals the q-chain Recovery seal of VKq with every chain key this device now holds,
     /// while the Kit it sealed to still counts (a removed setter's Kit gets no new keys, V6).
+    ///
+    /// ADR 0013 3f fix: every member follows the Kit that counts, not only its setter (owner
+    /// answer 6). The header's `recovery_wrap` (this database's VK) is re-sealed to the counting
+    /// RPK as soon as the `kit_set` is seen, so the old Kit stops opening this device; the old
+    /// admin key's `admin_rk_wrap` is dropped and re-sealed at the next password unlock
+    /// (`reseal_admin_rk`). The q-chain seals of VKq, the ring and ASKq follow once this device
+    /// holds ASKq (a password unlock). A chain Kit that no longer counts (its setter removed, or
+    /// not inherited by a re-cut, V6) is dropped: the header's Recovery wraps and every q-chain
+    /// seal to it go, and the app asks for a new Kit (N6).
     fn reseal_q_kit(&mut self, q: &QSync) -> Result<(), Error> {
         let Some(c) = q.cutover().current() else {
             return Ok(());
         };
         let Some((_, counting)) = q.kit() else {
+            return self.drop_void_kit(q);
+        };
+        let rpk = XWingPublicKey::from_bytes(&counting)?;
+        let (vid, did) = (self.meta.vault_id, self.meta.device_id);
+        if self.meta.rpk.as_deref() != Some(counting.as_slice()) {
+            let mut meta = self.meta.clone();
+            meta.recovery_wrap = Some(super::make_recovery_wrap(
+                &rpk, &self.vk, meta.epoch, &vid, &did,
+            )?);
+            meta.admin_rk_wrap = None;
+            meta.rpk = Some(counting.clone());
+            self.store.update_meta(&meta)?;
+            self.meta = meta;
+        }
+        let rows = self.store.q_recovery()?;
+        for r in rows.iter().filter(|r| r.rpk != counting) {
+            // A seal to a Kit that no longer counts (another chain's, or replaced): void (V6).
+            self.store.delete_q_recovery(&r.chain_id)?;
+        }
+        let existing = rows
+            .into_iter()
+            .find(|r| r.chain_id == c && r.rpk == counting);
+        let Some((_, vkq, ask)) = q.chain_keys() else {
             return Ok(());
         };
         let ring = q.chain_ring(&c);
+        let Some(mut row) = existing else {
+            self.store.put_q_recovery(&QRecoveryRow {
+                chain_id: c,
+                rpk: counting,
+                recovery_wrap: seal_to(
+                    SealedKind::RecoveryVk,
+                    &rpk,
+                    &kit_plain(&vkq, &ring),
+                    &aad_rk_wrap_q(&vid, &c, &did),
+                )?,
+                admin_rk_wrap: seal_to(
+                    SealedKind::RecoveryAdmin,
+                    &rpk,
+                    ask.expose(),
+                    &aad_rk_admin_q(&vid, &c, &did),
+                )?,
+            })?;
+            return Ok(());
+        };
         if ring.is_empty() {
             return Ok(());
         }
-        let Some(mut row) = self
-            .store
-            .q_recovery()?
-            .into_iter()
-            .find(|r| r.chain_id == c && r.rpk == counting)
-        else {
-            return Ok(());
-        };
-        let Some((_, vkq, _)) = q.chain_keys() else {
-            return Ok(());
-        };
-        let rpk = XWingPublicKey::from_bytes(&row.rpk)?;
-        let (vid, did) = (self.meta.vault_id, self.meta.device_id);
         row.recovery_wrap = seal_to(
             SealedKind::RecoveryVk,
             &rpk,
@@ -416,6 +455,36 @@ impl UnlockedVault {
             &aad_rk_wrap_q(&vid, &c, &did),
         )?;
         self.store.put_q_recovery(&row)?;
+        Ok(())
+    }
+}
+
+impl UnlockedVault {
+    /// V6 on every member (3f): if the header is sealed to a chain Kit (a `kit_set` RPK on any
+    /// chain this device opened) and no Kit counts on its chain now, that Kit is void here too.
+    fn drop_void_kit(&mut self, q: &QSync) -> Result<(), Error> {
+        let Some(rpk) = self.meta.rpk.clone() else {
+            return Ok(());
+        };
+        let cut = q.cutover();
+        let chain_kit = cut.opened().filter_map(|c| cut.chain(c)).any(|ch| {
+            ch.records()
+                .values()
+                .any(|r| matches!(&r.body, QBody::Kit { rpk: k } if *k == rpk))
+        });
+        if chain_kit {
+            let mut meta = self.meta.clone();
+            meta.rpk = None;
+            meta.recovery_wrap = None;
+            meta.admin_rk_wrap = None;
+            self.store.update_meta(&meta)?;
+            self.meta = meta;
+        }
+        for row in self.store.q_recovery()? {
+            if q.kit().is_none_or(|(_, k)| k != row.rpk) {
+                self.store.delete_q_recovery(&row.chain_id)?;
+            }
+        }
         Ok(())
     }
 }

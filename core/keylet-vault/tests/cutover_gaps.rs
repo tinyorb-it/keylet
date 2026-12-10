@@ -490,3 +490,87 @@ fn recovery_kit_unlock_restores_the_chain_keys() {
     unlock_with(&mut b, "second recovered").unwrap();
     assert!(b.v.cutover_status(now()).has_admin_key);
 }
+
+/// 3f fix: the chain's Kit is the Kit of **every** member, not only of the device that made it
+/// (owner answer 6, V6). Before the fix only the setter sealed to the new RPK, so on every other
+/// member the old Kit still opened the database (and VKq through the quick-unlock seal) while
+/// the new Kit opened nothing.
+#[test]
+fn the_chain_kit_reaches_every_member_and_voids_the_old_kit_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::default();
+    let path = dir.path().join("1.db");
+    let created =
+        Vault::create_with_params(&path, PW, KdfParams::INSECURE_TEST, keys(1), None).unwrap();
+    let old_kit = created.recovery_kit.clone();
+    let mut v = created.vault;
+    v.attach_q_device(qdev(1));
+    let mut a = Dev { n: 1, path, v };
+    let mut b = pair_old(&mut a, dir.path(), 2);
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+    let inv = a.v.upgrade_preview().invitees;
+    let c = a.v.upgrade_start(PW, &inv).unwrap();
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+    b.relock();
+    rounds(&mut [&mut a, &mut b], &mut s, 3);
+
+    // B makes the chain's Kit; A only syncs it, after a quick unlock (no ASKq yet).
+    let rk = keylet_crypto::RecoveryKey::generate().unwrap();
+    b.v.q_commit_kit(PW, &rk).unwrap();
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+    a.quick();
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+    a.v.add(Login::new("from a", "me", "pw")).unwrap();
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+
+    // The old Kit no longer opens A.
+    let v = std::mem::replace(&mut a.v, placeholder());
+    drop(v.lock());
+    assert!(matches!(
+        LockedVault::open(&a.path)
+            .unwrap()
+            .recover(&old_kit, "x", keys(1)),
+        Err(Error::WrongRecoveryKey | Error::NoRecovery)
+    ));
+    // A password unlock gives A its own q-chain seals (ASKq is reachable now).
+    a.v = LockedVault::open(&a.path)
+        .unwrap()
+        .unlock(PW, keys(1))
+        .unwrap();
+    a.v.attach_q_device(qdev(1));
+    a.v.q_password_entry(PW).unwrap();
+    rounds(&mut [&mut a, &mut b], &mut s, 1);
+    // The chain's Kit opens A, with its chain keys and ASKq.
+    let v = std::mem::replace(&mut a.v, placeholder());
+    drop(v.lock());
+    let mut v = LockedVault::open(&a.path)
+        .unwrap()
+        .recover(&rk.kit_text(), "recovered on a", keys(1))
+        .unwrap();
+    v.attach_q_device(qdev(1));
+    v.q_after_recovery("recovered on a").unwrap();
+    a.v = v;
+    let st = a.v.cutover_status(now());
+    assert_eq!(st.chain_id, Some(c));
+    assert!(
+        st.has_admin_key,
+        "ASKq comes back with the chain's Kit on A too"
+    );
+    assert!(a.titles().contains(&"from a".to_string()));
+
+    // V6 on every member: once A removes the setter B, B's Kit is void on A as well. It opens
+    // nothing there any more (not the header, not the chain seals), and A is asked for a Kit.
+    let b_id = b.id();
+    a.v.remove_and_wipe("recovered on a", &[b_id]).unwrap();
+    rounds(&mut [&mut a], &mut s, 1);
+    assert!(a.v.cutover_status(now()).needs_kit);
+    assert!(!a.v.has_recovery());
+    let v = std::mem::replace(&mut a.v, placeholder());
+    drop(v.lock());
+    assert!(matches!(
+        LockedVault::open(&a.path)
+            .unwrap()
+            .recover(&rk.kit_text(), "x", keys(1)),
+        Err(Error::WrongRecoveryKey | Error::NoRecovery)
+    ));
+}

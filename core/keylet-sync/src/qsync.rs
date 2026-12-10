@@ -1636,25 +1636,7 @@ impl QSync {
         qdk: &XWingKeyPair,
         marker: Option<QChangeKey>,
     ) -> Option<QPendingPassword> {
-        let ch = self.cut.chain(c)?;
-        let reg = ch.reg();
-        let mut best: Option<(QChangeKey, &[u8])> = None;
-        for r in ch.records().values() {
-            let QBody::PasswordChange { deliveries } = &r.body else {
-                continue;
-            };
-            let Some((_, d)) = deliveries.iter().find(|(x, _)| *x == self.me) else {
-                continue;
-            };
-            if !reg.content_ok(r) {
-                continue;
-            }
-            let key = (r.hlc, r.author, r.seq);
-            if best.is_none_or(|(k, _)| key > k) {
-                best = Some((key, d));
-            }
-        }
-        let (key, delivery) = best?;
+        let (key, delivery) = self.cut.chain(c)?.password_change_for(&self.me)?;
         if marker.is_some_and(|m| key <= m) {
             return None;
         }

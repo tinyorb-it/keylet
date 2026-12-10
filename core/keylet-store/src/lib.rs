@@ -821,6 +821,15 @@ impl Store {
         Ok(())
     }
 
+    /// Deletes one q-chain's Recovery Kit seals (a Kit that no longer counts, ADR 0013 V6).
+    /// Returns whether they existed.
+    pub fn delete_q_recovery(&self, chain_id: &[u8; 32]) -> Result<bool, Error> {
+        Ok(self.conn.execute(
+            "DELETE FROM q_recovery WHERE chain_id = ?1",
+            [&chain_id[..]],
+        )? > 0)
+    }
+
     /// Deletes one q-chain's key wraps. Returns whether they existed.
     pub fn delete_q_keys(&self, chain_id: &[u8; 32]) -> Result<bool, Error> {
         Ok(self

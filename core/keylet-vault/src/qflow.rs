@@ -25,17 +25,17 @@ use crate::devices::{DeviceMeta, DeviceStatus};
 use crate::welcome::Welcome;
 use keylet_cbor::Value;
 use keylet_crypto::{
-    AdminKeyQ, AlgKey, DeviceId, DeviceKeys, DevicePqKey, ItemId, KdfClass, KdfParams, KeyAlg,
-    Kind, LocalQWraps, MetaKey, PqSeedStore, VaultId, VaultKey, XWingKeyPair, aad, derive_awk_q,
-    derive_luk, derive_mkey, ensure_pq_seed, open, peek_header, random_bytes, seal, unwrap_admin_q,
-    unwrap_vk, wrap_admin_q, wrap_vk,
+    AdminKey, AdminKeyQ, AeadKey, AlgKey, DeviceId, DeviceKeys, DevicePqKey, ItemId, KdfClass,
+    KdfParams, KeyAlg, Kind, LocalQWraps, MetaKey, PqSeedStore, VaultId, VaultKey, XWingKeyPair,
+    aad, derive_awk, derive_awk_q, derive_luk, derive_mkey, ensure_pq_seed, open, peek_header,
+    random_bytes, seal, unwrap_admin_q, unwrap_vk, wrap_admin, wrap_admin_q, wrap_vk,
 };
 use keylet_sync::caps::Capability;
 use keylet_sync::cutover::{Decision, GenesisPlan};
 use keylet_sync::qbody::QBody;
 use keylet_sync::qchain::{ChainId, QKeys};
 use keylet_sync::qsync::{
-    AddedDevice, DeviceChain, PendingInvitee, QSigner, QSync, QWipeOrder,
+    AddedDevice, DeviceChain, PendingInvitee, QChangeKey, QSigner, QSync, QWipeOrder,
 };
 use keylet_sync::{DeviceRecord, ItemState, PlannedUpload, SecretValue, WipeStatus};
 use std::collections::{BTreeMap, BTreeSet};
@@ -349,6 +349,9 @@ pub struct QEntryOutcome {
 const Q_LOCAL: &str = "q_chain_keys";
 /// Local record marking a vault that lives on a q-chain only (`[1]`).
 const Q_ONLY: &str = "q_only";
+/// Local record: per chain, the highest q password change applied (`chain_id ‖ u64 hlc ‖
+/// author ‖ u64 seq`).
+const Q_PW_MARKER: &str = "q_pw_marker";
 const Q_LOCAL_FLOOR: usize = 256;
 
 /// The Argon2 cap for an invite (V8: the Desktop class, 256 MiB, as the Welcome's).
@@ -418,6 +421,110 @@ fn open_q_meta(
     )
     .ok()?;
     DeviceMeta::decode(&pt)
+}
+
+/// One entry of a q `password_change` payload (build note 3e-4): ADR 0003 §13's
+/// `salt, params, LUK, admin wrap` for one set of parameters, as canonical CBOR
+/// `{0: salt[16], 1: {0: m, 1: t, 2: p}, 2: LUK[32], 3: admin_wrap_q, ?4: admin_wrap}`.
+fn q_pw_entry(
+    salt: &[u8; 16],
+    p: KdfParams,
+    luk: &[u8; 32],
+    admin_wrap_q: &[u8],
+    admin_wrap: Option<Vec<u8>>,
+) -> Value {
+    let i = |n: u32| Value::Int(i128::from(n));
+    let mut m = vec![
+        (Value::Int(0), Value::Bytes(salt.to_vec())),
+        (
+            Value::Int(1),
+            Value::Map(vec![
+                (Value::Int(0), i(p.m_kib)),
+                (Value::Int(1), i(p.t)),
+                (Value::Int(2), i(p.p)),
+            ]),
+        ),
+        (Value::Int(2), Value::Bytes(luk.to_vec())),
+        (Value::Int(3), Value::Bytes(admin_wrap_q.to_vec())),
+    ];
+    if let Some(w) = admin_wrap {
+        m.push((Value::Int(4), Value::Bytes(w)));
+    }
+    Value::Map(m)
+}
+
+/// A parsed [`q_pw_entry`].
+struct QPwEntry {
+    salt: [u8; 16],
+    params: KdfParams,
+    luk: keylet_crypto::Luk,
+    admin_wrap_q: Vec<u8>,
+    admin_wrap: Option<Vec<u8>>,
+}
+
+/// Most entries a q password-change payload may carry.
+const MAX_PW_ENTRIES: usize = 4;
+
+fn parse_q_pw_payload(b: &[u8]) -> Option<Vec<QPwEntry>> {
+    let Value::Array(es) = keylet_cbor::decode(b).ok()? else {
+        return None;
+    };
+    if es.is_empty() || es.len() > MAX_PW_ENTRIES {
+        return None;
+    }
+    let bytes = |v: &Value| match v {
+        Value::Bytes(b) => Some(b.clone()),
+        _ => None,
+    };
+    let mut out = Vec::new();
+    for e in &es {
+        let Value::Map(m) = e else { return None };
+        if !(4..=5).contains(&m.len()) {
+            return None;
+        }
+        let get = |k: i128| m.iter().find(|(x, _)| *x == Value::Int(k)).map(|(_, v)| v);
+        let salt: [u8; 16] = bytes(get(0)?)?.try_into().ok()?;
+        let params = super::kdf_params_of(get(1)?)?;
+        let luk: [u8; 32] = bytes(get(2)?)?.try_into().ok()?;
+        let admin_wrap_q = bytes(get(3)?)?;
+        let admin_wrap = match get(4) {
+            Some(v) => Some(bytes(v)?),
+            None if m.len() == 4 => None,
+            None => return None,
+        };
+        if admin_wrap_q.is_empty() || admin_wrap.as_ref().is_some_and(Vec::is_empty) {
+            return None;
+        }
+        out.push(QPwEntry {
+            salt,
+            params,
+            luk: keylet_crypto::Luk::from_bytes(luk),
+            admin_wrap_q,
+            admin_wrap,
+        });
+    }
+    Some(out)
+}
+
+/// Opens one chain's local key re-wraps with `password`: VKq and ASKq.
+fn open_row(
+    row: &keylet_store::QKeyRow,
+    password: &str,
+    vid: &VaultId,
+    did: &DeviceId,
+) -> Option<(VaultKey, AdminKeyQ)> {
+    let params = KdfParams {
+        m_kib: row.kdf_m,
+        t: row.kdf_t,
+        p: row.kdf_p,
+    };
+    let mkey = derive_mkey(password, &row.salt_pw, params).ok()?;
+    let luk = derive_luk(&mkey, vid, did);
+    let awkq = derive_awk_q(&mkey, vid, &row.chain_id, did);
+    drop(mkey);
+    let (vkq, _) = unwrap_vk(&luk, &row.wrap_pw, vid, did).ok()?;
+    let ask = unwrap_admin_q(&awkq, &row.admin_wrap, vid, &row.chain_id, did).ok()?;
+    Some((vkq, ask))
 }
 
 /// High bit of a planned upload's ticket: the q half planned it.
@@ -586,10 +693,8 @@ impl UnlockedVault {
         let out = QEntryOutcome {
             joined: rep.opened.clone(),
             expired: rep.expired.clone(),
-            start_needed: matches!(
-                rep.decision,
-                Some(Decision::StartFromOld | Decision::Recut)
-            ) && self.q.as_ref().is_some_and(|q| q.cutover().crossed()),
+            start_needed: matches!(rep.decision, Some(Decision::StartFromOld | Decision::Recut))
+                && self.q.as_ref().is_some_and(|q| q.cutover().crossed()),
         };
         self.q_last_expired.clone_from(&out.expired);
         self.q_seal_local()?;
@@ -910,10 +1015,12 @@ impl UnlockedVault {
     // ---- password change --------------------------------------------------------------------
 
     /// Re-wraps every chain's local key wraps under a new password (with a password change).
-    pub(super) fn q_rewrap(&mut self, new: &str) -> Result<(), Error> {
-        let Some(q) = self.q.as_ref() else {
+    /// Each row is opened with `old` (so a quick unlock, which holds no ASKq, loses nothing); a
+    /// row that doesn't open under `old` (already stale) is left as it is.
+    pub(super) fn q_rewrap(&mut self, old: &str, new: &str) -> Result<(), Error> {
+        if self.q.is_none() {
             return Ok(());
-        };
+        }
         let own = KdfParams {
             m_kib: self.meta.kdf_m,
             t: self.meta.kdf_t,
@@ -923,14 +1030,298 @@ impl UnlockedVault {
         let mut rows = Vec::new();
         for row in self.store.q_keys()? {
             let c = row.chain_id;
-            if let (Some(vkq), Some(ask)) = (q.genesis_key(&c), q.admin_key(&c)) {
-                rows.push((c, local_wraps(new, own, &vid, &c, &did, &vkq, &ask)?));
-            }
+            let Some((vkq, ask)) = open_row(&row, old, &vid, &did) else {
+                continue;
+            };
+            rows.push((c, local_wraps(new, own, &vid, &c, &did, &vkq, &ask)?));
         }
         for (c, w) in rows {
             self.put_q_keys(&c, &w)?;
         }
         Ok(())
+    }
+
+    /// Sends `new` to the other members of this device's chain (ADR 0003 §13 on a q-chain,
+    /// build note 3e-4): a q `password_change` under ASKq (opened with `old`), one payload per
+    /// recipient with its own salt and parameters, and re-issued invites for the devices left
+    /// behind. `old_admin` (the old chain's admin key, if this device holds it) is re-wrapped for
+    /// recipients too. Adds to `report`. Nothing is sent before a crossing.
+    pub(super) fn q_propagate_password(
+        &mut self,
+        old: &str,
+        new: &str,
+        old_admin: Option<&AdminKey>,
+        report: &mut super::PasswordChangeReport,
+    ) -> Result<(), Error> {
+        let Some(c) = self.q_content_chain() else {
+            return Ok(());
+        };
+        if !self.q_can_edit() {
+            return Ok(());
+        }
+        self.q_admin_with(old)?;
+        let own = KdfParams {
+            m_kib: self.meta.kdf_m,
+            t: self.meta.kdf_t,
+            p: self.meta.kdf_p,
+        };
+        let (Some(q), Some(d)) = (self.q.as_ref(), self.qdev.as_ref()) else {
+            return Err(Error::QKeysUnavailable);
+        };
+        let ask = q
+            .admin_key(&c)
+            .ok_or(Error::Sync(keylet_sync::Error::NoAdminKey))?;
+        let vid = self.meta.vault_id;
+        let mut payloads = Vec::new();
+        for r in q.password_recipients(&c) {
+            // ADR 0003 §13: the recipient's own parameters, from its old-chain record; a device
+            // paired onto the chain has none there, so each class row (and ours) is offered and
+            // it takes the one equal to its own.
+            let known = self
+                .engine
+                .registry()
+                .get(&r)
+                .and_then(|e| e.record.as_ref())
+                .and_then(|rec| super::kdf_params_of(&rec.kdf))
+                .filter(|p| p.validate().is_ok());
+            let candidates: Vec<KdfParams> = match known {
+                Some(p) => vec![p],
+                None => {
+                    let mut v = vec![own];
+                    for k in [KdfClass::Desktop, KdfClass::Phone, KdfClass::Constrained] {
+                        if !v.contains(&k.params()) {
+                            v.push(k.params());
+                        }
+                    }
+                    v
+                }
+            };
+            let mut entries = Vec::new();
+            for params in candidates {
+                let salt: [u8; 16] = random_bytes()?;
+                let mkey = derive_mkey(new, &salt, params)?;
+                let luk = derive_luk(&mkey, &vid, &r);
+                let awkq = derive_awk_q(&mkey, &vid, &c, &r);
+                let awk = derive_awk(&mkey, &vid, &r);
+                drop(mkey);
+                let admin_q = wrap_admin_q(&awkq, &ask, &vid, &c, &r)?;
+                let admin_old = match old_admin {
+                    Some(a) => Some(wrap_admin(&awk, a, &vid, &r)?),
+                    None => None,
+                };
+                entries.push(q_pw_entry(
+                    &salt,
+                    params,
+                    luk.as_bytes(),
+                    &admin_q,
+                    admin_old,
+                ));
+            }
+            payloads.push((
+                r,
+                Zeroizing::new(keylet_cbor::encode(&Value::Array(entries))),
+            ));
+            if !report.delivered.contains(&r) {
+                report.delivered.push(r);
+            }
+            report.skipped.retain(|x| *x != r);
+        }
+        let signer = d.signer(self.engine.device_keys());
+        let now = engine_ms();
+        let q = self.q.as_mut().ok_or(Error::QKeysUnavailable)?;
+        if !payloads.is_empty() {
+            let key = q.change_password(&c, payloads, &signer, now)?;
+            self.q_set_pw_marker(&c, key)?;
+            report.sent = true;
+        }
+        // A device left behind opens its invite with the password it will be asked for.
+        let q = self.q.as_mut().ok_or(Error::QKeysUnavailable)?;
+        q.reissue_invites(&c, new, invite_params(own))?;
+        report.delivered.sort();
+        self.q_dirty = true;
+        Ok(())
+    }
+
+    /// Applies the q password change that counts and lists this device (build note 3e-4, as
+    /// the old chain's `apply_password_change`): sets the header's salt and `wrap_pw` (and the
+    /// old admin wrap, if it came) and the chain's local key re-wraps, so the new password opens
+    /// this device. A delivery that doesn't open, doesn't parse or offers no entry with this
+    /// device's parameters changes nothing but the marker. Best effort: errors leave it for the
+    /// next commit.
+    pub(super) fn q_apply_password_change(&mut self) {
+        let Some(c) = self.q_content_chain() else {
+            return;
+        };
+        let marker = self.q_pw_marker(&c);
+        let (Some(q), Some(d)) = (self.q.as_ref(), self.qdev.as_ref()) else {
+            return;
+        };
+        let Some(pc) = q.pending_password_change(&c, &d.qdk, marker) else {
+            return;
+        };
+        let Some(vkq) = q.genesis_key(&c) else {
+            return;
+        };
+        let m = &self.meta;
+        let own = KdfParams {
+            m_kib: m.kdf_m,
+            t: m.kdf_t,
+            p: m.kdf_p,
+        };
+        let (vid, did) = (m.vault_id, m.device_id);
+        let entry = pc
+            .payload
+            .as_deref()
+            .and_then(|p| parse_q_pw_payload(p))
+            .and_then(|es| es.into_iter().find(|e| e.params == own));
+        if let Some(e) = entry {
+            let (Ok(wrap_pw), Ok(wrap_q)) = (
+                wrap_vk(&e.luk, &self.vk, m.epoch, &vid, &did),
+                wrap_vk(&e.luk, &vkq, 0, &vid, &did),
+            ) else {
+                return;
+            };
+            let w = LocalQWraps {
+                salt_pw: e.salt,
+                params: own,
+                wrap_pw: wrap_q,
+                admin_wrap_q: e.admin_wrap_q,
+            };
+            if self.put_q_keys(&c, &w).is_err() {
+                return;
+            }
+            let mut meta = self.meta.clone();
+            meta.salt_pw = e.salt;
+            meta.wrap_pw = wrap_pw;
+            if meta.admin_pk.is_some() {
+                // The old wrap is under the old password and can't be opened any more. A q-only
+                // vault's admin key is its local stub's own, which no other device holds.
+                meta.admin_wrap = if self.q_only { None } else { e.admin_wrap };
+            }
+            self.meta = meta;
+            self.luk = e.luk;
+            self.meta_dirty = true;
+        }
+        let _ = self.q_set_pw_marker(&c, pc.key);
+    }
+
+    /// The marker of chain `c`: the highest q password change applied or skipped there.
+    fn q_pw_marker(&self, c: &ChainId) -> Option<QChangeKey> {
+        let pt = self.local_record(Q_PW_MARKER, Q_LOCAL_FLOOR).ok()??;
+        pt.as_chunks::<64>().0.iter().find_map(|e| {
+            (e[..32] == c[..]).then(|| {
+                let hlc = u64::from_be_bytes(e[32..40].try_into().expect("8"));
+                let mut a = [0u8; 16];
+                a.copy_from_slice(&e[40..56]);
+                let seq = u64::from_be_bytes(e[56..64].try_into().expect("8"));
+                (keylet_sync::Hlc(hlc), a, seq)
+            })
+        })
+    }
+
+    /// Raises the marker of chain `c` to `key` (it never goes down).
+    pub(super) fn q_set_pw_marker(&mut self, c: &ChainId, key: QChangeKey) -> Result<(), Error> {
+        if self.q_pw_marker(c).is_some_and(|m| m >= key) {
+            return Ok(());
+        }
+        let old = self
+            .local_record(Q_PW_MARKER, Q_LOCAL_FLOOR)?
+            .unwrap_or_default();
+        let mut pt = Zeroizing::new(Vec::new());
+        for e in old.as_chunks::<64>().0 {
+            if e[..32] != c[..] {
+                pt.extend_from_slice(e);
+            }
+        }
+        pt.extend_from_slice(c);
+        pt.extend_from_slice(&key.0.0.to_be_bytes());
+        pt.extend_from_slice(&key.1);
+        pt.extend_from_slice(&key.2.to_be_bytes());
+        self.put_local_record(Q_PW_MARKER, &pt, Q_LOCAL_FLOOR)
+    }
+
+    /// After a Recovery Kit unlock ([`super::LockedVault::recover`], build note 3e-4): loads the
+    /// cutover state (VKq from the quick-unlock seal), and, if `rk` is the Kit that counts on
+    /// this device's chain, opens VKq, ASKq and the chain's keys from its q-chain seals and
+    /// re-wraps them under `new_password`. With the old chain's Kit (the chain has none yet) only
+    /// VKq comes back: ASKq stays out of reach until another member's password change delivers
+    /// it. Never fails the recovery. [`Self::q_after_recovery`] finishes once the q keys are
+    /// attached.
+    pub(super) fn q_recover(&mut self, rk: &keylet_crypto::RecoveryKey, new_password: &str) {
+        self.q_load_or_disable(None);
+        let opened = self.q.as_ref().and_then(|q| {
+            let (c, vkq, ask) = self.open_q_recovery(q, rk).ok()?;
+            let ring = self.open_q_recovery_ring(q, rk).unwrap_or_default();
+            Some((c, vkq, ask, ring))
+        });
+        let Some((c, vkq, ask, ring)) = opened else {
+            return;
+        };
+        let own = KdfParams {
+            m_kib: self.meta.kdf_m,
+            t: self.meta.kdf_t,
+            p: self.meta.kdf_p,
+        };
+        let (vid, did) = (self.meta.vault_id, self.meta.device_id);
+        if let Ok(w) = local_wraps(new_password, own, &vid, &c, &did, &vkq, &ask)
+            && self.put_q_keys(&c, &w).is_ok()
+            && let Some(q) = self.q.as_mut()
+        {
+            q.set_chain_keys(&c, vkq, Some(ask));
+            q.add_ring_keys(&c, ring);
+            self.q_recovered = true;
+            self.q_dirty = true;
+        }
+        let _ = self.q_seal_local();
+        self.q_refresh_items();
+        self.rebuild_view();
+    }
+
+    /// The rest of a Recovery Kit unlock on a crossed vault, once the q keys are attached
+    /// ([`Self::attach_q_keys`]; the FFI does both): a pending q password change is marked
+    /// applied (the recovered password is this device's newest decision, as on the old chain)
+    /// and, when the Kit reopened ASKq, `new_password` goes to the chain's members (a q
+    /// password_change) and its pending invitees. Call it right after the recovery, before
+    /// anything else commits. A vault that never crossed does nothing.
+    pub fn q_after_recovery(
+        &mut self,
+        new_password: &str,
+    ) -> Result<super::PasswordChangeReport, Error> {
+        let mut report = super::PasswordChangeReport::default();
+        if self.qdev.is_none() || self.q_content_chain().is_none() {
+            return Ok(report);
+        }
+        self.q_skip_pending_password();
+        if std::mem::take(&mut self.q_recovered) {
+            let old_admin = self.recovered_admin.take();
+            let r = self.q_propagate_password(
+                new_password,
+                new_password,
+                old_admin.as_ref(),
+                &mut report,
+            );
+            self.recovered_admin = old_admin;
+            r?;
+        }
+        self.q_dirty = true;
+        self.commit()?;
+        Ok(report)
+    }
+
+    /// Marks the q password change now pending on this device's chain as applied without
+    /// applying it (a recovered password is this device's newest decision, as on the old chain).
+    pub(super) fn q_skip_pending_password(&mut self) {
+        let Some(c) = self.q_content_chain() else {
+            return;
+        };
+        let marker = self.q_pw_marker(&c);
+        let key = match (self.q.as_ref(), self.qdev.as_ref()) {
+            (Some(q), Some(d)) => q.pending_password_change(&c, &d.qdk, marker).map(|p| p.key),
+            _ => None,
+        };
+        if let Some(k) = key {
+            let _ = self.q_set_pw_marker(&c, k);
+        }
     }
 
     // ---- upgrade and reset ------------------------------------------------------------------
@@ -947,7 +1338,11 @@ impl UnlockedVault {
             .collect()
     }
 
-    fn preview_of(&self, plan: Option<&GenesisPlan>, blocked: Option<UpgradeBlock>) -> UpgradePreview {
+    fn preview_of(
+        &self,
+        plan: Option<&GenesisPlan>,
+        blocked: Option<UpgradeBlock>,
+    ) -> UpgradePreview {
         UpgradePreview {
             blocked,
             invitees: plan.map_or_else(Vec::new, |p| p.invitees.keys().copied().collect()),
@@ -1012,7 +1407,11 @@ impl UnlockedVault {
     /// in any order): checks the password, makes ASKq, VKq and the genesis, seals an invite to
     /// each invitee (Argon2 capped at the Desktop class, V8), keeps the local re-wraps and saves.
     /// A list that no longer matches gives [`Error::DeviceListChanged`]. Returns the chain.
-    pub fn upgrade_start(&mut self, password: &str, confirmed: &[DeviceId]) -> Result<ChainId, Error> {
+    pub fn upgrade_start(
+        &mut self,
+        password: &str,
+        confirmed: &[DeviceId],
+    ) -> Result<ChainId, Error> {
         self.start_chain(password, confirmed, false)
     }
 
@@ -1240,14 +1639,20 @@ impl UnlockedVault {
     /// Commits a new Recovery Kit on the q-chain (phase two of CRYPTO §7.1; see
     /// [`Self::commit_q_kit`]): the caller made `rk` and showed its text. Needs ASKq (the
     /// password, if this was a quick unlock).
-    pub fn q_commit_kit(&mut self, password: &str, rk: &keylet_crypto::RecoveryKey) -> Result<(), Error> {
-        drop(self.check_password(password)?);
+    pub fn q_commit_kit(
+        &mut self,
+        password: &str,
+        rk: &keylet_crypto::RecoveryKey,
+    ) -> Result<(), Error> {
+        let mkey = self.check_password(password)?;
+        let old_admin = open_admin(&self.meta, &mkey).ok();
+        drop(mkey);
         self.q_admin_with(password)?;
         let (Some(mut q), Some(d)) = (self.q.take(), self.qdev.take()) else {
             return Err(Error::QKeysUnavailable);
         };
         let keys = DeviceKeys::from_secret_bytes(&self.engine.device_keys().secret_bytes());
-        let r = self.commit_q_kit(&mut q, &d.signer(&keys), rk);
+        let r = self.commit_q_kit(&mut q, &d.signer(&keys), rk, old_admin.as_ref());
         self.q = Some(q);
         self.qdev = Some(d);
         r
@@ -1269,9 +1674,7 @@ impl UnlockedVault {
             DeviceMeta::decode(&joiner.meta),
             q.cutover().current().and_then(|c| q.genesis_key(&c)),
         ) {
-            (Some(m), Some(vkq)) => {
-                seal_q_meta(&m, &vkq, &self.meta.vault_id, &joiner.device_id)?
-            }
+            (Some(m), Some(vkq)) => seal_q_meta(&m, &vkq, &self.meta.vault_id, &joiner.device_id)?,
             _ => Vec::new(),
         };
         let r = self.sponsor_on_chain_meta(password, joiner, meta, &mut q, &d.signer(&keys));

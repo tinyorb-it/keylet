@@ -353,7 +353,11 @@ impl QContent {
     /// the settings item, as the old engine reads it, plus the purge floors.
     pub fn history_policy(&self) -> HistoryPolicy {
         let mut settings = ItemState::new(SETTINGS_ITEM_ID);
-        for w in self.writes.values().filter(|w| w.item_id == SETTINGS_ITEM_ID) {
+        for w in self
+            .writes
+            .values()
+            .filter(|w| w.item_id == SETTINGS_ITEM_ID)
+        {
             settings.put(w.field, Write::new(w.hlc, w.device, w.value.get().clone()));
         }
         let settings = (!self.purged.contains(&SETTINGS_ITEM_ID)).then_some(&settings);

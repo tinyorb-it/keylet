@@ -63,11 +63,11 @@ mod generator;
 mod local;
 #[path = "qflow.rs"]
 mod qflow;
+pub use generator::{GENERATOR_HISTORY_CAP, GeneratorEntry, GeneratorKind};
 pub use qflow::{
     AdminKeyWarning, ChainDevice, CutoverPhase, CutoverStatus, MemQKeyStore, QDevice,
     QEntryOutcome, QKeySlot, QKeyStore, UpgradeBlock, UpgradePreview, device_record_q,
 };
-pub use generator::{GENERATOR_HISTORY_CAP, GeneratorEntry, GeneratorKind};
 
 fn engine_ms() -> u64 {
     u64::try_from(now_ms()).unwrap_or(0)
@@ -373,8 +373,16 @@ impl Vault {
         device_meta: Option<DeviceMeta>,
     ) -> Result<CreatedVault, Error> {
         let device_id: [u8; 16] = random_bytes()?;
-        let (vault, kit) =
-            Self::create_core(path, password, params, keys, vault_id, device_id, device_meta, true)?;
+        let (vault, kit) = Self::create_core(
+            path,
+            password,
+            params,
+            keys,
+            vault_id,
+            device_id,
+            device_meta,
+            true,
+        )?;
         Ok(CreatedVault {
             vault,
             recovery_kit: kit.unwrap_or_default(),
@@ -392,7 +400,10 @@ impl Vault {
         vault_id: [u8; 16],
         device_id: DeviceId,
     ) -> Result<UnlockedVault, Error> {
-        Ok(Self::create_core(path, password, params, keys, vault_id, device_id, None, false)?.0)
+        Ok(Self::create_core(
+            path, password, params, keys, vault_id, device_id, None, false,
+        )?
+        .0)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -809,8 +820,12 @@ impl LockedVault {
         if let Some(pc) = v.engine.pending_password_change() {
             v.engine.mark_password_change(pc.key);
         }
+        // ADR 0013 build note 3e-4: the chain keys come back with the Kit (and the new password
+        // goes to the chain's members), not only at the next password entry.
+        v.q_recover(&rk, new_password);
         // Best effort: a failed save here must not fail the unlock; the next commit retries.
         let _ = v.settle();
+        let _ = v.commit();
         // The new password goes to the other devices, signed with the recovered admin key
         // (kept for the Kit offer). A failure leaves the local password set and the rest alone.
         if v.engine.can_author()
@@ -919,6 +934,9 @@ pub struct UnlockedVault {
     q_dirty: bool,
     /// Invitees the last password entry removed (V9), for the screens.
     q_last_expired: Vec<DeviceId>,
+    /// A Recovery Kit unlock that reopened a chain's ASKq: its new password still goes to the
+    /// chain's members once the q keys are attached (build note 3e-4).
+    q_recovered: bool,
     /// The stored cutover state didn't open at unlock: the cutover is off on this device (the
     /// vault itself still opens; the state is never silently replaced).
     q_unreadable: bool,
@@ -1184,6 +1202,7 @@ impl UnlockedVault {
             q_only: false,
             q_dirty: false,
             q_last_expired: Vec::new(),
+            q_recovered: false,
             q_unreadable: false,
         };
         v.q = Some(keylet_sync::qsync::QSync::new(
@@ -1525,6 +1544,8 @@ impl UnlockedVault {
     /// write key changed. A failed write leaves the delta unsaved (and memory at the old
     /// epoch); the next commit carries it.
     fn commit(&mut self) -> Result<(), Error> {
+        // ADR 0013 build note 3e-4: a password change on this device's q-chain.
+        self.q_apply_password_change();
         let mut saved = self.commit_rows();
         if saved.is_ok() && self.q_dirty {
             saved = self.commit_q();
@@ -1594,6 +1615,13 @@ impl UnlockedVault {
         let Some(pc) = self.engine.pending_password_change() else {
             return;
         };
+        if !self.engine.honours_old_control() {
+            // ADR 0013 V4 (build note 3e-4): once crossed, an old-chain password change (whose
+            // signature a quantum forger could make) is ignored; the chain's own comes as a q
+            // password_change.
+            self.engine.mark_password_change(pc.key);
+            return;
+        }
         let m = &self.meta;
         let own = KdfParams {
             m_kib: m.kdf_m,
@@ -2375,14 +2403,17 @@ impl UnlockedVault {
         }
         drop(mkey);
         // If the op can't be authored, nothing local has changed yet.
-        let report = match &ask {
+        let mut report = match &ask {
             Some(a) if self.engine.can_author() && self.engine.admin_pk().is_some() => {
                 self.propagate_password(a, new)?
             }
             _ => PasswordChangeReport::default(),
         };
-        // ADR 0013 3e: the chains' local key wraps follow the password.
-        self.q_rewrap(new)?;
+        // ADR 0013 build note 3e-4: once crossed, the change also goes to the chain's members
+        // (a q password_change under ASKq) and to its pending invitees (re-issued invites); the
+        // chains' local key wraps follow the password.
+        self.q_propagate_password(old, new, ask.as_ref(), &mut report)?;
+        self.q_rewrap(old, new)?;
         self.meta = meta;
         self.luk = luk;
         self.meta_dirty = true;

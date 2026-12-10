@@ -1250,6 +1250,8 @@ impl KeyletVault {
             State::Locked(l) => {
                 let mut u = l.recover(&kit_text, &new_password, keys)?;
                 cutover::after_unlock_q(&mut u, self.key_store().as_ref(), None);
+                // ADR 0013 build note 3e-4: the recovered password reaches the chain's members.
+                let _ = u.q_after_recovery(&new_password);
                 *g = State::Unlocked(Box::new(u));
                 self.after_unlock(&mut g)
             }

@@ -14,7 +14,8 @@ use keylet_cbor::Value;
 use keylet_crypto::AdminKey;
 use keylet_crypto::DeviceId;
 use keylet_sync::{
-    Engine, HistoryPolicy, Hlc, MAX_PURGE_ITEMS, PurgeScope, SETTING_ACCOUNT_HISTORY, SETTINGS_ITEM_ID, SETTINGS_ITEM_TYPE,
+    Engine, HistoryPolicy, Hlc, MAX_PURGE_ITEMS, PurgeScope, SETTING_ACCOUNT_HISTORY,
+    SETTINGS_ITEM_ID, SETTINGS_ITEM_TYPE,
 };
 use std::collections::HashMap;
 

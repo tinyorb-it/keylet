@@ -269,9 +269,11 @@ fn v6_a_q_kit_seals_the_new_keys_voids_the_old_kit_and_a_recut_needs_a_new_one()
         qkeys: &qk,
         qdk: &XWingKeyPair::from_seed(&[201; 32]),
     };
-    v.commit_q_kit(&mut q, &signer, &rk).unwrap();
+    v.commit_q_kit(&mut q, &signer, &rk, None).unwrap();
     assert!(!q.needs_kit());
-    assert!(!v.has_recovery(), "owner answer 6: the old Kit is void");
+    // Owner answer 6: the old Kit is void. Build note 3e-4: the header's wraps now seal to the
+    // new Kit (so it can reopen this database), not to the old one.
+    assert!(v.has_recovery());
     let (cc, vkq, ask) = v.open_q_recovery(&q, &rk).unwrap();
     let (c2, vkq2, ask2) = q.chain_keys().unwrap();
     assert_eq!(
@@ -331,7 +333,7 @@ fn qk9_a_rotation_reaches_the_q_kit() {
         qdk: &XWingKeyPair::from_seed(&[201; 32]),
     };
     let rk = RecoveryKey::generate().unwrap();
-    v.commit_q_kit(&mut q, &signer, &rk).unwrap();
+    v.commit_q_kit(&mut q, &signer, &rk, None).unwrap();
     assert!(v.open_q_recovery_ring(&q, &rk).unwrap().is_empty());
     // Pair 2 onto the chain, then remove it: the removal rotates the chain's key.
     v.sponsor_on_chain(PW, &joiner(2, true), &mut q, &signer)

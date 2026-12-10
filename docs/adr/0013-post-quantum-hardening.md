@@ -1502,7 +1502,7 @@ Step 3e, part 1: what the app screens call, with no screens. The vault flow is i
    - A re-cut seals invites to crossed devices under their enrolment key (Q4), which only the second one opens. This is a fix the 3d tests did not reach.
 7. **O8 mapping.**
    - The literal trigger ("the admin key rotated away from everyone but one device") can't happen: CU3 has no ASKq rotation.
-   - Instead it shows when removed devices held ASKq (O6: they keep it), together with the devices those holders added after their removal could have been relayed.
+   - Instead it shows when removed devices held ASKq (O6: they keep it), together with the devices those holders added on the chain (a holder could still sign adds after its removal).
    - The remedy shown is "Reset vault keys".
 8. **O9 mapping.** "Paused" is a crossed device whose chain is out: the chain choice gives Recut or StartFromOld, or a Move to a chain it has no keys for. The next password entry moves it on, or the preview offers the reset.
 9. **An unreadable cutover state** (damaged, or from another vault) turns the cutover off on that device (`Unreadable`) and is left as it is. The unlock does not fail.

@@ -16,6 +16,7 @@ struct MacSettingsView: View {
             VStack(alignment: .leading, spacing: KeyletTokens.Spacing.xl) {
                 GeneralSettings(model: model)
                 if model.phase == .unlocked { SecuritySettings(model: model) }
+                if model.phase == .unlocked, model.protection != nil { VaultProtectionSettings(model: model) }
                 if model.extensionBridge != nil { AutofillSettings(model: model) }
                 if model.phase == .unlocked, let agents = model.agents { AgentsSettings(agents: agents) }
                 DevicesSettings(model: model)
@@ -27,7 +28,10 @@ struct MacSettingsView: View {
         }
         .task {
             await model.refreshRecovery()
-            if model.phase == .unlocked { await model.refreshDevices() }
+            if model.phase == .unlocked {
+                await model.refreshDevices()
+                await model.refreshProtection()
+            }
         }
     }
 }
@@ -522,6 +526,67 @@ struct BrowserSavingPage: Identifiable, Equatable {
         BrowserSavingPage(browser: "Brave", address: "brave://settings/passwords"),
         BrowserSavingPage(browser: "Firefox", address: "about:preferences#privacy"),
     ]
+}
+
+// MARK: - Vault protection
+
+/// "Vault protection" (ADR 0013 3e): Upgrade vault protection, Reset vault keys, the paused and admin-key
+/// warnings, the new Recovery Kit prompt, the "removed automatically" notice and the 90-day countdown.
+private struct VaultProtectionSettings: View {
+    let model: AppModel
+    @Environment(\.openVaultWindow) private var openVaultWindow
+    @State private var mode: VaultProtectionMode?
+    @State private var kitAfterFlow = false
+
+    var body: some View {
+        let items = VaultProtectionItem.make(
+            model.protection, names: model.deviceNames, now: .now, removedDismissed: model.removedNoticeDismissed)
+        Group {
+            if !items.isEmpty {
+                SettingsCard(title: "Vault protection") {
+                    ForEach(items) { item in
+                        SettingsRow(
+                            symbol: item.symbol, hue: item.warn ? SettingsHue.amber : SettingsHue.indigo,
+                            title: item.title, detail: item.detail, warn: item.warn
+                        ) {
+                            if let action = item.action, let title = item.actionTitle {
+                                SettingsActionButton(title: title, identifier: "settings.protection.\(item.id)") {
+                                    perform(action)
+                                }
+                                .disabled(model.isWorking)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .sheet(item: $mode, onDismiss: {
+            if kitAfterFlow { kitAfterFlow = false; openKit() }
+        }) { m in
+            VaultProtectionSheet(model: model, mode: m, close: { mode = nil }) {
+                kitAfterFlow = true
+                mode = nil
+            }
+            .frame(minWidth: 440, minHeight: 380)
+            .tint(KeyletTokens.Colors.lining)
+        }
+        .onChange(of: model.sessionID) { mode = nil; kitAfterFlow = false }
+    }
+
+    private func perform(_ action: VaultProtectionItem.Action) {
+        switch action {
+        case .upgrade: mode = .upgrade
+        case .reset: mode = .reset
+        case .newKit: openKit()
+        case .dismissRemoved: model.dismissRemovedNotice()
+        }
+    }
+
+    /// The kit opens in the vault window, like the other Recovery Kit screens (it has the print panel).
+    private func openKit() {
+        model.recoveryKitRequest = .chain
+        openVaultWindow()
+    }
 }
 
 // MARK: - Devices

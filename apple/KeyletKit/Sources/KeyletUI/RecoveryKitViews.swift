@@ -325,7 +325,7 @@ struct RecoveryKitSheet: View {
         self.model = model
         self.request = request
         self.close = close
-        _flow = State(initialValue: RecoveryKitRotation(model: model, replacing: request == .replace))
+        _flow = State(initialValue: RecoveryKitRotation(model: model, replacing: request == .replace, chain: request == .chain))
     }
 
     var body: some View {
@@ -383,7 +383,7 @@ struct RecoveryKitSheet: View {
 
     private var passwordStep: some View {
         VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
-            Text(flow.replacing ? "Make a new Recovery Kit" : "Set up a Recovery Kit").keyletType(KeyletTokens.Typography.headline)
+            Text(flow.replacing || flow.chain ? "Make a new Recovery Kit" : "Set up a Recovery Kit").keyletType(KeyletTokens.Typography.headline)
             Text("Enter your master password to continue.")
                 .keyletType(KeyletTokens.Typography.body)
                 .foregroundStyle(KeyletInk2())

@@ -71,7 +71,15 @@ public enum RecoveryKitRequest: Identifiable, Hashable, Sendable {
     case setUp
     /// Replace the current kit.
     case replace
-    public var id: String { self == .setUp ? "set-up" : "replace" }
+    /// "Make a new Recovery Kit" for an upgraded vault (ADR 0013 V6).
+    case chain
+    public var id: String {
+        switch self {
+        case .setUp: "set-up"
+        case .replace: "replace"
+        case .chain: "chain"
+        }
+    }
 }
 
 /// Where Keylet Sync stands, for Settings and the menu.
@@ -129,6 +137,12 @@ public final class AppModel {
     public var revealRequest: String?
     /// Every device the vault knows, this device first. Cleared on lock.
     public private(set) var devices: [DeviceSummary] = []
+    /// Vault protection (ADR 0013): where this device is in the upgrade. Nil while locked.
+    public private(set) var protection: VaultProtection?
+    /// The post-quantum device list (empty before the upgrade).
+    public private(set) var chainDevices: [ChainDevice] = []
+    /// The "removed automatically" notice was dismissed this session.
+    public private(set) var removedNoticeDismissed = false
     /// True while Argon2 or another vault call is running off the main actor.
     public private(set) var isWorking = false
     public private(set) var errorMessage: String?
@@ -936,6 +950,9 @@ public final class AppModel {
         revealRequest = nil
         collectionEditorRequest = nil
         devices = []
+        protection = nil
+        chainDevices = []
+        removedNoticeDismissed = false
         lastCopy = nil
         pendingImport?.discard()
         pendingImport = nil
@@ -979,6 +996,7 @@ public final class AppModel {
         await refreshRecovery()
         await refresh()
         await refreshDevices()
+        await refreshProtection()
         startIdleWatch()
         startSyncLoop()
         #if os(macOS)
@@ -1189,6 +1207,7 @@ public final class AppModel {
             }
             if report.recordsReceived > 0 || report.segmentsDownloaded > 0 { await refresh() }
             await refreshDevices()
+            await refreshProtection()
             syncStatus = .synced(now())
         case .failure(let error):
             if error is CancellationError || task.isCancelled { syncStatus = .idle; return }
@@ -1918,4 +1937,103 @@ extension AppModel {
         settings.deviceLastSeen = seen
         devicesLastSeen = seen
     }
+}
+
+// MARK: - Vault protection (ADR 0013 clean cutover)
+
+extension AppModel {
+    /// Re-reads the upgrade status and the post-quantum device list. A failure keeps what is shown.
+    public func refreshProtection() async {
+        guard phase == .unlocked else { return }
+        let session = sessionID
+        guard let status = try? await service.protectionStatus() else { return }
+        let chain = (try? await service.chainDevices()) ?? []
+        guard session == sessionID, phase == .unlocked else { return }
+        protection = status
+        chainDevices = chain
+    }
+
+    /// Every device name this device knows, from the device list and the post-quantum list.
+    public var deviceNames: [Data: String] {
+        var names: [Data: String] = [:]
+        for d in devices { if let n = d.name { names[d.id] = n } }
+        for d in chainDevices { if let n = d.name { names[d.id] = n } }
+        return names
+    }
+
+    /// The id of this device, if known.
+    public var thisDeviceID: Data? {
+        devices.first(where: \.isThisDevice)?.id ?? chainDevices.first(where: \.isThisDevice)?.id
+    }
+
+    /// What "Upgrade vault protection" (or "Reset vault keys") would do. Nil on failure, with `errorMessage` set.
+    public func protectionPreview(reset: Bool) async -> VaultProtectionPreview? {
+        errorMessage = nil
+        await refreshDevices()
+        do {
+            return try await service.protectionPreview(reset: reset)
+        } catch {
+            handle(error)
+            return nil
+        }
+    }
+
+    /// Starts the upgrade (or the reset) for the confirmed devices. Nil on success. A wrong password counts
+    /// toward the unlock back-off; a refusal (the list changed) comes back so the screen can reload.
+    public func startProtection(reset: Bool, password: String, confirmed: [Data]) async -> VaultError? {
+        guard !isWorking else { return .internalFailure("busy") }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return .tooManyAttempts(retryAfterMs: 0) }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await service.startProtection(reset: reset, password: password, confirmed: confirmed)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+        } catch {
+            handle(error)
+            return (error as? VaultError) ?? .internalFailure("upgrade")
+        }
+        await refreshProtection()
+        // The other devices see their invites once this round has run.
+        Task { await syncNow() }
+        return nil
+    }
+
+    /// "Make a new Recovery Kit" for the upgraded vault, step one: the kit text, for view state only.
+    public func beginChainRecoveryKit() async -> String? {
+        errorMessage = nil
+        do {
+            return try await service.beginChainRecoveryKit()
+        } catch {
+            handle(error)
+            return nil
+        }
+    }
+
+    /// Step two: makes it the vault's kit. Needs the master password.
+    public func commitChainRecoveryKit(password: String) async -> Bool {
+        errorMessage = nil
+        do {
+            try await service.commitChainRecoveryKit(password: password)
+        } catch {
+            handle(error)
+            return false
+        }
+        await refreshProtection()
+        scheduleSync()
+        return true
+    }
+
+    /// Hides the "removed automatically" notice for this session.
+    public func dismissRemovedNotice() { removedNoticeDismissed = true }
+
+    #if DEBUG
+    /// Previews and tests: shows a given status.
+    public func debugSetProtection(_ status: VaultProtection?, chain: [ChainDevice] = []) {
+        protection = status
+        chainDevices = chain
+    }
+    #endif
 }

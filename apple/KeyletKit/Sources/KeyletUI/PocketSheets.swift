@@ -156,6 +156,8 @@ struct SettingsSheet: View {
 
                 recoveryKitRow
 
+                vaultProtectionRow
+
                 importExportRow
 
                 SyncSection(model: model)
@@ -166,7 +168,10 @@ struct SettingsSheet: View {
             }
             .padding(.horizontal, KeyletTokens.Spacing.lg)
         }
-        .task { await model.refreshRecovery() }
+        .task {
+            await model.refreshRecovery()
+            await model.refreshProtection()
+        }
         .sheet(isPresented: $changingPassword) {
             ChangePasswordView(model: model) { changingPassword = false }
                 .tint(KeyletTokens.Colors.lining)
@@ -220,6 +225,18 @@ struct SettingsSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(KeyletFill(), in: RoundedRectangle(cornerRadius: KeyletTokens.Radii.card))
         .accessibilityElement(children: .contain)
+    }
+
+    /// "Vault protection" (ADR 0013): the upgrade, its banners and the 90-day countdown.
+    @ViewBuilder private var vaultProtectionRow: some View {
+        if model.phase == .unlocked, model.protection != nil {
+            VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
+                Text("Vault protection").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
+                VaultProtectionPanel(model: model)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("settings.protection")
+        }
     }
 
     private var importExportRow: some View {

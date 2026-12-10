@@ -36,6 +36,10 @@ pub use sync_round::{
     HttpMethod, HttpRequest, HttpResponse, SyncReport, SyncRound, wiped_report_requests,
 };
 pub use vault::{
+    AdminKeyWarning, ChainDevice, CutoverPhase, CutoverStatus, MemQKeyStore, QDevice,
+    QEntryOutcome, QKeySlot, QKeyStore, UpgradeBlock, UpgradePreview, device_record_q,
+};
+pub use vault::{
     ChainSponsored, CollectionInfo, CreatedVault, ExportBundle, ExportItem, GENERATOR_HISTORY_CAP,
     GeneratorEntry, GeneratorKind, HistoryEntry, HistoryField, ImportBundle, ImportItem,
     ImportOutcome, ItemSummary, LockedVault, PasswordChangeReport, Sponsored, UnlockedVault, Vault,
@@ -104,6 +108,16 @@ pub enum Error {
     /// ([`crate::UnlockedVault::sponsor_on_chain`], ADR 0013 V10), never onto the old one.
     #[error("this vault was upgraded; pair with the upgraded flow")]
     ChainSponsorRequired,
+    /// This device has no post-quantum keys: no real keystore is attached, or it holds no seed
+    /// (ADR 0013 C10, step 3e).
+    #[error("this device has no post-quantum keys yet")]
+    QKeysUnavailable,
+    /// "Upgrade vault protection" or "Reset vault keys" can't run now; the text says why.
+    #[error("the vault upgrade can't run: {0}")]
+    UpgradeUnavailable(&'static str),
+    /// The device list changed since the owner confirmed it (CU1): show it again.
+    #[error("the device list changed; review it again")]
+    DeviceListChanged,
     /// The joiner can't take a q-chain pairing: its device record has no ML-DSA-65 key (an
     /// older Keylet, ADR 0013 V10).
     #[error("the other device needs a newer Keylet")]

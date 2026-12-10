@@ -116,7 +116,7 @@ impl UnlockedVault {
         if !self.items.contains_key(item) {
             return Err(Error::NotFound);
         }
-        let state = self.engine.item(item).ok_or(Error::NotFound)?;
+        let state = self.item_state(item).ok_or(Error::NotFound)?;
         let me = *self.engine.device_id();
         let names: HashMap<DeviceId, String> = self
             .devices()
@@ -240,7 +240,7 @@ impl UnlockedVault {
         if self.account_history_enabled() == on {
             return Ok(());
         }
-        self.engine.put(
+        self.put_item(
             SETTINGS_ITEM_ID,
             vec![
                 (0, Value::Int(SETTINGS_ITEM_TYPE)),

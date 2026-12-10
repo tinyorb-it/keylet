@@ -12,8 +12,14 @@ impl UnlockedVault {
     /// Removes every device in `ids`, orders each to wipe itself and rotates the vault key, in
     /// one commit (ADR 0008 §3). Needs the master password (the admin key). The current device
     /// can't be in the list ([`Error::SelfRemoval`]).
+    ///
+    /// Once crossed (ADR 0013 step 3e) this is the q-chain's remove and wipe, with the old ASK
+    /// for devices that never joined (they still obey the old chain, V4).
     pub fn remove_and_wipe(&mut self, password: &str, ids: &[DeviceId]) -> Result<(), Error> {
         self.require_edit()?;
+        if self.q_routed() {
+            return self.q_remove_and_wipe(password, ids);
+        }
         let mkey = self.check_password(password)?;
         let admin = open_admin(&self.meta, &mkey)?;
         drop(mkey);
@@ -33,7 +39,23 @@ impl UnlockedVault {
 
     /// Queues a `LockAll` for every other device (ADR 0008 §2); the next sync round sends it.
     /// No password. At most one per 30 s ([`Error::TooManyAttempts`] with the wait).
+    ///
+    /// Once crossed (ADR 0013 step 3e) it goes on the q-chain, and also on the old mailbox
+    /// until that retires (V5): a device that hasn't crossed reads only the old one.
     pub fn lock_all(&mut self) -> Result<LockAllQueued, Error> {
+        if let Some(n) = self.q_lock_all()? {
+            let old = if self.old_mailbox_live() {
+                self.engine.lock_all(engine_ms()).ok()
+            } else {
+                None
+            };
+            self.q_dirty = true;
+            self.commit()?;
+            return Ok(LockAllQueued {
+                recipients: old.map_or(n, |o| o.recipients.max(n)),
+                unconfirmed: old.map_or(0, |o| o.unconfirmed),
+            });
+        }
         self.engine.lock_all(engine_ms()).map_err(|e| match e {
             keylet_sync::Error::RateLimited { retry_after_ms } => {
                 Error::TooManyAttempts { retry_after_ms }

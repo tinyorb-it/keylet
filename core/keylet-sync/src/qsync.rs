@@ -490,7 +490,8 @@ impl QSync {
         Ok(opened)
     }
 
-    /// One master-password entry (CU2, CU7, CU8, V9): opens every pending invite it can,
+    /// One master-password entry (CU2, CU7, CU8, V9): opens every pending invite it can (under
+    /// `dk` or, for a re-cut's invite to a crossed device, `signer.qdk`),
     /// removes invitees past the 90-day limit, moves if a better chain is eligible, and relays.
     /// `StartFromOld` and `Recut` are returned for the caller (the owner confirms the device
     /// list first): [`QSync::start`] with [`Cutover::plan_from_old`] or
@@ -506,7 +507,12 @@ impl QSync {
         let mut rep = EntryReport::default();
         let mut keys = Vec::new();
         for c in self.pending_invites() {
-            if let Ok(o) = self.open_invite(engine, &c, password, dk, now_ms) {
+            // V1: a device that has crossed is invited under its enrolment's DKPK (the q key
+            // pair in `signer`), one that hasn't under its old DKPK (`dk`).
+            let o = self
+                .open_invite(engine, &c, password, dk, now_ms)
+                .or_else(|_| self.open_invite(engine, &c, password, signer.qdk, now_ms));
+            if let Ok(o) = o {
                 rep.opened.push(c);
                 keys.push((c, o));
             }
@@ -2961,6 +2967,14 @@ impl QSync {
     /// True if this device holds ASKq of chain `c`.
     pub fn has_admin_key(&self, c: &ChainId) -> bool {
         self.sides.get(c).is_some_and(|s| s.ask.is_some())
+    }
+
+    /// ASKq of an opened chain, if this device holds it.
+    pub fn admin_key(&self, c: &ChainId) -> Option<AdminKeyQ> {
+        self.sides
+            .get(c)
+            .and_then(|s| s.ask.as_ref())
+            .map(|a| AdminKeyQ::from_bytes(a.expose(), &self.vault_id))
     }
 
     /// V9 for the UI: invitees of the current chain not enrolled on any chain this device opened

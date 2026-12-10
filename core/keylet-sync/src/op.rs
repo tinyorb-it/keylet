@@ -23,8 +23,11 @@ pub const OP_VERSION: u64 = 1;
 /// `device_caps`: a build from before Phase 2 splits off the last 64 bytes as an Ed25519
 /// signature, fails the check and stalls the author.
 pub const OP_VERSION_2: u64 = 2;
-/// Lowest published protocol that reads op v2 with a hybrid block (ADR 0013 §4.4 "Wire").
-pub const OP_V2_MIN_PROTOCOL: u16 = 3;
+/// Lowest published protocol that reads op v2 with a hybrid block (ADR 0013 §4.4 "Wire"). The
+/// gradual design that would have switched the old chain to op v2 is superseded by the clean
+/// cutover, and protocol 3 is the cutover's (ADR 0013 build note 3e-1): the old chain keeps
+/// writing op v1 for every build up to and including this one.
+pub const OP_V2_MIN_PROTOCOL: u16 = 4;
 /// Domain separation for op v2 signature blocks; the message is
 /// `"keylet/v2/op-sig" ‖ alg ‖ SHA-256(Op_bytes)`.
 pub const SIG_CONTEXT_V2: &[u8] = b"keylet/v2/op-sig";

@@ -973,7 +973,7 @@ mod tests {
         );
         // ADR 0013 B3: both devices published their caps; the apps read them from the FFI.
         let on_b = b.devices().unwrap();
-        assert!(on_b.iter().all(|d| d.protocol == Some(2)), "{on_b:?}");
+        assert!(on_b.iter().all(|d| d.protocol == Some(3)), "{on_b:?}");
         let ids: Vec<Vec<u8>> = on_b.iter().map(|d| d.id.clone()).collect();
         let mut sorted = ids.clone();
         sorted.sort();

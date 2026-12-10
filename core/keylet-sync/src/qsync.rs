@@ -1457,6 +1457,23 @@ impl QSync {
         signer: &QSigner<'_>,
         now_ms: u64,
     ) -> Result<QSponsored, Error> {
+        self.sponsor_with_meta(joiner, dpk, keys, Vec::new(), signer, now_ms)
+    }
+
+    /// [`QSync::sponsor`] with the joiner's name, platform and model in the `device_add`
+    /// (`meta`: sealed by the caller under the chain's genesis key; build note 3e-1).
+    pub fn sponsor_with_meta(
+        &mut self,
+        joiner: &DeviceId,
+        dpk: &[u8; ED25519_PK_LEN],
+        keys: &crate::qchain::QKeys,
+        meta: Vec<u8>,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<QSponsored, Error> {
+        if meta.len() > crate::qbody::MAX_ADD_META {
+            return Err(Error::Malformed("q device_add meta"));
+        }
         let SponsorMode::Chain(c) = self.sponsor_mode() else {
             return Err(Error::NotActive);
         };
@@ -1474,6 +1491,7 @@ impl QSync {
             device_id: *joiner,
             dpk: *dpk,
             keys: keys.clone(),
+            meta,
         };
         self.write(&c, &[add], signer, now_ms)?;
         if !self.cut.reg(&c).active.contains(joiner) {
@@ -2906,4 +2924,136 @@ fn view_from(v: &Value) -> Result<OldView, Error> {
         });
     }
     Ok(out)
+}
+
+/// A device paired onto a chain by a q `device_add` (V10), as the Devices list shows it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddedDevice {
+    /// The added device.
+    pub device_id: DeviceId,
+    /// The device that wrote the add (it handed over ASKq in the Welcome).
+    pub sponsor: DeviceId,
+    /// When (the add's HLC wall time).
+    pub at_ms: u64,
+    /// Its sealed `meta` (name, platform, model), empty if none.
+    pub meta: Vec<u8>,
+}
+
+/// An invitee of the current chain that hasn't enrolled on any chain this device opened (V9).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PendingInvitee {
+    /// The invitee.
+    pub device_id: DeviceId,
+    /// When its 90 days end (genesis HLC + [`JOIN_WINDOW_MS`]); past this, the next password
+    /// entry on any member removes it (owner answer: automatically).
+    pub deadline_ms: u64,
+}
+
+impl QSync {
+    /// The genesis key VKq of an opened chain, if this device holds it.
+    pub fn genesis_key(&self, c: &ChainId) -> Option<VaultKey> {
+        self.sides
+            .get(c)
+            .and_then(|s| s.vkq.as_ref())
+            .map(|k| VaultKey::from_bytes(*k.expose()))
+    }
+
+    /// True if this device holds ASKq of chain `c`.
+    pub fn has_admin_key(&self, c: &ChainId) -> bool {
+        self.sides.get(c).is_some_and(|s| s.ask.is_some())
+    }
+
+    /// V9 for the UI: invitees of the current chain not enrolled on any chain this device opened
+    /// and not removed, with the end of their 90 days.
+    pub fn pending_invitees(&self) -> Vec<PendingInvitee> {
+        let Some(c) = self.cut.current() else {
+            return Vec::new();
+        };
+        let Some(ch) = self.cut.chain(&c) else {
+            return Vec::new();
+        };
+        let deadline_ms = ch.info.hlc.ms().saturating_add(JOIN_WINDOW_MS);
+        let gone = self.cut.removed_anywhere();
+        ch.info
+            .invitees
+            .keys()
+            .filter(|x| **x != self.me && !gone.contains(*x))
+            .filter(|x| self.enrolled_anywhere(x).is_none())
+            .map(|x| PendingInvitee {
+                device_id: *x,
+                deadline_ms,
+            })
+            .collect()
+    }
+
+    /// Devices added to chain `c` by a q `device_add` that counts there (the strict rule), with
+    /// their sponsor, time and sealed `meta`; the first counting add per device.
+    pub fn added_devices(&self, c: &ChainId) -> Vec<AddedDevice> {
+        let Some(ch) = self.cut.chain(c) else {
+            return Vec::new();
+        };
+        let reg = ch.reg();
+        let mut out: BTreeMap<DeviceId, AddedDevice> = BTreeMap::new();
+        for r in ch.records().values() {
+            if let QBody::Add {
+                device_id, meta, ..
+            } = &r.body
+                && reg.counts(r)
+                && !ch.info.invited(device_id)
+            {
+                out.entry(*device_id).or_insert_with(|| AddedDevice {
+                    device_id: *device_id,
+                    sponsor: r.author,
+                    at_ms: r.hlc.ms(),
+                    meta: meta.clone(),
+                });
+            }
+        }
+        out.into_values().collect()
+    }
+
+    /// O9 on a q-chain (build note 3e-1): this device has crossed, but the chain it sits on is
+    /// out (level 0, e.g. its author was removed) and nothing else eligible holds its keys: it
+    /// must re-cut at its next password entry ("Post-quantum protection paused").
+    pub fn paused(&self, old: &OldView) -> bool {
+        let Some(c) = self.cut.current() else {
+            return false;
+        };
+        if self.cut.removed_anywhere().contains(&self.me) {
+            return false;
+        }
+        match self.cut.choose(old) {
+            Decision::Recut | Decision::StartFromOld => true,
+            Decision::Move(m) => self.cut.level(old, &c) == 0 && !self.has_keys(&m),
+            Decision::Stay => false,
+        }
+    }
+
+    /// The device a q-chain pairing export adds under the Ed25519 key `dpk` (the joiner finds
+    /// its own id there, as the old chain's joiner finds itself in the export). Unverified: the
+    /// caller then runs [`QSync::join_sponsored`], which checks everything.
+    pub fn export_member(export: &[u8], dpk: &[u8; ED25519_PK_LEN]) -> Result<DeviceId, Error> {
+        let bad = || Error::Malformed("q export");
+        if export.len() > MAX_Q_EXPORT {
+            return Err(bad());
+        }
+        let v = keylet_cbor::decode(export)?;
+        let all = codec::items(&v)?;
+        let recs = all.get(3).ok_or_else(bad)?;
+        for r in codec::items(recs)? {
+            let b = codec::bytes(r)?;
+            let Ok((op, _, _)) = crate::qchain::split_qop(b) else {
+                continue;
+            };
+            if op.kind != OpKind::DeviceAdd.code() {
+                continue;
+            }
+            if let Ok((QBody::Add { device_id, dpk: k, .. }, _)) = QBody::decode(&op)
+                && k == *dpk
+            {
+                return Ok(device_id);
+            }
+        }
+        Err(Error::Malformed("not added to the chain"))
+    }
 }

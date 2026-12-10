@@ -21,7 +21,7 @@ fn wait_for(what: &str, mut f: impl FnMut() -> bool) {
     panic!("timed out waiting for {what}");
 }
 
-const PW: &str = "correct horse";
+pub(super) const PW: &str = "correct horse";
 const URL: &str = "https://sync.test";
 
 struct Seg {
@@ -102,7 +102,7 @@ impl Server {
 }
 
 #[derive(Default)]
-struct Mail(StdMutex<Server>);
+pub(super) struct Mail(StdMutex<Server>);
 
 impl Transport for Mail {
     fn send(&self, q: &HttpRequestRecord) -> Result<HttpResponseRecord, ApiError> {
@@ -110,22 +110,22 @@ impl Transport for Mail {
     }
 }
 
-struct Device {
+pub(super) struct Device {
     _dir: tempfile::TempDir,
-    app: AppState,
+    pub(super) app: AppState,
     hello: Arc<FakeHello>,
     /// Hex id of the vault.
-    vault_id: String,
+    pub(super) vault_id: String,
 }
 
 impl Device {
-    fn files(&self) -> PathBuf {
+    pub(super) fn files(&self) -> PathBuf {
         self.app.0.paths.dir.clone()
     }
 }
 
 /// Device A creates the vault; device B joins it (the pairing's result, without the network).
-fn pair() -> (Device, Device, Arc<Mail>) {
+pub(super) fn pair() -> (Device, Device, Arc<Mail>) {
     let mail = Arc::new(Mail::default());
     let make = || {
         let dir = tempfile::tempdir().unwrap();
@@ -197,7 +197,7 @@ fn round(d: &Device) -> SyncStatus {
     st
 }
 
-fn settle(a: &Device, b: &Device) {
+pub(super) fn settle(a: &Device, b: &Device) {
     for _ in 0..3 {
         round(a);
         round(b);

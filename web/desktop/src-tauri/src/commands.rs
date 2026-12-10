@@ -1,6 +1,7 @@
 //! The Tauri commands of `web/desktop/API.md`. Each is a thin async wrapper over `AppState`; the
 //! work runs on the blocking pool so Argon2 never stalls the UI thread. Arguments are never logged.
 
+use crate::dto::{ChainDevice, ProtectionPreview, ProtectionStatus};
 use crate::dto::{
     DeviceInfo, ExportReport, ExtDevice, Field, GeneratorKind, GeneratorRow, ImportPreview,
     ImportResult, ItemDetail, ItemDraft, ItemHistory, ItemKind, ItemSummary, LockAllOutcome,
@@ -93,6 +94,71 @@ pub async fn recovery_commit(state: State<'_, AppState>) -> ApiResult<()> {
 #[tauri::command]
 pub async fn recovery_cancel(state: State<'_, AppState>) -> ApiResult<()> {
     run(&state, |s| s.recovery_cancel()).await
+}
+
+// ---------------------------------------------------------------- vault protection (ADR 0013 3e)
+
+#[tauri::command]
+pub async fn cutover_status(state: State<'_, AppState>) -> ApiResult<ProtectionStatus> {
+    run(&state, |s| s.cutover_status()).await
+}
+
+#[tauri::command]
+pub async fn chain_devices(state: State<'_, AppState>) -> ApiResult<Vec<ChainDevice>> {
+    run(&state, |s| s.chain_devices()).await
+}
+
+#[tauri::command]
+pub async fn upgrade_preview(state: State<'_, AppState>) -> ApiResult<ProtectionPreview> {
+    run(&state, |s| s.upgrade_preview()).await
+}
+
+/// "Upgrade vault protection" for the confirmed devices (the preview's `invitees`).
+#[tauri::command]
+pub async fn upgrade_start(
+    state: State<'_, AppState>,
+    password: String,
+    confirmed: Vec<String>,
+) -> ApiResult<()> {
+    run(&state, move |s| s.upgrade_start(password, confirmed)).await
+}
+
+#[tauri::command]
+pub async fn reset_preview(state: State<'_, AppState>) -> ApiResult<ProtectionPreview> {
+    run(&state, |s| s.reset_preview()).await
+}
+
+/// "Reset vault keys" for the confirmed devices.
+#[tauri::command]
+pub async fn reset_start(
+    state: State<'_, AppState>,
+    password: String,
+    confirmed: Vec<String>,
+) -> ApiResult<()> {
+    run(&state, move |s| s.reset_start(password, confirmed)).await
+}
+
+/// "Make a new Recovery Kit" for the upgraded vault, step 1 (checks the master password).
+#[tauri::command]
+pub async fn chain_kit_begin(
+    state: State<'_, AppState>,
+    password: String,
+) -> ApiResult<RecoveryKit> {
+    run(&state, move |s| s.chain_kit_begin(password)).await
+}
+
+#[tauri::command]
+pub async fn chain_kit_commit(state: State<'_, AppState>) -> ApiResult<()> {
+    run(&state, |s| s.chain_kit_commit()).await
+}
+
+#[tauri::command]
+pub async fn chain_kit_cancel(state: State<'_, AppState>) -> ApiResult<()> {
+    run(&state, |s| {
+        s.chain_kit_cancel();
+        Ok(())
+    })
+    .await
 }
 
 #[tauri::command]

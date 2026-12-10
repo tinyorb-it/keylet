@@ -159,11 +159,7 @@ impl DeviceInfo {
         Self {
             id: hex(&d.id),
             this_device: d.this_device,
-            status: match d.status {
-                core::DeviceStatusRecord::Active => DeviceStatus::Active,
-                core::DeviceStatusRecord::Removed => DeviceStatus::Removed,
-                core::DeviceStatusRecord::Lost => DeviceStatus::Lost,
-            },
+            status: device_status(d.status),
             trusted: d.trusted,
             name: d.meta.as_ref().map(|m| m.name.clone()),
             platform: d.meta.as_ref().map(|m| m.platform.clone()),
@@ -171,17 +167,33 @@ impl DeviceInfo {
             clock_drift: d.clock_drift,
             equivocation: d.equivocation,
             up_to_date: d.up_to_date,
-            wipe: match d.wipe {
-                core::DeviceWipeRecord::None => WipeInfo::None,
-                core::DeviceWipeRecord::Pending { since_ms } => WipeInfo::Pending {
-                    since_ms: i64::try_from(since_ms).unwrap_or(i64::MAX),
-                },
-                core::DeviceWipeRecord::Reported { at_ms } => WipeInfo::Reported {
-                    at_ms: i64::try_from(at_ms).unwrap_or(i64::MAX),
-                },
-            },
+            wipe: WipeInfo::from_core(d.wipe),
             receives_lock_all: d.receives_lock_all,
         }
+    }
+}
+
+impl WipeInfo {
+    pub fn from_core(w: core::DeviceWipeRecord) -> Self {
+        match w {
+            core::DeviceWipeRecord::None => Self::None,
+            core::DeviceWipeRecord::Pending { since_ms } => Self::Pending {
+                since_ms: ms(since_ms),
+            },
+            core::DeviceWipeRecord::Reported { at_ms } => Self::Reported { at_ms: ms(at_ms) },
+        }
+    }
+}
+
+fn ms(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+fn device_status(s: core::DeviceStatusRecord) -> DeviceStatus {
+    match s {
+        core::DeviceStatusRecord::Active => DeviceStatus::Active,
+        core::DeviceStatusRecord::Removed => DeviceStatus::Removed,
+        core::DeviceStatusRecord::Lost => DeviceStatus::Lost,
     }
 }
 
@@ -945,5 +957,204 @@ mod tests {
         );
         let f: Field = serde_json::from_str("\"notes\"").unwrap();
         assert_eq!(f, Field::Notes);
+    }
+}
+
+// ---------------------------------------------------------------- vault protection (ADR 0013 3e)
+/// Where this device is in the move to post-quantum protection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProtectionPhase {
+    NotStarted,
+    JoinPending,
+    Upgraded,
+    Paused,
+    Removed,
+    Unreadable,
+}
+
+/// A device with 90 days to join the upgrade.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingInvitee {
+    pub device_id: String,
+    /// Unix ms when its 90 days end.
+    pub deadline_ms: i64,
+}
+
+/// A device added by a removed admin-key holder (the O8 detail).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddedDevice {
+    pub device_id: String,
+    pub sponsor: String,
+    pub at_ms: i64,
+    pub name: Option<String>,
+}
+
+/// O8: "Admin key held only by <device>".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AdminKeyWarning {
+    pub removed_holders: Vec<String>,
+    pub added_by_them: Vec<AddedDevice>,
+}
+
+/// `cutover_status`: everything the vault-protection rows show. Device ids are hex.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtectionStatus {
+    pub phase: ProtectionPhase,
+    pub chain_id: Option<String>,
+    pub upgrade_available: bool,
+    pub needs_update: Vec<String>,
+    pub pending: Vec<PendingInvitee>,
+    pub due_for_removal: Vec<String>,
+    pub expired_removed: Vec<String>,
+    pub needs_new_recovery_kit: bool,
+    pub admin_key_warning: Option<AdminKeyWarning>,
+    pub has_admin_key: bool,
+    pub protection_paused: bool,
+    pub has_device_keys: bool,
+}
+
+fn hexes(v: &[Vec<u8>]) -> Vec<String> {
+    v.iter().map(|i| hex(i)).collect()
+}
+
+impl ProtectionStatus {
+    pub fn from_core(s: core::CutoverStatusRecord) -> Self {
+        use core::CutoverPhaseRecord as P;
+        Self {
+            phase: match s.phase {
+                P::NotStarted => ProtectionPhase::NotStarted,
+                P::JoinPending => ProtectionPhase::JoinPending,
+                P::Upgraded => ProtectionPhase::Upgraded,
+                P::Paused => ProtectionPhase::Paused,
+                P::Removed => ProtectionPhase::Removed,
+                P::Unreadable => ProtectionPhase::Unreadable,
+            },
+            chain_id: s.chain_id.as_deref().map(hex),
+            upgrade_available: s.upgrade_available,
+            needs_update: hexes(&s.needs_update),
+            pending: s
+                .pending
+                .iter()
+                .map(|p| PendingInvitee {
+                    device_id: hex(&p.device_id),
+                    deadline_ms: ms(p.deadline_ms),
+                })
+                .collect(),
+            due_for_removal: hexes(&s.due_for_removal),
+            expired_removed: hexes(&s.expired_removed),
+            needs_new_recovery_kit: s.needs_new_recovery_kit,
+            admin_key_warning: s.admin_key_warning.map(|w| AdminKeyWarning {
+                removed_holders: hexes(&w.removed_holders),
+                added_by_them: w
+                    .added_by_them
+                    .into_iter()
+                    .map(|a| AddedDevice {
+                        device_id: hex(&a.device_id),
+                        sponsor: hex(&a.sponsor),
+                        at_ms: ms(a.at_ms),
+                        name: a.meta.map(|m| m.name),
+                    })
+                    .collect(),
+            }),
+            has_admin_key: s.has_admin_key,
+            protection_paused: s.protection_paused,
+            has_device_keys: s.has_device_keys,
+        }
+    }
+}
+
+/// Why "Upgrade vault protection" or "Reset vault keys" can't run now.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ProtectionBlock {
+    AlreadyUpgraded,
+    NotUpgraded,
+    JoinPending,
+    DevicesNeedUpdate,
+    ReadOnly,
+    NoKeys,
+}
+
+/// `upgrade_preview` / `reset_preview`: the device list the owner confirms. Pass `invitees` back
+/// to `upgrade_start` / `reset_start` as `confirmed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProtectionPreview {
+    pub blocked: Option<ProtectionBlock>,
+    pub invitees: Vec<String>,
+    pub must_repair: Vec<String>,
+    pub needs_update: Vec<String>,
+}
+
+impl ProtectionPreview {
+    pub fn from_core(p: core::UpgradePreviewRecord) -> Self {
+        use core::UpgradeBlockRecord as B;
+        Self {
+            blocked: p.blocked.map(|b| match b {
+                B::AlreadyUpgraded => ProtectionBlock::AlreadyUpgraded,
+                B::NotUpgraded => ProtectionBlock::NotUpgraded,
+                B::JoinPending => ProtectionBlock::JoinPending,
+                B::DevicesNeedUpdate => ProtectionBlock::DevicesNeedUpdate,
+                B::ReadOnly => ProtectionBlock::ReadOnly,
+                B::NoKeys => ProtectionBlock::NoKeys,
+            }),
+            invitees: hexes(&p.invitees),
+            must_repair: hexes(&p.must_repair),
+            needs_update: hexes(&p.needs_update),
+        }
+    }
+}
+
+/// Where a device sits relative to this device's chain.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ChainPlace {
+    Here,
+    Elsewhere,
+    Unknown,
+}
+
+/// One row of `chain_devices`, the post-quantum device list (empty before the upgrade).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChainDevice {
+    pub id: String,
+    pub this_device: bool,
+    pub name: Option<String>,
+    pub platform: Option<String>,
+    pub model: Option<String>,
+    pub status: DeviceStatus,
+    /// False: invited, not yet joined.
+    pub joined: bool,
+    pub chain: ChainPlace,
+    pub added_by: Option<String>,
+    pub added_at_ms: Option<i64>,
+    pub wipe: WipeInfo,
+}
+
+impl ChainDevice {
+    pub fn from_core(d: core::ChainDeviceRecord) -> Self {
+        Self {
+            id: hex(&d.id),
+            this_device: d.this_device,
+            name: d.meta.as_ref().map(|m| m.name.clone()),
+            platform: d.meta.as_ref().map(|m| m.platform.clone()),
+            model: d.meta.map(|m| m.model),
+            status: device_status(d.status),
+            joined: d.joined,
+            chain: match d.chain {
+                core::DeviceChainRecord::Here => ChainPlace::Here,
+                core::DeviceChainRecord::Elsewhere { .. } => ChainPlace::Elsewhere,
+                core::DeviceChainRecord::Unknown => ChainPlace::Unknown,
+            },
+            added_by: d.added_by.as_deref().map(hex),
+            added_at_ms: d.added_at_ms.map(ms),
+            wipe: WipeInfo::from_core(d.wipe),
+        }
     }
 }

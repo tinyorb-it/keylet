@@ -8,6 +8,7 @@
 //! - [`session`]: a stream of "lock now" events (screen lock, sleep).
 //! - [`nmhost`]: installs the browser native-messaging manifests.
 //! - [`devkeys`]: this device's keys for a vault (DPAPI blob, Secret Service item, or a 0600 file).
+//! - [`pqkeys`]: this device's post-quantum seeds for a vault (DPAPI blobs, or 0600 files).
 //! - [`quick`]: quick unlock (Windows Hello, DPAPI session, Linux keyring) and its blob format.
 //! - [`win_passkey`]: the Windows 11 passkey plugin. `win_passkey::ctap` (CTAP2 bridge) builds everywhere;
 //!   the COM server and `webauthn.dll` bindings are Windows only.
@@ -17,6 +18,7 @@ pub mod clipboard;
 pub mod devkeys;
 pub mod nmhost;
 pub mod paths;
+pub mod pqkeys;
 pub mod quick;
 pub mod session;
 pub mod win_passkey;
@@ -41,6 +43,9 @@ pub enum Error {
     /// A vault id that is not 32 lowercase hex characters.
     #[error("invalid vault id")]
     InvalidVaultId,
+    /// A key slot that already holds a key; it is never overwritten.
+    #[error("the key slot is already in use")]
+    Occupied,
     #[error("i/o: {0}")]
     Io(#[from] io::Error),
     /// An OS API failed. The text is the OS error, never a secret.

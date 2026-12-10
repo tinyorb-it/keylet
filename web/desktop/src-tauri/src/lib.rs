@@ -29,6 +29,7 @@ pub mod pair;
 pub mod passkeys;
 pub mod placement;
 pub mod plugin;
+pub mod pqkeys;
 pub mod quick;
 pub mod settings;
 pub mod shell;
@@ -256,6 +257,15 @@ pub fn run() {
             commands::recovery_begin,
             commands::recovery_commit,
             commands::recovery_cancel,
+            commands::cutover_status,
+            commands::chain_devices,
+            commands::upgrade_preview,
+            commands::upgrade_start,
+            commands::reset_preview,
+            commands::reset_start,
+            commands::chain_kit_begin,
+            commands::chain_kit_commit,
+            commands::chain_kit_cancel,
             commands::verify_password,
             commands::list,
             commands::search,

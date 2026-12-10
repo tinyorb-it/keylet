@@ -886,6 +886,27 @@ impl UnlockedVault {
         saved
     }
 
+    // ---- history purge (ADR 0010 on the q-chain) ---------------------------------------------
+
+    /// Writes an ADR 0010 `history_purge` on this device's chain under its ASKq (opened with
+    /// the password). The caller checked the password and commits.
+    pub(super) fn q_history_purge(
+        &mut self,
+        password: &str,
+        scope: keylet_sync::PurgeScope,
+    ) -> Result<(), Error> {
+        let c = self.q_admin_with(password)?;
+        let (Some(q), Some(d)) = (self.q.as_mut(), self.qdev.as_ref()) else {
+            return Err(Error::QKeysUnavailable);
+        };
+        let signer = d.signer(self.engine.device_keys());
+        q.history_purge(&c, scope, &signer, engine_ms())?;
+        self.q_dirty = true;
+        self.q_refresh_items();
+        self.rebuild_view();
+        Ok(())
+    }
+
     // ---- password change --------------------------------------------------------------------
 
     /// Re-wraps every chain's local key wraps under a new password (with a password change).

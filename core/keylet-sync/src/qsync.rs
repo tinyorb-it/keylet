@@ -27,7 +27,7 @@ use crate::mailbox::{
     MAX_CONTROLS, MAX_READERS, MAX_SEGMENT, QObject, QSegment, open_segment_v3,
     open_segment_v3_any, seal_segment_v3,
 };
-use crate::op::{OpBody, OpKind};
+use crate::op::{OpBody, OpKind, PurgeScope};
 use crate::qbody::{QBody, RemoveOrigin};
 use crate::qchain::{
     ChainId, GenesisBody, Invitee, QGenesis, QInvite, QKeys, QSlot, kind as qkind, verify_enrolment,
@@ -719,12 +719,46 @@ impl QSync {
         Ok(n)
     }
 
+    /// Writes an ADR 0010 `history_purge` on chain `c` (build note 3e-4): an `All` or `Items`
+    /// floor becomes the record's own HLC, as the old engine's; a `Field` floor must name a write
+    /// no later than the HLC this record gets. Needs the chain's ASKq.
+    pub fn history_purge(
+        &mut self,
+        c: &ChainId,
+        scope: PurgeScope,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<(), Error> {
+        if let PurgeScope::Field { floor, .. } = &scope {
+            let next = Hlc(self.clock.last().0.saturating_add(1)).max(Hlc::from_ms(now_ms));
+            if *floor > (next, self.me) {
+                return Err(Error::Malformed("purge write ahead of this clock"));
+            }
+        }
+        self.write_with(c, &QBody::HistoryPurge { scope }, q_key(c), true, signer, now_ms)?;
+        Ok(())
+    }
+
     /// Signs one body at key `key` (its epoch goes in the op) and adds it.
     fn write_at(
         &mut self,
         c: &ChainId,
         b: &QBody,
         key: KeyId,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<u64, Error> {
+        self.write_with(c, b, key, false, signer, now_ms)
+    }
+
+    /// [`Self::write_at`]; `own_floor` sets an `All`/`Items` purge floor to the record's HLC (a
+    /// new purge; a relayed one keeps its floor).
+    fn write_with(
+        &mut self,
+        c: &ChainId,
+        b: &QBody,
+        key: KeyId,
+        own_floor: bool,
         signer: &QSigner<'_>,
         now_ms: u64,
     ) -> Result<u64, Error> {
@@ -739,6 +773,30 @@ impl QSync {
             .sides
             .get(c)
             .ok_or(Error::Malformed("chain not opened"))?;
+        // ADR 0010 C review fix 3: an `All`/`Items` purge floor is the record's own HLC.
+        let patched;
+        let b = match b {
+            QBody::HistoryPurge {
+                scope: PurgeScope::All { .. },
+            } if own_floor => {
+                patched = QBody::HistoryPurge {
+                    scope: PurgeScope::All { floor: slot.hlc },
+                };
+                &patched
+            }
+            QBody::HistoryPurge {
+                scope: PurgeScope::Items { ids, .. },
+            } if own_floor => {
+                patched = QBody::HistoryPurge {
+                    scope: PurgeScope::Items {
+                        floor: slot.hlc,
+                        ids: ids.clone(),
+                    },
+                };
+                &patched
+            }
+            other => other,
+        };
         let signed = b.sign(&slot, side.ask.as_ref(), signer.keys, signer.pq)?;
         self.cut.ingest(c, &signed)?;
         if !self

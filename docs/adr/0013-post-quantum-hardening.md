@@ -1771,3 +1771,5 @@ Built on `phase-3` after the owner answers above. Everything in O1, O3 and the L
 ### Questions only the owner can answer
 1. **O2 as built.** Confirm the narrower rule: a removed author's list still vouches for known devices and never adds unknown ones. The literal rule fails P1.
 2. **F6.** Accept the insider-phantom split as part of the insider limit, or ask for one of the two options above.
+
+**Owner answers on build note 3g, 2026-12-10:** the narrower O2 rule is confirmed as built (a removed author vouches only for known devices). F6: show unknown invitees in "Finish the upgrade" so the owner can spot and refuse them.

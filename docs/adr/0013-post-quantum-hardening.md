@@ -1441,3 +1441,5 @@ Each limit alone was already a note, but only when it covered *every* wiper. Mix
 1. Accept the P1 split as R1 legacy plus insider? It is a sub-case of N1/R1 legacy as already accepted, now named. Optional design change, not made here: a device could treat an omission as explained when *any* genesis it opened embeds a checked removal of that device, not only the genesis it is judging. That would merge seed 3's split, but not seed 4's, and it needs a review of CU6.
 2. Accept the mixed P7 case (a lost device that crossed early, with one wiper removed by the thief and another left out by a forgery)? Optional design change, not made here: a device relaying *its own* removal into another chain could keep the cutoff at its own sequence there, so its earlier wipe still counts. That changes CU8's cutoff rule and needs the 3f review.
 
+
+**Owner answer, 2026-12-10:** the P1 split (R1 legacy forgery + thief) and the mixed wipe case are accepted as named; the two optional tweaks (CU6 "any opened genesis explains an omission", CU8 relay cutoff) are decided in the 3f review. Build continues with 3e.

@@ -812,7 +812,7 @@ impl World {
             // phantom a thief chain invited, unless an honest list already carried it.
             let t = self.thief.map(id);
             let rep = &self.reps[&d];
-            let unlisted = rep.cut.unlisted_authors(&self.old_view(d));
+            let unlisted = Self::counted_removed(rep, &self.old_view(d));
             if t.is_some_and(|t| unlisted.contains(&t)) && !self.ph_listed {
                 let how = if invitees.contains_key(&id(PH)) {
                     "sealed an invite to"
@@ -1195,12 +1195,20 @@ impl World {
             if self.is_honest(d) && self.chains[c].invited.contains(&PH) {
                 let rep = &self.reps[&d];
                 let a = id(self.chains[c].author);
-                let unlisted = rep.cut.unlisted_authors(&self.old_view(d));
+                let unlisted = Self::counted_removed(rep, &self.old_view(d));
                 if unlisted.contains(&a) {
                     self.note("O2: honest device opened a removed thief's phantom chain");
                 }
             }
         }
+    }
+
+    /// O2 ground truth, computed apart from the rule under test: devices removed or tainted in a
+    /// chain the replica opened, or removed in its own old view (frozen at its crossing).
+    fn counted_removed(rep: &Replica, old: &OldView) -> BTreeSet<DeviceId> {
+        let mut g: BTreeSet<DeviceId> = rep.cut.removals().into_iter().map(|s| s.target).collect();
+        g.extend(rep.cut.old_removed(old));
+        g
     }
 
     fn pw_entry(&mut self, d: Dev) {

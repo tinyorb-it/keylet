@@ -1736,6 +1736,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "frodo-kem"
+version = "0.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8b0e5e1969f9d7cbfb3a2ce3c7e76a42f1b145a14f686160bc6210a494450591"
+dependencies = [
+ "rand_core 0.10.1",
+ "serdect",
+ "sha3 0.11.0",
+ "subtle",
+ "thiserror 2.0.21",
+ "zeroize",
+]
+
+[[package]]
 name = "fs-err"
 version = "3.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2268,7 +2282,7 @@ dependencies = [
  "ml-kem",
  "rand_core 0.10.1",
  "sha2 0.11.1",
- "sha3",
+ "sha3 0.12.0",
  "shake",
  "subtle",
  "turboshake",
@@ -2952,11 +2966,13 @@ dependencies = [
  "argon2",
  "chacha20poly1305",
  "ed25519-dalek",
+ "frodo-kem",
  "getrandom 0.4.3",
  "hkdf",
  "hmac",
  "hpke",
  "ml-dsa",
+ "rand_core 0.10.1",
  "sha2 0.11.1",
  "slh-dsa",
  "subtle",
@@ -3012,6 +3028,7 @@ dependencies = [
  "aes-gcm",
  "getrandom 0.4.3",
  "hkdf",
+ "ml-kem",
  "sha2 0.11.1",
  "thiserror 2.0.21",
  "x25519-dalek",
@@ -3421,7 +3438,7 @@ dependencies = [
  "kem",
  "module-lattice",
  "rand_core 0.10.1",
- "sha3",
+ "sha3 0.12.0",
  "shake",
  "zeroize",
 ]
@@ -5181,6 +5198,16 @@ dependencies = [
  "cfg-if",
  "cpufeatures 0.3.1",
  "digest 0.11.3",
+]
+
+[[package]]
+name = "sha3"
+version = "0.11.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "be176f1a57ce4e3d31c1a166222d9768de5954f811601fb7ca06fc8203905ce1"
+dependencies = [
+ "digest 0.11.3",
+ "keccak",
 ]
 
 [[package]]
@@ -7326,7 +7353,7 @@ checksum = "01576e56599d01d75c5efcd5b30fa5de29e776f5a225e43fbf8c92c7302d4c8b"
 dependencies = [
  "kem",
  "ml-kem",
- "sha3",
+ "sha3 0.12.0",
  "shake",
  "x25519-dalek",
  "zeroize",

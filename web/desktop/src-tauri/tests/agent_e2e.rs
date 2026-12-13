@@ -13,7 +13,7 @@ use interprocess::local_socket::prelude::*;
 use keylet_desktop::dto::ItemDraft;
 use keylet_desktop::shell::NullShell;
 use keylet_desktop::state::{AppState, Paths, Verifier};
-use keylet_ext::{Initiator, Session, StaticKey};
+use keylet_ext::{Initiator, KemKeyPair, Session, StaticKey};
 use keylet_ext_host::store::{b64_decode, b64_encode};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
@@ -206,13 +206,16 @@ fn extension(ns: &str, browser: Arc<Browser>, automated: bool) -> std::thread::J
         if automated {
             write_frame(&mut tx, br#"{"t":"host","v":1,"automation":true}"#);
         }
+        // Session v2, as the extension speaks it (ADR 0013 section 4.2).
         let eph = StaticKey::generate().unwrap();
+        let kem = KemKeyPair::generate().unwrap();
         let n: [u8; 16] = rand();
         write_frame(
             &mut tx,
             &bytes(
-                &json!({"t": "open", "v": 1, "ext_pk": b64_encode(&stat.public()),
-                "eph": b64_encode(&eph.public()), "n": b64_encode(&n)}),
+                &json!({"t": "open", "v": 2, "ext_pk": b64_encode(&stat.public()),
+                "eph": b64_encode(&eph.public()), "n": b64_encode(&n),
+                "kem_pk": b64_encode(&kem.public())}),
             ),
         );
         let o2 = frame_json(&rx);
@@ -222,7 +225,10 @@ fn extension(ns: &str, browser: Arc<Browser>, automated: bool) -> std::thread::J
             .try_into()
             .unwrap();
         let conf = b64_decode(o2["conf"].as_str().unwrap()).unwrap();
-        let session = Initiator::finish(&stat, &eph, &app_pub, &app_eph, &n, &conf).unwrap();
+        let kem_ct = b64_decode(o2["kem_ct"].as_str().unwrap()).unwrap();
+        let session =
+            Initiator::finish_v2(&stat, &eph, &kem, &app_pub, &app_eph, &n, &kem_ct, &conf)
+                .unwrap();
         let mut s = Sealed {
             session,
             rx,

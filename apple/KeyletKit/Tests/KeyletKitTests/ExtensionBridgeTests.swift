@@ -3,11 +3,14 @@ import Foundation
 import Testing
 @testable import KeyletKit
 
-// MARK: - A tiny initiator (ADR 0006 §2-§3), written against CryptoKit only
+// MARK: - A tiny initiator (ADR 0006 §2-§3, ADR 0013 §4.2), written against CryptoKit only
 
 /// The extension's side of the handshake and the sealed channel. It does not use the Rust core, so it
-/// doubles as an independent cross-check of `keylet-ext`.
+/// doubles as an independent cross-check of `keylet-ext` (CryptoKit's own X25519 and ML-KEM-768).
 final class TestInitiator {
+    /// The `open` version this stand-in speaks: 2 as the current extension, 1 as one that has not updated.
+    var version = 2
+    private(set) var kem: MLKEM768.PrivateKey?
     let staticKey: Curve25519.KeyAgreement.PrivateKey
     var pub: Data { staticKey.publicKey.rawRepresentation }
     private(set) var appPub = Data()
@@ -62,36 +65,64 @@ final class TestInitiator {
 
     // Session
 
-    func openMessage() -> Data {
+    func openValue() -> [String: Any] {
         ephemeral = Curve25519.KeyAgreement.PrivateKey()
         nonce = Self.random(16)
-        return Self.json([
-            "t": "open", "v": 1, "ext_pk": Self.b64(pub), "eph": Self.b64(ephemeral.publicKey.rawRepresentation),
+        var m: [String: Any] = [
+            "t": "open", "v": version, "ext_pk": Self.b64(pub), "eph": Self.b64(ephemeral.publicKey.rawRepresentation),
             "n": Self.b64(nonce),
-        ])
+        ]
+        if version == 2 {
+            let k = try! MLKEM768.PrivateKey()
+            kem = k
+            m["kem_pk"] = Self.b64(k.publicKey.rawRepresentation)
+        }
+        return m
     }
 
-    /// Derives the keys from the app's `open2` and checks its confirmation.
+    func openMessage() -> Data { Self.json(openValue()) }
+
+    struct HandshakeFailed: Error {}
+
+    /// Derives the keys from the app's `open2` and checks its confirmation. A v2 initiator never falls
+    /// back: an `open2` without `kem_ct` fails.
     func finishOpen(open2: [String: Any]) throws {
         let aE = Self.unb64(open2["eph"] as! String)
         let aEKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: aE)
         let aSKey = try Curve25519.KeyAgreement.PublicKey(rawRepresentation: appPub)
-        let ikm = Self.raw(try ephemeral.sharedSecretFromKeyAgreement(with: aEKey))
+        var ikm = Self.raw(try ephemeral.sharedSecretFromKeyAgreement(with: aEKey))
             + Self.raw(try ephemeral.sharedSecretFromKeyAgreement(with: aSKey))
             + Self.raw(try staticKey.sharedSecretFromKeyAgreement(with: aEKey))
+        var kemPk = Data()
+        var kemCt = Data()
+        if version == 2 {
+            guard let s = open2["kem_ct"] as? String, let kem else { throw HandshakeFailed() }
+            kemCt = Self.unb64(s)
+            guard kemCt.count == 1088 else { throw HandshakeFailed() }
+            kemPk = kem.publicKey.rawRepresentation
+            ikm += try kem.decapsulate(kemCt).withUnsafeBytes { Data($0) }
+        } else {
+            #expect(open2["kem_ct"] == nil)
+        }
         (kE2A, kA2E) = Self.keys(
-            ikm: ikm, extPub: pub, appPub: appPub, ephPub: ephemeral.publicKey.rawRepresentation, appEph: aE, n: nonce)
+            ikm: ikm, extPub: pub, appPub: appPub, ephPub: ephemeral.publicKey.rawRepresentation, appEph: aE, n: nonce,
+            version: version, kemPk: kemPk, kemCt: kemCt)
         sendCounter = 0
         recvCounter = 0
         // conf is the app's counter 0 over the empty plaintext.
-        let conf = try Self.open(Self.unb64(open2["conf"] as! String), key: kA2E, counter: 0, dir: 2)
-        #expect(conf.isEmpty)
+        let conf = try Self.open(
+            Self.unb64(open2["conf"] as! String), key: kA2E, counter: 0, dir: 2, version: version)
+        guard conf.isEmpty else { throw HandshakeFailed() }
         recvCounter = 1
     }
 
-    static func keys(ikm: Data, extPub: Data, appPub: Data, ephPub: Data, appEph: Data, n: Data) -> (SymmetricKey, SymmetricKey) {
-        let th = Data(SHA256.hash(data: Data("keylet/v1/ext/session".utf8) + extPub + appPub + ephPub + appEph + n))
-        let okm = SharedVectorTests.hkdf(ikm: ikm, salt: th, info: Data("keylet/v1/ext/keys".utf8), count: 64)
+    static func keys(
+        ikm: Data, extPub: Data, appPub: Data, ephPub: Data, appEph: Data, n: Data, version: Int = 1,
+        kemPk: Data = Data(), kemCt: Data = Data()
+    ) -> (SymmetricKey, SymmetricKey) {
+        let th = Data(SHA256.hash(
+            data: Data("keylet/v\(version)/ext/session".utf8) + extPub + appPub + ephPub + appEph + n + kemPk + kemCt))
+        let okm = SharedVectorTests.hkdf(ikm: ikm, salt: th, info: Data("keylet/v\(version)/ext/keys".utf8), count: 64)
         return (SymmetricKey(data: okm.prefix(32)), SymmetricKey(data: okm.suffix(32)))
     }
 
@@ -101,22 +132,22 @@ final class TestInitiator {
         return try AES.GCM.Nonce(data: d)
     }
 
-    static func aad(dir: UInt8) -> Data { Data("keylet/v1/ext/m".utf8) + Data([dir]) }
+    static func aad(dir: UInt8, version: Int = 1) -> Data { Data("keylet/v\(version)/ext/m".utf8) + Data([dir]) }
 
-    static func seal(_ pt: Data, key: SymmetricKey, counter: UInt64, dir: UInt8) throws -> Data {
-        let box = try AES.GCM.seal(pt, using: key, nonce: nonce(counter), authenticating: aad(dir: dir))
+    static func seal(_ pt: Data, key: SymmetricKey, counter: UInt64, dir: UInt8, version: Int = 1) throws -> Data {
+        let box = try AES.GCM.seal(pt, using: key, nonce: nonce(counter), authenticating: aad(dir: dir, version: version))
         return box.ciphertext + box.tag
     }
 
-    static func open(_ ct: Data, key: SymmetricKey, counter: UInt64, dir: UInt8) throws -> Data {
+    static func open(_ ct: Data, key: SymmetricKey, counter: UInt64, dir: UInt8, version: Int = 1) throws -> Data {
         let box = try AES.GCM.SealedBox(
             nonce: nonce(counter), ciphertext: ct.dropLast(16), tag: ct.suffix(16))
-        return try AES.GCM.open(box, using: key, authenticating: aad(dir: dir))
+        return try AES.GCM.open(box, using: key, authenticating: aad(dir: dir, version: version))
     }
 
     /// A sealed `m` frame carrying `obj`, advancing the e2a counter.
     func frame(_ obj: [String: Any]) throws -> Data {
-        let ct = try Self.seal(Self.json(obj), key: kE2A, counter: sendCounter, dir: 1)
+        let ct = try Self.seal(Self.json(obj), key: kE2A, counter: sendCounter, dir: 1, version: version)
         sendCounter += 1
         return Self.json(["t": "m", "d": Self.b64(ct)])
     }
@@ -125,7 +156,8 @@ final class TestInitiator {
     func unframe(_ data: Data) throws -> [String: Any] {
         let m = try JSONSerialization.jsonObject(with: data) as! [String: Any]
         #expect(m["t"] as? String == "m")
-        let pt = try Self.open(Self.unb64(m["d"] as! String), key: kA2E, counter: recvCounter, dir: 2)
+        let pt = try Self.open(
+            Self.unb64(m["d"] as! String), key: kA2E, counter: recvCounter, dir: 2, version: version)
         recvCounter += 1
         return try JSONSerialization.jsonObject(with: pt) as! [String: Any]
     }
@@ -352,6 +384,150 @@ final class Client {
             #expect(try TestInitiator.seal(pt, key: key, counter: counter, dir: e2a ? 1 : 2) == ct)
             #expect(try TestInitiator.open(ct, key: key, counter: counter, dir: e2a ? 1 : 2) == pt)
         }
+    }
+
+    /// ADR 0013 §4.2: the v2 vector (written by keylet-ext), reproduced with CryptoKit's own
+    /// X25519 and ML-KEM-768.
+    @Test func sharedVectorV2MatchesCryptoKit() throws {
+        let v = try SharedVectorTests.load("ext-channel-v2.json")
+        func hex(_ k: String) -> Data { SharedVectorTests.hex(v[k] as! String) }
+        let aS = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: hex("a_s"))
+        let eS = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: hex("e_s"))
+        let aE = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: hex("a_e"))
+        let eE = try Curve25519.KeyAgreement.PrivateKey(rawRepresentation: hex("e_e"))
+        let kem = try MLKEM768.PrivateKey(seedRepresentation: hex("kem_seed"), publicKey: nil)
+        #expect(kem.publicKey.rawRepresentation == hex("kem_pk"))
+        let ss = try kem.decapsulate(hex("kem_ct")).withUnsafeBytes { Data($0) }
+        #expect(ss == hex("ss_mlkem"))
+        let ikm = TestInitiator.raw(try eE.sharedSecretFromKeyAgreement(with: aE.publicKey))
+            + TestInitiator.raw(try eE.sharedSecretFromKeyAgreement(with: aS.publicKey))
+            + TestInitiator.raw(try eS.sharedSecretFromKeyAgreement(with: aE.publicKey)) + ss
+        let th = Data(SHA256.hash(data: Data("keylet/v2/ext/session".utf8) + hex("E_s") + hex("A_s") + hex("E_e")
+            + hex("A_e") + hex("n") + hex("kem_pk") + hex("kem_ct")))
+        #expect(th == hex("th"))
+        let (kE2A, kA2E) = TestInitiator.keys(
+            ikm: ikm, extPub: hex("E_s"), appPub: hex("A_s"), ephPub: hex("E_e"), appEph: hex("A_e"), n: hex("n"),
+            version: 2, kemPk: hex("kem_pk"), kemCt: hex("kem_ct"))
+        #expect(kE2A.withUnsafeBytes { Data($0) } == hex("k_e2a"))
+        #expect(kA2E.withUnsafeBytes { Data($0) } == hex("k_a2e"))
+        #expect(try TestInitiator.seal(Data(), key: kA2E, counter: 0, dir: 2, version: 2) == hex("conf"))
+        for f in v["frames"] as! [[String: Any]] {
+            let e2a = f["dir"] as? String == "e2a"
+            let key = e2a ? kE2A : kA2E
+            let counter = UInt64(f["counter"] as! Int)
+            let pt = SharedVectorTests.hex(f["plaintext"] as! String)
+            let ct = SharedVectorTests.hex(f["ciphertext"] as! String)
+            #expect(try TestInitiator.seal(pt, key: key, counter: counter, dir: e2a ? 1 : 2, version: 2) == ct)
+        }
+    }
+
+    // Session versions (ADR 0013 §4.2)
+
+    @Test func v2OpenCarriesKemCtAndWorks() async throws {
+        let rig = try await Rig()
+        let ini = try await rig.pairedBrowser()
+        #expect(ini.version == 2)
+        let sink = TestSink()
+        let id = await rig.core.connect(sink)
+        await rig.core.receive(id, frame: ini.openMessage())
+        let o2 = try #require(sink.nextJSON())
+        #expect(TestInitiator.unb64(try #require(o2["kem_ct"] as? String)).count == 1088)
+        try ini.finishOpen(open2: o2)
+        let c = Client(rig: rig, ini: ini, sink: sink, id: id)
+        #expect(try await c.call("status")["ok"] as? Bool == true)
+    }
+
+    @Test func v1StillWorksWhileAccepted() async throws {
+        #expect(extVersionAccepted(v: 1), "remove this test with the v1 window")
+        let rig = try await Rig()
+        let ini = try await rig.pairedBrowser()
+        ini.version = 1
+        let c = try await rig.session(ini)
+        #expect(try await c.call("status")["ok"] as? Bool == true)
+    }
+
+    @Test func v1IsRefusedOnceTheWindowCloses() async throws {
+        let rig = try await Rig()
+        await rig.core.refuseV1Now()
+        let ini = try await rig.pairedBrowser()
+        ini.version = 1
+        let sink = TestSink()
+        let id = await rig.core.connect(sink)
+        await rig.core.receive(id, frame: ini.openMessage())
+        #expect(sink.closed)
+        #expect(sink.next() == nil)
+        ini.version = 2
+        let c = try await rig.session(ini)
+        #expect(try await c.call("status")["ok"] as? Bool == true)
+    }
+
+    @Test func malformedOpenVersionsClose() async throws {
+        let rig = try await Rig()
+        let ini = try await rig.pairedBrowser()
+        let kemPk = TestInitiator.b64(try MLKEM768.PrivateKey().publicKey.rawRepresentation)
+        var cases: [[String: Any]] = []
+        ini.version = 1
+        var m = ini.openValue()
+        m["kem_pk"] = kemPk
+        cases.append(m)
+        ini.version = 2
+        m = ini.openValue()
+        m["kem_pk"] = nil
+        cases.append(m)
+        for len in [1183, 1185, 0] {
+            m = ini.openValue()
+            m["kem_pk"] = TestInitiator.b64(Data(repeating: 7, count: len))
+            cases.append(m)
+        }
+        for v: Any in [0, 3, "2", true, 2.5] {
+            m = ini.openValue()
+            m["v"] = v
+            cases.append(m)
+        }
+        // First coefficient 0xFFF >= q: fails the FIPS 203 check in the core.
+        m = ini.openValue()
+        var bad = TestInitiator.unb64(m["kem_pk"] as! String)
+        bad[0] = 0xff
+        bad[1] |= 0x0f
+        m["kem_pk"] = TestInitiator.b64(bad)
+        cases.append(m)
+        for m in cases {
+            let sink = TestSink()
+            let id = await rig.core.connect(sink)
+            await rig.core.receive(id, frame: TestInitiator.json(m))
+            #expect(sink.closed, "\(m["v"] ?? "nil")")
+            #expect(sink.next() == nil)
+        }
+    }
+
+    @Test func v2DowngradeAndTamperFailAtTheExtension() async throws {
+        let rig = try await Rig()
+        let ini = try await rig.pairedBrowser()
+        func open2(_ m: [String: Any]) async throws -> [String: Any] {
+            let sink = TestSink()
+            let id = await rig.core.connect(sink)
+            await rig.core.receive(id, frame: TestInitiator.json(m))
+            return try #require(sink.nextJSON())
+        }
+        // open2 without kem_ct.
+        var o2 = try await open2(ini.openValue())
+        o2["kem_ct"] = nil
+        #expect(throws: (any Error).self) { try ini.finishOpen(open2: o2) }
+        // kem_pk stripped and the open relabelled v1: the v1 conf fails under v2 keys, whatever kem_ct.
+        var m = ini.openValue()
+        let kemPk = try MLKEM768.PublicKey(rawRepresentation: TestInitiator.unb64(m["kem_pk"] as! String))
+        m["kem_pk"] = nil
+        m["v"] = 1
+        o2 = try await open2(m)
+        #expect(o2["kem_ct"] == nil)
+        o2["kem_ct"] = TestInitiator.b64(try kemPk.encapsulate().encapsulated)
+        #expect(throws: (any Error).self) { try ini.finishOpen(open2: o2) }
+        // A flipped bit in kem_ct.
+        o2 = try await open2(ini.openValue())
+        var ct = TestInitiator.unb64(o2["kem_ct"] as! String)
+        ct[17] ^= 1
+        o2["kem_ct"] = TestInitiator.b64(ct)
+        #expect(throws: (any Error).self) { try ini.finishOpen(open2: o2) }
     }
 
     @Test func sasFormat() {

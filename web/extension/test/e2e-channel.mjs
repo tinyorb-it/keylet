@@ -115,7 +115,8 @@ const staticKey = await loadStaticKey(await memoryStore(testSeed("keylet-e2e-pai
 {
   const w = new Host();
   if (!existsSync(keyFile)) {
-    w.send({ t: "open", v: 1, ext_pk: b64u(staticKey.publicRaw), eph: b64u(x25519Pub(testSeed("warmup"))), n: b64u(new Uint8Array(16)) });
+    // A v2 open (ADR 0013 section 4.2); A_s is not known yet, so the reply is not checked.
+    w.send((await beginHandshake(staticKey, new Uint8Array(32))).message);
     await w.next(1500);
   }
   w.close();

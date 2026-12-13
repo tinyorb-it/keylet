@@ -2,7 +2,9 @@
 
 use crate::core::format_sas;
 use crate::*;
-use keylet_ext::{Initiator, Session, StaticKey, pair_sas};
+use keylet_ext::{
+    Initiator, KEM_CT_LEN, KEM_PK_LEN, KemKeyPair, Responder, Session, StaticKey, pair_sas,
+};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
@@ -487,6 +489,10 @@ struct Ini {
     app_pub: [u8; 32],
     n_a: [u8; 16],
     session: Option<Session>,
+    /// The `open` version this stand-in speaks: 2 as the current extension, 1 as one that
+    /// has not updated.
+    v: u8,
+    kem: Option<KemKeyPair>,
 }
 
 impl Ini {
@@ -499,6 +505,8 @@ impl Ini {
             app_pub: [0; 32],
             n_a: [0; 16],
             session: None,
+            v: 2,
+            kem: None,
         }
     }
     fn public(&self) -> [u8; 32] {
@@ -513,16 +521,43 @@ impl Ini {
         self.app_pub = unb64(p2["app_pk"].as_str().unwrap()).try_into().unwrap();
         self.n_a = unb64(p2["n_a"].as_str().unwrap()).try_into().unwrap();
     }
-    fn open_message(&mut self) -> Vec<u8> {
+    fn open_value(&mut self) -> Value {
         self.eph = StaticKey::generate().unwrap();
         self.n = rand();
-        bytes_of(&json!({"t": "open", "v": 1, "ext_pk": b64(&self.public()),
-            "eph": b64(&self.eph.public()), "n": b64(&self.n)}))
+        let mut m = json!({"t": "open", "v": self.v, "ext_pk": b64(&self.public()),
+            "eph": b64(&self.eph.public()), "n": b64(&self.n)});
+        if self.v == 2 {
+            let kem = KemKeyPair::generate().unwrap();
+            m["kem_pk"] = json!(b64(&kem.public()));
+            self.kem = Some(kem);
+        }
+        m
     }
-    fn finish_open(&mut self, open2: &Value) {
+    fn open_message(&mut self) -> Vec<u8> {
+        let m = self.open_value();
+        bytes_of(&m)
+    }
+    fn try_finish_open(&mut self, open2: &Value) -> Result<Session, keylet_ext::Error> {
         let app_eph: [u8; 32] = unb64(open2["eph"].as_str().unwrap()).try_into().unwrap();
         let conf = unb64(open2["conf"].as_str().unwrap());
-        self.session = Some(
+        if self.v == 2 {
+            // A v2 extension never falls back: no kem_ct is a failed handshake.
+            let kem_ct = open2["kem_ct"]
+                .as_str()
+                .map(unb64)
+                .ok_or(keylet_ext::Error::Kem)?;
+            Initiator::finish_v2(
+                &self.stat,
+                &self.eph,
+                self.kem.as_ref().unwrap(),
+                &self.app_pub,
+                &app_eph,
+                &self.n,
+                &kem_ct,
+                &conf,
+            )
+        } else {
+            assert!(open2.get("kem_ct").is_none());
             Initiator::finish(
                 &self.stat,
                 &self.eph,
@@ -531,8 +566,13 @@ impl Ini {
                 &self.n,
                 &conf,
             )
-            .expect("the app's confirmation authenticates"),
-        );
+        }
+    }
+    fn finish_open(&mut self, open2: &Value) {
+        let s = self
+            .try_finish_open(open2)
+            .expect("the app's confirmation authenticates");
+        self.session = Some(s);
     }
     fn frame(&mut self, obj: &Value) -> Vec<u8> {
         let ct = self.session.as_mut().unwrap().seal(&bytes_of(obj)).unwrap();
@@ -912,6 +952,157 @@ async fn protocol_violations_close() {
     let m = c.ini.open_message();
     rig.core.receive(c.id, &m).await;
     assert!(c.sink.closed());
+}
+
+// ---- ADR 0013 section 4.2: open v2, and v1 for one release cycle -------------------------
+
+#[tokio::test]
+async fn v2_open_carries_kem_ct_and_works() {
+    let rig = Rig::new(true);
+    let mut ini = rig.paired_browser("Yab").await;
+    assert_eq!(ini.v, 2);
+    let sink = Arc::new(TestSink::default());
+    let id = rig.core.connect(sink.clone());
+    let m = ini.open_message();
+    rig.core.receive(id, &m).await;
+    let o2 = sink.next_json().unwrap();
+    assert_eq!(o2["t"], "open2");
+    assert_eq!(unb64(o2["kem_ct"].as_str().unwrap()).len(), KEM_CT_LEN);
+    ini.finish_open(&o2);
+    let mut c = Client {
+        core: rig.core.clone(),
+        ini,
+        sink,
+        id,
+        counter: 0,
+    };
+    let r = c.call("status", json!({})).await;
+    assert_eq!(r["ok"], true);
+}
+
+#[tokio::test]
+#[allow(clippy::assertions_on_constants)]
+async fn v1_still_works_while_accepted() {
+    assert!(
+        keylet_ext::V1_ACCEPTED,
+        "remove this test with the v1 window"
+    );
+    let rig = Rig::new(true);
+    let mut ini = rig.paired_browser("Yab").await;
+    ini.v = 1;
+    let mut c = rig.session(ini).await;
+    assert_eq!(c.call("status", json!({})).await["ok"], true);
+}
+
+#[tokio::test]
+async fn v1_is_refused_once_the_window_closes() {
+    let rig = Rig::new(true);
+    rig.core.refuse_v1();
+    let mut ini = rig.paired_browser("Yab").await;
+    ini.v = 1;
+    let sink = rig.raw(&ini.open_message()).await;
+    assert!(sink.closed());
+    assert!(sink.next().is_none(), "no open2, no unpaired");
+    // v2 is unaffected.
+    ini.v = 2;
+    let mut c = rig.session(ini).await;
+    assert_eq!(c.call("status", json!({})).await["ok"], true);
+}
+
+#[tokio::test]
+async fn malformed_open_versions_close() {
+    let rig = Rig::new(true);
+    let mut ini = rig.paired_browser("Yab").await;
+    let kem_pk = b64(&KemKeyPair::generate().unwrap().public());
+    let mut cases: Vec<Value> = Vec::new();
+    // v1 with kem_pk; v2 without; v2 with kem_pk one byte short or long; unknown versions.
+    ini.v = 1;
+    let mut m = ini.open_value();
+    m["kem_pk"] = json!(kem_pk);
+    cases.push(m);
+    ini.v = 2;
+    let mut m = ini.open_value();
+    m.as_object_mut().unwrap().remove("kem_pk");
+    cases.push(m);
+    for len in [KEM_PK_LEN - 1, KEM_PK_LEN + 1, 0] {
+        let mut m = ini.open_value();
+        m["kem_pk"] = json!(b64(&vec![7u8; len]));
+        cases.push(m);
+    }
+    for v in [json!(0), json!(3), json!("2"), Value::Null] {
+        let mut m = ini.open_value();
+        m["v"] = v;
+        cases.push(m);
+    }
+    // A kem_pk that fails the FIPS 203 modulus check (first coefficient 0xFFF >= q).
+    let mut m = ini.open_value();
+    let mut bad = KemKeyPair::generate().unwrap().public();
+    bad[0] = 0xff;
+    bad[1] |= 0x0f;
+    m["kem_pk"] = json!(b64(&bad));
+    cases.push(m);
+    for m in cases {
+        let sink = rig.raw(&bytes_of(&m)).await;
+        assert!(sink.closed(), "{m}");
+        assert!(sink.next().is_none(), "{m}");
+    }
+}
+
+#[tokio::test]
+async fn v2_downgrade_and_tamper_fail_at_the_extension() {
+    let rig = Rig::new(true);
+    let mut ini = rig.paired_browser("Yab").await;
+
+    // Downgrade: the open2 loses kem_ct (an app or a man in the middle answering v1).
+    let sink = rig.raw(&ini.open_message()).await;
+    let mut o2 = sink.next_json().unwrap();
+    o2.as_object_mut().unwrap().remove("kem_ct");
+    assert_eq!(ini.try_finish_open(&o2).err(), Some(keylet_ext::Error::Kem));
+
+    // Stripping kem_pk on the way in gets a v1 open2 only if the open is also relabelled v1;
+    // its conf then fails under the extension's v2 keys, whatever kem_ct is added.
+    let mut m = ini.open_value();
+    m.as_object_mut().unwrap().remove("kem_pk");
+    m["v"] = json!(1);
+    let sink = rig.raw(&bytes_of(&m)).await;
+    let mut o2 = sink.next_json().unwrap();
+    assert!(o2.get("kem_ct").is_none());
+    let other = Responder::open_v2(
+        &StaticKey::generate().unwrap(),
+        &ini.public(),
+        &ini.eph.public(),
+        &ini.n,
+        &ini.kem.as_ref().unwrap().public(),
+    )
+    .unwrap();
+    o2["kem_ct"] = json!(b64(&other.kem_ct));
+    assert_eq!(
+        ini.try_finish_open(&o2).err(),
+        Some(keylet_ext::Error::Authentication)
+    );
+
+    // A flipped bit in kem_ct.
+    let sink = rig.raw(&ini.open_message()).await;
+    let mut o2 = sink.next_json().unwrap();
+    let mut ct = unb64(o2["kem_ct"].as_str().unwrap());
+    ct[17] ^= 1;
+    o2["kem_ct"] = json!(b64(&ct));
+    assert_eq!(
+        ini.try_finish_open(&o2).err(),
+        Some(keylet_ext::Error::Authentication)
+    );
+
+    // kem_pk changed on the way in (rho, so it still passes the modulus check).
+    let mut m = ini.open_value();
+    let mut pk = unb64(m["kem_pk"].as_str().unwrap());
+    pk[KEM_PK_LEN - 1] ^= 1;
+    m["kem_pk"] = json!(b64(&pk));
+    let sink = rig.raw(&bytes_of(&m)).await;
+    let o2 = sink.next_json().unwrap();
+    assert_eq!(
+        ini.try_finish_open(&o2).err(),
+        Some(keylet_ext::Error::Authentication)
+    );
 }
 
 #[tokio::test]

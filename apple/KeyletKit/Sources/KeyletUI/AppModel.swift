@@ -2067,6 +2067,24 @@ extension AppModel {
         return true
     }
 
+    /// ADR 0013 F6: the answer to "Unknown device in this upgrade": `join` is "Continue", false "Don't join".
+    /// True on success.
+    public func answerUnknownInvitees(join: Bool) async -> Bool {
+        guard !isWorking, let chain = protection?.unknownInvitees?.chainID else { return false }
+        errorMessage = nil
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await service.answerUnknownInvitees(chainID: chain, join: join)
+        } catch {
+            handle(error)
+            return false
+        }
+        await refreshProtection()
+        Task { await syncNow() }
+        return true
+    }
+
     /// ADR 0013 3g (O1): "Not now" on the previous-password prompt; it comes back at the next password unlock.
     public func dismissEarlierPassword() { earlierPasswordDismissed = true }
 

@@ -400,6 +400,12 @@ public actor VaultService {
         }
     }
 
+    /// ADR 0013 F6: the answer to "Unknown device in this upgrade" for `chainID`: `join` ("Continue") or not
+    /// ("Don't join", for good on this device). No password.
+    public func answerUnknownInvitees(chainID: Data, join: Bool) throws {
+        try refusing { try $0.answerUnknownInvitees(chainId: chainID, join: join) }
+    }
+
     /// The post-quantum device list (empty before the upgrade).
     public func chainDevices() throws -> [ChainDevice] {
         try call { try $0.chainDevices().map(ChainDevice.init) }

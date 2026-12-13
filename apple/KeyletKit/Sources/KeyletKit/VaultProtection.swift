@@ -46,6 +46,32 @@ public struct VaultProtection: Equatable, Sendable {
         }
     }
 
+    /// ADR 0013 F6: a device the upgrade invites that this device doesn't know.
+    public struct UnknownInvitee: Equatable, Sendable {
+        public let deviceID: Data
+        public let name: String?
+        /// The device that added or invited it.
+        public let addedBy: Data
+        public let addedByName: String?
+        public init(deviceID: Data, name: String?, addedBy: Data, addedByName: String?) {
+            self.deviceID = deviceID
+            self.name = name
+            self.addedBy = addedBy
+            self.addedByName = addedByName
+        }
+    }
+
+    /// ADR 0013 F6: "Unknown device in this upgrade": the upgrade (chain) this device would join and the devices
+    /// it invites that this device doesn't know.
+    public struct UnknownInvitees: Equatable, Sendable {
+        public let chainID: Data
+        public let devices: [UnknownInvitee]
+        public init(chainID: Data, devices: [UnknownInvitee]) {
+            self.chainID = chainID
+            self.devices = devices
+        }
+    }
+
     public var phase: Phase
     public var upgradeAvailable: Bool
     public var needsUpdate: [Data]
@@ -62,13 +88,15 @@ public struct VaultProtection: Equatable, Sendable {
     /// ADR 0013 3g (O1): upgrade invites (chain ids) the current master password didn't open: ask once for the
     /// master password used before.
     public var earlierPasswordInvites: [Data]
+    /// ADR 0013 F6: answer with "Continue" or "Don't join" before this device joins.
+    public var unknownInvitees: UnknownInvitees?
 
     public init(
         phase: Phase = .notStarted, upgradeAvailable: Bool = false, needsUpdate: [Data] = [],
         pending: [Pending] = [], dueForRemoval: [Data] = [], expiredRemoved: [Data] = [],
         needsNewRecoveryKit: Bool = false, adminKeyWarning: AdminKeyWarning? = nil,
         hasAdminKey: Bool = false, paused: Bool = false, hasDeviceKeys: Bool = true,
-        earlierPasswordInvites: [Data] = []
+        earlierPasswordInvites: [Data] = [], unknownInvitees: UnknownInvitees? = nil
     ) {
         self.phase = phase
         self.upgradeAvailable = upgradeAvailable
@@ -82,6 +110,7 @@ public struct VaultProtection: Equatable, Sendable {
         self.paused = paused
         self.hasDeviceKeys = hasDeviceKeys
         self.earlierPasswordInvites = earlierPasswordInvites
+        self.unknownInvitees = unknownInvitees
     }
 
     init(_ r: CutoverStatusRecord) {
@@ -107,7 +136,16 @@ public struct VaultProtection: Equatable, Sendable {
                     })
             },
             hasAdminKey: r.hasAdminKey, paused: r.protectionPaused, hasDeviceKeys: r.hasDeviceKeys,
-            earlierPasswordInvites: r.earlierPasswordInvites)
+            earlierPasswordInvites: r.earlierPasswordInvites,
+            unknownInvitees: r.unknownInvitees.map { q in
+                UnknownInvitees(
+                    chainID: q.chainId,
+                    devices: q.devices.map {
+                        UnknownInvitee(
+                            deviceID: $0.deviceId, name: $0.meta?.name, addedBy: $0.addedBy,
+                            addedByName: $0.addedByMeta?.name)
+                    })
+            })
     }
 
     /// The vault is on a post-quantum chain (or paused on one), so "Reset vault keys" applies.
@@ -214,6 +252,22 @@ public enum VaultProtectionText {
     public static let changeAfterRemoveDetail = "You removed a device. If it may know your master password, change it now: the new password reaches every remaining device."
     public static let changeAfterRemoveAction = "Change…"
     public static let notNow = "Not now"
+    /// F6: the upgrade this device would join invites a device it doesn't know.
+    public static let unknownTitle = "Unknown device in this upgrade"
+    public static let unknownDetail = "This upgrade invites a device this device doesn't know. Join only if you recognise it."
+    public static let unknownAction = "Review…"
+    public static let unknownContinue = "Continue"
+    public static let unknownDontJoin = "Don't join"
+    public static let unknownJoined = "This device joined the upgrade."
+    public static let unknownRefused = "This device didn't join that upgrade. If you don't recognise the device, change your master password and reset vault keys."
+    /// "Added by <name>".
+    public static func unknownAddedBy(_ d: VaultProtection.UnknownInvitee) -> String {
+        "Added by " + (d.addedByName ?? "an unnamed device")
+    }
+    /// The device's name, or a stand-in.
+    public static func unknownName(_ d: VaultProtection.UnknownInvitee) -> String {
+        d.name ?? "Unnamed device"
+    }
 
     /// A device's name, or a stand-in.
     public static func name(_ id: Data, in names: [Data: String]) -> String {

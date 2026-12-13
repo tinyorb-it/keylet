@@ -242,12 +242,22 @@ struct VaultProtectionPanel: View {
     @State private var kit: RecoveryKitRequest?
     @State private var kitAfterFlow = false
     @State private var askingEarlier = false
+    @State private var reviewingUnknown = false
     @State private var changingPassword = false
 
     var body: some View {
         VaultProtectionNotices(model: model, perform: perform, warningsOnly: warningsOnly)
             .sheet(isPresented: $askingEarlier) {
                 EarlierPasswordSheet(model: model) { askingEarlier = false }
+                    .tint(KeyletTokens.Colors.lining)
+                    #if os(iOS)
+                    .privacyCover()
+                    #else
+                    .frame(minWidth: 420, minHeight: 360)
+                    #endif
+            }
+            .sheet(isPresented: $reviewingUnknown) {
+                UnknownInviteesSheet(model: model) { reviewingUnknown = false }
                     .tint(KeyletTokens.Colors.lining)
                     #if os(iOS)
                     .privacyCover()
@@ -285,6 +295,7 @@ struct VaultProtectionPanel: View {
             }
             .onChange(of: model.sessionID) {
                 mode = nil; kit = nil; kitAfterFlow = false; askingEarlier = false; changingPassword = false
+                reviewingUnknown = false
             }
     }
 
@@ -304,6 +315,7 @@ struct VaultProtectionPanel: View {
             changingPassword = true
             #endif
         case .dismissPasswordChange: model.dismissPasswordChangeSuggestion()
+        case .unknownInvitees: reviewingUnknown = true
         }
     }
 }

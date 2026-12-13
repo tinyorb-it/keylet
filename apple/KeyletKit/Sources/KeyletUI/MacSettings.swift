@@ -538,6 +538,7 @@ private struct VaultProtectionSettings: View {
     @State private var mode: VaultProtectionMode?
     @State private var kitAfterFlow = false
     @State private var askingEarlier = false
+    @State private var reviewingUnknown = false
 
     var body: some View {
         let items = model.protectionItems(names: model.deviceNames)
@@ -580,7 +581,14 @@ private struct VaultProtectionSettings: View {
                 .frame(minWidth: 440, minHeight: 380)
                 .tint(KeyletTokens.Colors.lining)
         }
-        .onChange(of: model.sessionID) { mode = nil; kitAfterFlow = false; askingEarlier = false }
+        .sheet(isPresented: $reviewingUnknown) {
+            UnknownInviteesSheet(model: model) { reviewingUnknown = false }
+                .frame(minWidth: 440, minHeight: 380)
+                .tint(KeyletTokens.Colors.lining)
+        }
+        .onChange(of: model.sessionID) {
+            mode = nil; kitAfterFlow = false; askingEarlier = false; reviewingUnknown = false
+        }
     }
 
     private func perform(_ action: VaultProtectionItem.Action) {
@@ -596,6 +604,7 @@ private struct VaultProtectionSettings: View {
             model.changePasswordRequested = true
             openVaultWindow()
         case .dismissPasswordChange: model.dismissPasswordChangeSuggestion()
+        case .unknownInvitees: reviewingUnknown = true
         }
     }
 

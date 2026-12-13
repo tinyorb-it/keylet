@@ -1598,14 +1598,22 @@ impl UnlockedVault {
         }
         // Rows were rewritten or records dropped under a purge: shrink the WAL so the old page
         // images go too (ADR 0010 C). Not done after a failed write; the engine keeps the flag.
-        if saved.is_ok() && self.engine.take_checkpoint_due() {
-            match self.store.checkpoint_truncate() {
-                Ok(true) => {}
-                // Busy or failed: keep owing it; the next commit retries.
-                _ => self.engine.set_checkpoint_due(),
-            }
+        if saved.is_ok() {
+            self.checkpoint_if_due();
         }
         saved
+    }
+
+    /// Folds the WAL into the file and truncates it if a checkpoint is owed (ADR 0010 C):
+    /// rewritten or deleted rows, or replaced Recovery seals (Phase 4 security review S1), so
+    /// their old page images don't stay at rest. Busy or failed: keep owing it; the next
+    /// commit retries.
+    pub(crate) fn checkpoint_if_due(&mut self) {
+        if self.engine.take_checkpoint_due()
+            && !matches!(self.store.checkpoint_truncate(), Ok(true))
+        {
+            self.engine.set_checkpoint_due();
+        }
     }
 
     /// Saves the vault's own q state (no engine changes: see [`Self::save_cutover`]).
@@ -2553,6 +2561,9 @@ impl UnlockedVault {
         self.store.update_meta(&meta)?;
         self.meta = meta;
         self.pending_recovery = None;
+        // The replaced seals open with the old Kit: their page images go now (review S1).
+        self.engine.set_checkpoint_due();
+        self.checkpoint_if_due();
         Ok(())
     }
 

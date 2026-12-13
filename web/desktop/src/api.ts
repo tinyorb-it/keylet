@@ -352,6 +352,21 @@ export const browserOpen = (id: BrowserId, target: "store" | "extensions") => ca
 /** Where this device is in the move to post-quantum protection. `paused` is O9; `unreadable`: the upgrade is off here. */
 export type ProtectionPhase = "notStarted" | "joinPending" | "upgraded" | "paused" | "removed" | "unreadable";
 /** Everything the vault-protection rows show. Device ids are hex; times are Unix ms. */
+/** F6: a device the upgrade invites that this device doesn't know. */
+export interface UnknownInvitee {
+  deviceId: string;
+  name: string | null;
+  /** The device that added or invited it. */
+  addedBy: string;
+  addedByName: string | null;
+}
+
+/** F6: the upgrade (chain id) this device would join and the devices it invites that this device doesn't know. */
+export interface UnknownInvitees {
+  chainId: string;
+  devices: UnknownInvitee[];
+}
+
 export interface ProtectionStatus {
   phase: ProtectionPhase;
   chainId: string | null;
@@ -367,6 +382,8 @@ export interface ProtectionStatus {
   expiredRemoved: string[];
   /** 3g (O1): upgrade invites (chain ids) the current master password didn't open: ask once for the previous one. */
   earlierPasswordInvites: string[];
+  /** F6: "Unknown device in this upgrade": answer with `answerUnknownInvitees` before this device joins. */
+  unknownInvitees: UnknownInvitees | null;
   /** "Make a new Recovery Kit": the upgraded vault has none yet. */
   needsNewRecoveryKit: boolean;
   /** O8: removed devices still hold the admin key. */
@@ -532,6 +549,8 @@ export const resetStart = (password: string, confirmed: string[]) => call<void>(
 /** 3g (O1): opens the waiting upgrade invite with the master password used before (`password` is the current one).
  * `wrong_password` when either is wrong. Neither is kept. */
 export const openInviteEarlier = (password: string, earlier: string) => call<void>("open_invite_earlier", { password, earlier });
+/** F6: "Continue" (`join` true) or "Don't join" (for good on this device). No password. `bad_request` when nothing waits. */
+export const answerUnknownInvitees = (join: boolean) => call<void>("answer_unknown_invitees", { join });
 /** "Make a new Recovery Kit" for the upgraded vault, step 1 (checks the master password): the kit, once, for the screen. */
 export const chainKitBegin = (password: string) => call<RecoveryKit>("chain_kit_begin", { password });
 /** Step 2, after the person saved it: it becomes the upgraded vault's kit. */

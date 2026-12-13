@@ -1,7 +1,7 @@
 // Vault protection (ADR 0013 3e): the words and rows of "Upgrade vault protection", "Reset vault keys" and the
 // warnings Settings and the vault list show. The same sentences as the Apple apps' `VaultProtectionText`, and the
 // same mapping as their `VaultProtectionItem` and `VaultProtectionFlow.rows`. Plain functions, so they can be tested.
-import type { ProtectionBlock, ProtectionPreview, ProtectionStatus } from "./api.ts";
+import type { ProtectionBlock, ProtectionPreview, ProtectionStatus, UnknownInvitee } from "./api.ts";
 
 export const TEXT = {
   upgradeTitle: "Upgrade vault protection",
@@ -29,7 +29,20 @@ export const TEXT = {
   changeAfterRemoveDetail: "You removed a device. If it may know your master password, change it now: the new password reaches every remaining device.",
   changeAfterRemoveAction: "Change…",
   notNow: "Not now",
+  // F6: the upgrade this device would join invites a device it doesn't know.
+  unknownTitle: "Unknown device in this upgrade",
+  unknownDetail: "This upgrade invites a device this device doesn't know. Join only if you recognise it.",
+  unknownAction: "Review…",
+  unknownContinue: "Continue",
+  unknownDontJoin: "Don't join",
+  unknownJoined: "This device joined the upgrade.",
+  unknownRefused: "This device didn't join that upgrade. If you don't recognise the device, change your master password and reset vault keys.",
 } as const;
+
+/** F6: an unknown invitee's name, or a stand-in. */
+export const unknownName = (d: UnknownInvitee): string => d.name ?? "Unnamed device";
+/** F6: "Added by <name>". */
+export const unknownAddedBy = (d: UnknownInvitee): string => `Added by ${d.addedByName ?? "an unnamed device"}`;
 
 /** Device names by hex id. */
 export type Names = ReadonlyMap<string, string>;
@@ -131,7 +144,9 @@ export function previewRows(p: ProtectionPreview, thisDevice: string | null, nam
 export type ItemAction =
   | "upgrade" | "reset" | "newKit" | "dismissRemoved"
   // 3g: the previous-password prompt (O1) and the password change after a removal (O3), each with "Not now".
-  | "earlierPassword" | "dismissEarlier" | "changePassword" | "dismissPasswordChange";
+  | "earlierPassword" | "dismissEarlier" | "changePassword" | "dismissPasswordChange"
+  // F6: "Unknown device in this upgrade".
+  | "unknownInvitees";
 
 export const ACTION_TEXT: Record<ItemAction, string> = {
   upgrade: "Upgrade…",
@@ -142,6 +157,7 @@ export const ACTION_TEXT: Record<ItemAction, string> = {
   dismissEarlier: TEXT.notNow,
   changePassword: TEXT.changeAfterRemoveAction,
   dismissPasswordChange: TEXT.notNow,
+  unknownInvitees: TEXT.unknownAction,
 };
 
 export interface ProtectionItem {
@@ -192,6 +208,9 @@ export function protectionItems(
     case "unreadable":
       item("unreadable", "alert", "Upgrade off on this device", "Its upgrade data can't be read. Your items are safe.", true);
       break;
+  }
+  if (s.unknownInvitees) {
+    item("unknown-invitees", "alert", TEXT.unknownTitle, TEXT.unknownDetail, true, "unknownInvitees");
   }
   if ((s.earlierPasswordInvites ?? []).length && !flags.earlierDismissed) {
     item("earlier-password", "key", TEXT.earlierTitle, TEXT.earlierDetail, true, "earlierPassword", "dismissEarlier");

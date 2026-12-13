@@ -4,6 +4,7 @@ import { test } from "node:test";
 import type { ProtectionPreview, ProtectionStatus } from "./api.ts";
 import {
   adminKeyDetail, adminKeyTitle, blockedText, countdown, daysLeft, namesFrom, previewRows, protectionItems, removedAutomatically, TEXT,
+  unknownAddedBy, unknownName,
 } from "./protection.ts";
 
 const A = "aa".repeat(16), B = "bb".repeat(16), C = "cc".repeat(16), ME = "11".repeat(16);
@@ -13,7 +14,7 @@ const DAY = 86_400_000;
 
 const status = (over: Partial<ProtectionStatus> = {}): ProtectionStatus => ({
   phase: "notStarted", chainId: null, upgradeAvailable: false, needsUpdate: [], pending: [], dueForRemoval: [], expiredRemoved: [],
-  earlierPasswordInvites: [], needsNewRecoveryKit: false, adminKeyWarning: null, hasAdminKey: false, protectionPaused: false,
+  earlierPasswordInvites: [], unknownInvitees: null, needsNewRecoveryKit: false, adminKeyWarning: null, hasAdminKey: false, protectionPaused: false,
   hasDeviceKeys: true, ...over,
 });
 const ids = (s: ProtectionStatus | null, dismissed = false) => protectionItems(s, names, NOW, dismissed).map((i) => i.id);
@@ -130,4 +131,21 @@ test("3g O3: a password change is suggested after a removal until changed or put
   assert.equal(c.secondary, "dismissPasswordChange");
   // Before the upgrade too: removals happen on every vault.
   assert.deepEqual(protectionItems(status(), names, NOW, false, { changeSuggested: true }).map((i) => i.id), ["change-password"]);
+});
+
+test("F6: an unknown invitee is asked about before joining, with Continue and Don't join", () => {
+  const d = { deviceId: C, name: null, addedBy: A, addedByName: "Old laptop" };
+  const s = status({ phase: "joinPending", unknownInvitees: { chainId: "dd".repeat(32), devices: [d] } });
+  const items = protectionItems(s, names, NOW, false);
+  assert.deepEqual(items.map((i) => i.id), ["join", "unknown-invitees"]);
+  const it = items[1]!;
+  assert.equal(it.title, "Unknown device in this upgrade");
+  assert.equal(it.detail, "This upgrade invites a device this device doesn't know. Join only if you recognise it.");
+  assert.equal(it.warn, true);
+  assert.equal(it.action, "unknownInvitees");
+  assert.equal(it.secondary, null, "no Not now: the owner must answer");
+  assert.equal(unknownName(d), "Unnamed device");
+  assert.equal(unknownAddedBy(d), "Added by Old laptop");
+  assert.equal(TEXT.unknownContinue, "Continue");
+  assert.equal(TEXT.unknownDontJoin, "Don't join");
 });

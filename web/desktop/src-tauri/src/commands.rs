@@ -148,6 +148,12 @@ pub async fn open_invite_earlier(
     run(&state, move |s| s.open_invite_earlier(password, earlier)).await
 }
 
+/// ADR 0013 F6: "Unknown device in this upgrade": Continue (`join`) or Don't join.
+#[tauri::command]
+pub async fn answer_unknown_invitees(state: State<'_, AppState>, join: bool) -> ApiResult<()> {
+    run(&state, move |s| s.answer_unknown_invitees(join)).await
+}
+
 /// "Make a new Recovery Kit" for the upgraded vault, step 1 (checks the master password).
 #[tauri::command]
 pub async fn chain_kit_begin(

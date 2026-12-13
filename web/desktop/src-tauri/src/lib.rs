@@ -264,6 +264,7 @@ pub fn run() {
             commands::reset_preview,
             commands::reset_start,
             commands::open_invite_earlier,
+            commands::answer_unknown_invitees,
             commands::chain_kit_begin,
             commands::chain_kit_commit,
             commands::chain_kit_cancel,

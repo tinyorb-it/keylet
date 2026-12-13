@@ -1000,6 +1000,25 @@ pub struct AdminKeyWarning {
     pub added_by_them: Vec<AddedDevice>,
 }
 
+/// ADR 0013 F6: a device the upgrade invites that this device doesn't know.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnknownInvitee {
+    pub device_id: String,
+    pub name: Option<String>,
+    /// The device that added or invited it.
+    pub added_by: String,
+    pub added_by_name: Option<String>,
+}
+
+/// ADR 0013 F6: "Unknown device in this upgrade".
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct UnknownInvitees {
+    pub chain_id: String,
+    pub devices: Vec<UnknownInvitee>,
+}
+
 /// `cutover_status`: everything the vault-protection rows show. Device ids are hex.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -1013,6 +1032,8 @@ pub struct ProtectionStatus {
     pub expired_removed: Vec<String>,
     /// ADR 0013 3g (O1): upgrade invites (chain ids, hex) the current password didn't open.
     pub earlier_password_invites: Vec<String>,
+    /// ADR 0013 F6: answer with `answer_unknown_invitees` before this device joins.
+    pub unknown_invitees: Option<UnknownInvitees>,
     pub needs_new_recovery_kit: bool,
     pub admin_key_warning: Option<AdminKeyWarning>,
     pub has_admin_key: bool,
@@ -1050,6 +1071,19 @@ impl ProtectionStatus {
             due_for_removal: hexes(&s.due_for_removal),
             expired_removed: hexes(&s.expired_removed),
             earlier_password_invites: hexes(&s.earlier_password_invites),
+            unknown_invitees: s.unknown_invitees.map(|q| UnknownInvitees {
+                chain_id: hex(&q.chain_id),
+                devices: q
+                    .devices
+                    .into_iter()
+                    .map(|d| UnknownInvitee {
+                        device_id: hex(&d.device_id),
+                        name: d.meta.map(|m| m.name),
+                        added_by: hex(&d.added_by),
+                        added_by_name: d.added_by_meta.map(|m| m.name),
+                    })
+                    .collect(),
+            }),
             needs_new_recovery_kit: s.needs_new_recovery_kit,
             admin_key_warning: s.admin_key_warning.map(|w| AdminKeyWarning {
                 removed_holders: hexes(&w.removed_holders),

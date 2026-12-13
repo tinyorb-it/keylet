@@ -213,6 +213,10 @@ fn commands_need_an_unlocked_vault() {
             .code,
         "locked"
     );
+    assert_eq!(
+        a.app.answer_unknown_invitees(true).unwrap_err().code,
+        "locked"
+    );
 }
 
 /// 3g (O1): the invitee lists no earlier-password invite after a normal join, `open_invite_earlier`
@@ -251,6 +255,12 @@ fn earlier_password_and_no_password_change_mid_upgrade() {
             .open_invite_earlier(PW.into(), PW.into())
             .unwrap_err()
             .code,
+        "bad_request"
+    );
+    // F6: every invitee is known here, so nothing asks and nothing can be answered.
+    assert!(b.app.cutover_status().unwrap().unknown_invitees.is_none());
+    assert_eq!(
+        b.app.answer_unknown_invitees(false).unwrap_err().code,
         "bad_request"
     );
 }

@@ -2091,3 +2091,5 @@ Independent review of Phase 5 (merge `e989af3`: session v2, X25519 + ML-KEM-768)
 ### Tests and counts
 - `keylet-ext-host`: 74 (1 new: S1). Core workspace (debug): 1 054 passed, 0 failed, 8 ignored. `cargo clippy --workspace --all-targets -- -D warnings`: clean.
 - Desktop `src-tauri` (sidecar staged, debug): `cargo test` 141 pass, clippy `-D warnings` clean. Nothing else changed, so the extension, the desktop front end and the Mac were not rebuilt for this review.
+
+**Owner answers on the Phase 5 security review, 2026-12-13:** S8: release the Mac and Windows apps first and publish the extension after. S9: fix S3 now, as a Phase 5 follow-up with a regression test.

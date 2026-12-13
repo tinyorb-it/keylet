@@ -52,6 +52,8 @@
 - **Encoding:** all binary fields are base64url without padding. Unknown `t` closes the connection.
 - **Lock:** locking the app (any cause) sends the sealed event `{"ev":"locked"}`, then closes every session. The extension reconnects lazily. Keys are dropped on close (zeroized in core).
 
+- **Session v2 (ADR 0013 §4.2, built 2026-12-13).** The extension sends `{"t":"open","v":2,…,"kem_pk":b64u(1184 B)}` from a fresh ML-KEM-768 key, and the app answers `{"t":"open2","eph":A_e,"kem_ct":b64u(1088 B),"conf":…}`. Then `ikm` above gains `‖ ss_mlkem`, `th = SHA-256("keylet/v2/ext/session" ‖ E_s ‖ A_s ‖ E_e ‖ A_e ‖ n ‖ kem_pk ‖ kem_ct)`, the keys use `info = "keylet/v2/ext/keys"` and the AAD prefix is `"keylet/v2/ext/m"`. The app answers in the version asked: v1 only while `keylet_ext::V1_ACCEPTED` (one release cycle), and a v1 `open` with `kem_pk`, a v2 one without it, or a `kem_pk` failing the FIPS 203 key check closes the connection. The extension sends only v2 and refuses an `open2` without a valid `kem_ct`. Pairing (§2) is unchanged.
+
 ## 4. Requests (inside sealed frames)
 - **Shapes:**
   - Request `{"id":n,"op":"…",…}`.

@@ -1974,7 +1974,7 @@ Code: `keylet-sync` (`snapshot`: export key 13; `qreg`: the FPK ratchet; `qsync`
 - **Spike model.** Not changed. The model's Kit is `{setter}` with no FPK, and the ratchet only filters which `kit_set` counts; it touches no membership, chain-choice or key decision that the model checks. The harness runs the real rule against the model's world and adversaries, P12 included.
 - **Regression tests.** `keylet-sync/tests/cutover_control.rs`: `s5_a_kit_without_fpk_never_counts_once_one_with_fpk_is_on_the_chain` (a pre-Phase-4 Kit counts until an FPK Kit; a newer FPK-less Kit is refused, "kit did not count", on both members; after the FPK setter's removal the chain has no Kit, not the older FPK-less one, and refuses another FPK-less one; a new FPK Kit counts). `keylet-vault/tests/cutover_gaps.rs`: the upgrade test now also tries the downgrade after the upgrade, and every member keeps suite-0x02 seals to the new Kit with no nag. `keylet-sync/tests/qchain.rs` uses `kit_set_pre_phase4` for the legacy record.
 
-### S6: upstream issue (text only, not filed)
+### S6: upstream issue (filed 2026-12-13: RustCrypto/KEMs#471)
 > **Title:** Secret intermediates not zeroized: `fin_k` in decapsulation, SHAKE states, and `ZeroizeOnDrop` without `Drop`
 >
 > **Crate:** `frodo-kem` 0.1.0 (features `frodo976shake`; the code is shared by every parameter set).
@@ -1996,3 +1996,5 @@ Keylet keeps the residual accepted (security review S6). If the crate isn't fixe
 ### Questions only the owner can answer
 1. **Pairing an older build onto a vault whose Kit has FPK.** A joiner on a build before 4b refuses the export (it doesn't know key 13), shows "invalid Welcome" and pairs nothing. *Recommended:* accept, since 4b ships in the same release as Phase 4 and the clean cutover, so only test devices run older builds. Option: send key 13 only to joiners that announce support (needs a capability bit in the pairing Hello: new protocol work, not built).
 2. **The ratchet ignores cutoffs.** A device removed from the chain can still, with ASKq, write an FPK Kit that blocks every FPK-less Kit there. The effect is liveness only: the chain asks for a new Kit, which always has FPK. *Recommended:* accept; this is the rule that the harness showed holds. Option: count the FPK Kit only within its author's cutoff, as in the first version. The harness shows that this lets a removal undo the ratchet.
+
+**Owner answers on the Phase 4b build notes, 2026-12-13:** pre-4b builds cannot pair onto a vault whose Kit has FPK: accepted (same release). The FPK ratchet that ignores cutoffs: accepted. S6 filed upstream as https://github.com/RustCrypto/KEMs/issues/471.

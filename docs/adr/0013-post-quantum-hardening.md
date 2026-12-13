@@ -2050,10 +2050,10 @@ Builds owner answers 2 and 3 above. Code: `keylet-ext` (`open_accepted`, `open_a
 `V1_ACCEPTED` is still the only switch. `open_accepted_under(window, v, pinned)` is tested for both values of `window`. The host tests that used v1 now branch on `V1_ACCEPTED` (Rust) or `extVersionAccepted(v: 1)` (Swift) instead of asserting it is true. Checked by setting `V1_ACCEPTED = false` and running `keylet-ext`, `keylet-ext-host` and `keylet-ffi` (all pass), then setting it back. The Swift tests were not run with the flag off (that needs a second core build), but they read the policy from the core the same way.
 
 ### Tests and counts
-- `keylet-ext` 25 (1 new: both window states). `keylet-ext-host` 73 (5 new, 1 rewritten): pin only after the first valid v2 frame and kept across a fresh bridge; v1 refused from a pinned pairing inside the window while another, unpinned pairing still gets v1; v1 from an unpinned pairing follows the window; a failed v2 handshake never pins (no frame, tampered first frame, v1 downgrade, unpaired key); old files load unpinned, unpinned bytes unchanged, unpair removes the pin. `keylet-ffi`: `ext_open_accepted` checks.
+- `keylet-ext` 25 (1 new: both window states). `keylet-ext-host` 73 (4 new, 1 rewritten, 2 adjusted to hold with the window closed): pin only after the first valid v2 frame and kept across a fresh bridge; v1 refused from a pinned pairing inside the window while another, unpinned pairing still gets v1; v1 from an unpinned pairing follows the window; a failed v2 handshake never pins (no frame, tampered first frame, v1 downgrade, unpaired key); old files load unpinned, unpinned bytes unchanged, unpair removes the pin. `keylet-ffi`: `ext_open_accepted` checks.
 - Core workspace (debug): 1 053 passed, 0 failed, 8 ignored; clippy `-D warnings` clean.
 - Desktop: `src-tauri` `cargo test` 141 pass, clippy clean; `typecheck` clean; unit tests 49 pass (2 new in `extension.test.ts`).
-- Mac: `swift test --no-parallel`: 273 (KeyletKitTests, 7 new, 1 rewritten) and 254 pass. `xcodegen` and the Mac debug `build-for-testing`: succeeded.
+- Mac: `swift test --no-parallel`: 273 (KeyletKitTests, 5 new, 1 rewritten) and 254 pass. `xcodegen` and the Mac debug `build-for-testing`: succeeded.
 
 ### Questions only the owner can answer
 None blocking. One choice made without asking: the note names no browser ("in this browser") because it sits on that browser's row; the Phase 5 notes floated "in <browser>".

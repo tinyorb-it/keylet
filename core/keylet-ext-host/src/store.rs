@@ -14,7 +14,9 @@ use zeroize::Zeroizing;
 static LIST_LOCK: Mutex<()> = Mutex::new(());
 
 fn list_lock() -> MutexGuard<'static, ()> {
-    LIST_LOCK.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+    LIST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// A browser the owner approved in the pairing dialog. The JSON keys match the Swift app's file.

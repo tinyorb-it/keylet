@@ -1866,3 +1866,28 @@ Built on `phase-3` after the owner's answer on F6: "Unknown device in this upgra
 3. **Mixed answers.** Answering the same question differently on two devices (remove here, Don't join there) splits them until "Reset vault keys". Accept as part of "Don't join is for good", or add a warning to "Don't join".
 
 **Owner answers on build note F6b, 2026-12-13:** join-first removal on a device that hasn't joined is accepted; the missing button before a start or re-cut on such a device is accepted; mixed answers across devices get a warning on the "Unknown device in this upgrade" screen ("Answer the same way on every device that asks…"), added on Mac/iOS and desktop.
+
+## Phase 4 spike results (2026-12-13)
+Throwaway crate `spikes/0013/frodo/` (own workspace, never shipped). Checked: `frodo-kem =0.1.0` (RustCrypto), features `frodo976shake` only (no eFrodoKEM, no AES variants, no `serde`/`std`). The fallback `frodo-kem-rs =0.10.0` was not needed.
+
+**Verdict: passes. Phase 4 may be built with `frodo-kem =0.1.0`.**
+
+### Known-answer tests (P4-1, P4-2)
+- **Reference:** `FrodoKEM/KAT/PQCkemKAT_31296_shake.rsp` of microsoft/PQCrypto-LWEKE at commit `b5ec41b5` (2026-12-13), the **salted FrodoKEM** of the FrodoKEM standard proposal and ISO/IEC 18033-2 Amd 2 (the repository keeps eFrodoKEM in a separate `eFrodoKEM/` tree). SHA-256 of the file: `e29858b3…4c683f45f0` (`fetch-kat.sh` checks it).
+- **Method:** the reference `PQCgenKAT_kem.c` DRBG (NIST AES-256 CTR_DRBG, no derivation function) re-implemented, all 100 counts regenerated through the crate (key generation from the DRBG, encapsulation with the DRBG's `mu ‖ salt`, decapsulation checked), and the whole response file compared: **byte for byte identical** (and its SHA-256 equal). The same check now runs in the product tests (`keylet-crypto/tests/frodo_kat.rs`, ~1 s), so a crate change that breaks the KATs fails CI without the 12.5 MB file in the repository.
+- **Exact sizes** (from the crate's constants and the reference `api_frodo976.h`; they replace the round-3 figures in §4.6): FPK **15 632** B, secret key 31 296 B, ciphertext **15 792** B (the salted ciphertext is 48 B longer than round 3's 15 744: `c1 ‖ c2 ‖ salt[48]`), shared secret **24** B, `mu` 24 B, salt 48 B. The crate refuses a public key, secret key or ciphertext one byte short or long (tested).
+
+### Seeded key generation
+- The crate's `generate_keypair(rng)` reads **exactly 88 bytes in one call**, `s[24] ‖ seedSE[48] ‖ z[16]`, the same bytes and order as the reference `crypto_kem_keypair`'s one `randombytes` call. So deterministic key generation is "hand it an 88-byte seed": tested for determinism, for reading exactly 88 bytes, and (in the product test) against every KAT public key from the same 88 DRBG bytes.
+- Design consequence: `FSK, FPK = KeyGen(seed = HKDF(RK, salt = "keylet/v1/rk", info = "keylet/v2/recovery-frodo", 88))`, beside the X-Wing seed. The product's seed RNG asserts it is never read past 88 bytes (a crate change would fail loudly, and the vector pins FPK).
+
+### Constant time (P4-3)
+- **Code read.** Decapsulation's FO re-encryption check uses `subtle` (`ct_eq` over the `B'`/`C` matrices) and a `ConditionallySelectable` byte select between `k'` and `s` (the Guo–Johansson–Nilsson CRYPTO 2020 fix is commented in the code). The error sampler is the reference CDF loop with wrapping arithmetic, no branch or table index on secret data. Message decoding is shifts and masks. Packing, unpacking and the matrix products have no secret-dependent branch or index. No `unsafe` beyond two byte-view casts of `u16` buffers.
+- **Timing test** (`cargo run --release -- ct`, Apple silicon, release): 20 000 interleaved decapsulations of a valid ciphertext and one with a flipped bit (the rejection path): mean 2 885.6 µs vs 2 884.4 µs, Welch **t = 0.96** (dudect's threshold 4.5). No measurable difference.
+- **Timings** (same machine, release): key generation 2.8 ms, encapsulation 2.9 ms, decapsulation 2.9 ms.
+
+### Findings that shape the build
+1. **No zeroize on drop.** The crate marks `DecryptionKey` and `SharedSecret` `ZeroizeOnDrop` but implements no `Drop`, so neither is wiped when dropped. `decapsulate` also returns `mu'` in a plain `Vec` (with the public salt and key hash it gives the shared secret). The product wrapper zeroizes the secret key in its own `Drop`, and wipes the shared secret and `mu'` right after use.
+2. **A wrong salt length panics** (`assert_eq!` in the hazmat `encapsulate`); a wrong `mu` length is an error. The product passes fixed-size arrays only.
+3. **Unaudited**, as §4.6 says. Not in the RustSec database (no `cargo audit` on this machine; checked against the advisory list by hand). One new transitive crate: `sha3 0.11.0` (the workspace already has `sha3 0.12.0` and `keccak 0.2.2`).
+4. `frodo-kem` builds `no_std` with `alloc`; it pulls `serdect` (no `serde` feature) and `rand_core 0.10.1` (already in the tree).

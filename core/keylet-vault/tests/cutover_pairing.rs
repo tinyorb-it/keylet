@@ -368,3 +368,67 @@ fn qk9_a_rotation_reaches_the_q_kit() {
     assert_eq!(back.add_ring_keys(&c, kit), 0, "already in the saved state");
     assert_eq!(back.write_key(&c), q.write_key(&c));
 }
+
+/// ADR 0013 Phase 4b (review S4, q-chain side): a version 2 Welcome pins the counting Kit's
+/// `SHA-256(FPK)` beside its RPK, and the joiner refuses a Welcome whose Kit differs from the one
+/// the export's admin-signed `kit_set` makes count (dropped or another hash, or a hash with no Kit).
+#[test]
+fn a_q_welcome_pins_the_chain_kit_fpk() {
+    use sha2::Digest;
+    let dir = tempfile::tempdir().unwrap();
+    let (_path, mut v) = new_vault(dir.path());
+    let (k, p, qk) = (keys(1), pq(1), qkeys(1));
+    let (mut q, _c) = crossed(&mut v, &k, &p, &qk);
+    let signer = QSigner {
+        keys: &k,
+        pq: &p,
+        qkeys: &qk,
+        qdk: &XWingKeyPair::from_seed(&[201; 32]),
+    };
+    let enc = |m: Vec<(Value, Value)>| keylet_cbor::encode(&Value::Map(m));
+    let top = |w: &[u8]| match keylet_cbor::decode(w).unwrap() {
+        Value::Map(m) => m,
+        _ => panic!(),
+    };
+    // No Kit yet: neither key 6 nor key 11; a key 11 added anyway is refused at the join.
+    let sp = v
+        .sponsor_on_chain(PW, &joiner(2, true), &mut q, &signer)
+        .unwrap();
+    let w = Welcome::decode(&sp.welcome).unwrap();
+    assert!(w.rpk.is_none() && w.fpk_sha256.is_none());
+    w.join_chain(PW, [2; 16], &qkeys(2), &sp.export, NOW)
+        .unwrap();
+
+    let rk = RecoveryKey::generate().unwrap();
+    v.commit_q_kit(&mut q, &signer, &rk, None).unwrap();
+    let sp = v
+        .sponsor_on_chain(PW, &joiner(3, true), &mut q, &signer)
+        .unwrap();
+    let w = Welcome::decode(&sp.welcome).unwrap();
+    let fpk = q.kit_fpk().unwrap();
+    assert_eq!(fpk, rk.frodo_public_key().as_bytes().to_vec());
+    assert_eq!(
+        w.fpk_sha256,
+        Some(<[u8; 32]>::from(sha2::Sha256::digest(&fpk)))
+    );
+    let j = w
+        .join_chain(PW, [3; 16], &qkeys(3), &sp.export, NOW)
+        .unwrap();
+    assert_eq!(j.kit_fpk(), Some(fpk));
+    let good = top(&sp.welcome);
+    let mut missing = good.clone();
+    missing.retain(|(k, _)| *k != Value::Int(11));
+    let mut other = good.clone();
+    other
+        .iter_mut()
+        .find(|(k, _)| *k == Value::Int(11))
+        .unwrap()
+        .1 = Value::Bytes(vec![3; 32]);
+    for m in [missing, other] {
+        let w = Welcome::decode(&enc(m)).unwrap();
+        assert!(matches!(
+            w.join_chain(PW, [3; 16], &qkeys(3), &sp.export, NOW),
+            Err(Error::InvalidWelcome)
+        ));
+    }
+}

@@ -209,6 +209,9 @@ impl UnlockedVault {
             genesis_id,
             genesis_dpk,
             q.kit().map(|(_, rpk)| rpk),
+            // ADR 0013 Phase 4b: pins the counting Kit's FPK, which the export's admin-signed
+            // `kit_set` carries; `Welcome::join_chain` checks they agree.
+            q.kit_fpk().map(|f| Sha256::digest(&f).into()),
             PwVerify {
                 salt_pw: m.salt_pw,
                 params: KdfParams {

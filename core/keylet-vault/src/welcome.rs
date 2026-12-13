@@ -67,6 +67,11 @@ pub struct Welcome {
     pub genesis_dpk: [u8; 32],
     /// The Recovery public key, if the vault has one.
     pub rpk: Option<Vec<u8>>,
+    /// `SHA-256(FPK)` of that Kit when it has FPK (key 11, ADR 0013 Phase 4b, review S4). FPK
+    /// itself (15 632 B) travels in the export, which keeps the Welcome small for BLE and the
+    /// 8 KiB pre-auth frame; the joiner checks the export's FPK against this and seals its
+    /// Recovery seals with suite 0x02 from the start. Never present without `rpk`.
+    pub fpk_sha256: Option<[u8; 32]>,
     /// Password check data.
     pub pw_verify: PwVerify,
     /// The export reference.
@@ -110,6 +115,7 @@ impl Welcome {
         genesis_id: DeviceId,
         genesis_dpk: [u8; 32],
         rpk: Option<Vec<u8>>,
+        fpk_sha256: Option<[u8; 32]>,
         pw_verify: PwVerify,
         export: ExportRef,
         admin: Option<AdminKey>,
@@ -121,6 +127,7 @@ impl Welcome {
             genesis_id,
             genesis_dpk,
             rpk,
+            fpk_sha256,
             pw_verify,
             export,
             admin,
@@ -136,6 +143,7 @@ impl Welcome {
         genesis_id: DeviceId,
         genesis_dpk: [u8; 32],
         rpk: Option<Vec<u8>>,
+        fpk_sha256: Option<[u8; 32]>,
         pw_verify: PwVerify,
         export: ExportRef,
         q: QWelcome,
@@ -147,6 +155,7 @@ impl Welcome {
             genesis_id,
             genesis_dpk,
             rpk,
+            fpk_sha256,
             pw_verify,
             export,
             admin: None,
@@ -182,7 +191,7 @@ impl Welcome {
         {
             return Err(Error::InvalidWelcome);
         }
-        QSync::join_sponsored(
+        let qs = QSync::join_sponsored(
             self.vault_id,
             me,
             &q.chain_id,
@@ -192,7 +201,15 @@ impl Welcome {
             export,
             now_ms,
         )
-        .map_err(|_| Error::InvalidWelcome)
+        .map_err(|_| Error::InvalidWelcome)?;
+        // ADR 0013 Phase 4b: the Kit the Welcome names (RPK, SHA-256 of FPK) must be the one that
+        // counts in the admin-signed chain records the export carries.
+        let kit_rpk = qs.kit().map(|(_, rpk)| rpk);
+        let kit_fpk = qs.kit_fpk().map(|f| <[u8; 32]>::from(Sha256::digest(f)));
+        if kit_rpk != self.rpk || kit_fpk != self.fpk_sha256 {
+            return Err(Error::InvalidWelcome);
+        }
+        Ok(qs)
     }
 
     /// Whether the Welcome carries the admin signing key (key 9).
@@ -246,6 +263,9 @@ impl Welcome {
                 ]),
             ));
         }
+        if let Some(h) = &self.fpk_sha256 {
+            entries.push(kv(11, bytes(h)));
+        }
         let mut v = Value::Map(entries);
         let out = Zeroizing::new(keylet_cbor::encode(&v));
         v.zeroize();
@@ -253,8 +273,9 @@ impl Welcome {
     }
 
     /// Strict decode: canonical CBOR, every required key with its exact size, nothing unknown
-    /// inside the nested maps. Key 9 is the admin signing key. Integer top-level keys ≥ 10 are reserved for later additions and
-    /// ignored; any other unknown top-level key is rejected.
+    /// inside the nested maps. Key 9 is the admin signing key, key 10 the q-chain (version 2), key 11 `SHA-256(FPK)` (ADR 0013
+    /// Phase 4b, 32 bytes, only with key 6). Other integer top-level keys ≥ 10 are reserved for
+    /// later additions and ignored; any other unknown top-level key is rejected.
     pub fn decode(buf: &[u8]) -> Result<Self, Error> {
         let mut v = keylet_cbor::decode(buf).map_err(|_| Error::InvalidWelcome)?;
         let r = Self::from_value(&v);
@@ -355,6 +376,11 @@ impl Welcome {
         if q.is_some() && epoch != 0 {
             return Err(Error::InvalidWelcome);
         }
+        let fpk_sha256 = match get(11) {
+            None => None,
+            Some(v) if rpk.is_some() => Some(fixed::<32>(Some(v))?),
+            Some(_) => return Err(Error::InvalidWelcome),
+        };
         Ok(Self {
             vault_id,
             epoch,
@@ -362,6 +388,7 @@ impl Welcome {
             genesis_id,
             genesis_dpk,
             rpk,
+            fpk_sha256,
             pw_verify,
             export,
             admin,

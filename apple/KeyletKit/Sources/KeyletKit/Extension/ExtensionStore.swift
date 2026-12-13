@@ -7,8 +7,37 @@ public struct PairedBrowser: Equatable, Sendable, Codable {
     public let pub: String
     public let name: String
     public let pairedMs: Int64
+    /// This pairing has completed a v2 (hybrid) session, so `open` v1 from it is refused (ADR 0013 Phase 5b).
+    /// Written only after the extension's first valid v2 frame. Absent in files from before Phase 5b and while
+    /// unpinned (the same bytes as the desktop's `keylet-ext-host`), so older pairings start unpinned.
+    public var v2: Bool
 
     public var pairedDate: Date { Date(timeIntervalSince1970: TimeInterval(pairedMs) / 1000) }
+
+    public init(pub: String, name: String, pairedMs: Int64, v2: Bool = false) {
+        self.pub = pub
+        self.name = name
+        self.pairedMs = pairedMs
+        self.v2 = v2
+    }
+
+    private enum CodingKeys: String, CodingKey { case pub, name, pairedMs, v2 }
+
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        pub = try c.decode(String.self, forKey: .pub)
+        name = try c.decode(String.self, forKey: .name)
+        pairedMs = try c.decode(Int64.self, forKey: .pairedMs)
+        v2 = try c.decodeIfPresent(Bool.self, forKey: .v2) ?? false
+    }
+
+    public func encode(to encoder: any Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(pub, forKey: .pub)
+        try c.encode(name, forKey: .name)
+        try c.encode(pairedMs, forKey: .pairedMs)
+        if v2 { try c.encode(true, forKey: .v2) }
+    }
 }
 
 public enum ExtensionStoreError: Error, Equatable, Sendable {
@@ -41,9 +70,21 @@ struct ExtensionStore: Sendable {
         return (try? JSONDecoder().decode([PairedBrowser].self, from: data)) ?? []
     }
 
-    func isPaired(pub: Data) -> Bool {
+    func isPaired(pub: Data) -> Bool { find(pub: pub) != nil }
+
+    /// The pairing for this extension key, if any.
+    func find(pub: Data) -> PairedBrowser? {
         let key = Base64URL.encode(pub)
-        return paired().contains { $0.pub == key }
+        return paired().first { $0.pub == key }
+    }
+
+    /// Records that this pairing completed a v2 session (ADR 0013 Phase 5b). The caller does this only after the
+    /// v2 confirmation, never for an unauthenticated peer. Writes only when the pairing exists and was not pinned.
+    func pinV2(pub: String) throws {
+        var list = paired()
+        guard let i = list.firstIndex(where: { $0.pub == pub }), !list[i].v2 else { return }
+        list[i].v2 = true
+        try save(list)
     }
 
     func add(pub: Data, name: String, at date: Date) throws {

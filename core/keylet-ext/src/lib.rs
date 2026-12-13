@@ -65,7 +65,19 @@ pub const V1_ACCEPTED: bool = true;
 /// Every host (the desktop's `keylet-ext-host`, the Mac app through the FFI) asks this one
 /// function, so the window closes everywhere with one change.
 pub fn version_accepted(v: i64) -> bool {
-    v == 2 || (v == 1 && V1_ACCEPTED)
+    open_accepted_under(V1_ACCEPTED, v, false)
+}
+
+/// Whether the app accepts an `open` with this `v` from a paired extension whose pairing is
+/// (or is not) pinned to v2 (ADR 0013 Phase 5b): once a pairing has completed a v2 session, v1
+/// from it is refused even inside the window. Uses [`V1_ACCEPTED`].
+pub fn open_accepted(v: i64, v2_pinned: bool) -> bool {
+    open_accepted_under(V1_ACCEPTED, v, v2_pinned)
+}
+
+/// The policy with the window as a parameter, so tests cover both states of [`V1_ACCEPTED`].
+pub const fn open_accepted_under(v1_window: bool, v: i64, v2_pinned: bool) -> bool {
+    v == 2 || (v == 1 && v1_window && !v2_pinned)
 }
 /// AAD direction byte for extension to app frames.
 const DIR_E2A: u8 = 0x01;

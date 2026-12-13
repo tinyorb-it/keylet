@@ -20,6 +20,7 @@
   import Segmented from "./Segmented.svelte";
   import SettingsCard from "./SettingsCard.svelte";
   import SettingsRow from "./SettingsRow.svelte";
+  import { pairedDetail } from "./extension.ts";
   import { ACTION_TEXT, protectionItems, TEXT as PQ } from "./protection.ts";
   import { earlierDismissed, passwordChangeSuggested, performProtection, protection, refreshProtection, removedDismissed } from "./protectionState.ts";
 
@@ -476,7 +477,8 @@
           <SettingsRow icon="globe" hue="teal" title="Not found on this computer" detail={missing.map((b) => b.name).join(", ")} />
         {/if}
         {#each paired as d (d.id)}
-          <SettingsRow icon="globe" hue="teal" title={d.name} detail="Connected {seen(d.pairedAt)}. Last used {seen(d.lastSeen)}.">
+          {@const row = pairedDetail(d, seen)}
+          <SettingsRow icon="globe" hue="teal" title={d.name} detail={row.detail} warn={row.warn}>
             {#snippet trailing()}<button type="button" class="secondary small danger" aria-label="Remove {d.name}" onclick={() => (removing = d)}>Remove…</button>{/snippet}
           </SettingsRow>
         {/each}

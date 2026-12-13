@@ -153,8 +153,8 @@ export interface ImportResult { added: number; skipped: number; duplicates: numb
 /** `leftOut`: one sentence for what the format couldn't hold, or null. */
 export interface ExportReport { count: number; summary: string; leftOut: string | null }
 export interface QuickMethodInfo { method: QuickMethodId; label: string; description: string; available: boolean; enabled: boolean }
-/** `pairedAt`, `lastSeen`: Unix ms. */
-export interface ExtDevice { id: string; name: string; pairedAt: number; lastSeen: number | null }
+/** `pairedAt`, `lastSeen`: Unix ms. `needsUpdate`: the app refused an old (v1) handshake from it since its last v2 session. */
+export interface ExtDevice { id: string; name: string; pairedAt: number; lastSeen: number | null; needsUpdate: boolean }
 export interface NmBrowser { browser: string; installed: boolean; detail: string | null }
 export type BrowserId = "chrome" | "edge" | "brave" | "chromium" | "vivaldi";
 /** One supported browser (Settings > Browser). */

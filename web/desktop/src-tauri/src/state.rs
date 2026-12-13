@@ -1700,6 +1700,7 @@ impl AppState {
                     .paired_browsers()
                     .into_iter()
                     .map(|p| ExtDevice {
+                        needs_update: e.core.update_needed(&p.pub_key),
                         id: p.pub_key,
                         name: p.name,
                         paired_at: p.paired_ms,

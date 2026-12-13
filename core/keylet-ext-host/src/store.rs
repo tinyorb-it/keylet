@@ -16,6 +16,15 @@ pub struct PairedBrowser {
     /// The extension's static public key `E_s`, base64url without padding.
     #[serde(rename = "pub")]
     pub pub_key: String,
+    /// This pairing has completed a v2 (hybrid) session, so `open` v1 from it is refused (ADR 0013
+    /// Phase 5b). Written only after the extension's first valid v2 frame. Absent in files from
+    /// before Phase 5b and while unpinned, so older pairings start unpinned.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub v2: bool,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -88,8 +97,29 @@ impl ExtStore {
     }
 
     pub fn is_paired(&self, pub_key: &[u8]) -> bool {
+        self.find(pub_key).is_some()
+    }
+
+    /// The pairing for this extension key, if any.
+    pub fn find(&self, pub_key: &[u8]) -> Option<PairedBrowser> {
         let k = b64_encode(pub_key);
-        self.paired().iter().any(|p| p.pub_key == k)
+        self.paired().into_iter().find(|p| p.pub_key == k)
+    }
+
+    /// Records that this pairing completed a v2 session (ADR 0013 Phase 5b). The caller does this
+    /// only after the v2 confirmation, never for an unauthenticated peer. Writes only when the
+    /// pairing exists and was not pinned; a removed pairing stays removed.
+    pub fn pin_v2(&self, pub_key: &[u8]) -> Result<(), StoreError> {
+        let k = b64_encode(pub_key);
+        let mut list = self.paired();
+        let Some(p) = list.iter_mut().find(|p| p.pub_key == k) else {
+            return Ok(());
+        };
+        if p.v2 {
+            return Ok(());
+        }
+        p.v2 = true;
+        self.save(&list)
     }
 
     pub fn add(&self, pub_key: &[u8], name: &str, at_ms: i64) -> Result<(), StoreError> {
@@ -103,6 +133,7 @@ impl ExtStore {
             name: name.to_owned(),
             paired_ms: at_ms,
             pub_key: k,
+            v2: false,
         });
         self.save(&list)
     }
@@ -183,6 +214,42 @@ mod tests {
         }
         s.remove(&b64_encode(&[7; 32])).unwrap();
         assert!(s.paired().is_empty());
+    }
+
+    #[test]
+    fn v2_pin_is_stored_on_the_pairing_and_old_files_load_unpinned() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = ExtStore::new(dir.path());
+        // A file written before Phase 5b (no "v2" key): loads unpinned.
+        let old = format!(
+            r#"[{{"name":"Yab","pairedMs":5,"pub":"{}"}}]"#,
+            b64_encode(&[7; 32])
+        );
+        std::fs::write(s.paired_path(), &old).unwrap();
+        assert!(!s.find(&[7; 32]).unwrap().v2);
+        // Saving an unpinned list keeps the old bytes (the Swift app reads the same file).
+        s.add(&[8; 32], "Ice", 6).unwrap();
+        assert!(
+            !std::fs::read_to_string(s.paired_path())
+                .unwrap()
+                .contains("v2")
+        );
+        s.pin_v2(&[7; 32]).unwrap();
+        assert!(s.find(&[7; 32]).unwrap().v2);
+        assert!(!s.find(&[8; 32]).unwrap().v2);
+        let raw = std::fs::read_to_string(s.paired_path()).unwrap();
+        assert!(
+            raw.contains(r#""pub":""#) && raw.contains(r#","v2":true}"#),
+            "{raw}"
+        );
+        // Pinning an unknown key adds nothing.
+        s.pin_v2(&[9; 32]).unwrap();
+        assert_eq!(s.paired().len(), 2);
+        // Unpairing removes the pin with the pairing; pairing again starts unpinned.
+        s.remove(&b64_encode(&[7; 32])).unwrap();
+        assert!(s.find(&[7; 32]).is_none());
+        s.add(&[7; 32], "Yab", 7).unwrap();
+        assert!(!s.find(&[7; 32]).unwrap().v2);
     }
 
     #[test]

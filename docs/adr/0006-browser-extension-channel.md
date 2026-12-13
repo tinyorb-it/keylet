@@ -29,7 +29,7 @@
    - `prk = HKDF-Extract(salt = "keylet/v1/ext/pair", ikm = ss ‖ E_s ‖ A_s ‖ n_e ‖ n_a)`
    - `sas = u32be(HKDF-Expand(prk, "keylet/v1/ext/sas", 4)) mod 1 000 000`, shown as 6 digits zero-padded `123 456`
 3. The app shows "A browser wants to connect to Keylet. Does it show **123 456**?" with Allow / Don't Allow. The extension shows the same number and "Confirm in Keylet".
-   - On Allow, the app stores `{E_s, name, paired_ms}` in `<container>/…/ext-paired.json` (0600) and replies `{"t":"pair3","ok":true}`. The extension stores `A_s`.
+   - On Allow, the app stores `{E_s, name, paired_ms}` (plus `v2` once pinned, see session v2 below) in `<container>/…/ext-paired.json` (0600) and replies `{"t":"pair3","ok":true}`. The extension stores `A_s`.
    - Otherwise it replies `{"t":"pair3","ok":false}`.
    - `pair3` is not authenticated. A forged `ok` only leads to sessions that fail (§3). A man in the middle shows a different SAS in the app than in the extension, so the user refuses.
 - **Rules:** one pairing pending at a time; a new `pair1` while one is pending is refused (`{"t":"busy"}`). Pairing works while locked. Removing an extension in Settings › Browser deletes its entry and closes its session.
@@ -52,7 +52,7 @@
 - **Encoding:** all binary fields are base64url without padding. Unknown `t` closes the connection.
 - **Lock:** locking the app (any cause) sends the sealed event `{"ev":"locked"}`, then closes every session. The extension reconnects lazily. Keys are dropped on close (zeroized in core).
 
-- **Session v2 (ADR 0013 §4.2, built 2026-12-13).** The extension sends `{"t":"open","v":2,…,"kem_pk":b64u(1184 B)}` from a fresh ML-KEM-768 key, and the app answers `{"t":"open2","eph":A_e,"kem_ct":b64u(1088 B),"conf":…}`. Then `ikm` above gains `‖ ss_mlkem`, `th = SHA-256("keylet/v2/ext/session" ‖ E_s ‖ A_s ‖ E_e ‖ A_e ‖ n ‖ kem_pk ‖ kem_ct)`, the keys use `info = "keylet/v2/ext/keys"` and the AAD prefix is `"keylet/v2/ext/m"`. The app answers in the version asked: v1 only while `keylet_ext::V1_ACCEPTED` (one release cycle), and a v1 `open` with `kem_pk`, a v2 one without it, or a `kem_pk` failing the FIPS 203 key check closes the connection. The extension sends only v2 and refuses an `open2` without a valid `kem_ct`. Pairing (§2) is unchanged.
+- **Session v2 (ADR 0013 §4.2, built 2026-12-13).** The extension sends `{"t":"open","v":2,…,"kem_pk":b64u(1184 B)}` from a fresh ML-KEM-768 key, and the app answers `{"t":"open2","eph":A_e,"kem_ct":b64u(1088 B),"conf":…}`. Then `ikm` above gains `‖ ss_mlkem`, `th = SHA-256("keylet/v2/ext/session" ‖ E_s ‖ A_s ‖ E_e ‖ A_e ‖ n ‖ kem_pk ‖ kem_ct)`, the keys use `info = "keylet/v2/ext/keys"` and the AAD prefix is `"keylet/v2/ext/m"`. The app answers in the version asked: v1 only while `keylet_ext::V1_ACCEPTED` (one release cycle), and a v1 `open` with `kem_pk`, a v2 one without it, or a `kem_pk` failing the FIPS 203 key check closes the connection. The extension sends only v2 and refuses an `open2` without a valid `kem_ct`. Pairing (§2) is unchanged. **Per-pairing pin (ADR 0013 Phase 5b):** after a v2 session's first valid frame the app sets `"v2": true` on that pairing in `ext-paired.json` (absent means unpinned, so older files load as before), and from then on closes a v1 `open` from it even inside the window. A refused v1 `open` from a paired extension shows "Update the Keylet extension in this browser." on its row in Settings › Browser until it opens a v2 session.
 
 ## 4. Requests (inside sealed frames)
 - **Shapes:**

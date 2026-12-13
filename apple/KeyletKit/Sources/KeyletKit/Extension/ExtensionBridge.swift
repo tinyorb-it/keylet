@@ -75,4 +75,5 @@ public final class ExtensionBridge: Sendable {
 
     public func pairedBrowsers() async -> [PairedBrowser] { await core.pairedBrowsers() }
     public func removePaired(pub: String) async { await core.removePaired(pub: pub) }
+    public func browsersNeedingUpdate() async -> Set<String> { await core.browsersNeedingUpdate() }
 }

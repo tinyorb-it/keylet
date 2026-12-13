@@ -718,6 +718,9 @@ pub struct ExtDevice {
     pub name: String,
     pub paired_at: i64,
     pub last_seen: Option<i64>,
+    /// The app refused an old (v1) handshake from this extension since its last v2 session:
+    /// Settings > Browser asks the owner to update it (ADR 0013 Phase 5b).
+    pub needs_update: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

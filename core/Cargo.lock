@@ -1515,6 +1515,7 @@ dependencies = [
  "keylet-passkey",
  "keylet-store",
  "keylet-sync",
+ "keylet-vault",
  "p256",
  "proptest",
  "psl",

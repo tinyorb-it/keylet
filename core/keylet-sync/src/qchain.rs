@@ -26,9 +26,9 @@ use keylet_cbor::Value;
 use keylet_crypto::agility::{sig_label, sign_admin_hybrid, sign_device_hybrid, verify_block_pq};
 use keylet_crypto::pq::{APKQ_LEN, MLDSA65_PK_LEN};
 use keylet_crypto::{
-    AdminKeyQ, AlgKey, DeviceId, DeviceKeys, DevicePqKey, ED25519_PK_LEN, KdfParams, KeyAlg,
-    OpenedInvite, PolicyState, SigAlg, SigBlock, SigObject, VaultId, VaultKey, XWING_PK_LEN,
-    XWingKeyPair, XWingPublicKey,
+    AdminKeyQ, AlgKey, DeviceId, DeviceKeys, DevicePqKey, ED25519_PK_LEN, FrodoPublicKey,
+    KdfParams, KeyAlg, OpenedInvite, PolicyState, SigAlg, SigBlock, SigObject, VaultId, VaultKey,
+    XWING_PK_LEN, XWingKeyPair, XWingPublicKey,
 };
 use sha2::{Digest, Sha256};
 
@@ -744,6 +744,8 @@ pub struct KitSet {
     pub setter: DeviceId,
     /// `RPK` (X-Wing, 1216 bytes).
     pub rpk: Vec<u8>,
+    /// `FPK` (FrodoKEM-976-SHAKE, 15 632 bytes; ADR 0013 Phase 4). `None` on a Kit made before.
+    pub fpk: Option<Vec<u8>>,
     /// The op's seq.
     pub seq: u64,
     /// The op's HLC.
@@ -756,23 +758,23 @@ impl core::fmt::Debug for KitSet {
     }
 }
 
-/// Authors a `kit_set` (kind 0x1E) body `{0: RPK, 1: 0x03 block}`.
+/// Authors a `kit_set` (kind 0x1E) body `{0: RPK, 1: FPK, 2: 0x03 block}` (ADR 0013 Phase 4,
+/// B8: FPK is published only under the admin signature), or the pre-Phase-4 `{0: RPK, 1: 0x03
+/// block}` when `fpk` is `None` (tests of the upgrade only).
 pub fn kit_set(
     slot: &QSlot,
     rpk: &XWingPublicKey,
+    fpk: Option<&FrodoPublicKey>,
     ask: &AdminKeyQ,
     keys: &DeviceKeys,
     pq: &DevicePqKey,
 ) -> Result<Vec<u8>, Error> {
-    admin_qop(
-        slot,
-        kind::KIT_SET,
-        vec![(int(0), bytes(rpk.as_bytes()))],
-        1,
-        ask,
-        keys,
-        pq,
-    )
+    let mut pairs = vec![(int(0), bytes(rpk.as_bytes()))];
+    if let Some(f) = fpk {
+        pairs.push((int(1), bytes(f.as_bytes())));
+    }
+    let n = pairs.len() as i128;
+    admin_qop(slot, kind::KIT_SET, pairs, n, ask, keys, pq)
 }
 
 /// Checks a `kit_set` against `genesis` and its setter's keys (from the genesis or the setter's
@@ -790,16 +792,28 @@ pub fn verify_kit_set(
     if op.kind != kind::KIT_SET {
         return Err(Error::Malformed("not a kit_set"));
     }
-    let (pairs, admin) = split_admin_body(&op.body, 2)?;
+    let n = codec::pairs(&canonical(&op.body)?)?.len();
+    let (pairs, admin) = split_admin_body(&op.body, if n == 3 { 3 } else { 2 })?;
     let rpk = codec::bytes(&pairs[0].1)?.to_vec();
     if XWingPublicKey::from_bytes(&rpk).is_err() {
         return Err(Error::Malformed("rpk"));
     }
+    let fpk = match pairs.get(1) {
+        Some((_, v)) => {
+            let fpk = codec::bytes(v)?.to_vec();
+            if FrodoPublicKey::from_bytes(&fpk).is_err() {
+                return Err(Error::Malformed("fpk"));
+            }
+            Some(fpk)
+        }
+        None => None,
+    };
     let content = op.admin_content(keylet_cbor::encode(&Value::Map(pairs)));
     verify_admin_block(&genesis.body, &content, &admin)?;
     Ok(KitSet {
         setter: op.device_id,
         rpk,
+        fpk,
         seq: op.seq,
         hlc: op.hlc,
     })

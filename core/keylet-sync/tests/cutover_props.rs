@@ -43,6 +43,18 @@ use keylet_sync::qreg::{ChainInfo, InviteeKeys, QReg};
 use keylet_sync::qring::genesis_key;
 use keylet_sync::ring::KeyId;
 use keylet_sync::state::SecretValue;
+
+/// A valid FrodoKEM-976 public key for every Kit the harness writes (ADR 0013 Phase 4).
+fn fpk() -> Vec<u8> {
+    static F: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    F.get_or_init(|| {
+        keylet_crypto::FrodoKeyPair::from_seed(&[0x46; keylet_crypto::FRODO_SEED_LEN])
+            .public()
+            .as_bytes()
+            .to_vec()
+    })
+    .clone()
+}
 use sha2::{Digest, Sha256};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -886,7 +898,14 @@ impl World {
         self.after_cross(d);
         self.write_all(d, c, recs);
         if kit {
-            self.write_q(d, c, QBody::Kit { rpk: k(d).dkpk });
+            self.write_q(
+                d,
+                c,
+                QBody::Kit {
+                    rpk: k(d).dkpk,
+                    fpk: Some(fpk()),
+                },
+            );
         }
         self.maintain(d);
         c
@@ -1693,7 +1712,14 @@ impl World {
                 3 => self.recover(d, c),
                 _ => {
                     if self.reg(d, c).active.contains(&id(d)) {
-                        self.write_q(d, c, QBody::Kit { rpk: k(d).dkpk });
+                        self.write_q(
+                            d,
+                            c,
+                            QBody::Kit {
+                                rpk: k(d).dkpk,
+                                fpk: Some(fpk()),
+                            },
+                        );
                     }
                 }
             },
@@ -1997,7 +2023,14 @@ impl World {
             9 => {
                 if let Some(c) = pick(&opened, arg) {
                     if arg2.is_multiple_of(2) {
-                        self.write_q(x, c, QBody::Kit { rpk: k(x).dkpk });
+                        self.write_q(
+                            x,
+                            c,
+                            QBody::Kit {
+                                rpk: k(x).dkpk,
+                                fpk: Some(fpk()),
+                            },
+                        );
                     } else {
                         // 3f: the insider sets a password it knows (ADR 0003 §13 limit).
                         self.change_password(x, c);

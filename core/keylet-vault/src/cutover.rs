@@ -10,8 +10,8 @@ use crate::Error;
 use crate::welcome::{ExportRef, PwVerify, QWelcome, Welcome};
 use keylet_crypto::{
     AdminKeyQ, AlgKey, DeviceId, KdfParams, KeyAlg, Kind, LocalQWraps, Lrk, RecoveryKey,
-    SealedKind, VaultId, VaultKey, XWingPublicKey, aad, open, open_sealed, padding, peek_header,
-    pw_verify_tag, seal, seal_to,
+    SUITE_XWING_FRODO, SealedKind, VaultId, VaultKey, XWingPublicKey, aad, open, padding,
+    peek_header, pw_verify_tag, seal, seal_to_recovery, sealed_suite,
 };
 use keylet_store::{QKeyRow, QRecoveryRow};
 use keylet_sync::DeviceRecord;
@@ -244,6 +244,9 @@ impl UnlockedVault {
     /// new Kit instead of dropping them. The old RK then opens nothing, and the new Kit can still
     /// reopen this device's database at a recovery ([`super::LockedVault::recover`]), which
     /// without VK it couldn't.
+    ///
+    /// ADR 0013 Phase 4: the `kit_set` carries the Kit's FPK (under ASKq, B8) and every seal to
+    /// the Kit is suite 0x02.
     pub fn commit_q_kit(
         &mut self,
         q: &mut QSync,
@@ -251,25 +254,47 @@ impl UnlockedVault {
         rk: &RecoveryKey,
         old_admin: Option<&keylet_crypto::AdminKey>,
     ) -> Result<(), Error> {
+        self.commit_q_kit_inner(q, signer, rk, old_admin, true)
+    }
+
+    pub(crate) fn commit_q_kit_inner(
+        &mut self,
+        q: &mut QSync,
+        signer: &QSigner<'_>,
+        rk: &RecoveryKey,
+        old_admin: Option<&keylet_crypto::AdminKey>,
+        with_frodo: bool,
+    ) -> Result<(), Error> {
         let (c, vkq, ask) = q
             .chain_keys()
             .ok_or(Error::Sync(keylet_sync::Error::NoAdminKey))?;
         let rpk = rk.public_key();
-        q.set_kit(rpk.as_bytes(), signer, engine_ms())?;
+        // ADR 0013 Phase 4: the Kit publishes FPK beside RPK, under ASKq (B8), and every seal
+        // to it is suite 0x02.
+        // `with_frodo` is false only for tests of the upgrade (a pre-Phase-4 Kit).
+        let fpk = with_frodo.then(|| rk.frodo_public_key());
+        q.set_kit(
+            rpk.as_bytes(),
+            fpk.as_ref().map(|f| f.as_bytes()),
+            signer,
+            engine_ms(),
+        )?;
         let (vid, did) = (self.meta.vault_id, self.meta.device_id);
         let pt = kit_plain(&vkq, &q.chain_ring(&c));
         let row = QRecoveryRow {
             chain_id: c,
             rpk: rpk.as_bytes().to_vec(),
-            recovery_wrap: seal_to(
+            recovery_wrap: seal_to_recovery(
                 SealedKind::RecoveryVk,
                 &rpk,
+                fpk.as_ref(),
                 &pt,
                 &aad_rk_wrap_q(&vid, &c, &did),
             )?,
-            admin_rk_wrap: seal_to(
+            admin_rk_wrap: seal_to_recovery(
                 SealedKind::RecoveryAdmin,
                 &rpk,
+                fpk.as_ref(),
                 ask.expose(),
                 &aad_rk_admin_q(&vid, &c, &did),
             )?,
@@ -277,14 +302,27 @@ impl UnlockedVault {
         self.store.put_q_recovery(&row)?;
         // Owner answer 6: the new Kit voids the old one (build note 3e-4: by re-sealing).
         let mut meta = self.meta.clone();
+        let fpk = fpk.map(|f| f.as_bytes().to_vec());
         meta.recovery_wrap = Some(super::make_recovery_wrap(
-            &rpk, &self.vk, meta.epoch, &vid, &did,
+            &rpk,
+            fpk.as_deref(),
+            &self.vk,
+            meta.epoch,
+            &vid,
+            &did,
         )?);
         meta.admin_rk_wrap = match old_admin.filter(|a| meta.admin_pk == Some(a.public())) {
-            Some(a) => Some(super::make_admin_rk_wrap(&rpk, a, &vid, &did)?),
+            Some(a) => Some(super::make_admin_rk_wrap(
+                &rpk,
+                fpk.as_deref(),
+                a,
+                &vid,
+                &did,
+            )?),
             None => None,
         };
         meta.rpk = Some(rpk.as_bytes().to_vec());
+        meta.fpk = fpk;
         self.store.update_meta(&meta)?;
         self.meta = meta;
         self.save_cutover(q)
@@ -313,14 +351,14 @@ impl UnlockedVault {
         }
         XWingPublicKey::from_bytes(&row.rpk)?;
         let (vid, did) = (self.meta.vault_id, self.meta.device_id);
-        let kp = rk.keypair();
-        let pt = open_sealed(
-            SealedKind::RecoveryVk,
-            &kp,
-            &row.recovery_wrap,
-            &aad_rk_wrap_q(&vid, &c, &did),
-        )
-        .map_err(|_| Error::WrongRecoveryKey)?;
+        // Either suite (a Kit made before Phase 4 is suite 0x01): RK gives both key pairs.
+        let pt = rk
+            .open(
+                SealedKind::RecoveryVk,
+                &row.recovery_wrap,
+                &aad_rk_wrap_q(&vid, &c, &did),
+            )
+            .map_err(|_| Error::WrongRecoveryKey)?;
         if pt.len() < 36 || pt.len() % 36 != 0 {
             return Err(Error::Corrupt);
         }
@@ -328,13 +366,13 @@ impl UnlockedVault {
         if epoch != 0u32.to_be_bytes() {
             return Err(Error::Corrupt);
         }
-        let a = open_sealed(
-            SealedKind::RecoveryAdmin,
-            &kp,
-            &row.admin_rk_wrap,
-            &aad_rk_admin_q(&vid, &c, &did),
-        )
-        .map_err(|_| Error::WrongRecoveryKey)?;
+        let a = rk
+            .open(
+                SealedKind::RecoveryAdmin,
+                &row.admin_rk_wrap,
+                &aad_rk_admin_q(&vid, &c, &did),
+            )
+            .map_err(|_| Error::WrongRecoveryKey)?;
         let a: [u8; 32] = a.as_slice().try_into().map_err(|_| Error::Corrupt)?;
         let ask = AdminKeyQ::from_bytes(&a, &vid);
         let genesis = q
@@ -364,13 +402,13 @@ impl UnlockedVault {
             .find(|r| r.chain_id == c)
             .ok_or(Error::NoRecovery)?;
         let (vid, did) = (self.meta.vault_id, self.meta.device_id);
-        let pt = open_sealed(
-            SealedKind::RecoveryVk,
-            &rk.keypair(),
-            &row.recovery_wrap,
-            &aad_rk_wrap_q(&vid, &c, &did),
-        )
-        .map_err(|_| Error::WrongRecoveryKey)?;
+        let pt = rk
+            .open(
+                SealedKind::RecoveryVk,
+                &row.recovery_wrap,
+                &aad_rk_wrap_q(&vid, &c, &did),
+            )
+            .map_err(|_| Error::WrongRecoveryKey)?;
         Ok(pt[36..]
             .as_chunks::<36>()
             .0
@@ -395,6 +433,11 @@ impl UnlockedVault {
     /// holds ASKq (a password unlock). A chain Kit that no longer counts (its setter removed, or
     /// not inherited by a re-cut, V6) is dropped: the header's Recovery wraps and every q-chain
     /// seal to it go, and the app asks for a new Kit (N6).
+    ///
+    /// ADR 0013 Phase 4: seals to a Kit that has `FPK` are suite 0x02. A seal of this device
+    /// in the wrong suite for the counting Kit (a joiner sealed its header to the Welcome's RPK
+    /// before it saw the `kit_set`, or a Kit made before Phase 4 was replaced) is redone, so
+    /// no suite-0x01 Recovery seal is left once the Kit has FPK.
     fn reseal_q_kit(&mut self, q: &QSync) -> Result<(), Error> {
         let Some(c) = q.cutover().current() else {
             return Ok(());
@@ -402,15 +445,35 @@ impl UnlockedVault {
         let Some((_, counting)) = q.kit() else {
             return self.drop_void_kit(q);
         };
+        let counting_fpk = q.kit_fpk();
         let rpk = XWingPublicKey::from_bytes(&counting)?;
+        let fpk = super::fpk_of(counting_fpk.as_deref())?;
+        let suite = if fpk.is_some() {
+            SUITE_XWING_FRODO
+        } else {
+            0x01
+        };
+        let in_suite = |b: &[u8]| sealed_suite(b).is_ok_and(|s| s == suite);
         let (vid, did) = (self.meta.vault_id, self.meta.device_id);
-        if self.meta.rpk.as_deref() != Some(counting.as_slice()) {
+        let header_ok = self.meta.rpk.as_deref() == Some(counting.as_slice())
+            && self.meta.fpk == counting_fpk
+            && self.meta.recovery_wrap.as_deref().is_some_and(in_suite)
+            && self.meta.admin_rk_wrap.as_deref().is_none_or(in_suite);
+        if !header_ok {
             let mut meta = self.meta.clone();
             meta.recovery_wrap = Some(super::make_recovery_wrap(
-                &rpk, &self.vk, meta.epoch, &vid, &did,
+                &rpk,
+                counting_fpk.as_deref(),
+                &self.vk,
+                meta.epoch,
+                &vid,
+                &did,
             )?);
+            // Re-sealed by `reseal_admin_rk` at the next password unlock (it needs the old
+            // admin key, which only the password opens).
             meta.admin_rk_wrap = None;
             meta.rpk = Some(counting.clone());
+            meta.fpk = counting_fpk.clone();
             self.store.update_meta(&meta)?;
             self.meta = meta;
         }
@@ -426,31 +489,41 @@ impl UnlockedVault {
             return Ok(());
         };
         let ring = q.chain_ring(&c);
-        let Some(mut row) = existing else {
-            self.store.put_q_recovery(&QRecoveryRow {
+        let seal_all = |row_ring: &[(keylet_sync::ring::KeyId, VaultKey)]| {
+            Ok::<_, Error>(QRecoveryRow {
                 chain_id: c,
-                rpk: counting,
-                recovery_wrap: seal_to(
+                rpk: counting.clone(),
+                recovery_wrap: seal_to_recovery(
                     SealedKind::RecoveryVk,
                     &rpk,
-                    &kit_plain(&vkq, &ring),
+                    fpk.as_ref(),
+                    &kit_plain(&vkq, row_ring),
                     &aad_rk_wrap_q(&vid, &c, &did),
                 )?,
-                admin_rk_wrap: seal_to(
+                admin_rk_wrap: seal_to_recovery(
                     SealedKind::RecoveryAdmin,
                     &rpk,
+                    fpk.as_ref(),
                     ask.expose(),
                     &aad_rk_admin_q(&vid, &c, &did),
                 )?,
-            })?;
+            })
+        };
+        let Some(mut row) = existing else {
+            self.store.put_q_recovery(&seal_all(&ring)?)?;
             return Ok(());
         };
+        if !in_suite(&row.recovery_wrap) || !in_suite(&row.admin_rk_wrap) {
+            self.store.put_q_recovery(&seal_all(&ring)?)?;
+            return Ok(());
+        }
         if ring.is_empty() {
             return Ok(());
         }
-        row.recovery_wrap = seal_to(
+        row.recovery_wrap = seal_to_recovery(
             SealedKind::RecoveryVk,
             &rpk,
+            fpk.as_ref(),
             &kit_plain(&vkq, &ring),
             &aad_rk_wrap_q(&vid, &c, &did),
         )?;
@@ -470,11 +543,12 @@ impl UnlockedVault {
         let chain_kit = cut.opened().filter_map(|c| cut.chain(c)).any(|ch| {
             ch.records()
                 .values()
-                .any(|r| matches!(&r.body, QBody::Kit { rpk: k } if *k == rpk))
+                .any(|r| matches!(&r.body, QBody::Kit { rpk: k, .. } if *k == rpk))
         });
         if chain_kit {
             let mut meta = self.meta.clone();
             meta.rpk = None;
+            meta.fpk = None;
             meta.recovery_wrap = None;
             meta.admin_rk_wrap = None;
             self.store.update_meta(&meta)?;

@@ -932,12 +932,12 @@ impl Cutover {
                 .values()
                 .filter(|r| r.author == self.me)
                 .filter_map(|r| match &r.body {
-                    QBody::Kit { rpk } => Some(rpk.clone()),
+                    k @ QBody::Kit { .. } => Some(k.clone()),
                     _ => None,
                 })
                 .next_back();
-            if let Some(rpk) = kit {
-                out.push(QBody::Kit { rpk });
+            if let Some(k) = kit {
+                out.push(k);
             }
         }
         if from.is_none() {
@@ -1233,6 +1233,11 @@ impl Cutover {
     /// The Kit the current chain seals to (V6), if any.
     pub fn kit(&self) -> Option<(DeviceId, Vec<u8>)> {
         self.reg(&self.cur?).kit.clone()
+    }
+
+    /// The `FPK` of that Kit (ADR 0013 Phase 4); `None` if no Kit counts or it predates Phase 4.
+    pub fn kit_fpk(&self) -> Option<Vec<u8>> {
+        self.reg(&self.cur?).kit_fpk.clone()
     }
 
     /// True if a counting `device_wipe` of this device sits in any chain it opened.

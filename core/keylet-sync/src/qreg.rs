@@ -111,6 +111,8 @@ pub struct QReg {
     pub active: BTreeSet<DeviceId>,
     /// The chain's current Recovery Kit `(setter, RPK)` (V6).
     pub kit: Option<(DeviceId, Vec<u8>)>,
+    /// The counting Kit's `FPK` (ADR 0013 Phase 4), `None` for a Kit made before Phase 4.
+    pub kit_fpk: Option<Vec<u8>>,
 }
 
 impl QReg {
@@ -191,6 +193,7 @@ impl QReg {
             trusted: info.invitees.keys().copied().collect(),
             active: BTreeSet::new(),
             kit: None,
+            kit_fpk: None,
         };
         loop {
             let mut changed = false;
@@ -212,16 +215,21 @@ impl QReg {
             .copied()
             .filter(|d| reg.keyed.contains_key(d) && !reg.cut.contains_key(d))
             .collect();
-        reg.kit = recs
+        let kit = recs
             .values()
             .filter_map(|r| match &r.body {
-                QBody::Kit { rpk } if reg.claims(r) && !reg.cut.contains_key(&r.author) => {
-                    Some(((r.hlc, r.author, r.seq), (r.author, rpk.clone())))
+                QBody::Kit { rpk, fpk } if reg.claims(r) && !reg.cut.contains_key(&r.author) => {
+                    Some((
+                        (r.hlc, r.author, r.seq),
+                        (r.author, rpk.clone(), fpk.clone()),
+                    ))
                 }
                 _ => None,
             })
             .max_by(|a, b| a.0.cmp(&b.0))
             .map(|(_, k)| k);
+        reg.kit_fpk = kit.as_ref().and_then(|k| k.2.clone());
+        reg.kit = kit.map(|(d, rpk, _)| (d, rpk));
         reg
     }
 

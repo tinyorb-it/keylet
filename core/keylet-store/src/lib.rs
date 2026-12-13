@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use std::path::Path;
 
 /// Current schema version.
-pub const SCHEMA_VERSION: u32 = 7;
+pub const SCHEMA_VERSION: u32 = 8;
 
 /// Store errors. Messages never include blob contents.
 #[derive(Debug, thiserror::Error)]
@@ -67,6 +67,10 @@ pub struct Meta {
     pub rpk: Option<Vec<u8>>,
     /// Sealed box (kind 0x13) of `VK ‖ epoch` to `rpk`, bound to this device (CRYPTO §7.1).
     pub recovery_wrap: Option<Vec<u8>>,
+    /// The Recovery Kit's FrodoKEM public key `FPK` (15 632 bytes, ADR 0013 Phase 4), when the
+    /// Kit `rpk` belongs to has one: every seal to `rpk` is then suite 0x02. `None` for a Kit
+    /// made before Phase 4 (or none). Schema v8.
+    pub fpk: Option<Vec<u8>>,
     /// The sync registry's genesis device. `None` means the vault's data has not been migrated
     /// to the sync model yet. Written by [`Store::create`] and [`Store::set_genesis`] only.
     pub genesis: Option<Genesis>,
@@ -293,7 +297,8 @@ impl Store {
                 sync_state BLOB,
                 admin_pk BLOB,
                 admin_wrap BLOB,
-                admin_rk_wrap BLOB
+                admin_rk_wrap BLOB,
+                fpk BLOB
             );
             CREATE TABLE items (
                 item_id BLOB PRIMARY KEY,
@@ -310,8 +315,10 @@ impl Store {
         tx.execute(
             "INSERT INTO meta (id, schema_version, vault_id, device_id, epoch, salt_pw,
                                kdf_m, kdf_t, kdf_p, wrap_pw, rpk, recovery_wrap,
-                               genesis_id, genesis_dpk, admin_pk, admin_wrap, admin_rk_wrap)
-             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
+                               genesis_id, genesis_dpk, admin_pk, admin_wrap, admin_rk_wrap,
+                               fpk)
+             VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16,
+                     ?17)",
             params![
                 SCHEMA_VERSION,
                 meta.vault_id,
@@ -329,6 +336,7 @@ impl Store {
                 meta.admin_pk.as_ref().map(|k| k.to_vec()),
                 meta.admin_wrap,
                 meta.admin_rk_wrap,
+                meta.fpk,
             ],
         )?;
         init(self)
@@ -447,6 +455,20 @@ impl Store {
                 return Err(e.into());
             }
         }
+        if from < 8 {
+            // v7 -> v8: the Recovery Kit's FrodoKEM public key (ADR 0013 Phase 4). NULL on every
+            // existing vault: its Recovery seals stay suite 0x01 until a new Kit is made.
+            let r = self.conn.execute_batch(
+                "BEGIN IMMEDIATE;
+                 ALTER TABLE meta ADD COLUMN fpk BLOB;
+                 UPDATE meta SET schema_version = 8;
+                 COMMIT;",
+            );
+            if let Err(e) = r {
+                let _ = self.conn.execute_batch("ROLLBACK");
+                return Err(e.into());
+            }
+        }
         Ok(())
     }
 
@@ -457,7 +479,7 @@ impl Store {
             .query_row(
                 "SELECT vault_id, device_id, epoch, salt_pw, kdf_m, kdf_t, kdf_p, wrap_pw,
                         rpk, recovery_wrap, genesis_id, genesis_dpk,
-                        admin_pk, admin_wrap, admin_rk_wrap
+                        admin_pk, admin_wrap, admin_rk_wrap, fpk
                  FROM meta WHERE id = 1",
                 [],
                 |r| {
@@ -477,6 +499,7 @@ impl Store {
                         r.get::<_, Option<Vec<u8>>>(12)?,
                         r.get::<_, Option<Vec<u8>>>(13)?,
                         r.get::<_, Option<Vec<u8>>>(14)?,
+                        r.get::<_, Option<Vec<u8>>>(15)?,
                     ))
                 },
             )
@@ -502,6 +525,7 @@ impl Store {
             wrap_pw: row.7,
             rpk: row.8,
             recovery_wrap: row.9,
+            fpk: row.15,
             genesis,
             admin_pk,
             admin_wrap: row.13,
@@ -515,7 +539,8 @@ impl Store {
         self.conn.execute(
             "UPDATE meta SET epoch = ?1, salt_pw = ?2, kdf_m = ?3, kdf_t = ?4, kdf_p = ?5,
                              wrap_pw = ?6, rpk = ?7, recovery_wrap = ?8,
-                             admin_pk = ?9, admin_wrap = ?10, admin_rk_wrap = ?11 WHERE id = 1",
+                             admin_pk = ?9, admin_wrap = ?10, admin_rk_wrap = ?11, fpk = ?12
+             WHERE id = 1",
             params![
                 meta.epoch,
                 meta.salt_pw,
@@ -527,7 +552,8 @@ impl Store {
                 meta.recovery_wrap,
                 meta.admin_pk.as_ref().map(|k| k.to_vec()),
                 meta.admin_wrap,
-                meta.admin_rk_wrap
+                meta.admin_rk_wrap,
+                meta.fpk
             ],
         )?;
         Ok(())
@@ -896,6 +922,7 @@ mod tests {
             wrap_pw: vec![9; 85],
             rpk: None,
             recovery_wrap: None,
+            fpk: None,
             genesis: None,
             admin_pk: None,
             admin_wrap: None,
@@ -1410,7 +1437,7 @@ mod tests {
         let p = dir.path().join("v4.db");
         let s = Store::create(&p, &meta()).unwrap();
         s.conn
-            .execute_batch("DROP TABLE local_records; UPDATE meta SET schema_version = 4;")
+            .execute_batch("DROP TABLE local_records; ALTER TABLE meta DROP COLUMN fpk; UPDATE meta SET schema_version = 4;")
             .unwrap();
         drop(s);
         let s = Store::open(&p).unwrap();
@@ -1432,7 +1459,7 @@ mod tests {
         s.conn
             .execute_batch(
                 "DROP TABLE cutover; DROP TABLE q_keys; DROP TABLE q_recovery;
-                 UPDATE meta SET schema_version = 5;",
+                 ALTER TABLE meta DROP COLUMN fpk; UPDATE meta SET schema_version = 5;",
             )
             .unwrap();
         let dump = |s: &Store| -> Vec<String> {
@@ -1469,6 +1496,11 @@ mod tests {
         let before: Vec<String> = dump(&s)
             .into_iter()
             .map(|l| l.replace("Integer(5)", &format!("Integer({SCHEMA_VERSION})")))
+            // v8 adds `meta.fpk`, NULL on an existing vault.
+            .map(|l| match l.strip_prefix("meta: ") {
+                Some(r) => format!("meta: {}", r.replace("\"]", "|Null\"]")),
+                None => l,
+            })
             .collect();
         drop(s);
         let s = Store::open(&p).unwrap();
@@ -1507,11 +1539,14 @@ mod tests {
         let s = Store::create(&p, &meta()).unwrap();
         s.set_cutover_state(b"state").unwrap();
         s.conn
-            .execute_batch("DROP TABLE q_recovery; UPDATE meta SET schema_version = 6;")
+            .execute_batch(
+                "DROP TABLE q_recovery; ALTER TABLE meta DROP COLUMN fpk;
+                 UPDATE meta SET schema_version = 6;",
+            )
             .unwrap();
         drop(s);
         let s = Store::open(&p).unwrap();
-        assert_eq!(version(&s), 7);
+        assert_eq!(version(&s), SCHEMA_VERSION);
         assert_eq!(s.cutover_state().unwrap(), Some(b"state".to_vec()));
         assert!(s.q_recovery().unwrap().is_empty());
         let row = QRecoveryRow {
@@ -1529,5 +1564,32 @@ mod tests {
         drop(s);
         let s = Store::open(&p).unwrap();
         assert_eq!(s.q_recovery().unwrap(), vec![row2]);
+    }
+
+    #[test]
+    fn v7_database_migrates_to_v8_and_keeps_the_frodo_public_key() {
+        let dir = tempfile::tempdir().unwrap();
+        let p = dir.path().join("v7.db");
+        let m = Meta {
+            rpk: Some(vec![0xaa]),
+            recovery_wrap: Some(vec![0xbb]),
+            ..meta()
+        };
+        let s = Store::create(&p, &m).unwrap();
+        s.conn
+            .execute_batch("ALTER TABLE meta DROP COLUMN fpk; UPDATE meta SET schema_version = 7;")
+            .unwrap();
+        drop(s);
+        let s = Store::open(&p).unwrap();
+        assert_eq!(version(&s), 8);
+        assert_eq!(s.meta().unwrap(), m, "an existing vault has no FPK");
+        s.update_meta(&Meta {
+            fpk: Some(vec![0xcc; 3]),
+            ..m.clone()
+        })
+        .unwrap();
+        drop(s);
+        let s = Store::open(&p).unwrap();
+        assert_eq!(s.meta().unwrap().fpk, Some(vec![0xcc; 3]));
     }
 }

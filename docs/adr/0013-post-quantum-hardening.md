@@ -1811,3 +1811,56 @@ Built on `phase-3` after the owner's F6 answer: show unknown invitees when a dev
 2. **Forged devices (R1) in the question.** A device the quantum forger added on the old chain shows as unknown only to devices that crossed before it arrived; refusing there splits them from the others until the forged device is removed. Accept as the R1 legacy limit, or also offer "Remove this device" on the screen.
 
 **Owner answers on build note F6, 2026-12-13:** "Don't join" is confirmed as built (no undo; "Reset vault keys" is the way back). The "Unknown device in this upgrade" screen also gets "Remove this device" (asks for the master password), to close the forged-device split.
+
+## Build note F6b ("Remove this device" on the unknown-invitee question, 2026-12-13)
+Built on `phase-3` after the owner's answer on F6: "Unknown device in this upgrade" also offers **Remove this device** (master password), to close the forged-device split that refusing alone can't fix. No new crypto; no check is looser. It reuses the existing device removal.
+
+### Rule (`keylet-sync/src/cutover.rs`, `keylet-vault/src/qflow.rs`)
+- **Where it is offered** (`Cutover::removal_offered`, `QSync::unknown_removal_offered`). Only on the chain asked about, and only where a removal can be written:
+  - **Crossed** device, active on the chain it sits on and not removed anywhere: the device is removed there.
+  - **Not crossed** device: it has no q-chain, and its old device list doesn't know the device (else it wouldn't be unknown), so the old chain can't remove it. Offered only when the question is a **move** to that chain (CU7 would move there but for the question) and this device holds that chain's keys: the removal joins the chain first (as "Continue"), then removes the device there.
+  - **Not offered** when a device that hasn't crossed is asked before a start or re-cut ("Upgrade vault protection" or a re-cut would come next, so there is no chain to remove on yet). The apps then show only **Don't join** and **Continue**; the device can be removed from the Devices list once this device has joined.
+- **The removal** (`UnlockedVault::q_remove_unknown_invitee`). The master password is checked first (wrong: `WrongPassword`, counts toward the unlock back-off in the apps). The device must be listed in the current question (`UpgradeUnavailable` otherwise). It writes exactly what "Remove…" in Devices writes (`q_remove_device`, now sharing `q_write_removal`): a q `device_remove` on this device's chain with the cutoff at the device's current seq (0 if it never wrote there) and origin that chain, then key upkeep (QK6: the chain's VK rotates without it). If the device never joined this chain, the old device list knows it and hasn't removed it, and the vault isn't q-only, the old-chain removal is written too with the old ASK (V4: it still obeys that).
+- **Re-evaluation.** Then the device settles as after a password entry (`QSync::settle`): the removal is relayed into every other chain it opened (CU8; it reaches the chain asked about once this device sits there), and CU7 runs again. A removed device is never unknown and never a candidate, so the chain asked about usually becomes joinable and the device moves; another chain may be asked about; or a re-cut may be due (`start_needed`). The outcome is returned like the answer's (`QEntryOutcome`).
+- **Why it closes the split.** The F6 split: device 1 crossed before the forged old-chain `Add(9)` reached it, devices 2 and 3 saw it first. 9 is in 2's and 3's old views, so 1's chain fails their list check (CU6) and their chain invites 9; 9 is unknown at 1. Refusing at 1 leaves 1 alone. Removing 9 at 1 writes a removal that 2 and 3 read on 1's chain: 9 is removed in a chain they opened, so it stops being a candidate and 1's chain passes their list check; at 1, their chain has no unknown invitee any more. Both sides then rank the same chains the same way (P1). Regression test: `cutover_rules::f6b_removing_the_forged_device_closes_the_split`.
+- **FFI.** `KeyletVault.remove_unknown_invitee(password, chain_id, device_id)` (password zeroized), `UnknownInviteesRecord.can_remove`.
+
+### Apps (same wording on all)
+- On "Unknown device in this upgrade", when `canRemove`: a button **Remove this device** under each device. It opens the prompt: the device's name, "Enter your master password to remove this device from your vault. It won't receive anything written from now on.", the field **Master password**, and **Cancel** / **Remove**. Afterwards: "The device was removed." with **Done**, and the O3 row "Change your master password" shows, as after any removal. If another question follows, the row comes back.
+- Mac/iOS: `VaultProtection.UnknownInvitees.canRemove`, `VaultService.removeUnknownInvitee`, `AppModel.removeUnknownInvitee` (back-off as `removeDevice`; sets `passwordChangeSuggested`), `UnknownInviteesSheet`. Desktop: Tauri command `remove_unknown_invitee`, `api.ts` `removeUnknownInvitee`, API.md, the `unknown` dialog in `Dialogs.svelte` (sets `passwordChangeSuggested`).
+
+### Harness (`keylet-sync/tests/cutover_props.rs`)
+- **The forged device.** When the honest owner is asked and the forger's device 9 is among the unknown invitees, the owner removes it where `Cutover::removal_offered` says so (crossed: a q `device_remove` on its chain, the old-chain removal too when its live old view knows 9 and hasn't removed it, key upkeep; not crossed: answer "Continue", move, then the same removal), then CU7 runs again. Where removal isn't offered, the owner continues (as before F6). Refusing 9 is no longer modelled.
+- **The phantom.** In half the cases (taken from the case length, so the random stream is unchanged; kept when shrinking) the owner removes the thief's phantom 7 instead of refusing its chain; where removal isn't offered it leaves the question open. In the other half it refuses, as in F6. The phantom check (no honest device lists or seals to 7) is unchanged.
+- **Runs.** Normal debug run (10,000 cases) green. **Release: 200,000 cases on each of seeds 1–4, no failure (P1–P11, O2 and the phantom check).** Per 200,000 cases (seeds 1/2/3/4):
+
+  | Count | Seed 1 | Seed 2 | Seed 3 | Seed 4 |
+  |---|---|---|---|---|
+  | Owner asked | 9,821 | 9,857 | 9,950 | 9,741 |
+  | Forged device removed (crossed, q-chain only) | 6,441 | 6,453 | 6,506 | 6,404 |
+  | Forged device removed (crossed, q-chain and old chain) | 2,766 | 2,771 | 2,814 | 2,698 |
+  | Forged device removed (joined first, before crossing) | 1,782 | 1,880 | 1,830 | 1,841 |
+  | Forged device in a question where removal isn't offered (continued) | 7 | 1 | 4 | 1 |
+  | Phantom removed instead of refused | 1,730 | 1,740 | 1,713 | 1,765 |
+  | Phantom refused, thief nobody removed / removed thief | 1,609 / 387 | 1,597 / 405 | 1,651 / 392 | 1,577 / 390 |
+  | Phantom question left open (removal not offered) | 351 | 376 | 372 | 370 |
+
+  Other counts unchanged within noise (q password changes 3,967/3,933/3,938/3,885; P10 checked in ~34,900 cases per seed; R1 "forged before crossing, refused the main chain (list check)" 164/182/183/164).
+- **P1 holds** in every case where the forger's device sits in a question: the F6 split is closed by the removal.
+- **What fails without it** (debug, 2,500 cases per seed, first failure):
+  - The owner refuses 9 (F6's reading): P1 at seed 1 case 69, seed 2 case 1, seed 3 case 45, seed 4 case 8 (reproduced: seed 3 case 45, 13 steps).
+  - The owner removes 9 when crossed but leaves the question open before crossing: **P5** (liveness) at seed 3 case 1,275 and seed 4 case 1,874. Shrunk: the forged `Add(9)` is forged as written by device 3, so 3 never takes it and 9 stays unknown to 3 for good; 3 never crosses. That is why removal before crossing joins the chain first.
+  - **Mixed answers on one owner's devices** (remove the phantom on some questions, refuse it on others): P1 at seed 1 case 1,611, seed 3 case 2,225, seed 4 case 2,015. Shrunk: devices 0 and 2 remove 7 and join the thief's chain, devices 1 and 3 had refused it for good. Not a rule failure: "Don't join" is for good on that device, so answering one question two ways on different devices splits them, as answering "Continue" on one and "Don't join" on another already did in F6. A consistent owner converges in either mode.
+
+### Tests and counts
+- New: `keylet-sync` `cutover_rules::f6b_removing_the_forged_device_closes_the_split`, `cutover_rules::f6b_removal_is_offered_on_a_move_or_once_crossed`; `keylet-vault` `cutover_gaps::an_unknown_invitee_can_be_removed_from_the_question` (a device that hasn't crossed is asked about the reset chain inviting a paired device: wrong password, unlisted device and other chain refused; the removal joins the chain, removes the device, nothing is asked afterwards, and the other members see it removed after a sync round). KeyletUI `unknownInviteeCanBeRemoved`; desktop unit test for the wording and the O3 row; src-tauri `cutover_tests` extended (`locked`, `bad_request`).
+- Core `cargo test --workspace`: 1,007 passed (7 ignored); `clippy --workspace --all-targets -D warnings` clean.
+- src-tauri `cargo test`: 141 passed; clippy `-D warnings` clean. Desktop: typecheck 0 errors; unit tests 47 passed.
+- KeyletKit `swift test`: KeyletUI 254 tests passed; KeyletKit 262 tests, the two timing-sensitive ones (`SitePerfTests` `ms < 10`, `AgentBridgeTests.peerCodeCheckAcceptsOnlyTheRequiredCode`) failed under load and passed when run alone, as in F6.
+- `build-core.sh --debug`, xcodegen, and the Mac and iOS Simulator debug builds succeeded.
+- Not done: a Simulator screenshot of the new prompt (no debug hook puts a vault in that state); a vault-level test of the crossed path (it needs a crossed device asked about a chain inviting a device keyed nowhere it sits; the rule is covered by `cutover_rules` and the harness, and the write is `q_remove_device`'s).
+
+### Questions only the owner can answer
+1. **Before crossing.** "Remove this device" on a device that hasn't joined yet joins the upgrade first, then removes the device there (nothing else can be written: the old device list doesn't know it). The removed device read the chain's genesis snapshot before the removal, as every invitee does; this device's own old writes carried in on joining are under the chain key before the rotation (the forger of R1 already reads the old chain). Confirm, or show the button only once crossed (the harness then fails P5 in the case above unless the owner continues).
+2. **Not offered before a start or re-cut.** In that case the screen shows only Don't join and Continue. Accept, or ask for a pending removal written at the first crossing (new state; not built).
+3. **Mixed answers.** Answering the same question differently on two devices (remove here, Don't join there) splits them until "Reset vault keys". Accept as part of "Don't join is for good", or add a warning to "Don't join".

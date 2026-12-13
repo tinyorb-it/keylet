@@ -1017,6 +1017,8 @@ pub struct UnknownInvitee {
 pub struct UnknownInvitees {
     pub chain_id: String,
     pub devices: Vec<UnknownInvitee>,
+    /// ADR 0013 F6b: "Remove this device" is offered (`remove_unknown_invitee`).
+    pub can_remove: bool,
 }
 
 /// `cutover_status`: everything the vault-protection rows show. Device ids are hex.
@@ -1083,6 +1085,7 @@ impl ProtectionStatus {
                         added_by_name: d.added_by_meta.map(|m| m.name),
                     })
                     .collect(),
+                can_remove: q.can_remove,
             }),
             needs_new_recovery_kit: s.needs_new_recovery_kit,
             admin_key_warning: s.admin_key_warning.map(|w| AdminKeyWarning {

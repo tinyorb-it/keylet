@@ -82,6 +82,25 @@ private let now = Date(timeIntervalSince1970: 1_800_000_000)
         #expect(VaultProtectionText.unknownAddedBy(d) == "Added by Mac")
         #expect(VaultProtectionText.unknownContinue == "Continue")
         #expect(VaultProtectionText.unknownDontJoin == "Don't join")
+        #expect(p.unknownInvitees?.canRemove == false, "removal is offered only when the core says so")
+    }
+
+    /// ADR 0013 F6b: "Remove this device" on the question, with the master password; afterwards the row asks for
+    /// a password change, as after any removal.
+    @Test func unknownInviteeCanBeRemoved() {
+        let d = VaultProtection.UnknownInvitee(
+            deviceID: Data(repeating: 9, count: 16), name: "Phone", addedBy: Data(repeating: 1, count: 16),
+            addedByName: nil)
+        let p = VaultProtection(
+            phase: .upgraded,
+            unknownInvitees: .init(chainID: Data(repeating: 7, count: 32), devices: [d], canRemove: true))
+        #expect(p.unknownInvitees?.canRemove == true)
+        #expect(VaultProtectionText.unknownRemove == "Remove this device")
+        #expect(VaultProtectionText.unknownRemoveSubmit == "Remove")
+        #expect(VaultProtectionText.unknownRemoved == "The device was removed.")
+        let after = VaultProtectionItem.make(
+            VaultProtection(phase: .upgraded), names: names, now: now, removedDismissed: false, changeSuggested: true)
+        #expect(after.map(\.title).contains("Change your master password"))
     }
 
     /// ADR 0013 3g (O3): after a removal the app suggests a password change, before or after the upgrade.

@@ -66,9 +66,12 @@ public struct VaultProtection: Equatable, Sendable {
     public struct UnknownInvitees: Equatable, Sendable {
         public let chainID: Data
         public let devices: [UnknownInvitee]
-        public init(chainID: Data, devices: [UnknownInvitee]) {
+        /// ADR 0013 F6b: "Remove this device" is offered for each device (asks for the master password).
+        public let canRemove: Bool
+        public init(chainID: Data, devices: [UnknownInvitee], canRemove: Bool = false) {
             self.chainID = chainID
             self.devices = devices
+            self.canRemove = canRemove
         }
     }
 
@@ -144,7 +147,8 @@ public struct VaultProtection: Equatable, Sendable {
                         UnknownInvitee(
                             deviceID: $0.deviceId, name: $0.meta?.name, addedBy: $0.addedBy,
                             addedByName: $0.addedByMeta?.name)
-                    })
+                    },
+                    canRemove: q.canRemove)
             })
     }
 
@@ -260,6 +264,13 @@ public enum VaultProtectionText {
     public static let unknownDontJoin = "Don't join"
     public static let unknownJoined = "This device joined the upgrade."
     public static let unknownRefused = "This device didn't join that upgrade. If you don't recognise the device, change your master password and reset vault keys."
+    /// F6b: remove an unknown device from the question (asks for the master password).
+    public static let unknownRemove = "Remove this device"
+    public static let unknownRemoveDetail = "Enter your master password to remove this device from your vault. It won't receive anything written from now on."
+    public static let unknownRemoveField = "Master password"
+    public static let unknownRemoveSubmit = "Remove"
+    public static let unknownRemoveCancel = "Cancel"
+    public static let unknownRemoved = "The device was removed."
     /// "Added by <name>".
     public static func unknownAddedBy(_ d: VaultProtection.UnknownInvitee) -> String {
         "Added by " + (d.addedByName ?? "an unnamed device")

@@ -154,6 +154,19 @@ pub async fn answer_unknown_invitees(state: State<'_, AppState>, join: bool) -> 
     run(&state, move |s| s.answer_unknown_invitees(join)).await
 }
 
+/// ADR 0013 F6b: "Remove this device" on "Unknown device in this upgrade" (master password).
+#[tauri::command]
+pub async fn remove_unknown_invitee(
+    state: State<'_, AppState>,
+    device_id: String,
+    password: String,
+) -> ApiResult<()> {
+    run(&state, move |s| {
+        s.remove_unknown_invitee(&device_id, password)
+    })
+    .await
+}
+
 /// "Make a new Recovery Kit" for the upgraded vault, step 1 (checks the master password).
 #[tauri::command]
 pub async fn chain_kit_begin(

@@ -294,6 +294,8 @@ pub struct UnknownInviteesRecord {
     /// The chain this device would join (32 bytes).
     pub chain_id: Vec<u8>,
     pub devices: Vec<UnknownInviteeRecord>,
+    /// F6b: show "Remove this device" for each device (`remove_unknown_invitee`).
+    pub can_remove: bool,
 }
 
 impl From<UnknownInviteesQuestion> for UnknownInviteesRecord {
@@ -310,6 +312,7 @@ impl From<UnknownInviteesQuestion> for UnknownInviteesRecord {
                     added_by_meta: d.added_by_meta.map(Into::into),
                 })
                 .collect(),
+            can_remove: q.can_remove,
         }
     }
 }
@@ -622,6 +625,38 @@ impl KeyletVault {
                 })?;
         self.with_unlocked(|v| {
             v.q_answer_unknown_invitees(&c, join)?;
+            Ok(())
+        })
+    }
+
+    /// ADR 0013 F6b: "Remove this device" on "Unknown device in this upgrade" (when
+    /// `unknown_invitees.can_remove`). Needs the master password. Removes the device on this
+    /// device's chain (joining the upgrade first if this device hasn't yet), rotates the chain
+    /// key, and re-runs the chain choice. Afterwards suggest a password change, as after any
+    /// removal. Not a listed device: `UpgradeUnavailable`. Run a sync round afterwards.
+    pub fn remove_unknown_invitee(
+        &self,
+        password: String,
+        chain_id: Vec<u8>,
+        device_id: Vec<u8>,
+    ) -> Result<(), KeyletError> {
+        let password = Zeroizing::new(password);
+        let c: [u8; 32] =
+            chain_id
+                .as_slice()
+                .try_into()
+                .map_err(|_| KeyletError::InvalidInput {
+                    message: "chain id must be 32 bytes".into(),
+                })?;
+        let d: [u8; 16] =
+            device_id
+                .as_slice()
+                .try_into()
+                .map_err(|_| KeyletError::InvalidInput {
+                    message: "malformed device id".into(),
+                })?;
+        self.with_unlocked(|v| {
+            v.q_remove_unknown_invitee(&password, &c, d)?;
             Ok(())
         })
     }

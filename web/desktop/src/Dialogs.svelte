@@ -5,7 +5,7 @@
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import {
-    ApiError, chainKitBegin, chainKitCancel, chainKitCommit, changePassword, copySecret, answerUnknownInvitees, openInviteEarlier, estimateStrength, exportVault, importBegin, importCommit, lockAllDevices, recoveryBegin, recoveryCancel, recoveryCommit,
+    ApiError, chainKitBegin, chainKitCancel, chainKitCommit, changePassword, copySecret, answerUnknownInvitees, removeUnknownInvitee, openInviteEarlier, estimateStrength, exportVault, importBegin, importCommit, lockAllDevices, recoveryBegin, recoveryCancel, recoveryCommit,
     type ExportReport, type ImportPreview, type ImportResult, type RecoveryKit, type Strength,
   } from "./api.ts";
   import { friendly } from "./store.ts";
@@ -102,16 +102,47 @@
     onclose();
   }
 
-  // ---- F6: "Unknown device in this upgrade". No password.
-  let joined = $state<boolean | null>(null);
+  // ---- F6: "Unknown device in this upgrade". No password. F6b: or "Remove this device" (master password).
+  let unknownDone = $state<"joined" | "refused" | "removed" | null>(null);
   const unknown = $derived($protection?.status.unknownInvitees?.devices ?? []);
+  const canRemoveUnknown = $derived($protection?.status.unknownInvitees?.canRemove ?? false);
+  let removingUnknown = $state<string | null>(null);
+  let upw = $state("");
   async function answerUnknown(join: boolean) {
     if (busy) return;
     busy = true;
     error = "";
     try {
       await answerUnknownInvitees(join);
-      joined = join;
+      unknownDone = join ? "joined" : "refused";
+      void refreshProtection();
+      onchanged();
+    } catch (err) {
+      error = friendly(err);
+    }
+    busy = false;
+  }
+  function askRemoveUnknown(id: string) {
+    removingUnknown = id;
+    upw = "";
+    error = "";
+  }
+  function cancelRemoveUnknown() {
+    removingUnknown = null;
+    upw = "";
+    error = "";
+  }
+  async function doRemoveUnknown(e: Event) {
+    e.preventDefault();
+    if (busy || !removingUnknown || !upw) return;
+    busy = true;
+    error = "";
+    try {
+      await removeUnknownInvitee(removingUnknown, upw);
+      upw = "";
+      removingUnknown = null;
+      unknownDone = "removed";
+      passwordChangeSuggested.set(true);
       void refreshProtection();
       onchanged();
     } catch (err) {
@@ -334,14 +365,28 @@
   </Modal>
 {:else if kind === "unknown"}
   <Modal title={TEXT.unknownTitle} {onclose} admin>
-    {#if joined !== null}
-      <p>{joined ? TEXT.unknownJoined : TEXT.unknownRefused}</p>
+    {#if unknownDone !== null}
+      <p>{unknownDone === "joined" ? TEXT.unknownJoined : unknownDone === "refused" ? TEXT.unknownRefused : TEXT.unknownRemoved}</p>
       <div class="confirm-actions"><button class="primary" onclick={onclose}>Done</button></div>
+    {:else if removingUnknown !== null}
+      <form class="mform" onsubmit={doRemoveUnknown}>
+        {#each unknown.filter((d) => d.deviceId === removingUnknown) as d (d.deviceId)}<strong>{unknownName(d)}</strong>{/each}
+        <p class="muted">{TEXT.unknownRemoveDetail}</p>
+        <label for="ur-pw">{TEXT.unknownRemoveField}</label>
+        <!-- svelte-ignore a11y_autofocus -->
+        <input id="ur-pw" class="field-in" type="password" autocomplete="current-password" autofocus bind:value={upw} />
+        {#if error}<p class="notice" role="alert">{error}</p>{/if}
+        <div class="confirm-actions">
+          <button class="secondary" type="button" disabled={busy} onclick={cancelRemoveUnknown}>{TEXT.unknownRemoveCancel}</button>
+          <button class="primary danger-fill" type="submit" disabled={busy || !upw}>{TEXT.unknownRemoveSubmit}</button>
+        </div>
+      </form>
     {:else}
       <p class="muted">{TEXT.unknownDetail}</p>
       <ul class="unknown-list" aria-label="Unknown devices" style="list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px;">
         {#each unknown as d (d.deviceId)}
-          <li style="display: flex; flex-direction: column; gap: 2px;"><strong>{unknownName(d)}</strong><span class="muted">{unknownAddedBy(d)}</span></li>
+          <li style="display: flex; flex-direction: column; gap: 2px;"><strong>{unknownName(d)}</strong><span class="muted">{unknownAddedBy(d)}</span>
+            {#if canRemoveUnknown}<button class="secondary danger" type="button" style="align-self: flex-start; margin-top: 4px;" disabled={busy} onclick={() => askRemoveUnknown(d.deviceId)}>{TEXT.unknownRemove}</button>{/if}</li>
         {/each}
       </ul>
       {#if error}<p class="notice" role="alert">{error}</p>{/if}

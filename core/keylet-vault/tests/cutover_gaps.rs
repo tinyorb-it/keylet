@@ -733,3 +733,91 @@ fn an_unknown_invitee_is_asked_about_before_joining() {
     assert_eq!((st.phase, st.chain_id), (CutoverPhase::Upgraded, Some(r)));
     assert!(st.unknown_invitees.is_none());
 }
+
+/// ADR 0013 F6b: "Remove this device" on the question. B hasn't crossed and is asked about the
+/// reset chain (it invites N, unknown to B): the removal needs the master password and a listed
+/// device; then B joins that chain, removes N there (the chain key rotates) and nothing is asked
+/// any more. A and N see N removed after a sync round.
+#[test]
+fn an_unknown_invitee_can_be_removed_from_the_question() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::default();
+    let mut a = create(dir.path());
+    let mut b = pair_old(&mut a, dir.path(), 2);
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+    let inv = a.v.upgrade_preview().invitees;
+    a.v.upgrade_start(PW, &inv).unwrap();
+    let rec =
+        keylet_vault::device_record_q(&keys(5), [5; 16], KdfParams::INSECURE_TEST, None, &qdev(5))
+            .unwrap();
+    let sp = a.v.sponsor_q(PW, &rec).unwrap();
+    let mut n = Dev {
+        n: 5,
+        path: dir.path().join("5.db"),
+        v: Vault::join_chain(
+            &dir.path().join("5.db"),
+            &Welcome::decode(&sp.welcome).unwrap(),
+            PW,
+            KdfParams::INSECURE_TEST,
+            keys(5),
+            qdev(5),
+            &sp.export,
+        )
+        .unwrap(),
+    };
+    rounds(&mut [&mut a, &mut n], &mut s, 2);
+    let inv = a.v.reset_preview().invitees;
+    let r = a.v.reset_vault_keys(PW, &inv).unwrap();
+    rounds(&mut [&mut a, &mut n, &mut b], &mut s, 3);
+    b.relock();
+    rounds(&mut [&mut b], &mut s, 2);
+    let q = b.v.cutover_status(now()).unknown_invitees.expect("asked");
+    assert_eq!(q.chain_id, r);
+    assert!(q.can_remove, "a move: offered before crossing");
+    assert!(matches!(
+        b.v.q_remove_unknown_invitee("wrong", &r, [5; 16]),
+        Err(Error::WrongPassword)
+    ));
+    assert!(matches!(
+        b.v.q_remove_unknown_invitee(PW, &r, a.id()),
+        Err(Error::UpgradeUnavailable(_))
+    ));
+    assert!(matches!(
+        b.v.q_remove_unknown_invitee(PW, &[7; 32], [5; 16]),
+        Err(Error::UpgradeUnavailable(_))
+    ));
+    assert_eq!(
+        b.v.cutover_status(now()).phase,
+        CutoverPhase::JoinPending,
+        "refused calls change nothing"
+    );
+    let out = b.v.q_remove_unknown_invitee(PW, &r, [5; 16]).unwrap();
+    assert_eq!(out.confirm_needed, None);
+    let st = b.v.cutover_status(now());
+    assert_eq!((st.phase, st.chain_id), (CutoverPhase::Upgraded, Some(r)));
+    assert!(st.unknown_invitees.is_none());
+    let status_of = |v: &keylet_vault::UnlockedVault, d: [u8; 16]| {
+        v.chain_devices()
+            .into_iter()
+            .find(|x| x.id == d)
+            .map(|x| x.status)
+    };
+    assert_eq!(
+        status_of(&b.v, [5; 16]),
+        Some(keylet_vault::DeviceStatus::Removed)
+    );
+    rounds(&mut [&mut b, &mut a, &mut n], &mut s, 3);
+    assert_eq!(
+        status_of(&a.v, [5; 16]),
+        Some(keylet_vault::DeviceStatus::Removed)
+    );
+    assert_eq!(
+        status_of(&a.v, [2; 16]),
+        Some(keylet_vault::DeviceStatus::Active)
+    );
+    // The answer is kept: the next unlock asks nothing and stays on r.
+    b.relock();
+    let st = b.v.cutover_status(now());
+    assert_eq!((st.phase, st.chain_id), (CutoverPhase::Upgraded, Some(r)));
+    assert!(st.unknown_invitees.is_none());
+}

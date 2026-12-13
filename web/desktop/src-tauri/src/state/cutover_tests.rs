@@ -217,6 +217,13 @@ fn commands_need_an_unlocked_vault() {
         a.app.answer_unknown_invitees(true).unwrap_err().code,
         "locked"
     );
+    assert_eq!(
+        a.app
+            .remove_unknown_invitee(&"05".repeat(16), "pw".into())
+            .unwrap_err()
+            .code,
+        "locked"
+    );
 }
 
 /// 3g (O1): the invitee lists no earlier-password invite after a normal join, `open_invite_earlier`
@@ -261,6 +268,14 @@ fn earlier_password_and_no_password_change_mid_upgrade() {
     assert!(b.app.cutover_status().unwrap().unknown_invitees.is_none());
     assert_eq!(
         b.app.answer_unknown_invitees(false).unwrap_err().code,
+        "bad_request"
+    );
+    // F6b: nor can a device be removed from a question that isn't there.
+    assert_eq!(
+        b.app
+            .remove_unknown_invitee(&"05".repeat(16), PW.into())
+            .unwrap_err()
+            .code,
         "bad_request"
     );
 }

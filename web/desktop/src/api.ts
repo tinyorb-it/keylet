@@ -365,6 +365,8 @@ export interface UnknownInvitee {
 export interface UnknownInvitees {
   chainId: string;
   devices: UnknownInvitee[];
+  /** F6b: show "Remove this device" for each device (`removeUnknownInvitee`). */
+  canRemove: boolean;
 }
 
 export interface ProtectionStatus {
@@ -551,6 +553,9 @@ export const resetStart = (password: string, confirmed: string[]) => call<void>(
 export const openInviteEarlier = (password: string, earlier: string) => call<void>("open_invite_earlier", { password, earlier });
 /** F6: "Continue" (`join` true) or "Don't join" (for good on this device). No password. `bad_request` when nothing waits. */
 export const answerUnknownInvitees = (join: boolean) => call<void>("answer_unknown_invitees", { join });
+/** F6b: "Remove this device" on the question (master password; `wrong_password`). `bad_request` when not offered. */
+export const removeUnknownInvitee = (deviceId: string, password: string) =>
+  call<void>("remove_unknown_invitee", { deviceId, password });
 /** "Make a new Recovery Kit" for the upgraded vault, step 1 (checks the master password): the kit, once, for the screen. */
 export const chainKitBegin = (password: string) => call<RecoveryKit>("chain_kit_begin", { password });
 /** Step 2, after the person saved it: it becomes the upgraded vault's kit. */

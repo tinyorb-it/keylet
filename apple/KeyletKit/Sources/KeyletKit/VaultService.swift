@@ -406,6 +406,14 @@ public actor VaultService {
         try refusing { try $0.answerUnknownInvitees(chainId: chainID, join: join) }
     }
 
+    /// ADR 0013 F6b: "Remove this device" on "Unknown device in this upgrade" for `chainID` (when `canRemove`).
+    /// Needs the master password; this device joins that upgrade first if it hasn't yet.
+    public func removeUnknownInvitee(chainID: Data, deviceID: Data, password: String) throws {
+        try refusing {
+            try $0.removeUnknownInvitee(password: password, chainId: chainID, deviceId: deviceID)
+        }
+    }
+
     /// The post-quantum device list (empty before the upgrade).
     public func chainDevices() throws -> [ChainDevice] {
         try call { try $0.chainDevices().map(ChainDevice.init) }

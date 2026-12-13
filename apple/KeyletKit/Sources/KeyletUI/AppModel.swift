@@ -2085,6 +2085,35 @@ extension AppModel {
         return true
     }
 
+    /// ADR 0013 F6b: "Remove this device" on "Unknown device in this upgrade". Same back-off rules as `removeDevice`;
+    /// on success the "Change your master password" row shows, as after any removal. True on success.
+    public func removeUnknownInvitee(deviceID: Data, password: String) async -> Bool {
+        guard !isWorking, let chain = protection?.unknownInvitees?.chainID else { return false }
+        errorMessage = nil
+        guard remainingLockout() == 0 else { return false }
+        isWorking = true
+        defer { isWorking = false }
+        do {
+            try await service.removeUnknownInvitee(chainID: chain, deviceID: deviceID, password: password)
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            passwordChangeSuggested = true
+        } catch VaultError.wrongPassword {
+            backoff.recordFailure(at: now())
+            lockedOutUntil = backoff.lockedUntil
+            errorMessage = VaultError.wrongPassword.errorDescription
+            return false
+        } catch {
+            handle(error)
+            return false
+        }
+        await refreshProtection()
+        await refreshDevices()
+        Task { await syncNow() }
+        return true
+    }
+
     /// ADR 0013 3g (O1): "Not now" on the previous-password prompt; it comes back at the next password unlock.
     public func dismissEarlierPassword() { earlierPasswordDismissed = true }
 

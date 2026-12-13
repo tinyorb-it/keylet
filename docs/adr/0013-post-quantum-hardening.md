@@ -1801,6 +1801,10 @@ Built on `phase-3` after the owner's F6 answer: show unknown invitees when a dev
 ### Tests and counts
 - New: `keylet-sync` `cutover_rules::f6_a_recut_waits_for_the_answer_and_dont_join_restores_the_chain`, `cutover_rules::f6_devices_keyed_on_the_current_chain_are_known`, `cutover_mailbox::f6_unknown_invitee_asks_before_joining_and_dont_join_is_kept` (real engines and signatures: a thief nobody removed invites a phantom; the device asks, "Don't join" moves it to the honest chain, survives a restart and relays nothing into the refused chain; "Continue" joins); `keylet-vault` `cutover_gaps::an_unknown_invitee_is_asked_about_before_joining` (a device paired onto the chain, then a reset: the joining device asks with the new device's name and who added it, and "Continue" joins without a password). KeyletUI `unknownInviteeAsksBeforeJoining`; desktop unit test for the row; src-tauri `cutover_tests` extended.
 - Core `cargo test --workspace`: 1,004 passed (7 ignored); `clippy --workspace --all-targets -D warnings` clean.
+- src-tauri `cargo test`: 141 passed; clippy `-D warnings` clean. Desktop: typecheck 0 errors; unit tests 46 passed.
+- KeyletKit `swift test`: KeyletUI 253 tests passed; KeyletKit 262 tests, two timing-sensitive ones (`SitePerfTests` `ms < 10`, `AgentBridgeTests.peerCodeCheckAcceptsOnlyTheRequiredCode`) failed under load from a parallel build and passed when run alone.
+- `build-core.sh --debug`, xcodegen, and the Mac and iOS Simulator debug builds succeeded.
+- Not done: a Simulator screenshot of the new screen (it needs a vault in that state; there is no debug hook for it).
 
 ### Questions only the owner can answer
 1. **"Don't join" reading.** Confirm: refused for good on this device, its list vouches only for known devices (as O2), no relays into it. There is no "undo" in the apps; a mistaken refusal is fixed with "Reset vault keys".

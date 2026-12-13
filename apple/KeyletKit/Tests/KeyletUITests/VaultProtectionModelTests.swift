@@ -62,6 +62,28 @@ private let now = Date(timeIntervalSince1970: 1_800_000_000)
             .map(\.id) == ["join"])
     }
 
+    /// ADR 0013 F6: an upgrade that invites a device this device doesn't know asks first; the row stays until
+    /// the owner answers (no "Not now").
+    @Test func unknownInviteeAsksBeforeJoining() {
+        let d = VaultProtection.UnknownInvitee(
+            deviceID: Data(repeating: 9, count: 16), name: nil, addedBy: Data(repeating: 1, count: 16),
+            addedByName: "Mac")
+        let p = VaultProtection(
+            phase: .joinPending,
+            unknownInvitees: .init(chainID: Data(repeating: 7, count: 32), devices: [d]))
+        let items = VaultProtectionItem.make(p, names: names, now: now, removedDismissed: false)
+        #expect(items.map(\.id) == ["join", "unknown-invitees"])
+        #expect(items[1].title == "Unknown device in this upgrade")
+        #expect(items[1].warn)
+        #expect(items[1].action == .unknownInvitees)
+        #expect(items[1].actionTitle == "Review…")
+        #expect(items[1].secondary == nil)
+        #expect(VaultProtectionText.unknownName(d) == "Unnamed device")
+        #expect(VaultProtectionText.unknownAddedBy(d) == "Added by Mac")
+        #expect(VaultProtectionText.unknownContinue == "Continue")
+        #expect(VaultProtectionText.unknownDontJoin == "Don't join")
+    }
+
     /// ADR 0013 3g (O3): after a removal the app suggests a password change, before or after the upgrade.
     @Test func passwordChangeSuggestedAfterRemoval() {
         let items = VaultProtectionItem.make(

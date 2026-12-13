@@ -1,16 +1,16 @@
 <script module lang="ts">
-  export type Kind = "change" | "kit" | "chain-kit" | "import" | "export" | "confirm-empty" | "lock-all" | "earlier";
+  export type Kind = "change" | "kit" | "chain-kit" | "import" | "export" | "confirm-empty" | "lock-all" | "earlier" | "unknown";
 </script>
 
 <script lang="ts">
   import { open, save } from "@tauri-apps/plugin-dialog";
   import {
-    ApiError, chainKitBegin, chainKitCancel, chainKitCommit, changePassword, copySecret, openInviteEarlier, estimateStrength, exportVault, importBegin, importCommit, lockAllDevices, recoveryBegin, recoveryCancel, recoveryCommit,
+    ApiError, chainKitBegin, chainKitCancel, chainKitCommit, changePassword, copySecret, answerUnknownInvitees, openInviteEarlier, estimateStrength, exportVault, importBegin, importCommit, lockAllDevices, recoveryBegin, recoveryCancel, recoveryCommit,
     type ExportReport, type ImportPreview, type ImportResult, type RecoveryKit, type Strength,
   } from "./api.ts";
   import { friendly } from "./store.ts";
-  import { earlierDismissed, passwordChangeSuggested, refreshProtection } from "./protectionState.ts";
-  import { TEXT } from "./protection.ts";
+  import { earlierDismissed, passwordChangeSuggested, protection, refreshProtection } from "./protectionState.ts";
+  import { TEXT, unknownAddedBy, unknownName } from "./protection.ts";
   import { LOCK_ALL_BODY } from "./devices.ts";
   import Icon from "./Icon.svelte";
   import KitPrint from "./KitPrint.svelte";
@@ -100,6 +100,24 @@
     cur = prev = "";
     earlierDismissed.set(true);
     onclose();
+  }
+
+  // ---- F6: "Unknown device in this upgrade". No password.
+  let joined = $state<boolean | null>(null);
+  const unknown = $derived($protection?.status.unknownInvitees?.devices ?? []);
+  async function answerUnknown(join: boolean) {
+    if (busy) return;
+    busy = true;
+    error = "";
+    try {
+      await answerUnknownInvitees(join);
+      joined = join;
+      void refreshProtection();
+      onchanged();
+    } catch (err) {
+      error = friendly(err);
+    }
+    busy = false;
   }
 
   // ---- recovery kit
@@ -312,6 +330,25 @@
           <button class="primary" type="submit" disabled={!canEarlier}>{TEXT.earlierSubmit}</button>
         </div>
       </form>
+    {/if}
+  </Modal>
+{:else if kind === "unknown"}
+  <Modal title={TEXT.unknownTitle} {onclose} admin>
+    {#if joined !== null}
+      <p>{joined ? TEXT.unknownJoined : TEXT.unknownRefused}</p>
+      <div class="confirm-actions"><button class="primary" onclick={onclose}>Done</button></div>
+    {:else}
+      <p class="muted">{TEXT.unknownDetail}</p>
+      <ul class="unknown-list" aria-label="Unknown devices" style="list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 8px;">
+        {#each unknown as d (d.deviceId)}
+          <li style="display: flex; flex-direction: column; gap: 2px;"><strong>{unknownName(d)}</strong><span class="muted">{unknownAddedBy(d)}</span></li>
+        {/each}
+      </ul>
+      {#if error}<p class="notice" role="alert">{error}</p>{/if}
+      <div class="confirm-actions">
+        <button class="secondary" type="button" disabled={busy} onclick={() => answerUnknown(false)}>{TEXT.unknownDontJoin}</button>
+        <button class="primary" type="button" disabled={busy} onclick={() => answerUnknown(true)}>{TEXT.unknownContinue}</button>
+      </div>
     {/if}
   </Modal>
 {:else if kind === "kit" || kind === "chain-kit"}

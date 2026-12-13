@@ -113,6 +113,20 @@ impl AppState {
         Ok(())
     }
 
+    /// ADR 0013 F6: the answer to "Unknown device in this upgrade": `join` ("Continue") joins
+    /// that upgrade, false ("Don't join") refuses it for good on this device. No password. Errs
+    /// `bad_request` when no question waits. A sync round then carries the result.
+    pub fn answer_unknown_invitees(&self, join: bool) -> ApiResult<()> {
+        let v = self.open_vault()?;
+        let q = v.cutover_status()?.unknown_invitees.ok_or_else(|| {
+            ApiError::bad_request("No unknown device in an upgrade waits for an answer.")
+        })?;
+        v.answer_unknown_invitees(q.chain_id, join)
+            .map_err(refusal)?;
+        self.kick_sync();
+        Ok(())
+    }
+
     /// "Make a new Recovery Kit" for the upgraded vault (V6), step 1: checks the master password,
     /// then makes the kit and returns it once for the screen. Nothing is written yet. The password
     /// is held in memory (zeroized) for step 2, until commit, cancel or lock.

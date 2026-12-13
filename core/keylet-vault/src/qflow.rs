@@ -306,6 +306,10 @@ pub struct CutoverStatus {
     /// password: the app asks once for "the master password you used before"
     /// ([`UnlockedVault::q_open_invite_with_earlier_password`]).
     pub earlier_password_invites: Vec<ChainId>,
+    /// ADR 0013 F6: "Unknown device in this upgrade": the chain this device would join invites
+    /// devices it doesn't know. The owner answers with
+    /// [`UnlockedVault::q_answer_unknown_invitees`] ("Continue" or "Don't join").
+    pub unknown_invitees: Option<UnknownInviteesQuestion>,
     /// A new Recovery Kit is needed (V6, N6).
     pub needs_kit: bool,
     /// O8 analogue.
@@ -313,6 +317,29 @@ pub struct CutoverStatus {
     /// This device holds ASKq of its chain (false after a quick unlock: actions that need it ask
     /// for the password).
     pub has_admin_key: bool,
+}
+
+/// ADR 0013 F6: a device invited to a chain this device would join, that this device doesn't
+/// know (not in its old device list, not on its chain or a chain the owner confirmed).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownInvitee {
+    /// The device.
+    pub id: DeviceId,
+    /// Its name, if a chain this device opened carries one (a q `device_add`).
+    pub meta: Option<DeviceMeta>,
+    /// Who added it: the sponsor of its `device_add`, else the chain's author (who invited it).
+    pub added_by: DeviceId,
+    /// That device's name, if known.
+    pub added_by_meta: Option<DeviceMeta>,
+}
+
+/// ADR 0013 F6: the question "Unknown device in this upgrade".
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UnknownInviteesQuestion {
+    /// The chain this device would join.
+    pub chain_id: ChainId,
+    /// The devices it invites that this device doesn't know.
+    pub devices: Vec<UnknownInvitee>,
 }
 
 /// One device as the upgraded vault's Devices list shows it.
@@ -345,6 +372,8 @@ pub struct QEntryOutcome {
     pub expired: Vec<DeviceId>,
     /// "Upgrade vault protection" or "Reset vault keys" is due (no eligible chain left).
     pub start_needed: bool,
+    /// ADR 0013 F6: a chain with unknown invitees waits for the owner (nothing joined it).
+    pub confirm_needed: Option<ChainId>,
 }
 
 // ---- local seals ------------------------------------------------------------------------------
@@ -699,13 +728,17 @@ impl UnlockedVault {
             .as_ref()
             .is_some_and(|q| q.pending_invites().contains(chain))
         {
-            return Err(Error::UpgradeUnavailable("no upgrade invite waits for that password"));
+            return Err(Error::UpgradeUnavailable(
+                "no upgrade invite waits for that password",
+            ));
         }
         let Some(d) = self.qdev.as_ref() else {
             return Err(Error::QKeysUnavailable);
         };
         let Some(q) = self.q.as_mut() else {
-            return Err(Error::UpgradeUnavailable("no upgrade invite waits for that password"));
+            return Err(Error::UpgradeUnavailable(
+                "no upgrade invite waits for that password",
+            ));
         };
         let signer = d.signer(self.engine.device_keys());
         let dk = self.engine.device_keys().dkpk_pair();
@@ -718,7 +751,13 @@ impl UnlockedVault {
             t: self.meta.kdf_t,
             p: self.meta.kdf_p,
         };
-        let w = opened.into_local(current, own, &self.meta.vault_id, chain, &self.meta.device_id)?;
+        let w = opened.into_local(
+            current,
+            own,
+            &self.meta.vault_id,
+            chain,
+            &self.meta.device_id,
+        )?;
         self.put_q_keys(chain, &w)?;
         let mut out = self.q_password_entry_at(current, now)?;
         if !out.joined.contains(chain) {
@@ -762,12 +801,119 @@ impl UnlockedVault {
             expired: rep.expired.clone(),
             start_needed: matches!(rep.decision, Some(Decision::StartFromOld | Decision::Recut))
                 && self.q.as_ref().is_some_and(|q| q.cutover().crossed()),
+            confirm_needed: match rep.decision {
+                Some(Decision::Confirm(c)) => Some(c),
+                _ => None,
+            },
         };
         self.q_last_expired.clone_from(&out.expired);
-        self.q_needs_earlier = self.q.as_ref().map_or_else(Vec::new, QSync::pending_invites);
+        self.q_needs_earlier = self
+            .q
+            .as_ref()
+            .map_or_else(Vec::new, QSync::pending_invites);
         self.q_seal_local()?;
         self.q_persist()?;
         Ok(out)
+    }
+
+    /// ADR 0013 F6: the owner's answer to "Unknown device in this upgrade" on `chain` (from
+    /// [`CutoverStatus::unknown_invitees`]): `accept` ("Continue") joins as usual; `false`
+    /// ("Don't join") refuses that chain for good on this device (it never joins it, its invite
+    /// list adds no unknown device here, and nothing is relayed into it). No password needed:
+    /// the chain was opened at the last password entry. Then the device moves, relays and keeps
+    /// its keys as after a password entry. A chain that isn't asked about:
+    /// [`Error::UpgradeUnavailable`].
+    pub fn q_answer_unknown_invitees(
+        &mut self,
+        chain: &ChainId,
+        accept: bool,
+    ) -> Result<QEntryOutcome, Error> {
+        self.q_answer_unknown_invitees_at(chain, accept, engine_ms())
+    }
+
+    /// [`Self::q_answer_unknown_invitees`] at `now`.
+    #[doc(hidden)]
+    pub fn q_answer_unknown_invitees_at(
+        &mut self,
+        chain: &ChainId,
+        accept: bool,
+        now: u64,
+    ) -> Result<QEntryOutcome, Error> {
+        let none = || Error::UpgradeUnavailable("no unknown device waits for an answer");
+        let Some(d) = self.qdev.as_ref() else {
+            return Err(Error::QKeysUnavailable);
+        };
+        let Some(q) = self.q.as_mut() else {
+            return Err(none());
+        };
+        let signer = d.signer(self.engine.device_keys());
+        let rep = q
+            .answer_unknown_invitees(&self.engine, chain, accept, &signer, now)
+            .map_err(|e| match e {
+                keylet_sync::Error::Malformed(_) => none(),
+                e => e.into(),
+            })?;
+        let out = QEntryOutcome {
+            joined: Vec::new(),
+            expired: rep.expired.clone(),
+            start_needed: matches!(rep.decision, Some(Decision::StartFromOld | Decision::Recut))
+                && self.q.as_ref().is_some_and(|q| q.cutover().crossed()),
+            confirm_needed: match rep.decision {
+                Some(Decision::Confirm(c)) => Some(c),
+                _ => None,
+            },
+        };
+        self.q_last_expired.extend(out.expired.iter().copied());
+        self.q_seal_local()?;
+        self.q_persist()?;
+        Ok(out)
+    }
+
+    /// ADR 0013 F6: the "Unknown device in this upgrade" question, with names where known.
+    fn unknown_invitees_question(&self, q: &QSync) -> Option<UnknownInviteesQuestion> {
+        let (c, ids) = q.unknown_invitees_question(&self.engine)?;
+        let author = q.cutover().chain(&c)?.info.author;
+        let old_names: BTreeMap<DeviceId, DeviceMeta> = self
+            .devices()
+            .into_iter()
+            .filter_map(|d| d.meta.map(|m| (d.id, m)))
+            .collect();
+        // Every counting q `device_add` this device can read, on any chain it opened.
+        let mut added: BTreeMap<DeviceId, (DeviceId, Option<DeviceMeta>)> = BTreeMap::new();
+        for oc in q.cutover().opened() {
+            let vkq = q.genesis_key(oc);
+            for a in q.added_devices(oc) {
+                let meta = vkq
+                    .as_ref()
+                    .and_then(|k| open_q_meta(&a.meta, k, &self.meta.vault_id, &a.device_id));
+                let e = added.entry(a.device_id).or_insert((a.sponsor, None));
+                if e.1.is_none() {
+                    e.1 = meta;
+                }
+            }
+        }
+        let name = |id: &DeviceId| {
+            old_names
+                .get(id)
+                .cloned()
+                .or_else(|| added.get(id).and_then(|(_, m)| m.clone()))
+        };
+        let devices = ids
+            .into_iter()
+            .map(|id| {
+                let added_by = added.get(&id).map_or(author, |(s, _)| *s);
+                UnknownInvitee {
+                    id,
+                    meta: name(&id),
+                    added_by,
+                    added_by_meta: name(&added_by),
+                }
+            })
+            .collect();
+        Some(UnknownInviteesQuestion {
+            chain_id: c,
+            devices,
+        })
     }
 
     // ---- content ----------------------------------------------------------------------------
@@ -1564,6 +1710,7 @@ impl UnlockedVault {
                 due_for_removal: Vec::new(),
                 expired_removed: Vec::new(),
                 earlier_password_invites: Vec::new(),
+                unknown_invitees: None,
                 needs_kit: false,
                 admin_key_warning: None,
                 has_admin_key: false,
@@ -1601,6 +1748,7 @@ impl UnlockedVault {
                 .filter(|c| q.pending_invites().contains(c))
                 .copied()
                 .collect(),
+            unknown_invitees: self.unknown_invitees_question(q),
             needs_kit: cur.is_some() && q.needs_kit(),
             admin_key_warning: cur.and_then(|c| self.admin_key_warning(q, &c)),
             has_admin_key: cur.is_some_and(|c| q.has_admin_key(&c)),

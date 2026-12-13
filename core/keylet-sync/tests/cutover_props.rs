@@ -21,12 +21,12 @@
 //! - **The old chain.** Each replica's old view is computed with the model's old registry
 //!   (everything the forger writes counts) and handed to the real code as an [`OldView`].
 //!
-//! 3g (owner answer O2): once an honest device has removed the thief (old chain or q-chain), a
-//! quarter of the thief's geneses also invite a phantom device 7 under keys the thief chose; an
-//! honest device that counts the thief removed must never list it or seal to it (unless an
-//! honest list already carried it, the insider limit). A thief nobody removed yet planting a
-//! phantom is the insider case (it can list any device, as it can pair one); with a forged DKPK
-//! (R1) it splits honest devices with or without O2, so it is not generated (ADR 0013 3g, F6).
+//! 3g (owner answer O2) and F6: a quarter of the thief's geneses also invite a phantom device 7
+//! under keys the thief chose, whether or not an honest device removed the thief. A device about
+//! to join a chain with an invitee it doesn't know asks the owner first ([`Decision::Confirm`],
+//! "Unknown device in this upgrade"); the owner refuses a chain that invites the phantom and
+//! continues otherwise. Checks: an honest device never lists the phantom or seals to it (O2 when
+//! it counts the thief removed, F6 otherwise), and P1–P11 hold with the owner's answers.
 //!
 //! `CUT_CASES` (default 2 500 per seed, four seeds: 10 000 cases in a normal run) and `CUT_SEED`:
 //! `CUT_CASES=100000 CUT_SEED=1 cargo test --release -p keylet-sync --test cutover_props long -- --ignored --nocapture`
@@ -315,9 +315,6 @@ struct World {
     content_writes: Vec<ContentWrite>,
     /// 3f: the last abstract password value handed out.
     pw_counter: u32,
-    /// 3g (O2): an honest genesis listed the phantom while its author did not count the thief
-    /// removed (the insider limit); from then on the phantom travels in honest lists.
-    ph_listed: bool,
 }
 
 fn cid(i: usize) -> ChainId {
@@ -370,7 +367,6 @@ impl World {
             rkey: BTreeMap::new(),
             content_writes: vec![],
             pw_counter: 0,
-            ph_listed: false,
         }
     }
     fn now_ms(&self) -> u64 {
@@ -809,23 +805,24 @@ impl World {
         }
         if !thief && invited.contains(&PH) {
             // O2: an honest device that counts the thief removed never lists (or seals to) the
-            // phantom a thief chain invited, unless an honest list already carried it.
+            // phantom a thief chain invited. F6: with the owner refusing unknown invitees, no
+            // honest device lists it at all (removed thief or not).
             let t = self.thief.map(id);
             let rep = &self.reps[&d];
             let unlisted = Self::counted_removed(rep, &self.old_view(d));
-            if t.is_some_and(|t| unlisted.contains(&t)) && !self.ph_listed {
-                let how = if invitees.contains_key(&id(PH)) {
-                    "sealed an invite to"
-                } else {
-                    "listed"
-                };
-                self.fail(format!(
-                    "O2: honest device {d} {how} the removed thief's phantom {PH}"
-                ));
+            let rule = if t.is_some_and(|t| unlisted.contains(&t)) {
+                "O2"
             } else {
-                self.ph_listed = true;
-                self.note("insider: phantom listed by an author that did not count the thief removed");
-            }
+                "F6"
+            };
+            let how = if invitees.contains_key(&id(PH)) {
+                "sealed an invite to"
+            } else {
+                "listed"
+            };
+            self.fail(format!(
+                "{rule}: honest device {d} {how} the thief's phantom {PH}"
+            ));
         }
         let c = self.chains.len();
         let mut table = invitees.clone();
@@ -1220,18 +1217,60 @@ impl World {
     }
 
     fn choose(&mut self, d: Dev) {
-        let old = self.old_view(d);
-        match self.reps[&d].cut.choose(&old) {
-            Decision::Stay => {}
-            Decision::Move(t) => {
-                let t = self.by_id[&t];
-                self.enrol(d, t);
+        // Each answer settles one chain for good, so this ends.
+        for _ in 0..=self.chains.len() {
+            let old = self.old_view(d);
+            match self.reps[&d].cut.choose(&old) {
+                Decision::Stay => {}
+                Decision::Move(t) => {
+                    let t = self.by_id[&t];
+                    self.enrol(d, t);
+                }
+                Decision::StartFromOld => {
+                    self.note("recut");
+                    self.start_from_old(d);
+                }
+                Decision::Recut => self.recut(d),
+                Decision::Confirm(t) => {
+                    self.owner_answers(d, &old, t);
+                    continue;
+                }
             }
-            Decision::StartFromOld => {
-                self.note("recut");
-                self.start_from_old(d);
-            }
-            Decision::Recut => self.recut(d),
+            return;
+        }
+        self.fail(format!("F6: device {d} asked the owner without end"));
+    }
+
+    /// F6 ("Unknown device in this upgrade"): the owner of an honest device refuses a chain that
+    /// invites a device they don't own (the phantom, the forger's device, the accomplice) and
+    /// continues otherwise. The thief answers "Continue".
+    fn owner_answers(&mut self, d: Dev, old: &OldView, t: ChainId) {
+        let unknown = Self::set(&self.reps[&d].cut.unknown_invitees(old, &t));
+        self.note("F6: the owner was asked about an unknown invitee");
+        let strange = [PH];
+        let refuse = self.is_honest(d) && unknown.iter().any(|x| strange.contains(x));
+        if refuse {
+            let c = self.by_id[&t];
+            let thief_removed = self.removed_by_honest(self.chains[c].author);
+            self.note(match (unknown.contains(&PH), thief_removed) {
+                (true, false) => "F6: owner refused a phantom of a thief nobody removed",
+                (true, true) => "F6: owner refused a phantom of a removed thief",
+                (false, _) => "F6: owner refused a forged or accomplice device",
+            });
+        } else {
+            self.note("F6: owner continued (every unknown invitee is a device they own)");
+        }
+        if self
+            .reps
+            .get_mut(&d)
+            .unwrap()
+            .cut
+            .answer(old, &t, !refuse)
+            .is_err()
+        {
+            self.fail(format!(
+                "F6: device {d} could not answer the question on {t:02x?}"
+            ));
         }
     }
 
@@ -1709,8 +1748,9 @@ impl World {
                 }
                 let old = self.old_view(x);
                 let mut table = BTreeMap::new();
-                if arg2 % 4 == 3 && self.removed_by_honest(x) {
-                    // 3g (O2): a phantom invitee under keys the thief chose.
+                if arg2 % 4 == 3 {
+                    // 3g (O2), F6: a phantom invitee under keys the thief chose, whether or not
+                    // an honest device removed the thief.
                     table.insert(
                         id(PH),
                         InviteeKeys {
@@ -1718,7 +1758,11 @@ impl World {
                             dkpk: k(PH).dkpk,
                         },
                     );
-                    self.note("O2: thief genesis with a phantom invitee");
+                    self.note(if self.removed_by_honest(x) {
+                        "O2: thief genesis with a phantom invitee"
+                    } else {
+                        "F6: phantom invitee of a thief nobody removed"
+                    });
                 }
                 let mut uns = BTreeSet::new();
                 for i in invited.iter().filter(|i| **i != x) {

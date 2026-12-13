@@ -140,6 +140,8 @@ struct VaultProtectionItem: Equatable, Identifiable {
         case earlierPassword, dismissEarlier
         /// ADR 0013 3g (O3): change the master password after a removal, and dismissing that.
         case changePassword, dismissPasswordChange
+        /// ADR 0013 F6: "Unknown device in this upgrade" (Continue or Don't join).
+        case unknownInvitees
     }
 
     let id: String
@@ -167,6 +169,7 @@ struct VaultProtectionItem: Equatable, Identifiable {
         case .earlierPassword: VaultProtectionText.earlierAction
         case .changePassword: VaultProtectionText.changeAfterRemoveAction
         case .dismissEarlier, .dismissPasswordChange: VaultProtectionText.notNow
+        case .unknownInvitees: VaultProtectionText.unknownAction
         case nil: nil
         }
     }
@@ -201,6 +204,10 @@ struct VaultProtectionItem: Equatable, Identifiable {
         case .unreadable:
             item("unreadable", "exclamationmark.shield", "Upgrade off on this device",
                  "Its upgrade data can't be read. Your items are safe.", warn: true)
+        }
+        if p.unknownInvitees != nil {
+            item("unknown-invitees", "questionmark.circle", VaultProtectionText.unknownTitle,
+                 VaultProtectionText.unknownDetail, warn: true, .unknownInvitees)
         }
         if !p.earlierPasswordInvites.isEmpty && !earlierDismissed {
             item("earlier-password", "key.horizontal", VaultProtectionText.earlierTitle,

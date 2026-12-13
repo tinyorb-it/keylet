@@ -266,6 +266,10 @@ pub enum Decision {
     StartFromOld,
     /// Its chain is out and nothing else is eligible: re-cut ([`Cutover::plan_recut`]).
     Recut,
+    /// ADR 0013 F6: chain `c` invites devices this device doesn't know
+    /// ([`Cutover::unknown_invitees`]); the owner answers first ([`Cutover::answer`]: continue
+    /// or "Don't join"). The device doesn't move, start or re-cut until then.
+    Confirm(ChainId),
 }
 
 /// A genesis to write: who to invite under which keys, the snapshot and the embedded removals.
@@ -291,6 +295,11 @@ pub struct Cutover {
     cur: Option<ChainId>,
     frozen: Option<OldView>,
     old_taint: Option<BTreeSet<DeviceId>>,
+    /// F6: chains whose unknown invitees the owner confirmed ("Continue").
+    accepted: BTreeSet<ChainId>,
+    /// F6: chains the owner refused ("Don't join"): never joined, their lists vouch only for
+    /// known devices (as a removed author's, O2), no V1 keys are taken from them.
+    refused: BTreeSet<ChainId>,
 }
 
 /// The part of a [`Cutover`] that is not its chains (persisted beside them, ADR 0013 step 3c).
@@ -302,6 +311,10 @@ pub struct CutoverParts {
     pub frozen: Option<OldView>,
     /// CU6b: its old removals at the first crossing.
     pub old_taint: Option<BTreeSet<DeviceId>>,
+    /// F6: chains whose unknown invitees the owner confirmed.
+    pub accepted: BTreeSet<ChainId>,
+    /// F6: chains the owner refused to join.
+    pub refused: BTreeSet<ChainId>,
 }
 
 impl Cutover {
@@ -311,6 +324,8 @@ impl Cutover {
             current: self.cur,
             frozen: self.frozen.clone(),
             old_taint: self.old_taint.clone(),
+            accepted: self.accepted.clone(),
+            refused: self.refused.clone(),
         }
     }
 
@@ -323,6 +338,8 @@ impl Cutover {
             cur: p.current,
             frozen: p.frozen,
             old_taint: p.old_taint,
+            accepted: p.accepted,
+            refused: p.refused,
         }
     }
 
@@ -350,6 +367,8 @@ impl Cutover {
             cur: None,
             frozen: None,
             old_taint: None,
+            accepted: BTreeSet::new(),
+            refused: BTreeSet::new(),
         }
     }
 
@@ -609,13 +628,18 @@ impl Cutover {
     /// genesis whose invites open; its list must neither add a device nobody else knows (a
     /// phantom whose keys it chose) to the CU6 check nor give V1 keys to seal to (its removals
     /// still count, CU8).
+    /// F6: a chain the owner refused is read the same way.
     fn listing_chains<'a>(
         &'a self,
         unlisted: &'a BTreeSet<DeviceId>,
     ) -> impl Iterator<Item = (&'a ChainId, &'a QChain)> + 'a {
         self.chains
             .iter()
-            .filter(move |(_, ch)| !unlisted.contains(&ch.info.author))
+            .filter(move |(c, ch)| self.lists_in_full(c, ch, unlisted))
+    }
+
+    fn lists_in_full(&self, c: &ChainId, ch: &QChain, unlisted: &BTreeSet<DeviceId>) -> bool {
+        !unlisted.contains(&ch.info.author) && !self.refused.contains(c)
     }
 
     /// Who it believes the members are: its old view (frozen, V2), the invite list of every
@@ -634,12 +658,18 @@ impl Cutover {
             cand.extend(ch.info.invitees.keys().copied());
             known.extend(ch.reg().keyed.keys().copied());
         }
-        for ch in self
+        for (_, ch) in self
             .chains
-            .values()
-            .filter(|ch| unlisted.contains(&ch.info.author))
+            .iter()
+            .filter(|(c, ch)| !self.lists_in_full(c, ch, &unlisted))
         {
-            cand.extend(ch.info.invitees.keys().filter(|d| known.contains(*d)).copied());
+            cand.extend(
+                ch.info
+                    .invitees
+                    .keys()
+                    .filter(|d| known.contains(*d))
+                    .copied(),
+            );
         }
         cand.retain(|d| !gone.contains(d));
         cand
@@ -663,7 +693,7 @@ impl Cutover {
         let Some(ch) = self.chains.get(c) else {
             return 0;
         };
-        if !self.list_ok(old, c) {
+        if self.refused.contains(c) || !self.list_ok(old, c) {
             return 0;
         }
         let a = ch.info.author;
@@ -692,8 +722,82 @@ impl Cutover {
         (l, h, a, id)
     }
 
-    /// CU7: what to do on a password entry, given every chain it has opened.
+    /// CU7: what to do on a password entry, given every chain it has opened. F6: a move to a
+    /// chain with unknown invitees, or a start or re-cut while a chain's unknown invitees count
+    /// as candidates, waits for the owner ([`Decision::Confirm`]).
     pub fn choose(&self, old: &OldView) -> Decision {
+        let d = self.choose_cu7(old);
+        match d {
+            Decision::Move(t) if self.needs_answer(old, &t) => Decision::Confirm(t),
+            Decision::StartFromOld | Decision::Recut => {
+                let unlisted = self.unlisted_authors(old);
+                self.listing_chains(&unlisted)
+                    .map(|(c, _)| c)
+                    .filter(|c| self.needs_answer(old, c))
+                    .max_by_key(|c| self.rank(old, c))
+                    .map_or(d, |c| Decision::Confirm(*c))
+            }
+            _ => d,
+        }
+    }
+
+    /// F6: the invitees of chain `c` this device doesn't know: not this device, not removed in
+    /// any chain it opened, without keys in its old view (frozen once crossed) and not keyed on
+    /// the chain it sits on or on a chain the owner confirmed (other than `c`).
+    pub fn unknown_invitees(&self, old: &OldView, c: &ChainId) -> BTreeSet<DeviceId> {
+        let Some(ch) = self.chains.get(c) else {
+            return BTreeSet::new();
+        };
+        let gone = self.removed_anywhere();
+        let view = self.view(old);
+        let trusted: Vec<Arc<QReg>> = self
+            .cur
+            .iter()
+            .chain(self.accepted.iter())
+            .filter(|t| *t != c)
+            .filter_map(|t| self.chains.get(t).map(QChain::reg))
+            .collect();
+        ch.info
+            .invitees
+            .keys()
+            .filter(|x| **x != self.me && !gone.contains(*x) && !view.keys.contains_key(*x))
+            .filter(|x| !trusted.iter().any(|r| r.keyed.contains_key(*x)))
+            .copied()
+            .collect()
+    }
+
+    /// F6: chain `c` waits for the owner's answer: opened, not the chain it sits on, not
+    /// answered, and it invites a device this device doesn't know.
+    pub fn needs_answer(&self, old: &OldView, c: &ChainId) -> bool {
+        self.chains.contains_key(c)
+            && self.cur != Some(*c)
+            && !self.accepted.contains(c)
+            && !self.refused.contains(c)
+            && !self.unknown_invitees(old, c).is_empty()
+    }
+
+    /// F6: the owner's answer on chain `c` ([`Decision::Confirm`]): `true` continues (its
+    /// unknown invitees count as known from then on), `false` refuses it ("Don't join": level 0
+    /// here, its list vouches only for known devices, nothing is relayed into it). Only for a
+    /// chain that [`Self::needs_answer`]; the answer is kept.
+    pub fn answer(&mut self, old: &OldView, c: &ChainId, accept: bool) -> Result<(), Error> {
+        if !self.needs_answer(old, c) {
+            return Err(Error::Malformed("no question on this chain"));
+        }
+        if accept {
+            self.accepted.insert(*c);
+        } else {
+            self.refused.insert(*c);
+        }
+        Ok(())
+    }
+
+    /// F6: chains the owner refused to join.
+    pub fn refused(&self) -> &BTreeSet<ChainId> {
+        &self.refused
+    }
+
+    fn choose_cu7(&self, old: &OldView) -> Decision {
         if self.chains.is_empty() {
             return Decision::Stay;
         }
@@ -857,6 +961,10 @@ impl Cutover {
         let view = self.view(old);
         let mut out = Vec::new();
         for (c, ch) in &self.chains {
+            // F6: nothing goes into a chain the owner refused (a relay would enrol there).
+            if self.refused.contains(c) {
+                continue;
+            }
             let reg = ch.reg();
             let here: BTreeSet<(DeviceId, bool)> = ch
                 .recs

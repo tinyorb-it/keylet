@@ -430,7 +430,9 @@ fn crossed_devices_ignore_an_old_chain_password_change() {
         d.v.q_open_invite_with_earlier_password(&[9; 32], NEW, PW),
         Err(Error::UpgradeUnavailable(_))
     ));
-    let out = d.v.q_open_invite_with_earlier_password(&c, NEW, PW).unwrap();
+    let out =
+        d.v.q_open_invite_with_earlier_password(&c, NEW, PW)
+            .unwrap();
     assert_eq!(out.joined, vec![c]);
     let st = d.v.cutover_status(now());
     assert_eq!(st.phase, CutoverPhase::Upgraded, "{st:?}");
@@ -441,7 +443,10 @@ fn crossed_devices_ignore_an_old_chain_password_change() {
     unlock_with(&mut d, NEW).unwrap();
     let st = d.v.cutover_status(now());
     assert_eq!(st.chain_id, Some(c));
-    assert!(st.has_admin_key, "ASKq re-wrapped under the current password");
+    assert!(
+        st.has_admin_key,
+        "ASKq re-wrapped under the current password"
+    );
     a.v.add(Login::new("from a", "me", "pw")).unwrap();
     rounds(&mut [&mut a, &mut b, &mut d], &mut s, 2);
     assert!(d.titles().contains(&"from a".to_string()));
@@ -637,4 +642,94 @@ fn the_chain_kit_reaches_every_member_and_voids_the_old_kit_there() {
             .recover(&rk.kit_text(), "x", keys(1)),
         Err(Error::WrongRecoveryKey | Error::NoRecovery)
     ));
+}
+
+/// ADR 0013 F6 at the vault level: A upgrades, pairs N onto its chain (V10, "New Phone"), then
+/// runs "Reset vault keys", which invites B and N. B hasn't typed its password since the
+/// upgrade: at its next password unlock it opens both invites, and N is a device it doesn't
+/// know. It joins nothing; the status asks "Unknown device in this upgrade" with N's name and
+/// who added it. Only that chain can be answered; "Continue" joins it without a password.
+#[test]
+fn an_unknown_invitee_is_asked_about_before_joining() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::default();
+    let mut a = create(dir.path());
+    let mut b = pair_old(&mut a, dir.path(), 2);
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+    let inv = a.v.upgrade_preview().invitees;
+    let h = a.v.upgrade_start(PW, &inv).unwrap();
+    let meta = DeviceMeta {
+        name: "New Phone".into(),
+        platform: "iOS".into(),
+        model: String::new(),
+    };
+    let rec = keylet_vault::device_record_q(
+        &keys(5),
+        [5; 16],
+        KdfParams::INSECURE_TEST,
+        Some(&meta),
+        &qdev(5),
+    )
+    .unwrap();
+    let sp = a.v.sponsor_q(PW, &rec).unwrap();
+    let mut n = Dev {
+        n: 5,
+        path: dir.path().join("5.db"),
+        v: Vault::join_chain(
+            &dir.path().join("5.db"),
+            &Welcome::decode(&sp.welcome).unwrap(),
+            PW,
+            KdfParams::INSECURE_TEST,
+            keys(5),
+            qdev(5),
+            &sp.export,
+        )
+        .unwrap(),
+    };
+    rounds(&mut [&mut a, &mut n], &mut s, 2);
+    let inv = a.v.reset_preview().invitees;
+    assert!(inv.contains(&[5; 16]) && inv.contains(&[2; 16]), "{inv:?}");
+    let r = a.v.reset_vault_keys(PW, &inv).unwrap();
+    rounds(&mut [&mut a, &mut n, &mut b], &mut s, 3);
+
+    b.relock();
+    let st = b.v.cutover_status(now());
+    assert_eq!(
+        st.phase,
+        CutoverPhase::JoinPending,
+        "nothing joined: {st:?}"
+    );
+    assert!(st.unknown_invitees.is_some());
+    // The sync round after the unlock brings the first chain's records (N's name).
+    rounds(&mut [&mut b], &mut s, 2);
+    let st = b.v.cutover_status(now());
+    assert_eq!(
+        st.phase,
+        CutoverPhase::JoinPending,
+        "still nothing joined: {st:?}"
+    );
+    let q = st.unknown_invitees.expect("the owner is asked");
+    assert_eq!(q.chain_id, r);
+    assert_eq!(q.devices.len(), 1);
+    assert_eq!(q.devices[0].id, [5; 16]);
+    assert_eq!(
+        q.devices[0].meta.as_ref().map(|m| m.name.as_str()),
+        Some("New Phone")
+    );
+    assert_eq!(q.devices[0].added_by, a.id());
+    assert!(matches!(
+        b.v.q_answer_unknown_invitees(&h, true),
+        Err(Error::UpgradeUnavailable(_))
+    ));
+    let out = b.v.q_answer_unknown_invitees(&r, true).unwrap();
+    assert_eq!(out.confirm_needed, None);
+    let st = b.v.cutover_status(now());
+    assert_eq!(st.phase, CutoverPhase::Upgraded);
+    assert_eq!(st.chain_id, Some(r));
+    assert!(st.unknown_invitees.is_none());
+    // The answer is kept: the next password unlock asks nothing and stays.
+    b.relock();
+    let st = b.v.cutover_status(now());
+    assert_eq!((st.phase, st.chain_id), (CutoverPhase::Upgraded, Some(r)));
+    assert!(st.unknown_invitees.is_none());
 }

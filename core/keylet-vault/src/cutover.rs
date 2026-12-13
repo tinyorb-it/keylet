@@ -113,7 +113,10 @@ impl UnlockedVault {
     /// Seals and saves the cutover state, after applying its archive state to the engine.
     pub fn save_cutover(&mut self, q: &mut QSync) -> Result<(), Error> {
         self.apply_cutover(q)?;
-        self.store_cutover_state(q)
+        self.store_cutover_state(q)?;
+        // Seals to a replaced Kit, or in the wrong suite, were just rewritten (review S1).
+        self.checkpoint_if_due();
+        Ok(())
     }
 
     /// Seals and stores the state as it is (the Kit re-sealed first, QK9), without touching the
@@ -325,6 +328,8 @@ impl UnlockedVault {
         meta.fpk = fpk;
         self.store.update_meta(&meta)?;
         self.meta = meta;
+        // The replaced seals open with the old Kit: `save_cutover` folds the WAL (review S1).
+        self.engine.set_checkpoint_due();
         self.save_cutover(q)
     }
 
@@ -476,11 +481,14 @@ impl UnlockedVault {
             meta.fpk = counting_fpk.clone();
             self.store.update_meta(&meta)?;
             self.meta = meta;
+            // The old header seals (another Kit's, or suite 0x01) must not linger (review S1).
+            self.engine.set_checkpoint_due();
         }
         let rows = self.store.q_recovery()?;
         for r in rows.iter().filter(|r| r.rpk != counting) {
             // A seal to a Kit that no longer counts (another chain's, or replaced): void (V6).
             self.store.delete_q_recovery(&r.chain_id)?;
+            self.engine.set_checkpoint_due();
         }
         let existing = rows
             .into_iter()
@@ -515,6 +523,7 @@ impl UnlockedVault {
         };
         if !in_suite(&row.recovery_wrap) || !in_suite(&row.admin_rk_wrap) {
             self.store.put_q_recovery(&seal_all(&ring)?)?;
+            self.engine.set_checkpoint_due();
             return Ok(());
         }
         if ring.is_empty() {
@@ -553,10 +562,12 @@ impl UnlockedVault {
             meta.admin_rk_wrap = None;
             self.store.update_meta(&meta)?;
             self.meta = meta;
+            self.engine.set_checkpoint_due();
         }
         for row in self.store.q_recovery()? {
             if q.kit().is_none_or(|(_, k)| k != row.rpk) {
                 self.store.delete_q_recovery(&row.chain_id)?;
+                self.engine.set_checkpoint_due();
             }
         }
         Ok(())

@@ -904,3 +904,33 @@ fn old_kit_is_suite_1_and_a_new_kit_upgrades_to_suite_2() {
     assert_eq!(m.recovery_wrap.as_deref().unwrap()[4], 0x02);
     assert_eq!(m.admin_rk_wrap.as_deref().unwrap()[4], 0x02);
 }
+
+/// Phase 4 security review, finding S1: a new Kit replaces the header's Recovery seals, and the
+/// replaced ones (which the old Kit opens) must not stay at rest in the database file or its
+/// WAL while the vault is still open ("the old Kit opens nothing"; ADR 0010 C for rows).
+#[test]
+fn a_new_kit_leaves_no_old_recovery_seal_in_the_file_or_its_wal() {
+    let (d, path, mut v, _kit) = created();
+    // Some writes first, so the log holds frames of earlier meta pages too.
+    for i in 0..3 {
+        v.add(login(&format!("t{i}"), "u", &[])).unwrap();
+    }
+    let old = Store::open(&path).unwrap().meta().unwrap();
+    let old_wraps = [
+        old.recovery_wrap.clone().unwrap(),
+        old.admin_rk_wrap.clone().unwrap(),
+    ];
+    v.begin_recovery_rotation(Some(PW)).unwrap();
+    v.commit_recovery_rotation().unwrap();
+    // Read while the vault is open: closing the last connection would checkpoint on its own.
+    let bytes = all_db_bytes(d.path());
+    for w in &old_wraps {
+        // Any 64-byte window of the old seal (its ct_f or enc) is enough to find it.
+        let probe = &w[w.len() / 2..w.len() / 2 + 64];
+        assert!(
+            !bytes.windows(probe.len()).any(|x| x == probe),
+            "a replaced Recovery seal is still in the file or its WAL"
+        );
+    }
+    drop(v);
+}

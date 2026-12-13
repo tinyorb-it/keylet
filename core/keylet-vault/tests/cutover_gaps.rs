@@ -839,6 +839,40 @@ fn recovery_seals(d: &Dev) -> Vec<(u8, Vec<u8>)> {
     out
 }
 
+/// Every Recovery seal of `d` at rest (header and chain rows), as stored.
+fn recovery_seal_bytes(d: &Dev) -> Vec<Vec<u8>> {
+    let s = keylet_store::Store::open(&d.path).unwrap();
+    let m = s.meta().unwrap();
+    let mut out: Vec<Vec<u8>> = [m.recovery_wrap, m.admin_rk_wrap]
+        .into_iter()
+        .flatten()
+        .collect();
+    for r in s.q_recovery().unwrap() {
+        out.push(r.recovery_wrap);
+        out.push(r.admin_rk_wrap);
+    }
+    out
+}
+
+/// Phase 4 security review S1: none of `seals` is left in `d`'s database file or its WAL
+/// (read while the vault is open; closing the last connection would checkpoint on its own).
+fn assert_seals_gone(d: &Dev, seals: &[Vec<u8>]) {
+    let mut bytes = std::fs::read(&d.path).unwrap();
+    let mut wal = d.path.clone().into_os_string();
+    wal.push("-wal");
+    if let Ok(w) = std::fs::read(&wal) {
+        bytes.extend(w);
+    }
+    for w in seals {
+        let probe = &w[w.len() / 2..w.len() / 2 + 64];
+        assert!(
+            !bytes.windows(probe.len()).any(|x| x == probe),
+            "a replaced Recovery seal is still at rest on {}",
+            d.n
+        );
+    }
+}
+
 /// ADR 0013 Phase 4 on the chain: a chain Kit made before Phase 4 (no FPK, suite-0x01 seals)
 /// makes every member ask for a new Kit (owner answer 6c). The new Kit publishes FPK in its
 /// admin-signed `kit_set`; every member, including one paired onto the chain whose header was
@@ -879,6 +913,7 @@ fn a_pre_phase4_chain_kit_is_upgraded_by_a_new_kit_everywhere() {
     rounds(&mut [&mut a, &mut b, &mut n], &mut s, 2);
     assert!(n.v.cutover_status(now()).needs_kit);
 
+    let old_seals: Vec<Vec<Vec<u8>>> = [&a, &b, &n].map(recovery_seal_bytes).into();
     // The upgrade: A makes a new Kit.
     let new = keylet_crypto::RecoveryKey::generate().unwrap();
     a.v.q_commit_kit(PW, &new).unwrap();
@@ -900,6 +935,9 @@ fn a_pre_phase4_chain_kit_is_upgraded_by_a_new_kit_everywhere() {
         let m = keylet_store::Store::open(&d.path).unwrap().meta().unwrap();
         assert_eq!(m.fpk.as_deref(), Some(new_fpk.as_slice()));
         assert!(!d.v.cutover_status(now()).needs_kit, "no nag on {}", d.n);
+    }
+    for (d, old) in [&a, &b, &n].into_iter().zip(&old_seals) {
+        assert_seals_gone(d, old);
     }
     // A device paired after the upgrade seals to the counting Kit (from its kit_set) at once.
     let mut m = pair_q(&mut a, dir.path(), 4);

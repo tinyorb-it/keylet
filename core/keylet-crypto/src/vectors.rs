@@ -503,6 +503,99 @@ mod tests {
         assert_eq!(sealed[4], 0x02);
     }
 
+    /// Phase 4 security review: the suite-0x02 vector checked against ADR 0013 §4.6 without
+    /// `frodo_psk` or `open_sealed2`: the PSK is recomputed from the literal labels, and the box
+    /// is opened by plain HPKE PSK mode (RFC 9180 §5.1.2) with it. A PSK or `psk_id` one bit
+    /// off fails, so both really enter the key schedule (breaking X-Wing alone isn't enough).
+    #[test]
+    fn recovery_suite2_vector_matches_the_adr_formula_independently() {
+        use hkdf::Hkdf;
+        use hpke::{
+            Deserializable, OpModeR, PskBundle, aead::ChaCha20Poly1305, kdf::HkdfSha256, kem::Kem,
+            kem::XWing, single_shot_open,
+        };
+        let text = std::fs::read_to_string(format!("{DIR}/recovery-suite2.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let unhex = |k: &str| -> Vec<u8> {
+            let s = v[k].as_str().unwrap();
+            (0..s.len() / 2)
+                .map(|i| u8::from_str_radix(&s[2 * i..2 * i + 2], 16).unwrap())
+                .collect()
+        };
+        let rk = RecoveryKey::from_bytes(arr(0x00));
+        // FSK/FPK from RK under its own label, apart from the X-Wing seed's.
+        let mut seed = [0u8; 88];
+        Hkdf::<Sha256>::new(Some(b"keylet/v1/rk"), rk.expose())
+            .expand(b"keylet/v2/recovery-frodo", &mut seed)
+            .unwrap();
+        assert_eq!(seed.to_vec(), unhex("frodo_seed"));
+        let mut xseed = [0u8; 32];
+        Hkdf::<Sha256>::new(Some(b"keylet/v1/rk"), rk.expose())
+            .expand(b"keylet/v1/recovery-kem", &mut xseed)
+            .unwrap();
+        assert_ne!(seed[..32], xseed);
+        let fpk = rk.frodo_public_key();
+        assert_eq!(Sha256::digest(fpk.as_bytes()).to_vec(), unhex("fpk_sha256"));
+        let sealed = unhex("sealed");
+        let (h, rest) = sealed.split_at(5);
+        let (ct_f, rest) = rest.split_at(crate::FRODO_CT_LEN);
+        let (enc, ct) = rest.split_at(crate::XWING_ENC_LEN);
+        // ss_f really is what FSK decapsulates from ct_f.
+        assert_eq!(
+            rk.frodo_keypair().decapsulate(ct_f).unwrap().to_vec(),
+            unhex("ss_f")
+        );
+        // psk = HKDF(ss_f, salt = "keylet/v2/frodo-psk", info = SHA-256(ct_f) ‖ SHA-256(FPK), 32)
+        let info = [Sha256::digest(ct_f), Sha256::digest(fpk.as_bytes())].concat();
+        let mut psk = [0u8; 32];
+        Hkdf::<Sha256>::new(Some(b"keylet/v2/frodo-psk"), &unhex("ss_f"))
+            .expand(&info, &mut psk)
+            .unwrap();
+        assert_eq!(psk.to_vec(), unhex("psk"));
+        let psk_id: [u8; 32] = Sha256::digest(ct_f).into();
+        assert_eq!(psk_id.to_vec(), unhex("psk_id"));
+        // Plain HPKE PSK mode to RSK, info and aad as suite 0x01 with the 0x02 header.
+        let sk = <XWing as Kem>::PrivateKey::from_bytes(&xseed).unwrap();
+        let enc = <XWing as Kem>::EncappedKey::from_bytes(enc).unwrap();
+        let (_, vid, did) = ids();
+        let aad = [h, &crate::aad_rk_wrap(&vid, &did)].concat();
+        let hinfo = [b"keylet/v1/sealed/".as_slice(), &[0x13]].concat();
+        let open_with = |psk: &[u8], id: &[u8]| {
+            single_shot_open::<ChaCha20Poly1305, HkdfSha256, XWing>(
+                &OpModeR::Psk(PskBundle::new(psk, id).unwrap()),
+                &sk,
+                &enc,
+                &hinfo,
+                ct,
+                &aad,
+            )
+        };
+        assert_eq!(open_with(&psk, &psk_id).unwrap(), unhex("plaintext"));
+        let mut bad = psk;
+        bad[0] ^= 1;
+        assert!(open_with(&bad, &psk_id).is_err(), "psk is in the schedule");
+        let mut bad_id = psk_id;
+        bad_id[0] ^= 1;
+        assert!(
+            open_with(&psk, &bad_id).is_err(),
+            "psk_id is in the schedule"
+        );
+        // The suite byte is in the aad: the same box under a 0x01 header doesn't open.
+        let mut aad1 = aad.clone();
+        aad1[4] = 0x01;
+        assert!(
+            single_shot_open::<ChaCha20Poly1305, HkdfSha256, XWing>(
+                &OpModeR::Psk(PskBundle::new(&psk, &psk_id).unwrap()),
+                &sk,
+                &enc,
+                &hinfo,
+                ct,
+                &aad1,
+            )
+            .is_err()
+        );
+    }
+
     #[cfg(feature = "test-vectors")]
     #[test]
     #[ignore = "writes core/vectors/*.json"]

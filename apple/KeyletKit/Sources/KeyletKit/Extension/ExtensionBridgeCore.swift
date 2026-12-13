@@ -101,6 +101,8 @@ public actor ExtensionBridgeCore {
     private var preferences = ExtensionPreferences.default
     /// The Agent Bridge, when it runs (ADR 0009).
     private var agent: (any ExtensionAgentHandler)?
+    /// Refuse `open` v1 even while the core still accepts it (tests of the closed window).
+    private var refuseV1 = false
 
     init(
         service: VaultService, store: ExtensionStore, host: any ExtensionHost, appVersion: String,
@@ -322,19 +324,45 @@ public actor ExtensionBridgeCore {
 
     // MARK: Handshake (§3)
 
+    /// Ends the `open` v1 window on this bridge now, as the release after ADR 0013 Phase 5 will
+    /// everywhere. For tests; the shipped policy is the core's `extVersionAccepted`.
+    func refuseV1Now() { refuseV1 = true }
+
+    /// `open` v1 (classical, for one release cycle) or v2 (X25519 + ML-KEM-768, ADR 0013 §4.2). The
+    /// version is the extension's alone: the app answers in the version asked or closes, and a v1
+    /// `open` carrying `kem_pk` (or a v2 one without it) is malformed.
     private func open(_ id: Int, _ m: [String: Any]) {
-        guard m["v"] as? Int == 1, let extPub = bytes(m["ext_pk"], 32), let eph = bytes(m["eph"], 32),
-            let n = bytes(m["n"], 16)
+        guard let num = m["v"] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID(),
+            let v = Int(exactly: num), extVersionAccepted(v: Int64(v)), !(v == 1 && refuseV1),
+            let extPub = bytes(m["ext_pk"], 32), let eph = bytes(m["eph"], 32), let n = bytes(m["n"], 16)
         else { return drop(id) }
+        let kemPk: Data?
+        switch (v, m["kem_pk"]) {
+        case (1, nil): kemPk = nil
+        case (2, let k?):
+            guard let k = bytes(k, 1184) else { return drop(id) }
+            kemPk = k
+        default: return drop(id)
+        }
         guard store.isPaired(pub: extPub) else {
             send(id, ["t": "unpaired"])
             return drop(id)
         }
         do {
-            let r = try extOpen(appSecret: try store.appSecret(), extPub: extPub, ephPub: eph, n: n)
-            conns[id]?.stage = .session(r.session, confirmed: false)
-            conns[id]?.extPub = Base64URL.encode(extPub)
-            send(id, ["t": "open2", "eph": Base64URL.encode(r.appEphPub), "conf": Base64URL.encode(r.conf)])
+            if let kemPk {
+                let r = try extOpenV2(appSecret: try store.appSecret(), extPub: extPub, ephPub: eph, n: n, kemPk: kemPk)
+                conns[id]?.stage = .session(r.session, confirmed: false)
+                conns[id]?.extPub = Base64URL.encode(extPub)
+                send(id, [
+                    "t": "open2", "eph": Base64URL.encode(r.appEphPub), "kem_ct": Base64URL.encode(r.kemCt),
+                    "conf": Base64URL.encode(r.conf),
+                ])
+            } else {
+                let r = try extOpen(appSecret: try store.appSecret(), extPub: extPub, ephPub: eph, n: n)
+                conns[id]?.stage = .session(r.session, confirmed: false)
+                conns[id]?.extPub = Base64URL.encode(extPub)
+                send(id, ["t": "open2", "eph": Base64URL.encode(r.appEphPub), "conf": Base64URL.encode(r.conf)])
+            }
         } catch {
             drop(id)
         }

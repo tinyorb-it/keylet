@@ -759,9 +759,33 @@ impl core::fmt::Debug for KitSet {
 }
 
 /// Authors a `kit_set` (kind 0x1E) body `{0: RPK, 1: FPK, 2: 0x03 block}` (ADR 0013 Phase 4,
-/// B8: FPK is published only under the admin signature), or the pre-Phase-4 `{0: RPK, 1: 0x03
-/// block}` when `fpk` is `None` (tests of the upgrade only).
+/// B8: FPK is published only under the admin signature). FPK is required (Phase 4b, review S5);
+/// the pre-Phase-4 form is [`kit_set_pre_phase4`], test-only.
 pub fn kit_set(
+    slot: &QSlot,
+    rpk: &XWingPublicKey,
+    fpk: &FrodoPublicKey,
+    ask: &AdminKeyQ,
+    keys: &DeviceKeys,
+    pq: &DevicePqKey,
+) -> Result<Vec<u8>, Error> {
+    kit_set_body(slot, rpk, Some(fpk), ask, keys, pq)
+}
+
+/// Tests only: the pre-Phase-4 `kit_set` `{0: RPK, 1: 0x03 block}` (no FPK), to test the upgrade
+/// and the FPK ratchet. Behind the test-only feature `pre-phase4-kit`.
+#[cfg(feature = "pre-phase4-kit")]
+pub fn kit_set_pre_phase4(
+    slot: &QSlot,
+    rpk: &XWingPublicKey,
+    ask: &AdminKeyQ,
+    keys: &DeviceKeys,
+    pq: &DevicePqKey,
+) -> Result<Vec<u8>, Error> {
+    kit_set_body(slot, rpk, None, ask, keys, pq)
+}
+
+fn kit_set_body(
     slot: &QSlot,
     rpk: &XWingPublicKey,
     fpk: Option<&FrodoPublicKey>,

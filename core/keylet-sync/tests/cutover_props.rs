@@ -28,6 +28,11 @@
 //! continues otherwise. Checks: an honest device never lists the phantom or seals to it (O2 when
 //! it counts the thief removed, F6 otherwise), and P1–P11 hold with the owner's answers.
 //!
+//! ADR 0013 Phase 4b (review S5): half the honest Kits and half the thief's are written without
+//! FPK (a member on a pre-Phase-4 build; the downgrade attempt), and P12 (the FPK ratchet) is
+//! checked at every step: once a device saw a Kit with FPK count on a chain, the Kit counting
+//! there never again lacks FPK (`QReg::replay`'s rule; without it every seed fails within ten cases).
+//!
 //! `CUT_CASES` (default 2 500 per seed, four seeds: 10 000 cases in a normal run) and `CUT_SEED`:
 //! `CUT_CASES=100000 CUT_SEED=1 cargo test --release -p keylet-sync --test cutover_props long -- --ignored --nocapture`
 
@@ -329,6 +334,8 @@ struct World {
     pw_counter: u32,
     /// F6b: the owner's answer on the phantom: "Remove this device" (true) or "Don't join".
     remove_phantom: bool,
+    /// P12 (ADR 0013 Phase 4b, S5): (device, chain) pairs where the device saw an FPK Kit count.
+    fpk_seen: BTreeSet<(Dev, usize)>,
 }
 
 fn cid(i: usize) -> ChainId {
@@ -382,6 +389,7 @@ impl World {
             content_writes: vec![],
             pw_counter: 0,
             remove_phantom: false,
+            fpk_seen: BTreeSet::new(),
         }
     }
     fn now_ms(&self) -> u64 {
@@ -1710,14 +1718,19 @@ impl World {
             (Some(c), 6) => match arg % 4 {
                 2 => self.change_password(d, c),
                 3 => self.recover(d, c),
-                _ => {
+                n => {
                     if self.reg(d, c).active.contains(&id(d)) {
+                        // Phase 4b (S5): one in two Kits is a pre-Phase-4 one (no FPK), as a
+                        // member on an old build (or a test caller) would write.
+                        if n == 1 {
+                            self.note("S5: a member writes a Kit without FPK");
+                        }
                         self.write_q(
                             d,
                             c,
                             QBody::Kit {
                                 rpk: k(d).dkpk,
-                                fpk: Some(fpk()),
+                                fpk: (n == 0).then(fpk),
                             },
                         );
                     }
@@ -2023,12 +2036,17 @@ impl World {
             9 => {
                 if let Some(c) = pick(&opened, arg) {
                     if arg2.is_multiple_of(2) {
+                        // Phase 4b (S5): the insider (with ASKq) tries the downgrade half the time.
+                        let with_fpk = arg2.is_multiple_of(4);
+                        if !with_fpk {
+                            self.note("S5: the insider writes a Kit without FPK");
+                        }
                         self.write_q(
                             x,
                             c,
                             QBody::Kit {
                                 rpk: k(x).dkpk,
-                                fpk: Some(fpk()),
+                                fpk: with_fpk.then(fpk),
                             },
                         );
                     } else {
@@ -2059,6 +2077,44 @@ impl World {
             for c in self.opened(d) {
                 if self.chains[c].fake {
                     self.fail(format!("P6 forgery: {d} opened a forger's chain {c}"));
+                }
+            }
+            // P12 FPK ratchet (ADR 0013 Phase 4b, S5): once this device saw a Kit with FPK
+            // count on a chain, the Kit counting there never again lacks FPK.
+            for c in self.opened(d) {
+                let reg = self.reg(d, c);
+                if reg.kit_fpk.is_some() {
+                    self.fpk_seen.insert((d, c));
+                } else if reg.kit.is_some() && self.fpk_seen.contains(&(d, c)) {
+                    let dbg: Vec<String> = self.reps[&d]
+                        .cut
+                        .chain(&cid(c))
+                        .map(|ch| {
+                            ch.records()
+                                .values()
+                                .filter_map(|r| match &r.body {
+                                    QBody::Kit { fpk, .. } => Some(format!(
+                                        "kit by {} seq {} hlc {:?} fpk {} claims {} within {} cut {:?}",
+                                        dev(&r.author),
+                                        r.seq,
+                                        r.hlc,
+                                        fpk.is_some(),
+                                        reg.claims(r),
+                                        reg.within(&r.author, r.seq),
+                                        reg.cut.get(&r.author)
+                                    )),
+                                    _ => None,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    self.fail(format!(
+                        "P12 FPK ratchet: {d} counts a Kit without FPK on chain {c} after one with; Kits: {dbg:?}"
+                    ));
+                } else if reg.kit.is_none() && self.fpk_seen.contains(&(d, c)) {
+                    self.note(
+                        "S5: the FPK Kit is void (setter removed); the chain asks for a new one",
+                    );
                 }
             }
             let Some(c) = self.cur(d) else { continue };

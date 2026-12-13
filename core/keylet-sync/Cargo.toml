@@ -14,7 +14,16 @@ zeroize = "=1.9.1"
 thiserror = "=2.0.21"
 sha2 = "=0.11.1"
 
+[features]
+# Lets tests author a Recovery Kit without FPK (`kit_set_pre_phase4`, `QSync::set_kit_pre_phase4`,
+# `QSync::write` of `QBody::Kit { fpk: None }`), as builds before ADR 0013 Phase 4 did, to test
+# the upgrade and the FPK ratchet (Phase 4b, review S5). Never a default feature; only test
+# builds enable it (this crate's and keylet-vault's dev-dependencies, keylet-vault's own
+# `pre-phase4-kit`).
+pre-phase4-kit = []
+
 [dev-dependencies]
+keylet-sync = { path = ".", features = ["pre-phase4-kit"] }
 proptest = "=1.12.0"
 # Deterministic hybrid signatures and fixed-nonce envelopes for core/vectors/qchain.json.
 keylet-crypto = { path = "../keylet-crypto", features = ["test-vectors"] }

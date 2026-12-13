@@ -1498,6 +1498,7 @@ version = "0.0.0"
 dependencies = [
  "keylet-cbor",
  "keylet-crypto",
+ "keylet-sync",
  "proptest",
  "sha2",
  "thiserror",

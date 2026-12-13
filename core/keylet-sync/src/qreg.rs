@@ -215,10 +215,23 @@ impl QReg {
             .copied()
             .filter(|d| reg.keyed.contains_key(d) && !reg.cut.contains_key(d))
             .collect();
+        // ADR 0013 Phase 4b (review S5), the FPK ratchet: once the chain holds a `kit_set` with
+        // FPK under a claimed key (so it counted, or could have, somewhere), no `kit_set` without
+        // FPK counts on it any more, later or earlier, so nobody turns the members back to suite
+        // 0x01. A removal (any cutoff) doesn't undo it: the FPK Kit is void then and the chain
+        // asks for a new Kit, it never falls back to one without FPK. Order-free; `claimed` only
+        // grows. The cost is liveness only: a removed device's claimed key can void FPK-less
+        // Kits, and every product build writes Kits with FPK anyway.
+        let fpk_seen = recs
+            .values()
+            .any(|r| matches!(&r.body, QBody::Kit { fpk: Some(_), .. }) && reg.claims(r));
         let kit = recs
             .values()
             .filter_map(|r| match &r.body {
                 QBody::Kit { rpk, fpk } if reg.claims(r) && !reg.cut.contains_key(&r.author) => {
+                    if fpk.is_none() && fpk_seen {
+                        return None;
+                    }
                     Some((
                         (r.hlc, r.author, r.seq),
                         (r.author, rpk.clone(), fpk.clone()),

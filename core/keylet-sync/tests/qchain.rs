@@ -288,7 +288,7 @@ fn kit_set_round_trip_and_checks() {
     let op = kit_set(
         &slot(&g, &a, 1),
         rpk.public(),
-        Some(fpk.public()),
+        fpk.public(),
         &k,
         &a.keys,
         &a.pq,
@@ -313,7 +313,9 @@ fn kit_set_round_trip_and_checks() {
         assert!(verify_kit_set(&g, &a.signer(), &forged).is_err());
     }
     // A pre-Phase-4 Kit (no FPK) still verifies and reads as such.
-    let legacy = kit_set(&slot(&g, &a, 1), rpk.public(), None, &k, &a.keys, &a.pq).unwrap();
+    let legacy =
+        keylet_sync::qchain::kit_set_pre_phase4(&slot(&g, &a, 1), rpk.public(), &k, &a.keys, &a.pq)
+            .unwrap();
     let ks = verify_kit_set(&g, &a.signer(), &legacy).unwrap();
     assert_eq!(ks.fpk, None);
     // A malformed FPK (one byte short) is refused even under a valid admin signature.
@@ -324,7 +326,7 @@ fn kit_set_round_trip_and_checks() {
     let bad = kit_set(
         &slot(&g, &a, 1),
         rpk.public(),
-        Some(fpk.public()),
+        fpk.public(),
         &AdminKeyQ::from_bytes(&[1; 32], &V),
         &a.keys,
         &a.pq,

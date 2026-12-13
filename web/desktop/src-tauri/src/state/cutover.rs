@@ -127,6 +127,25 @@ impl AppState {
         Ok(())
     }
 
+    /// ADR 0013 F6b: "Remove this device" on "Unknown device in this upgrade" (offered when
+    /// `canRemove`). Re-authenticates with the master password in the core (`wrong_password`).
+    /// Removes the device on this device's chain (joining the upgrade first if this device hasn't
+    /// yet) and rotates the chain key; then the chain choice runs again. Errs `bad_request` when
+    /// no question waits, the device isn't listed, or removal isn't offered. A sync round then
+    /// carries the removal.
+    pub fn remove_unknown_invitee(&self, device_id: &str, password: String) -> ApiResult<()> {
+        let password = Zeroizing::new(password);
+        let id = dto::unhex(device_id).ok_or_else(|| ApiError::bad_request("Bad device id."))?;
+        let v = self.open_vault()?;
+        let q = v.cutover_status()?.unknown_invitees.ok_or_else(|| {
+            ApiError::bad_request("No unknown device in an upgrade waits for an answer.")
+        })?;
+        v.remove_unknown_invitee((*password).clone(), q.chain_id, id)
+            .map_err(refusal)?;
+        self.kick_sync();
+        Ok(())
+    }
+
     /// "Make a new Recovery Kit" for the upgraded vault (V6), step 1: checks the master password,
     /// then makes the kit and returns it once for the screen. Nothing is written yet. The password
     /// is held in memory (zeroized) for step 2, until commit, cancel or lock.

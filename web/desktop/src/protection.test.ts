@@ -135,7 +135,7 @@ test("3g O3: a password change is suggested after a removal until changed or put
 
 test("F6: an unknown invitee is asked about before joining, with Continue and Don't join", () => {
   const d = { deviceId: C, name: null, addedBy: A, addedByName: "Old laptop" };
-  const s = status({ phase: "joinPending", unknownInvitees: { chainId: "dd".repeat(32), devices: [d] } });
+  const s = status({ phase: "joinPending", unknownInvitees: { chainId: "dd".repeat(32), devices: [d], canRemove: false } });
   const items = protectionItems(s, names, NOW, false);
   assert.deepEqual(items.map((i) => i.id), ["join", "unknown-invitees"]);
   const it = items[1]!;
@@ -148,4 +148,16 @@ test("F6: an unknown invitee is asked about before joining, with Continue and Do
   assert.equal(unknownAddedBy(d), "Added by Old laptop");
   assert.equal(TEXT.unknownContinue, "Continue");
   assert.equal(TEXT.unknownDontJoin, "Don't join");
+});
+
+test("F6b: Remove this device on the question, then the password-change row as after any removal", () => {
+  assert.equal(TEXT.unknownRemove, "Remove this device");
+  assert.equal(TEXT.unknownRemoveSubmit, "Remove");
+  assert.equal(TEXT.unknownRemoveField, "Master password");
+  assert.equal(TEXT.unknownRemoved, "The device was removed.");
+  const d = { deviceId: C, name: "Phone", addedBy: A, addedByName: null };
+  const s = status({ phase: "upgraded", unknownInvitees: { chainId: "dd".repeat(32), devices: [d], canRemove: true } });
+  assert.ok(protectionItems(s, names, NOW, false).some((i) => i.id === "unknown-invitees"));
+  const after = protectionItems(status({ phase: "upgraded" }), names, NOW, false, { changeSuggested: true });
+  assert.equal(after.find((i) => i.id === "change-password")?.title, TEXT.changeAfterRemoveTitle);
 });

@@ -37,6 +37,13 @@ export const TEXT = {
   unknownDontJoin: "Don't join",
   unknownJoined: "This device joined the upgrade.",
   unknownRefused: "This device didn't join that upgrade. If you don't recognise the device, change your master password and reset vault keys.",
+  // F6b: remove an unknown device from the question (asks for the master password).
+  unknownRemove: "Remove this device",
+  unknownRemoveDetail: "Enter your master password to remove this device from your vault. It won't receive anything written from now on.",
+  unknownRemoveField: "Master password",
+  unknownRemoveSubmit: "Remove",
+  unknownRemoveCancel: "Cancel",
+  unknownRemoved: "The device was removed.",
 } as const;
 
 /** F6: an unknown invitee's name, or a stand-in. */

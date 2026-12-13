@@ -690,35 +690,36 @@ fn vault_without_recovery_can_gain_one() {
 
 #[test]
 fn recovery_wrap_is_bound_to_vault_and_device() {
-    use keylet_crypto::{RecoveryKey, SealedKind, aad_rk_wrap, open_sealed};
+    use keylet_crypto::{RecoveryKey, SealedKind, aad_rk_wrap};
     let (_d, path, v, kit) = created();
     drop(v);
     let m = Store::open(&path).unwrap().meta().unwrap();
-    let kp = RecoveryKey::parse(&kit).unwrap().keypair();
+    let kp = RecoveryKey::parse(&kit).unwrap();
+    // ADR 0013 Phase 4: a new vault's Kit has FPK, so its seals are suite 0x02.
+    assert_eq!(m.recovery_wrap.as_deref().unwrap()[4], 0x02);
+    assert_eq!(m.fpk.as_deref(), Some(kp.frodo_public_key().as_bytes()));
     let wrap = m.recovery_wrap.as_deref().unwrap();
-    let pt = open_sealed(
-        SealedKind::RecoveryVk,
-        &kp,
-        wrap,
-        &aad_rk_wrap(&m.vault_id, &m.device_id),
-    )
-    .unwrap();
+    let pt = kp
+        .open(
+            SealedKind::RecoveryVk,
+            wrap,
+            &aad_rk_wrap(&m.vault_id, &m.device_id),
+        )
+        .unwrap();
     assert_eq!(pt.len(), 36);
     assert_eq!(&pt[32..], &m.epoch.to_be_bytes());
     // The same box does not open for another device or another vault.
     assert!(
-        open_sealed(
+        kp.open(
             SealedKind::RecoveryVk,
-            &kp,
             wrap,
             &aad_rk_wrap(&m.vault_id, &[0; 16])
         )
         .is_err()
     );
     assert!(
-        open_sealed(
+        kp.open(
             SealedKind::RecoveryVk,
-            &kp,
             wrap,
             &aad_rk_wrap(&[0; 16], &m.device_id)
         )
@@ -809,4 +810,97 @@ fn delete_forever_many_checks_the_password_once_and_is_all_or_nothing() {
     let v = v.lock().unlock(PW, keys()).unwrap();
     assert!(v.list().is_empty());
     drop(path);
+}
+
+/// ADR 0013 Phase 4 on a vault that never upgraded (no chain): a vault whose Kit predates
+/// Phase 4 keeps suite-0x01 seals that its Kit still opens; a new Kit seals with suite 0x02,
+/// leaves no suite-0x01 seal behind, and the old Kit opens nothing.
+#[test]
+fn old_kit_is_suite_1_and_a_new_kit_upgrades_to_suite_2() {
+    use keylet_crypto::{RecoveryKey, SealedKind, aad_rk_admin, aad_rk_wrap, seal_to};
+    let (_d, path, v, _kit) = created();
+    let vk_ep = {
+        let m = Store::open(&path).unwrap().meta().unwrap();
+        let rk = RecoveryKey::parse(&_kit).unwrap();
+        rk.open(
+            SealedKind::RecoveryVk,
+            m.recovery_wrap.as_deref().unwrap(),
+            &aad_rk_wrap(&m.vault_id, &m.device_id),
+        )
+        .unwrap()
+        .to_vec()
+    };
+    drop(v);
+    // Simulate a vault made before Phase 4: a Kit without FPK, both seals suite 0x01.
+    let old = RecoveryKey::from_bytes([0x33; 16]);
+    let old_kit = old.kit_text().to_string();
+    let s = Store::open(&path).unwrap();
+    let m = s.meta().unwrap();
+    let admin_pt = RecoveryKey::parse(&_kit)
+        .unwrap()
+        .open(
+            SealedKind::RecoveryAdmin,
+            m.admin_rk_wrap.as_deref().unwrap(),
+            &aad_rk_admin(&m.vault_id, &m.device_id),
+        )
+        .unwrap()
+        .to_vec();
+    let rpk = old.public_key();
+    s.update_meta(&keylet_store::Meta {
+        rpk: Some(rpk.as_bytes().to_vec()),
+        fpk: None,
+        recovery_wrap: Some(
+            seal_to(
+                SealedKind::RecoveryVk,
+                &rpk,
+                &vk_ep,
+                &aad_rk_wrap(&m.vault_id, &m.device_id),
+            )
+            .unwrap(),
+        ),
+        admin_rk_wrap: Some(
+            seal_to(
+                SealedKind::RecoveryAdmin,
+                &rpk,
+                &admin_pt,
+                &aad_rk_admin(&m.vault_id, &m.device_id),
+            )
+            .unwrap(),
+        ),
+        ..m
+    })
+    .unwrap();
+    drop(s);
+    // The old Kit recovers (suite 0x01), and a password change keeps the suite it found.
+    let mut v = LockedVault::open(&path)
+        .unwrap()
+        .recover(&old_kit, "fresh", keys())
+        .unwrap();
+    let m = Store::open(&path).unwrap().meta().unwrap();
+    assert_eq!(
+        (m.recovery_wrap.as_deref().unwrap()[4], m.fpk.clone()),
+        (0x01, None)
+    );
+    // Upgrade: a new Kit.
+    let new_kit = v
+        .begin_recovery_rotation(Some("fresh"))
+        .unwrap()
+        .to_string();
+    v.commit_recovery_rotation().unwrap();
+    let m = Store::open(&path).unwrap().meta().unwrap();
+    assert_eq!(m.recovery_wrap.as_deref().unwrap()[4], 0x02);
+    assert_eq!(m.admin_rk_wrap.as_deref().unwrap()[4], 0x02);
+    assert!(m.fpk.is_some());
+    drop(v);
+    // The old Kit no longer opens; the new one does.
+    let locked = LockedVault::open(&path).unwrap();
+    assert!(matches!(
+        locked.recover(&old_kit, "x", keys()).err(),
+        Some(Error::WrongRecoveryKey)
+    ));
+    let v = locked.recover(&new_kit, "again", keys()).unwrap();
+    assert!(v.has_recovery());
+    let m = Store::open(&path).unwrap().meta().unwrap();
+    assert_eq!(m.recovery_wrap.as_deref().unwrap()[4], 0x02);
+    assert_eq!(m.admin_rk_wrap.as_deref().unwrap()[4], 0x02);
 }

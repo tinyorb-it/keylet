@@ -401,6 +401,7 @@ fn cu5_moving_carries_own_q_content_and_own_snapshot_only() {
             51,
             QBody::Kit {
                 rpk: dev(2).fresh.public().as_bytes().to_vec(),
+                fpk: None,
             },
         ),
         rec(
@@ -408,6 +409,7 @@ fn cu5_moving_carries_own_q_content_and_own_snapshot_only() {
             3,
             QBody::Kit {
                 rpk: dev(1).fresh.public().as_bytes().to_vec(),
+                fpk: None,
             },
         ),
     ] {
@@ -435,7 +437,8 @@ fn cu5_moving_carries_own_q_content_and_own_snapshot_only() {
         .count();
     assert_eq!(kits, 1, "V6: carries only a kit_set it wrote");
     assert!(out.contains(&QBody::Kit {
-        rpk: dev(2).fresh.public().as_bytes().to_vec()
+        rpk: dev(2).fresh.public().as_bytes().to_vec(),
+        fpk: None,
     }));
 }
 
@@ -679,6 +682,7 @@ fn v6_kit_counts_only_under_its_setter_and_is_void_once_removed() {
             seq,
             QBody::Kit {
                 rpk: dev(n).fresh.public().as_bytes().to_vec(),
+                fpk: None,
             },
         )
     };
@@ -954,6 +958,17 @@ fn op_v3_bodies_round_trip_under_real_signatures() {
         },
         QBody::Kit {
             rpk: d1.fresh.public().as_bytes().to_vec(),
+            fpk: None,
+        },
+        // ADR 0013 Phase 4: FPK in the kit_set (key 1, admin block last).
+        QBody::Kit {
+            rpk: d1.fresh.public().as_bytes().to_vec(),
+            fpk: Some(
+                keylet_crypto::FrodoKeyPair::from_seed(&[0x46; keylet_crypto::FRODO_SEED_LEN])
+                    .public()
+                    .as_bytes()
+                    .to_vec(),
+            ),
         },
         QBody::ItemPut {
             item_id: item(5),

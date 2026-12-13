@@ -1583,17 +1583,48 @@ impl QSync {
         self.cut.crossed() && self.kit().is_none()
     }
 
+    /// The `FPK` of the counting Kit (ADR 0013 Phase 4): members seal to `(RPK, FPK)` with
+    /// suite 0x02. `None` if no Kit counts, or it was made before Phase 4.
+    pub fn kit_fpk(&self) -> Option<Vec<u8>> {
+        self.cut.kit_fpk()
+    }
+
+    /// True once crossed while the counting Kit predates Phase 4 (no `FPK`): its seals can only
+    /// be suite 0x01, so the app asks for a new Kit, as for [`Self::needs_kit`] (owner answer
+    /// 6c: upgrade by making a new Kit).
+    pub fn kit_needs_upgrade(&self) -> bool {
+        self.cut.crossed() && self.kit().is_some() && self.kit_fpk().is_none()
+    }
+
     /// Publishes this device's new Recovery Kit (its RPK) on the chain it sits on, as a
     /// `kit_set` under ASKq. The caller seals VKq (and ASKq) to it only after this succeeds
     /// (CRYPTO §7.1 two-phase: the old Kit works until the new one is committed).
-    pub fn set_kit(&mut self, rpk: &[u8], signer: &QSigner<'_>, now_ms: u64) -> Result<(), Error> {
+    /// `fpk` is the Kit's FrodoKEM public key (ADR 0013 Phase 4, B8: published only here, under
+    /// the admin signature); every Kit the apps make has one. `None` writes a pre-Phase-4 Kit,
+    /// which only tests of the upgrade do.
+    pub fn set_kit(
+        &mut self,
+        rpk: &[u8],
+        fpk: Option<&[u8]>,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<(), Error> {
         let c = self.cut.current().ok_or(Error::NotActive)?;
         if !self.cut.reg(&c).active.contains(&self.me) {
             return Err(Error::NotActive);
         }
         keylet_crypto::XWingPublicKey::from_bytes(rpk)?;
-        self.write(&c, &[QBody::Kit { rpk: rpk.to_vec() }], signer, now_ms)?;
-        if self.kit().is_none_or(|(d, k)| d != self.me || k != rpk) {
+        if let Some(f) = fpk {
+            keylet_crypto::FrodoPublicKey::from_bytes(f)?;
+        }
+        let body = QBody::Kit {
+            rpk: rpk.to_vec(),
+            fpk: fpk.map(<[u8]>::to_vec),
+        };
+        self.write(&c, &[body], signer, now_ms)?;
+        if self.kit().is_none_or(|(d, k)| d != self.me || k != rpk)
+            || self.kit_fpk().as_deref() != fpk
+        {
             return Err(Error::Malformed("kit did not count"));
         }
         Ok(())

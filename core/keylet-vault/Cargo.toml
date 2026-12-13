@@ -7,6 +7,11 @@ publish.workspace = true
 license.workspace = true
 description = "The vault data model"
 
+[features]
+# Lets tests make a chain Recovery Kit without FPK, as builds before ADR 0013 Phase 4 did, to
+# test the upgrade. Never a default feature; only this crate's own dev-dependency enables it.
+pre-phase4-kit = []
+
 [dependencies]
 keylet-crypto = { path = "../keylet-crypto" }
 keylet-store = { path = "../keylet-store" }
@@ -24,6 +29,7 @@ ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["all
 ssh-key = { version = "=0.7.0", default-features = false, features = ["alloc", "ecdsa", "encryption", "sha2"] }
 
 [dev-dependencies]
+keylet-vault = { path = ".", features = ["pre-phase4-kit"] }
 data-encoding = "=2.11.1"
 proptest = "=1.12.0"
 keylet-crypto = { path = "../keylet-crypto", features = ["insecure-test-kdf"] }

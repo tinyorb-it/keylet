@@ -64,6 +64,15 @@ opt-level = 3
 opt-level = 3
 [profile.test.package.keylet-crypto]
 opt-level = 3
+# FrodoKEM-976 (ADR 0013 Phase 4) runs a 976x976 matrix product per key generation and seal.
+[profile.dev.package.frodo-kem]
+opt-level = 3
+[profile.test.package.frodo-kem]
+opt-level = 3
+[profile.dev.package.sha3]
+opt-level = 3
+[profile.test.package.sha3]
+opt-level = 3
 [profile.dev.package.ml-dsa]
 opt-level = 3
 [profile.dev.package.slh-dsa]

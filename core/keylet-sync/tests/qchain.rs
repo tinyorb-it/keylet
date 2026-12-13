@@ -284,16 +284,47 @@ fn kit_set_round_trip_and_checks() {
     let g = genesis(&a, &[&b]);
     let k = ask();
     let rpk = XWingKeyPair::from_seed(&[0x77; 32]);
-    let op = kit_set(&slot(&g, &a, 1), rpk.public(), &k, &a.keys, &a.pq).unwrap();
+    let fpk = keylet_crypto::FrodoKeyPair::from_seed(&[0x78; keylet_crypto::FRODO_SEED_LEN]);
+    let op = kit_set(
+        &slot(&g, &a, 1),
+        rpk.public(),
+        Some(fpk.public()),
+        &k,
+        &a.keys,
+        &a.pq,
+    )
+    .unwrap();
     let ks = verify_kit_set(&g, &g.body().author_signer().unwrap(), &op).unwrap();
     assert_eq!(ks.setter, a.id);
     assert_eq!(ks.rpk, rpk.public().as_bytes());
+    assert_eq!(ks.fpk.as_deref(), Some(fpk.public().as_bytes()));
+    // ADR 0013 Phase 4, P4-5 (B8): FPK is under the admin signature. A device re-signing the
+    // op with another FPK but the original admin block (a device key without ASKq) is refused.
+    {
+        use keylet_cbor::Value;
+        let other = keylet_crypto::FrodoKeyPair::from_seed(&[0x79; keylet_crypto::FRODO_SEED_LEN]);
+        let (mut qop, _, _) = keylet_sync::qchain::split_qop(&op).unwrap();
+        let Value::Map(mut m) = keylet_cbor::decode(&qop.body).unwrap() else {
+            panic!("body is a map")
+        };
+        m[1].1 = Value::Bytes(other.public().as_bytes().to_vec());
+        qop.body = keylet_cbor::encode(&Value::Map(m));
+        let forged = keylet_sync::qchain::sign_qop(&qop, &a.keys, &a.pq).unwrap();
+        assert!(verify_kit_set(&g, &a.signer(), &forged).is_err());
+    }
+    // A pre-Phase-4 Kit (no FPK) still verifies and reads as such.
+    let legacy = kit_set(&slot(&g, &a, 1), rpk.public(), None, &k, &a.keys, &a.pq).unwrap();
+    let ks = verify_kit_set(&g, &a.signer(), &legacy).unwrap();
+    assert_eq!(ks.fpk, None);
+    // A malformed FPK (one byte short) is refused even under a valid admin signature.
+    assert!(keylet_crypto::FrodoPublicKey::from_bytes(&fpk.public().as_bytes()[1..]).is_err());
     // Under another device's keys: refused.
     assert!(verify_kit_set(&g, &b.signer(), &op).is_err());
     // Without ASKq: refused.
     let bad = kit_set(
         &slot(&g, &a, 1),
         rpk.public(),
+        Some(fpk.public()),
         &AdminKeyQ::from_bytes(&[1; 32], &V),
         &a.keys,
         &a.pq,

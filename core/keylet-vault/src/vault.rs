@@ -7,10 +7,10 @@ use crate::model::{self, Item, ItemData, ItemKind, Login};
 use crate::welcome::{ExportRef, PwVerify, Welcome};
 use keylet_cbor::Value;
 use keylet_crypto::{
-    AdminKey, AeadKey, DeviceId, DeviceKeys, ItemKey, KdfClass, KdfParams, Kind, Kwk, Luk, MKey,
-    Olk, RecoveryKey, SealedKind, VaultId, VaultKey, XWingPublicKey, aad, aad_rk_admin,
-    aad_rk_wrap, derive_awk, derive_luk, derive_mkey, open, open_sealed, padding, pw_verify_tag,
-    random_bytes, seal, seal_to, unwrap_admin, unwrap_vk, vk_commit, wrap_admin, wrap_vk,
+    AdminKey, AeadKey, DeviceId, DeviceKeys, FrodoPublicKey, ItemKey, KdfClass, KdfParams, Kind,
+    Kwk, Luk, MKey, Olk, RecoveryKey, SealedKind, VaultId, VaultKey, XWingPublicKey, aad,
+    aad_rk_admin, aad_rk_wrap, derive_awk, derive_luk, derive_mkey, open, padding, pw_verify_tag,
+    random_bytes, seal, seal_to_recovery, unwrap_admin, unwrap_vk, vk_commit, wrap_admin, wrap_vk,
 };
 use keylet_store::{Genesis, ItemRow, Meta, Store};
 use keylet_sync::{
@@ -212,32 +212,43 @@ fn recovery_plaintext(vk: &VaultKey, epoch: u32) -> Zeroizing<Vec<u8>> {
     pt
 }
 
-/// Seals VK to the Recovery public key, bound to this vault and device (CRYPTO §7.1).
+/// Parses the Kit's `FPK` (ADR 0013 Phase 4) when there is one.
+pub(crate) fn fpk_of(fpk: Option<&[u8]>) -> Result<Option<FrodoPublicKey>, Error> {
+    Ok(fpk.map(FrodoPublicKey::from_bytes).transpose()?)
+}
+
+/// Seals VK to the Recovery public key, bound to this vault and device (CRYPTO §7.1): suite
+/// 0x02 when the Kit's `fpk` is known (ADR 0013 Phase 4), suite 0x01 otherwise.
 fn make_recovery_wrap(
     rpk: &XWingPublicKey,
+    fpk: Option<&[u8]>,
     vk: &VaultKey,
     epoch: u32,
     vault_id: &VaultId,
     device_id: &DeviceId,
 ) -> Result<Vec<u8>, Error> {
-    Ok(seal_to(
+    Ok(seal_to_recovery(
         SealedKind::RecoveryVk,
         rpk,
+        fpk_of(fpk)?.as_ref(),
         &recovery_plaintext(vk, epoch),
         &aad_rk_wrap(vault_id, device_id),
     )?)
 }
 
-/// Seals the admin key to the Recovery public key, bound to this vault and device (ADR 0003 §5).
+/// Seals the admin key to the Recovery public key, bound to this vault and device (ADR 0003 §5),
+/// with the suite rule of [`make_recovery_wrap`].
 fn make_admin_rk_wrap(
     rpk: &XWingPublicKey,
+    fpk: Option<&[u8]>,
     admin: &AdminKey,
     vault_id: &VaultId,
     device_id: &DeviceId,
 ) -> Result<Vec<u8>, Error> {
-    Ok(seal_to(
+    Ok(seal_to_recovery(
         SealedKind::RecoveryAdmin,
         rpk,
+        fpk_of(fpk)?.as_ref(),
         admin.expose(),
         &aad_rk_admin(vault_id, device_id),
     )?)
@@ -249,6 +260,7 @@ fn admin_wraps(
     admin: &AdminKey,
     mkey: &MKey,
     rpk: Option<&[u8]>,
+    fpk: Option<&[u8]>,
     vault_id: &VaultId,
     device_id: &DeviceId,
 ) -> Result<(Vec<u8>, Option<Vec<u8>>), Error> {
@@ -257,7 +269,7 @@ fn admin_wraps(
     let rk_wrap = match rpk {
         Some(rpk) => {
             let rpk = XWingPublicKey::from_bytes(rpk)?;
-            Some(make_admin_rk_wrap(&rpk, admin, vault_id, device_id)?)
+            Some(make_admin_rk_wrap(&rpk, fpk, admin, vault_id, device_id)?)
         }
         None => None,
     };
@@ -448,16 +460,28 @@ impl Vault {
             None
         };
         let rpk = rk.as_ref().map(RecoveryKey::public_key);
+        // ADR 0013 Phase 4: a Kit made now has FPK, so its seals are suite 0x02.
+        let fpk = rk
+            .as_ref()
+            .map(|r| r.frodo_public_key().as_bytes().to_vec());
         let (admin_wrap, admin_rk_wrap) = admin_wraps(
             &admin,
             &mkey,
             rpk.as_ref().map(|r| r.as_bytes().as_slice()),
+            fpk.as_deref(),
             &vault_id,
             &device_id,
         )?;
         drop(mkey);
         let recovery_wrap = match &rpk {
-            Some(r) => Some(make_recovery_wrap(r, &vk, epoch, &vault_id, &device_id)?),
+            Some(r) => Some(make_recovery_wrap(
+                r,
+                fpk.as_deref(),
+                &vk,
+                epoch,
+                &vault_id,
+                &device_id,
+            )?),
             None => None,
         };
         let meta = Meta {
@@ -471,6 +495,7 @@ impl Vault {
             wrap_pw: wrap_vk(&luk, &vk, epoch, &vault_id, &device_id)?,
             rpk: rpk.as_ref().map(|r| r.as_bytes().to_vec()),
             recovery_wrap,
+            fpk,
             genesis: Some(Genesis { device_id, dpk }),
             admin_pk: Some(admin.public()),
             admin_wrap: Some(admin_wrap),
@@ -580,7 +605,16 @@ impl Vault {
         let luk = derive_luk(&mkey, &vault_id, &device_id);
         let (admin_wrap, admin_rk_wrap) = match &welcome.admin {
             Some(a) => {
-                let (w, r) = admin_wraps(a, &mkey, welcome.rpk.as_deref(), &vault_id, &device_id)?;
+                // The Welcome carries RPK only (small for BLE): suite 0x01 until the chain's
+                // `kit_set` (with FPK) is seen and the seals are redone (ADR 0013 Phase 4).
+                let (w, r) = admin_wraps(
+                    a,
+                    &mkey,
+                    welcome.rpk.as_deref(),
+                    None,
+                    &vault_id,
+                    &device_id,
+                )?;
                 (Some(w), r)
             }
             None => (None, None),
@@ -589,7 +623,9 @@ impl Vault {
         let recovery_wrap = match &welcome.rpk {
             Some(rpk) => {
                 let rpk = XWingPublicKey::from_bytes(rpk)?;
-                Some(make_recovery_wrap(&rpk, &vk, epoch, &vault_id, &device_id)?)
+                Some(make_recovery_wrap(
+                    &rpk, None, &vk, epoch, &vault_id, &device_id,
+                )?)
             }
             None => None,
         };
@@ -604,6 +640,7 @@ impl Vault {
             wrap_pw: wrap_vk(&luk, &vk, epoch, &vault_id, &device_id)?,
             rpk: welcome.rpk.clone(),
             recovery_wrap,
+            fpk: None,
             genesis: Some(Genesis {
                 device_id: welcome.genesis_id,
                 dpk: welcome.genesis_dpk,
@@ -744,16 +781,16 @@ impl LockedVault {
         let store = Store::open(&self.path)?;
         let meta = store.meta()?;
         let wrap = meta.recovery_wrap.as_deref().ok_or(Error::NoRecovery)?;
-        let pt = open_sealed(
-            SealedKind::RecoveryVk,
-            &rk.keypair(),
-            wrap,
-            &aad_rk_wrap(&meta.vault_id, &meta.device_id),
-        )
-        .map_err(|e| match e {
-            keylet_crypto::Error::Decrypt => Error::WrongRecoveryKey,
-            other => Error::Crypto(other),
-        })?;
+        let pt = rk
+            .open(
+                SealedKind::RecoveryVk,
+                wrap,
+                &aad_rk_wrap(&meta.vault_id, &meta.device_id),
+            )
+            .map_err(|e| match e {
+                keylet_crypto::Error::Decrypt => Error::WrongRecoveryKey,
+                other => Error::Crypto(other),
+            })?;
         let (vk_bytes, epoch_bytes) = pt.split_at_checked(32).ok_or(Error::Corrupt)?;
         let epoch = u32::from_be_bytes(epoch_bytes.try_into().map_err(|_| Error::Corrupt)?);
         if epoch != meta.epoch {
@@ -774,16 +811,16 @@ impl LockedVault {
         let mut admin_wrap = meta.admin_wrap.clone();
         let mut recovered_admin = None;
         if let (Some(apk), Some(rk_wrap)) = (meta.admin_pk, meta.admin_rk_wrap.as_deref()) {
-            let opened = open_sealed(
-                SealedKind::RecoveryAdmin,
-                &rk.keypair(),
-                rk_wrap,
-                &aad_rk_admin(&meta.vault_id, &meta.device_id),
-            )
-            .ok()
-            .and_then(|pt| <[u8; 32]>::try_from(pt.as_slice()).ok())
-            .map(AdminKey::from_bytes)
-            .filter(|a| a.public() == apk);
+            let opened = rk
+                .open(
+                    SealedKind::RecoveryAdmin,
+                    rk_wrap,
+                    &aad_rk_admin(&meta.vault_id, &meta.device_id),
+                )
+                .ok()
+                .and_then(|pt| <[u8; 32]>::try_from(pt.as_slice()).ok())
+                .map(AdminKey::from_bytes)
+                .filter(|a| a.public() == apk);
             admin_wrap = match &opened {
                 Some(a) => {
                     let awk = derive_awk(&mkey, &meta.vault_id, &meta.device_id);
@@ -1247,6 +1284,7 @@ impl UnlockedVault {
                         &admin,
                         mkey,
                         meta.rpk.as_deref(),
+                        meta.fpk.as_deref(),
                         &vault_id,
                         &meta.device_id,
                     )?;
@@ -1275,6 +1313,7 @@ impl UnlockedVault {
                         &admin,
                         mkey,
                         meta.rpk.as_deref(),
+                        meta.fpk.as_deref(),
                         &vault_id,
                         &meta.device_id,
                     )?;
@@ -1316,7 +1355,9 @@ impl UnlockedVault {
         let Ok(rpk) = XWingPublicKey::from_bytes(rpk) else {
             return;
         };
-        let Ok(wrap) = make_admin_rk_wrap(&rpk, &admin, &m.vault_id, &m.device_id) else {
+        let Ok(wrap) =
+            make_admin_rk_wrap(&rpk, m.fpk.as_deref(), &admin, &m.vault_id, &m.device_id)
+        else {
             return;
         };
         let mut meta = m.clone();
@@ -1712,7 +1753,12 @@ impl UnlockedVault {
         if let Some(rpk) = &self.meta.rpk {
             let rpk = XWingPublicKey::from_bytes(rpk)?;
             meta.recovery_wrap = Some(make_recovery_wrap(
-                &rpk, &new_vk, new_epoch, &vault_id, &device_id,
+                &rpk,
+                self.meta.fpk.as_deref(),
+                &new_vk,
+                new_epoch,
+                &vault_id,
+                &device_id,
             )?);
         }
         self.store.transaction(|s| {
@@ -2480,20 +2526,30 @@ impl UnlockedVault {
             .as_ref()
             .ok_or(Error::NoPendingRecovery)?;
         let rpk = pending.rk.public_key();
+        // ADR 0013 Phase 4: a new Kit has FPK; its seals are suite 0x02.
+        let fpk = pending.rk.frodo_public_key().as_bytes().to_vec();
         let m = &self.meta;
         let mut meta = m.clone();
         meta.recovery_wrap = Some(make_recovery_wrap(
             &rpk,
+            Some(&fpk),
             &self.vk,
             m.epoch,
             &m.vault_id,
             &m.device_id,
         )?);
         meta.admin_rk_wrap = match &pending.admin {
-            Some(a) => Some(make_admin_rk_wrap(&rpk, a, &m.vault_id, &m.device_id)?),
+            Some(a) => Some(make_admin_rk_wrap(
+                &rpk,
+                Some(&fpk),
+                a,
+                &m.vault_id,
+                &m.device_id,
+            )?),
             None => None,
         };
         meta.rpk = Some(rpk.as_bytes().to_vec());
+        meta.fpk = Some(fpk);
         self.store.update_meta(&meta)?;
         self.meta = meta;
         self.pending_recovery = None;

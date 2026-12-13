@@ -1867,7 +1867,9 @@ impl UnlockedVault {
                 .copied()
                 .collect(),
             unknown_invitees: self.unknown_invitees_question(q),
-            needs_kit: cur.is_some() && q.needs_kit(),
+            // ADR 0013 Phase 4: a Kit made before Phase 4 (no FPK) asks for a new one too
+            // (owner answer 6c), through the same "Make a new Recovery Kit" prompt.
+            needs_kit: cur.is_some() && (q.needs_kit() || q.kit_needs_upgrade()),
             admin_key_warning: cur.and_then(|c| self.admin_key_warning(q, &c)),
             has_admin_key: cur.is_some_and(|c| q.has_admin_key(&c)),
         }
@@ -1970,11 +1972,12 @@ impl UnlockedVault {
     }
 
     /// The upgraded chain's Recovery Kit is needed (V6, N6): after crossing, a re-cut, or its
-    /// setter's removal.
+    /// setter's removal; or the Kit predates ADR 0013 Phase 4 (no FPK, so its seals can't be
+    /// suite 0x02) and a new one upgrades it (owner answer 6c).
     pub fn q_needs_kit(&self) -> bool {
-        self.q
-            .as_ref()
-            .is_some_and(|q| q.cutover().current().is_some() && q.needs_kit())
+        self.q.as_ref().is_some_and(|q| {
+            q.cutover().current().is_some() && (q.needs_kit() || q.kit_needs_upgrade())
+        })
     }
 
     /// Commits a new Recovery Kit on the q-chain (phase two of CRYPTO §7.1; see
@@ -1994,6 +1997,28 @@ impl UnlockedVault {
         };
         let keys = DeviceKeys::from_secret_bytes(&self.engine.device_keys().secret_bytes());
         let r = self.commit_q_kit(&mut q, &d.signer(&keys), rk, old_admin.as_ref());
+        self.q = Some(q);
+        self.qdev = Some(d);
+        r
+    }
+
+    /// Tests only: [`Self::q_commit_kit`] as builds before ADR 0013 Phase 4 did it (a
+    /// `kit_set` without FPK, suite-0x01 seals), to test the upgrade to a new Kit.
+    #[cfg(feature = "pre-phase4-kit")]
+    pub fn q_commit_kit_pre_phase4(
+        &mut self,
+        password: &str,
+        rk: &keylet_crypto::RecoveryKey,
+    ) -> Result<(), Error> {
+        let mkey = self.check_password(password)?;
+        let old_admin = open_admin(&self.meta, &mkey).ok();
+        drop(mkey);
+        self.q_admin_with(password)?;
+        let (Some(mut q), Some(d)) = (self.q.take(), self.qdev.take()) else {
+            return Err(Error::QKeysUnavailable);
+        };
+        let keys = DeviceKeys::from_secret_bytes(&self.engine.device_keys().secret_bytes());
+        let r = self.commit_q_kit_inner(&mut q, &d.signer(&keys), rk, old_admin.as_ref(), false);
         self.q = Some(q);
         self.qdev = Some(d);
         r

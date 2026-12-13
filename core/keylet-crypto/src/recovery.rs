@@ -3,6 +3,7 @@
 //! ```text
 //! Kit text  = Crockford-Base32(RK ‖ crc16(RK)), 29 characters, groups of 4 joined by "-"
 //! RSK, RPK  = X-Wing keypair from seed HKDF(RK, salt = "keylet/v1/rk", info = "keylet/v1/recovery-kem", 32)
+//! FSK, FPK  = FrodoKEM-976-SHAKE keypair from seed HKDF(RK, salt = "keylet/v1/rk", info = "keylet/v2/recovery-frodo", 88)
 //! backup_id = SHA-256("keylet/v1/backup-id" ‖ RPK)[0..16]
 //! BRT       = HKDF(RK, salt = "keylet/v1/rk", info = "keylet/v1/backup-read", 32)
 //! ```
@@ -12,7 +13,12 @@
 //! symbol is zero padding and must be zero when parsing.
 
 use crate::keys::hkdf32;
-use crate::{DeviceId, Error, VaultId, XWingKeyPair, XWingPublicKey};
+use crate::sealed::{SUITE_XWING_FRODO, SealedKind, open_sealed, open_sealed2, sealed_suite};
+use crate::{
+    DeviceId, Error, FRODO_SEED_LEN, FrodoKeyPair, FrodoPublicKey, VaultId, XWingKeyPair,
+    XWingPublicKey,
+};
+use hkdf::Hkdf;
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
@@ -205,9 +211,55 @@ impl RecoveryKey {
         self.keypair().public().clone()
     }
 
+    /// `FSK, FPK`: the recovery FrodoKEM-976-SHAKE key pair (ADR 0013 §4.6, suite 0x02).
+    pub fn frodo_keypair(&self) -> FrodoKeyPair {
+        let mut seed = Zeroizing::new([0u8; FRODO_SEED_LEN]);
+        // Cannot fail: 88 bytes is far below the 255 * 32 limit.
+        let _ = Hkdf::<Sha256>::new(Some(SALT), &self.0)
+            .expand(b"keylet/v2/recovery-frodo", &mut *seed);
+        FrodoKeyPair::from_seed(&seed)
+    }
+
+    /// `FPK` only (published in the chain's `kit_set`, sealed to by every member).
+    pub fn frodo_public_key(&self) -> FrodoPublicKey {
+        self.frodo_keypair().public().clone()
+    }
+
+    /// Opens a Recovery seal (kinds 0x12, 0x13, 0x15) of either suite: 0x01 (X-Wing) with RSK,
+    /// 0x02 (X-Wing + FrodoKEM) with RSK and FSK. Both come from this key, so the reader needs
+    /// nothing else.
+    pub fn open(
+        &self,
+        kind: SealedKind,
+        bytes: &[u8],
+        ctx_aad: &[u8],
+    ) -> Result<Zeroizing<Vec<u8>>, Error> {
+        if sealed_suite(bytes)? == SUITE_XWING_FRODO {
+            open_sealed2(kind, &self.keypair(), &self.frodo_keypair(), bytes, ctx_aad)
+        } else {
+            open_sealed(kind, &self.keypair(), bytes, ctx_aad)
+        }
+    }
+
     /// `BRT`: the backup read token.
     pub fn backup_read_token(&self) -> Zeroizing<[u8; 32]> {
         hkdf32(&self.0, SALT, b"keylet/v1/backup-read")
+    }
+}
+
+/// Seals to the Recovery Kit: suite 0x02 when the Kit's `FPK` is known (ADR 0013 Phase 4: a
+/// device never writes a suite-0x01 Recovery seal once it holds FPK), suite 0x01 otherwise
+/// (a Kit made before Phase 4, or an old-chain Kit received without FPK).
+pub fn seal_to_recovery(
+    kind: SealedKind,
+    rpk: &XWingPublicKey,
+    fpk: Option<&FrodoPublicKey>,
+    plaintext: &[u8],
+    ctx_aad: &[u8],
+) -> Result<Vec<u8>, Error> {
+    match fpk {
+        Some(f) => crate::seal_to2(kind, rpk, f, plaintext, ctx_aad),
+        None => crate::seal_to(kind, rpk, plaintext, ctx_aad),
     }
 }
 
@@ -338,5 +390,28 @@ mod tests {
         assert_ne!(a.public_key(), b.public_key());
         assert_ne!(backup_id(&a.public_key()), backup_id(&b.public_key()));
         assert_ne!(*a.backup_read_token(), *b.backup_read_token());
+    }
+
+    #[test]
+    fn frodo_keys_come_from_rk_and_open_either_suite() {
+        let a = RecoveryKey::from_bytes([1; 16]);
+        let b = RecoveryKey::from_bytes([2; 16]);
+        assert_eq!(a.frodo_public_key(), a.frodo_public_key());
+        assert_ne!(a.frodo_public_key(), b.frodo_public_key());
+        assert_eq!(a.frodo_public_key().as_bytes().len(), crate::FRODO_PK_LEN);
+        let (rpk, fpk) = (a.public_key(), a.frodo_public_key());
+        let one = seal_to_recovery(SealedKind::RecoveryVk, &rpk, None, b"k1", b"x").unwrap();
+        let two = seal_to_recovery(SealedKind::RecoveryVk, &rpk, Some(&fpk), b"k2", b"x").unwrap();
+        assert_eq!((one[4], two[4]), (0x01, 0x02));
+        assert_eq!(
+            &**a.open(SealedKind::RecoveryVk, &one, b"x").unwrap(),
+            b"k1"
+        );
+        assert_eq!(
+            &**a.open(SealedKind::RecoveryVk, &two, b"x").unwrap(),
+            b"k2"
+        );
+        assert!(b.open(SealedKind::RecoveryVk, &two, b"x").is_err());
+        assert!(a.open(SealedKind::RecoveryAdmin, &two, b"x").is_err());
     }
 }

@@ -821,3 +821,142 @@ fn an_unknown_invitee_can_be_removed_from_the_question() {
     assert_eq!((st.phase, st.chain_id), (CutoverPhase::Upgraded, Some(r)));
     assert!(st.unknown_invitees.is_none());
 }
+
+/// Every Recovery seal on `d`'s disk (the header's two and the q-chain rows): `(suite, RPK)`.
+fn recovery_seals(d: &Dev) -> Vec<(u8, Vec<u8>)> {
+    let s = keylet_store::Store::open(&d.path).unwrap();
+    let m = s.meta().unwrap();
+    let rpk = m.rpk.clone().unwrap_or_default();
+    let mut out: Vec<(u8, Vec<u8>)> = [m.recovery_wrap, m.admin_rk_wrap]
+        .into_iter()
+        .flatten()
+        .map(|w| (w[4], rpk.clone()))
+        .collect();
+    for r in s.q_recovery().unwrap() {
+        out.push((r.recovery_wrap[4], r.rpk.clone()));
+        out.push((r.admin_rk_wrap[4], r.rpk));
+    }
+    out
+}
+
+/// ADR 0013 Phase 4 on the chain: a chain Kit made before Phase 4 (no FPK, suite-0x01 seals)
+/// makes every member ask for a new Kit (owner answer 6c). The new Kit publishes FPK in its
+/// admin-signed `kit_set`; every member, including one paired onto the chain whose header was
+/// sealed to the Welcome's RPK, ends with suite-0x02 seals only, to the new Kit. The old Kit
+/// opens nothing; the new one recovers a member with its chain keys and ASKq.
+#[test]
+fn a_pre_phase4_chain_kit_is_upgraded_by_a_new_kit_everywhere() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::default();
+    let mut a = create(dir.path());
+    let mut b = pair_old(&mut a, dir.path(), 2);
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+    let inv = a.v.upgrade_preview().invitees;
+    a.v.upgrade_start(PW, &inv).unwrap();
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+    b.relock();
+    rounds(&mut [&mut a, &mut b], &mut s, 3);
+
+    // A Kit as builds before Phase 4 made it.
+    let old = keylet_crypto::RecoveryKey::generate().unwrap();
+    b.v.q_commit_kit_pre_phase4(PW, &old).unwrap();
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+    a.relock();
+    rounds(&mut [&mut a, &mut b], &mut s, 2);
+    let old_rpk = old.public_key().as_bytes().to_vec();
+    for d in [&a, &b] {
+        let seals = recovery_seals(d);
+        assert!(seals.len() >= 3, "header and chain seals on {}", d.n);
+        assert!(seals.iter().all(|(su, r)| *su == 0x01 && *r == old_rpk));
+        assert!(
+            d.v.cutover_status(now()).needs_kit,
+            "the upgrade nag on {}",
+            d.n
+        );
+    }
+    // A device paired onto the chain now gets the old Kit's RPK in its Welcome.
+    let mut n = pair_q(&mut a, dir.path(), 3);
+    rounds(&mut [&mut a, &mut b, &mut n], &mut s, 2);
+    assert!(n.v.cutover_status(now()).needs_kit);
+
+    // The upgrade: A makes a new Kit.
+    let new = keylet_crypto::RecoveryKey::generate().unwrap();
+    a.v.q_commit_kit(PW, &new).unwrap();
+    rounds(&mut [&mut a, &mut b, &mut n], &mut s, 2);
+    b.relock();
+    unlock_with(&mut n, PW).unwrap();
+    rounds(&mut [&mut a, &mut b, &mut n], &mut s, 2);
+    let new_rpk = new.public_key().as_bytes().to_vec();
+    let new_fpk = new.frodo_public_key().as_bytes().to_vec();
+    for d in [&a, &b, &n] {
+        let seals = recovery_seals(d);
+        assert!(seals.len() >= 3, "header and chain seals on {}", d.n);
+        assert!(
+            seals.iter().all(|(su, r)| *su == 0x02 && *r == new_rpk),
+            "only suite-0x02 seals to the new Kit on {}: {:?}",
+            d.n,
+            seals.iter().map(|x| x.0).collect::<Vec<_>>()
+        );
+        let m = keylet_store::Store::open(&d.path).unwrap().meta().unwrap();
+        assert_eq!(m.fpk.as_deref(), Some(new_fpk.as_slice()));
+        assert!(!d.v.cutover_status(now()).needs_kit, "no nag on {}", d.n);
+    }
+    // A device paired after the upgrade seals to the counting Kit (from its kit_set) at once.
+    let mut m = pair_q(&mut a, dir.path(), 4);
+    rounds(&mut [&mut a, &mut m], &mut s, 2);
+    let seals = recovery_seals(&m);
+    assert!(!seals.is_empty());
+    assert!(
+        seals.iter().all(|(su, r)| *su == 0x02 && *r == new_rpk),
+        "suites {:?}",
+        seals.iter().map(|x| x.0).collect::<Vec<_>>()
+    );
+    // Defence: a header seal to the right RPK but in suite 0x01 (no FPK recorded) is redone at
+    // the next save of the cutover state.
+    {
+        use keylet_crypto::{SealedKind, aad_rk_wrap, seal_to};
+        let v = std::mem::replace(&mut m.v, placeholder());
+        drop(v.lock());
+        let st = keylet_store::Store::open(&m.path).unwrap();
+        let mut h = st.meta().unwrap();
+        let ctx = aad_rk_wrap(&h.vault_id, &h.device_id);
+        let pt = new
+            .open(
+                SealedKind::RecoveryVk,
+                h.recovery_wrap.as_deref().unwrap(),
+                &ctx,
+            )
+            .unwrap();
+        h.recovery_wrap =
+            Some(seal_to(SealedKind::RecoveryVk, &new.public_key(), &pt, &ctx).unwrap());
+        h.fpk = None;
+        st.update_meta(&h).unwrap();
+        drop(st);
+        assert_eq!(recovery_seals(&m)[0].0, 0x01);
+        unlock_with(&mut m, PW).unwrap();
+        rounds(&mut [&mut a, &mut m], &mut s, 1);
+        let seals = recovery_seals(&m);
+        assert!(
+            seals.iter().all(|(su, r)| *su == 0x02 && *r == new_rpk),
+            "suites {:?}",
+            seals.iter().map(|x| x.0).collect::<Vec<_>>()
+        );
+    }
+
+    // The old Kit no longer opens B; the new one recovers it with ASKq.
+    let v = std::mem::replace(&mut b.v, placeholder());
+    drop(v.lock());
+    assert!(matches!(
+        LockedVault::open(&b.path)
+            .unwrap()
+            .recover(&old.kit_text(), "x", keys(2)),
+        Err(Error::WrongRecoveryKey | Error::NoRecovery)
+    ));
+    let mut v = LockedVault::open(&b.path)
+        .unwrap()
+        .recover(&new.kit_text(), "recovered on b", keys(2))
+        .unwrap();
+    v.attach_q_device(qdev(2));
+    v.q_after_recovery("recovered on b").unwrap();
+    assert!(v.cutover_status(now()).has_admin_key);
+}

@@ -14,6 +14,7 @@ mod delivery;
 mod device;
 mod envelope;
 mod error;
+mod frodo;
 mod invite;
 mod kdf;
 mod keys;
@@ -34,6 +35,10 @@ pub use device::{DEVICE_SECRET_LEN, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN,
 pub use envelope::seal_with_nonce;
 pub use envelope::{Kind, aad, open, peek_header, seal};
 pub use error::Error;
+pub use frodo::{
+    FRODO_CT_LEN, FRODO_PK_LEN, FRODO_SEED_LEN, FRODO_SK_LEN, FRODO_SS_LEN, FrodoKeyPair,
+    FrodoPublicKey,
+};
 #[cfg(any(test, feature = "test-vectors"))]
 pub use invite::iwk_bytes;
 pub use invite::{
@@ -50,8 +55,12 @@ pub use keys::{
     q_mailbox_keys, random_bytes,
 };
 pub use pq::{AdminKeyQ, DevicePqKey, PqSeedStore, ensure_pq_seed};
-pub use recovery::{KIT_SYMBOLS, RecoveryKey, RecoveryKeyError, aad_rk_wrap, backup_id};
+pub use recovery::{
+    KIT_SYMBOLS, RecoveryKey, RecoveryKeyError, aad_rk_wrap, backup_id, seal_to_recovery,
+};
+#[cfg(any(test, feature = "test-vectors"))]
+pub use sealed::seal_to2_deterministic;
 pub use sealed::{
-    SealedKind, XWING_ENC_LEN, XWING_PK_LEN, XWING_SEED_LEN, XWingKeyPair, XWingPublicKey,
-    open_sealed, seal_to,
+    SUITE_XWING_FRODO, SealedKind, XWING_ENC_LEN, XWING_PK_LEN, XWING_SEED_LEN, XWingKeyPair,
+    XWingPublicKey, open_sealed, open_sealed2, seal_to, seal_to2, sealed_suite,
 };

@@ -36,7 +36,8 @@ use crate::state::{SETTINGS_ITEM_ID, SecretValue};
 use crate::{Error, codec, hlc::Hlc};
 use keylet_cbor::Value;
 use keylet_crypto::{
-    AdminKeyQ, DeviceId, DeviceKeys, DevicePqKey, ED25519_PK_LEN, ItemId, SigBlock, XWingPublicKey,
+    AdminKeyQ, DeviceId, DeviceKeys, DevicePqKey, ED25519_PK_LEN, FrodoPublicKey, ItemId, SigBlock,
+    XWingPublicKey,
 };
 use sha2::{Digest, Sha256};
 
@@ -210,10 +211,14 @@ pub enum QBody {
         /// What it removes.
         scope: PurgeScope,
     },
-    /// `kit_set` (0x1E, V6): the author's Recovery Kit public key.
+    /// `kit_set` (0x1E, V6): the author's Recovery Kit public keys.
     Kit {
         /// RPK (X-Wing).
         rpk: Vec<u8>,
+        /// FPK (FrodoKEM-976-SHAKE, ADR 0013 Phase 4, B8): present on every Kit made since
+        /// Phase 4, which members then seal to with suite 0x02. `None` for a Kit made before;
+        /// the app asks for a new one.
+        fpk: Option<Vec<u8>>,
     },
     /// `q_carry` (0x20, CU5): the author's own content, write ids kept.
     Carry {
@@ -342,7 +347,11 @@ impl QBody {
                 };
                 vec![p(0, bytes(&v1.encode()))]
             }
-            Self::Kit { rpk } => vec![p(0, bytes(rpk))],
+            Self::Kit { rpk, fpk: None } => vec![p(0, bytes(rpk))],
+            Self::Kit {
+                rpk,
+                fpk: Some(fpk),
+            } => vec![p(0, bytes(rpk)), p(1, bytes(fpk))],
             Self::PasswordChange { deliveries } => vec![p(
                 0,
                 Value::Array(
@@ -523,12 +532,27 @@ impl QBody {
                 return Ok((Self::PasswordChange { deliveries }, Some(a)));
             }
             qkind::KIT_SET => {
-                let (p, a) = admin(2)?;
+                // `{0: RPK, 1: admin}` before Phase 4, `{0: RPK, 1: FPK, 2: admin}` since.
+                let n = canonical(&op.body)
+                    .ok()
+                    .and_then(|v| codec::pairs(&v).ok().map(|p| p.len()))
+                    .unwrap_or(0);
+                let (p, a) = admin(if n == 3 { 3 } else { 2 })?;
                 let rpk = codec::bytes(&p[0].1)?.to_vec();
                 if XWingPublicKey::from_bytes(&rpk).is_err() {
                     return Err(Error::Malformed("rpk"));
                 }
-                return Ok((Self::Kit { rpk }, Some(a)));
+                let fpk = match p.get(1) {
+                    Some((_, v)) => {
+                        let fpk = codec::bytes(v)?.to_vec();
+                        if FrodoPublicKey::from_bytes(&fpk).is_err() {
+                            return Err(Error::Malformed("fpk"));
+                        }
+                        Some(fpk)
+                    }
+                    None => None,
+                };
+                return Ok((Self::Kit { rpk, fpk }, Some(a)));
             }
             qkind::Q_CARRY => {
                 let v = canonical(&op.body)?;

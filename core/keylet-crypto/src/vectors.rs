@@ -352,6 +352,56 @@ fn recovery_json() -> String {
     )
 }
 
+/// ADR 0013 Phase 4, P4-4: suite 0x02 (X-Wing + FrodoKEM-976-SHAKE, HPKE PSK mode) for a
+/// Recovery seal, with every intermediate value.
+fn recovery_suite2_json() -> String {
+    use crate::{FRODO_CT_LEN, SealedKind, XWING_ENC_LEN};
+    let rk = RecoveryKey::from_bytes(arr(0x00));
+    let (rpk, fpk) = (rk.public_key(), rk.frodo_public_key());
+    let mut seed = [0u8; crate::FRODO_SEED_LEN];
+    let _ = hkdf::Hkdf::<Sha256>::new(Some(b"keylet/v1/rk"), rk.expose())
+        .expand(b"keylet/v2/recovery-frodo", &mut seed);
+    let (mu, salt, xr) = (arr::<24>(0x40), arr::<48>(0x60), arr::<32>(0x90));
+    let (_, vid, did) = ids();
+    let ctx = crate::aad_rk_wrap(&vid, &did);
+    let pt = seq(0x00, 36);
+    let sealed = crate::seal_to2_deterministic(
+        SealedKind::RecoveryVk,
+        &rpk,
+        &fpk,
+        &pt,
+        &ctx,
+        &mu,
+        &salt,
+        xr,
+    )
+    .unwrap();
+    let ct_f = &sealed[5..5 + FRODO_CT_LEN];
+    let (_, ss_f) = fpk.encapsulate(&mu, &salt).unwrap();
+    let (psk, psk_id) = crate::sealed::frodo_psk(&*ss_f, ct_f, &fpk);
+    format!(
+        "{{\n  \"description\": \"ADR 0013 4.6 / CRYPTO 4 suite 0x02, a Recovery seal (kind 0x13). FSK/FPK = FrodoKEM-976-SHAKE (salted FrodoKEM, ISO/IEC 18033-2 Amd 2; not eFrodoKEM) KeyGen with randombytes = frodo_seed = HKDF(rk, salt='keylet/v1/rk', info='keylet/v2/recovery-frodo', 88) (s[24] || seedSE[48] || z[16]). (ct_f, ss_f) = Encaps(FPK) with mu and salt (ct_f = c1 || c2 || salt). psk = HKDF(ss_f, salt='keylet/v2/frodo-psk', info=SHA-256(ct_f) || SHA-256(FPK), 32); psk_id = SHA-256(ct_f). sealed = 'TS' || 0x01 || 0x13 || 0x02 || ct_f[15792] || enc[1120] || HPKE PSK mode (X-Wing 0x647A, HKDF-SHA256, ChaCha20Poly1305) to RPK, info = 'keylet/v1/sealed/' || 0x13, aad = sealed[0..5] || ctx_aad, ctx_aad = 'keylet/v1/rk-wrap' || vault_id || device_id. The X-Wing encapsulation randomness is SHA-256(xwing_rand || u64_be(i)) blocks (vectors only), so check enc by opening, not by re-sealing, unless your HPKE takes the same randomness.\",\n  \"rk\": \"{}\",\n  \"frodo_seed\": \"{}\",\n  \"fpk_sha256\": \"{}\",\n  \"rpk_sha256\": \"{}\",\n  \"mu\": \"{}\",\n  \"salt\": \"{}\",\n  \"xwing_rand\": \"{}\",\n  \"ctx_aad\": \"{}\",\n  \"plaintext\": \"{}\",\n  \"ct_f_sha256\": \"{}\",\n  \"ss_f\": \"{}\",\n  \"psk\": \"{}\",\n  \"psk_id\": \"{}\",\n  \"enc_sha256\": \"{}\",\n  \"sealed_len\": {},\n  \"sealed\": \"{}\"\n}}\n",
+        hex(rk.expose()),
+        hex(&seed),
+        hex(&Sha256::digest(fpk.as_bytes())),
+        hex(&Sha256::digest(rpk.as_bytes())),
+        hex(&mu),
+        hex(&salt),
+        hex(&xr),
+        hex(&ctx),
+        hex(&pt),
+        hex(&Sha256::digest(ct_f)),
+        hex(&*ss_f),
+        hex(&*psk),
+        hex(&psk_id),
+        hex(&Sha256::digest(
+            &sealed[5 + FRODO_CT_LEN..5 + FRODO_CT_LEN + XWING_ENC_LEN]
+        )),
+        sealed.len(),
+        hex(&sealed),
+    )
+}
+
 /// All vector files as `(file name, contents)`.
 pub fn generate() -> Vec<(&'static str, String)> {
     vec![
@@ -361,6 +411,7 @@ pub fn generate() -> Vec<(&'static str, String)> {
         ("padme.json", padme_json()),
         ("argon2id.json", argon2id_json()),
         ("recovery.json", recovery_json()),
+        ("recovery-suite2.json", recovery_suite2_json()),
     ]
 }
 
@@ -428,6 +479,28 @@ mod tests {
                 "too_long"
             ]
         );
+    }
+
+    #[test]
+    fn recovery_suite2_vector_opens() {
+        let text = std::fs::read_to_string(format!("{DIR}/recovery-suite2.json")).unwrap();
+        let v: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let h = |k: &str| v[k].as_str().unwrap().to_string();
+        let rk = RecoveryKey::from_bytes(arr(0x00));
+        assert_eq!(hex(rk.expose()), h("rk"));
+        let sealed: Vec<u8> = (0..h("sealed").len() / 2)
+            .map(|i| u8::from_str_radix(&h("sealed")[2 * i..2 * i + 2], 16).unwrap())
+            .collect();
+        let (_, vid, did) = ids();
+        let pt = rk
+            .open(
+                crate::SealedKind::RecoveryVk,
+                &sealed,
+                &crate::aad_rk_wrap(&vid, &did),
+            )
+            .unwrap();
+        assert_eq!(hex(&pt), h("plaintext"));
+        assert_eq!(sealed[4], 0x02);
     }
 
     #[cfg(feature = "test-vectors")]

@@ -165,7 +165,9 @@ impl Dev {
 
     fn set_kit(&mut self, rpk: &[u8], now: u64) -> Result<(), Error> {
         let signer = signer!(self);
-        self.q.set_kit(rpk, &signer, now)
+        let fpk = keylet_crypto::FrodoKeyPair::from_seed(&[rpk[0]; keylet_crypto::FRODO_SEED_LEN]);
+        self.q
+            .set_kit(rpk, Some(fpk.public().as_bytes()), &signer, now)
     }
 
     fn sponsor(&mut self, n: u8, now: u64) -> Result<QSponsored, Error> {

@@ -1315,6 +1315,8 @@ dependencies = [
  "data-encoding",
  "getrandom 0.4.3",
  "hkdf",
+ "ml-kem",
+ "serde_json",
  "sha2",
  "thiserror",
  "x25519-dalek",

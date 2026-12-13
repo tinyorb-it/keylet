@@ -11,7 +11,7 @@ use crate::vault::{
     BridgeError, BridgeUi, BridgeVault, CopyField, ItemSummary, LoginInput, PasskeyCaller,
     PasskeyCandidate, PasskeyCreateInput, VaultResult,
 };
-use keylet_ext::{Responder, Session, StaticKey, pair_sas};
+use keylet_ext::{KEM_PK_LEN, Responder, Session, StaticKey, pair_sas, version_accepted};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -123,6 +123,8 @@ struct State {
     prefs: ExtensionPreferences,
     /// The Agent Bridge, when it runs (ADR 0009). Without one `agent_fill` is a bad request.
     agent: Option<Arc<dyn AgentHandler>>,
+    /// Refuse `open` v1 even while [`keylet_ext::V1_ACCEPTED`] (tests of the closed window).
+    refuse_v1: bool,
 }
 
 struct Inner<V, U> {
@@ -294,6 +296,7 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
                     last_prune_ms: i64::MIN / 2,
                     prefs: ExtensionPreferences::default(),
                     agent: None,
+                    refuse_v1: false,
                 }),
             }),
         }
@@ -704,14 +707,36 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
 
     // Handshake (section 3)
 
+    /// Ends the `open` v1 window on this bridge now, as the release after Phase 5 will
+    /// everywhere (ADR 0013 section 4.2). For tests; the shipped policy is
+    /// [`keylet_ext::version_accepted`].
+    pub fn refuse_v1(&self) {
+        self.inner.st().refuse_v1 = true;
+    }
+
+    /// `open` v1 (classical, for one release cycle) or v2 (X25519 + ML-KEM-768, ADR 0013
+    /// section 4.2). The version is the extension's alone: the app answers in the version
+    /// asked or closes, and a v1 `open` carrying `kem_pk` (or a v2 one without it) is malformed.
     fn open(&self, id: ConnId, m: &Req) {
-        let (Some(1), Some(ext_pub), Some(eph), Some(n)) = (
+        let (Some(v), Some(ext_pub), Some(eph), Some(n)) = (
             m.get("v").and_then(Value::as_i64),
             bytes(m.get("ext_pk"), 32),
             bytes(m.get("eph"), 32),
             bytes(m.get("n"), 16),
         ) else {
             return self.drop_conn(id);
+        };
+        let refuse_v1 = self.inner.st().refuse_v1;
+        if !version_accepted(v) || (v == 1 && refuse_v1) {
+            return self.drop_conn(id);
+        }
+        let kem_pk = match (v, m.get("kem_pk")) {
+            (1, None) => None,
+            (2, Some(k)) => match bytes(Some(k), KEM_PK_LEN) {
+                Some(k) => Some(k),
+                None => return self.drop_conn(id),
+            },
+            _ => return self.drop_conn(id),
         };
         let (Ok(ext_pub), Ok(eph), Ok(n)) = (
             <[u8; 32]>::try_from(ext_pub),
@@ -725,9 +750,24 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
             return self.drop_conn(id);
         }
         let opened = self.inner.store.app_secret().ok().and_then(|secret| {
-            Responder::open(&StaticKey::from_bytes(&secret), &ext_pub, &eph, &n).ok()
+            let app = StaticKey::from_bytes(&secret);
+            match &kem_pk {
+                Some(kem_pk) => {
+                    let o = Responder::open_v2(&app, &ext_pub, &eph, &n, kem_pk).ok()?;
+                    let msg = json!({"t": "open2", "eph": b64_encode(&o.app_eph),
+                        "kem_ct": b64_encode(&o.kem_ct), "conf": b64_encode(&o.conf)});
+                    Some((o.session, msg))
+                }
+                None => {
+                    let (session, app_eph, conf) =
+                        Responder::open(&app, &ext_pub, &eph, &n).ok()?;
+                    let msg = json!({"t": "open2", "eph": b64_encode(&app_eph),
+                        "conf": b64_encode(&conf)});
+                    Some((session, msg))
+                }
+            }
         });
-        let Some((session, app_eph, conf)) = opened else {
+        let Some((session, msg)) = opened else {
             return self.drop_conn(id);
         };
         // Stage and reply go out under one lock so nothing can interleave.
@@ -740,7 +780,6 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
             confirmed: false,
         };
         c.ext_pub = Some(b64_encode(&ext_pub));
-        let msg = json!({"t": "open2", "eph": b64_encode(&app_eph), "conf": b64_encode(&conf)});
         if let Ok(data) = serde_json::to_vec(&msg) {
             c.sink.send(data);
         }

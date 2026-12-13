@@ -2302,6 +2302,9 @@ impl From<keylet_ext::Error> for KeyletError {
                 KeyletError::ExtChannel
             }
             keylet_ext::Error::Random => internal("random source unavailable"),
+            keylet_ext::Error::Kem => KeyletError::InvalidInput {
+                message: "invalid ML-KEM key or ciphertext".into(),
+            },
         }
     }
 }
@@ -2407,6 +2410,50 @@ pub fn ext_open(
         }),
         app_eph_pub: app_eph_pub.to_vec(),
         conf,
+    })
+}
+
+/// Whether the app accepts an extension `open` with this `v` (ADR 0013 section 4.2): `2`
+/// always, `1` only during the one-release-cycle window ([`keylet_ext::V1_ACCEPTED`]).
+#[uniffi::export]
+pub fn ext_version_accepted(v: i64) -> bool {
+    keylet_ext::version_accepted(v)
+}
+
+/// The result of `ext_open_v2`: as [`ExtOpenResult`], plus `kem_ct` (1088 bytes) for `open2`.
+#[derive(uniffi::Record)]
+pub struct ExtOpenV2Result {
+    pub session: Arc<ExtSession>,
+    pub app_eph_pub: Vec<u8>,
+    pub kem_ct: Vec<u8>,
+    pub conf: Vec<u8>,
+}
+
+/// Handles the extension's `open` v2 (ADR 0013 section 4.2): as `ext_open`, plus the
+/// extension's ML-KEM-768 encapsulation key `kem_pk` (1184 bytes, FIPS 203 checked).
+#[uniffi::export]
+pub fn ext_open_v2(
+    app_secret: Vec<u8>,
+    ext_pub: Vec<u8>,
+    eph_pub: Vec<u8>,
+    n: Vec<u8>,
+    kem_pk: Vec<u8>,
+) -> Result<ExtOpenV2Result, KeyletError> {
+    let app = ext_static(app_secret)?;
+    let o = keylet_ext::Responder::open_v2(
+        &app,
+        &ext_len(&ext_pub, "extension key")?,
+        &ext_len(&eph_pub, "ephemeral key")?,
+        &ext_len(&n, "nonce")?,
+        &kem_pk,
+    )?;
+    Ok(ExtOpenV2Result {
+        session: Arc::new(ExtSession {
+            inner: Mutex::new(o.session),
+        }),
+        app_eph_pub: o.app_eph.to_vec(),
+        kem_ct: o.kem_ct,
+        conf: o.conf,
     })
 }
 
@@ -3380,6 +3427,54 @@ mod tests {
         ));
         assert!(matches!(
             ext_pair_sas(vec![1; 32], vec![0; 32], vec![0; 16], vec![0; 16]),
+            Err(KeyletError::InvalidInput { .. })
+        ));
+    }
+
+    #[test]
+    fn ext_channel_v2_round_trip_and_checks() {
+        use keylet_ext::{Initiator, KemKeyPair, StaticKey};
+        assert!(ext_version_accepted(2));
+        assert_eq!(ext_version_accepted(1), keylet_ext::V1_ACCEPTED);
+        assert!(!ext_version_accepted(3));
+        let app = ext_static_generate().unwrap();
+        let app_pub = ext_static_public(app.clone()).unwrap();
+        let ext = StaticKey::generate().unwrap();
+        let eph = StaticKey::generate().unwrap();
+        let kem = KemKeyPair::generate().unwrap();
+        let n = [9u8; 16];
+        let r = ext_open_v2(
+            app.clone(),
+            ext.public().to_vec(),
+            eph.public().to_vec(),
+            n.to_vec(),
+            kem.public(),
+        )
+        .unwrap();
+        assert_eq!(r.kem_ct.len(), keylet_ext::KEM_CT_LEN);
+        let mut i = Initiator::finish_v2(
+            &ext,
+            &eph,
+            &kem,
+            &app_pub.try_into().unwrap(),
+            &r.app_eph_pub.clone().try_into().unwrap(),
+            &n,
+            &r.kem_ct,
+            &r.conf,
+        )
+        .unwrap();
+        let ct = i.seal(b"ping").unwrap();
+        assert_eq!(r.session.open(ct).unwrap(), b"ping");
+        let mut short = kem.public();
+        short.pop();
+        assert!(matches!(
+            ext_open_v2(
+                app,
+                ext.public().to_vec(),
+                eph.public().to_vec(),
+                n.to_vec(),
+                short
+            ),
             Err(KeyletError::InvalidInput { .. })
         ));
     }

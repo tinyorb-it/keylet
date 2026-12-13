@@ -26,6 +26,21 @@ cargo test -p keylet-ext -- --ignored generate_vectors
 
 `tests::checked_in_vectors_match` in `keylet-ext` fails if the file differs from what the code generates.
 
+## `ext-channel-v2.json` (written by `keylet-ext`)
+
+The session handshake v2 of ADR 0013 §4.2 (X25519 + ML-KEM-768): the v1 inputs `a_s`, `e_s`, `a_e`, `e_e`, `n`, plus `kem_seed` (the FIPS 203 `d || z` of the extension's ephemeral ML-KEM-768 key) and `m` (the app's encapsulation randomness); then the public keys, `kem_pk`, `kem_ct`, `ss_mlkem`, `th`, the two direction keys, `conf` and four `frames` as in `ext-channel.json`, under the `keylet/v2/ext/` labels. The extension's tests reproduce every output with WebCrypto and `@noble/post-quantum`.
+
+```
+cd core
+cargo test -p keylet-ext -- --ignored generate_vectors_v2
+```
+
+`tests::checked_in_vectors_v2_match` fails if the file differs from what the code generates.
+
+## `mlkem768-acvp.json` (from NIST ACVP, not generated)
+
+FIPS 203 ML-KEM-768 known answers taken from usnistgov/ACVP-Server (`gen-val/json-files/ML-KEM-keyGen-FIPS203` and `ML-KEM-encapDecap-FIPS203`, `internalProjection.json`): 5 keyGen and 5 encapsulation cases, and every ML-KEM-768 decapsulation (valid and modified ciphertext) and encapsulation-key-check case. Both ML-KEM implementations of the extension channel run them: `ml-kem` in `keylet-ext` (`tests::acvp_mlkem768_*`) and `@noble/post-quantum` in `web/extension/test/mlkem.test.mjs`.
+
 ## `pairing-v2.json` (written by `keylet-pair`)
 
 Pairing protocol v2 (ADR 0013 §4.1, ADR 0003 §9): from fixed `K`, `T`, device ids and two byte-pattern Hellos, the Hello `commit`, `T_final`, the four SAS indices and the `ctx_aad` of sealed kinds 0x16 (Welcome) and 0x17 (joiner record). The `description` gives each construction.

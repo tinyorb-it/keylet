@@ -1809,3 +1809,5 @@ Built on `phase-3` after the owner's F6 answer: show unknown invitees when a dev
 ### Questions only the owner can answer
 1. **"Don't join" reading.** Confirm: refused for good on this device, its list vouches only for known devices (as O2), no relays into it. There is no "undo" in the apps; a mistaken refusal is fixed with "Reset vault keys".
 2. **Forged devices (R1) in the question.** A device the quantum forger added on the old chain shows as unknown only to devices that crossed before it arrived; refusing there splits them from the others until the forged device is removed. Accept as the R1 legacy limit, or also offer "Remove this device" on the screen.
+
+**Owner answers on build note F6, 2026-12-13:** "Don't join" is confirmed as built (no undo; "Reset vault keys" is the way back). The "Unknown device in this upgrade" screen also gets "Remove this device" (asks for the master password), to close the forged-device split.

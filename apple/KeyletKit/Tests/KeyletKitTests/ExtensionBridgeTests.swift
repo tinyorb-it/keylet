@@ -298,6 +298,16 @@ final class Rig {
     }
 
     func client() async throws -> Client { try await session(try await pairedBrowser()) }
+
+    /// One frame on a new connection; returns its sink.
+    func raw(_ frame: Data) async throws -> TestSink {
+        let sink = TestSink()
+        let id = await core.connect(sink)
+        await core.receive(id, frame: frame)
+        return sink
+    }
+
+    func raw(_ m: [String: Any]) async throws -> TestSink { try await raw(TestInitiator.json(m)) }
 }
 
 final class Client {
@@ -437,28 +447,169 @@ final class Client {
         #expect(try await c.call("status")["ok"] as? Bool == true)
     }
 
-    @Test func v1StillWorksWhileAccepted() async throws {
-        #expect(extVersionAccepted(v: 1), "remove this test with the v1 window")
+    /// v1 from an unpinned pairing: a session while the window is open, refused with the update note once it
+    /// closes. Covers both states of `V1_ACCEPTED`, so closing the window is a one-line change in the core.
+    @Test func v1FromAnUnpinnedPairingFollowsTheWindow() async throws {
         let rig = try await Rig()
         let ini = try await rig.pairedBrowser()
+        let key = TestInitiator.b64(ini.pub)
         ini.version = 1
-        let c = try await rig.session(ini)
-        #expect(try await c.call("status")["ok"] as? Bool == true)
+        if extVersionAccepted(v: 1) {
+            let c = try await rig.session(ini)
+            #expect(try await c.call("status")["ok"] as? Bool == true)
+            #expect(await rig.core.pairedBrowsers().first?.v2 == false, "a v1 session never pins")
+            #expect(await rig.core.browsersNeedingUpdate().isEmpty)
+        } else {
+            let sink = try await rig.raw(ini.openMessage())
+            #expect(sink.closed)
+            #expect(sink.next() == nil)
+            #expect(await rig.core.browsersNeedingUpdate() == [key])
+        }
     }
 
     @Test func v1IsRefusedOnceTheWindowCloses() async throws {
         let rig = try await Rig()
         await rig.core.refuseV1Now()
         let ini = try await rig.pairedBrowser()
+        let key = TestInitiator.b64(ini.pub)
         ini.version = 1
-        let sink = TestSink()
-        let id = await rig.core.connect(sink)
-        await rig.core.receive(id, frame: ini.openMessage())
+        let sink = try await rig.raw(ini.openMessage())
         #expect(sink.closed)
         #expect(sink.next() == nil)
+        #expect(await rig.core.browsersNeedingUpdate() == [key], "Settings asks for an update")
+        // An unpaired v1 extension gets no note (there is no row to put it on).
+        let stranger = TestInitiator()
+        stranger.version = 1
+        let s2 = try await rig.raw(stranger.openMessage())
+        #expect(s2.closed && s2.next() == nil)
+        #expect(await rig.core.browsersNeedingUpdate() == [key])
+        // v2 is unaffected, and its session clears the note.
         ini.version = 2
         let c = try await rig.session(ini)
         #expect(try await c.call("status")["ok"] as? Bool == true)
+        #expect(await rig.core.browsersNeedingUpdate().isEmpty)
+    }
+
+    @Test func v2PinIsSetOnlyAfterTheFirstValidV2Frame() async throws {
+        let rig = try await Rig()
+        let ini = try await rig.pairedBrowser()
+        #expect(await rig.core.pairedBrowsers().first?.v2 == false, "a new pairing starts unpinned")
+        let c = try await rig.session(ini)
+        // open2 went out, but the extension has not proven its keys yet.
+        #expect(await rig.core.pairedBrowsers().first?.v2 == false)
+        #expect(try await c.call("status")["ok"] as? Bool == true)
+        #expect(await rig.core.pairedBrowsers().first?.v2 == true)
+        // The pin is on disk: a fresh bridge on the same files refuses v1 too.
+        let again = ExtensionBridgeCore(
+            service: rig.service, store: ExtensionStore(directory: rig.dir.appending(path: "bridge")), host: rig.host,
+            appVersion: "1.2.3")
+        ini.version = 1
+        let sink = TestSink()
+        let id = await again.connect(sink)
+        await again.receive(id, frame: ini.openMessage())
+        #expect(sink.closed && sink.next() == nil)
+        #expect(await again.browsersNeedingUpdate() == [TestInitiator.b64(ini.pub)])
+    }
+
+    @Test func v1IsRefusedFromAPinnedPairingInsideTheWindow() async throws {
+        let rig = try await Rig()
+        let ini = try await rig.pairedBrowser()
+        let key = TestInitiator.b64(ini.pub)
+        let c = try await rig.session(ini)
+        #expect(try await c.call("status")["ok"] as? Bool == true)
+        ini.version = 1
+        let sink = try await rig.raw(ini.openMessage())
+        #expect(sink.closed)
+        #expect(sink.next() == nil, "no open2, no unpaired")
+        #expect(await rig.core.browsersNeedingUpdate() == [key])
+        // Another, unpinned pairing still gets v1 while the window is open.
+        let other = try await rig.pairedBrowser(name: "Ice")
+        other.version = 1
+        if extVersionAccepted(v: 1) {
+            let o = try await rig.session(other)
+            #expect(try await o.call("status")["ok"] as? Bool == true)
+        }
+        // A v2 session clears the note; the pin stays.
+        ini.version = 2
+        let c2 = try await rig.session(ini)
+        #expect(try await c2.call("status")["ok"] as? Bool == true)
+        #expect(await rig.core.browsersNeedingUpdate().isEmpty)
+        #expect(await rig.core.pairedBrowsers().contains { $0.pub == key && $0.v2 })
+        // Unpairing removes the pin with the pairing.
+        await rig.core.removePaired(pub: key)
+        #expect(await !rig.core.pairedBrowsers().contains { $0.pub == key })
+    }
+
+    @Test func aFailedV2HandshakeNeverPins() async throws {
+        let rig = try await Rig()
+        let ini = try await rig.pairedBrowser()
+        func pinned() async -> Bool { await rig.core.pairedBrowsers().first?.v2 ?? true }
+        // open2 and then nothing (the extension's conf check failed, or it went away).
+        let s1 = try await rig.raw(ini.openMessage())
+        #expect(s1.nextJSON()?["t"] as? String == "open2")
+        #expect(await !pinned())
+        // A first frame that fails to open (tampered ciphertext) closes without pinning.
+        let sink = TestSink()
+        let id = await rig.core.connect(sink)
+        await rig.core.receive(id, frame: ini.openMessage())
+        try ini.finishOpen(open2: try #require(sink.nextJSON()))
+        var f = try #require(try JSONSerialization.jsonObject(with: ini.frame(["id": 1, "op": "status"])) as? [String: Any])
+        var d = TestInitiator.unb64(f["d"] as! String)
+        d[d.count - 1] ^= 1
+        f["d"] = TestInitiator.b64(d)
+        await rig.core.receive(id, frame: TestInitiator.json(f))
+        #expect(sink.closed)
+        #expect(await !pinned())
+        // A man in the middle who downgrades to v1 gets a v1 session at most, which never pins.
+        ini.version = 1
+        if extVersionAccepted(v: 1) {
+            let c = try await rig.session(ini)
+            #expect(try await c.call("status")["ok"] as? Bool == true)
+        }
+        #expect(await !pinned())
+        // An unpaired key speaking v2 gets `unpaired` and no record at all.
+        let stranger = TestInitiator()
+        let s2 = try await rig.raw(stranger.openMessage())
+        #expect(s2.nextJSON()?["t"] as? String == "unpaired")
+        #expect(await rig.core.pairedBrowsers().count == 1)
+        #expect(await !pinned())
+    }
+
+    @Test func v2PinIsStoredOnThePairingAndOldFilesLoadUnpinned() throws {
+        let dir = FileManager.default.temporaryDirectory.appending(path: "keylet-pin-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = ExtensionStore(directory: dir)
+        let k7 = Data(repeating: 7, count: 32)
+        let k8 = Data(repeating: 8, count: 32)
+        // A file written before Phase 5b (no "v2" key): loads unpinned.
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data("[{\"name\":\"Yab\",\"pairedMs\":5,\"pub\":\"\(Base64URL.encode(k7))\"}]".utf8).write(to: store.pairedURL)
+        #expect(store.find(pub: k7)?.v2 == false)
+        // Saving an unpinned list keeps the old bytes (the desktop reads the same format).
+        try store.add(pub: k8, name: "Ice", at: Date(timeIntervalSince1970: 6))
+        #expect(!(try String(contentsOf: store.pairedURL, encoding: .utf8)).contains("v2"))
+        try store.pinV2(pub: Base64URL.encode(k7))
+        #expect(store.find(pub: k7)?.v2 == true)
+        #expect(store.find(pub: k8)?.v2 == false)
+        #expect(try String(contentsOf: store.pairedURL, encoding: .utf8).contains(#","v2":true}"#))
+        // Pinning an unknown key adds nothing.
+        try store.pinV2(pub: Base64URL.encode(Data(repeating: 9, count: 32)))
+        #expect(store.paired().count == 2)
+        // Unpairing removes the pin with the pairing; pairing again starts unpinned.
+        try store.remove(pub: Base64URL.encode(k7))
+        #expect(store.find(pub: k7) == nil)
+        try store.add(pub: k7, name: "Yab", at: Date())
+        #expect(store.find(pub: k7)?.v2 == false)
+    }
+
+    @Test func updateNoteWording() {
+        let b = PairedBrowser(pub: "k", name: "Yab", pairedMs: 0)
+        let note = PairedBrowserCopy.detail(b, needsUpdate: true)
+        #expect(note.text == "Update the Keylet extension in this browser.")
+        #expect(note.warn)
+        let plain = PairedBrowserCopy.detail(b, needsUpdate: false)
+        #expect(plain.text.hasPrefix("Connected "))
+        #expect(!plain.warn)
     }
 
     @Test func malformedOpenVersionsClose() async throws {
@@ -518,10 +669,16 @@ final class Client {
         let kemPk = try MLKEM768.PublicKey(rawRepresentation: TestInitiator.unb64(m["kem_pk"] as! String))
         m["kem_pk"] = nil
         m["v"] = 1
-        o2 = try await open2(m)
-        #expect(o2["kem_ct"] == nil)
-        o2["kem_ct"] = TestInitiator.b64(try kemPk.encapsulate().encapsulated)
-        #expect(throws: (any Error).self) { try ini.finishOpen(open2: o2) }
+        if extVersionAccepted(v: 1) {
+            o2 = try await open2(m)
+            #expect(o2["kem_ct"] == nil)
+            o2["kem_ct"] = TestInitiator.b64(try kemPk.encapsulate().encapsulated)
+            #expect(throws: (any Error).self) { try ini.finishOpen(open2: o2) }
+        } else {
+            // Once the window closes there is no v1 answer to downgrade to.
+            let sink = try await rig.raw(m)
+            #expect(sink.closed && sink.next() == nil)
+        }
         // A flipped bit in kem_ct.
         o2 = try await open2(ini.openValue())
         var ct = TestInitiator.unb64(o2["kem_ct"] as! String)

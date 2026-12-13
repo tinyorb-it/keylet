@@ -81,6 +81,8 @@ public actor ExtensionBridgeCore {
         var automation = false
         /// Any frame arrived; the host's frame counts only as the very first one.
         var gotFrame = false
+        /// The session came from `open` v2, so its first valid frame pins the pairing (ADR 0013 Phase 5b).
+        var v2 = false
     }
 
     private let service: VaultService
@@ -103,6 +105,9 @@ public actor ExtensionBridgeCore {
     private var agent: (any ExtensionAgentHandler)?
     /// Refuse `open` v1 even while the core still accepts it (tests of the closed window).
     private var refuseV1 = false
+    /// Paired extensions (base64url `E_s`) whose `open` v1 was refused since their last v2 session: Settings ›
+    /// Browser asks the owner to update them (ADR 0013 Phase 5b). Memory only; an old extension retries.
+    private var updateNeeded: Set<String> = []
 
     init(
         service: VaultService, store: ExtensionStore, host: any ExtensionHost, appVersion: String,
@@ -130,6 +135,9 @@ public actor ExtensionBridgeCore {
 
     public func pairedBrowsers() -> [PairedBrowser] { store.paired() }
 
+    /// Paired extensions that tried the old (v1) handshake and were refused since their last v2 session.
+    public func browsersNeedingUpdate() -> Set<String> { updateNeeded }
+
     /// The app changed Settings › Autofill. Confirmed sessions get `{"ev":"prefs"}` and ask again (`prefs`).
     public func setPreferences(_ new: ExtensionPreferences) {
         guard new != preferences else { return }
@@ -144,6 +152,7 @@ public actor ExtensionBridgeCore {
     /// Forgets a browser and closes its sessions.
     public func removePaired(pub: String) {
         try? store.remove(pub: pub)
+        updateNeeded.remove(pub)
         for (id, c) in conns where c.extPub == pub { drop(id) }
     }
 
@@ -333,7 +342,7 @@ public actor ExtensionBridgeCore {
     /// `open` carrying `kem_pk` (or a v2 one without it) is malformed.
     private func open(_ id: Int, _ m: [String: Any]) {
         guard let num = m["v"] as? NSNumber, CFGetTypeID(num) != CFBooleanGetTypeID(),
-            let v = Int(exactly: num), extVersionAccepted(v: Int64(v)), !(v == 1 && refuseV1),
+            let v = Int(exactly: num), v == 1 || v == 2,
             let extPub = bytes(m["ext_pk"], 32), let eph = bytes(m["eph"], 32), let n = bytes(m["n"], 16)
         else { return drop(id) }
         let kemPk: Data?
@@ -344,7 +353,14 @@ public actor ExtensionBridgeCore {
             kemPk = k
         default: return drop(id)
         }
-        guard store.isPaired(pub: extPub) else {
+        let pairing = store.find(pub: extPub)
+        guard extOpenAccepted(v: Int64(v), v2Pinned: pairing?.v2 ?? false), !(v == 1 && refuseV1) else {
+            // A paired extension still speaking v1 is out of date: say so in Settings. The note is all an
+            // unauthenticated peer can cause; it never touches the pin.
+            if let pairing { updateNeeded.insert(pairing.pub) }
+            return drop(id)
+        }
+        guard pairing != nil else {
             send(id, ["t": "unpaired"])
             return drop(id)
         }
@@ -352,6 +368,7 @@ public actor ExtensionBridgeCore {
             if let kemPk {
                 let r = try extOpenV2(appSecret: try store.appSecret(), extPub: extPub, ephPub: eph, n: n, kemPk: kemPk)
                 conns[id]?.stage = .session(r.session, confirmed: false)
+                conns[id]?.v2 = true
                 conns[id]?.extPub = Base64URL.encode(extPub)
                 send(id, [
                     "t": "open2", "eph": Base64URL.encode(r.appEphPub), "kem_ct": Base64URL.encode(r.kemCt),
@@ -375,6 +392,12 @@ public actor ExtensionBridgeCore {
         else { return drop(id) }
         // The first valid frame proves the extension holds its static key (§3).
         let owed = conns[id]?.owesUnlocked ?? false
+        // A confirmed v2 session pins its pairing to v2 and clears the update note (ADR 0013 Phase 5b). Only here:
+        // after `conf` and a frame sealed under the v2 keys.
+        if case .session(_, false) = conns[id]?.stage, conns[id]?.v2 == true, let pub = conns[id]?.extPub {
+            updateNeeded.remove(pub)
+            try? store.pinV2(pub: pub)
+        }
         conns[id]?.stage = .session(session, confirmed: true)
         conns[id]?.owesUnlocked = false
         let response = await handle(req, conn: id)

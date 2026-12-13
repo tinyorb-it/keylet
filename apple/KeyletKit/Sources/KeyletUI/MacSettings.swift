@@ -333,6 +333,7 @@ private struct AutoLockRow: View {
 private struct AutofillSettings: View {
     let model: AppModel
     @State private var browsers: [PairedBrowser] = []
+    @State private var needsUpdate: Set<String> = []
     @State private var defaultOpen = false
     @State private var blockedOpen = false
     @State private var draft = ""
@@ -492,10 +493,8 @@ private struct AutofillSettings: View {
                 .accessibilityIdentifier("settings.browser.empty")
         } else {
             ForEach(browsers, id: \.pub) { b in
-                SettingsRow(
-                    symbol: "globe", hue: SettingsHue.teal, title: b.name,
-                    detail: "Connected \(b.pairedDate.formatted(date: .abbreviated, time: .omitted))"
-                ) {
+                let row = PairedBrowserCopy.detail(b, needsUpdate: needsUpdate.contains(b.pub))
+                SettingsRow(symbol: "globe", hue: SettingsHue.teal, title: b.name, detail: row.text, warn: row.warn) {
                     SettingsActionButton(title: "Remove", identifier: "settings.browser.remove") { removeBrowser(b) }
                         .accessibilityLabel("Remove \(b.name)")
                 }
@@ -503,7 +502,10 @@ private struct AutofillSettings: View {
         }
     }
 
-    private func reload() async { browsers = await model.extensionBridge?.pairedBrowsers() ?? [] }
+    private func reload() async {
+        browsers = await model.extensionBridge?.pairedBrowsers() ?? []
+        needsUpdate = await model.extensionBridge?.browsersNeedingUpdate() ?? []
+    }
 
     private func removeBrowser(_ b: PairedBrowser) {
         Task {

@@ -2420,6 +2420,13 @@ pub fn ext_version_accepted(v: i64) -> bool {
     keylet_ext::version_accepted(v)
 }
 
+/// Whether the app accepts an extension `open` with this `v` from a paired extension whose
+/// pairing is (or is not) pinned to v2 (ADR 0013 Phase 5b): a pinned pairing never gets v1.
+#[uniffi::export]
+pub fn ext_open_accepted(v: i64, v2_pinned: bool) -> bool {
+    keylet_ext::open_accepted(v, v2_pinned)
+}
+
 /// The result of `ext_open_v2`: as [`ExtOpenResult`], plus `kem_ct` (1088 bytes) for `open2`.
 #[derive(uniffi::Record)]
 pub struct ExtOpenV2Result {
@@ -3437,6 +3444,9 @@ mod tests {
         assert!(ext_version_accepted(2));
         assert_eq!(ext_version_accepted(1), keylet_ext::V1_ACCEPTED);
         assert!(!ext_version_accepted(3));
+        assert_eq!(ext_open_accepted(1, false), keylet_ext::V1_ACCEPTED);
+        assert!(!ext_open_accepted(1, true));
+        assert!(ext_open_accepted(2, true));
         let app = ext_static_generate().unwrap();
         let app_pub = ext_static_public(app.clone()).unwrap();
         let ext = StaticKey::generate().unwrap();

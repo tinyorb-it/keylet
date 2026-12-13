@@ -920,8 +920,9 @@ async fn wrong_static_key_cannot_get_frames() {
     let sink = Arc::new(TestSink::default());
     let id = rig.core.connect(sink.clone());
     // The real public key, but an eph the impostor made: the session derives different keys.
-    let m = bytes_of(&json!({"t": "open", "v": 1, "ext_pk": b64(&real.public()),
-        "eph": b64(&StaticKey::generate().unwrap().public()), "n": b64(&rand::<16>())}));
+    let m = bytes_of(&json!({"t": "open", "v": 2, "ext_pk": b64(&real.public()),
+        "eph": b64(&StaticKey::generate().unwrap().public()), "n": b64(&rand::<16>()),
+        "kem_pk": b64(&KemKeyPair::generate().unwrap().public())}));
     rig.core.receive(id, &m).await;
     assert_eq!(sink.next_json().unwrap()["t"], "open2");
     let bogus = bytes_of(&json!({"t": "m", "d": b64(&rand::<40>())}));
@@ -980,18 +981,25 @@ async fn v2_open_carries_kem_ct_and_works() {
     assert_eq!(r["ok"], true);
 }
 
+/// v1 from an unpinned pairing: a session while the window is open, refused with the update note
+/// once it closes. Covers both states of `V1_ACCEPTED`, so closing the window is a one-line change.
 #[tokio::test]
-#[allow(clippy::assertions_on_constants)]
-async fn v1_still_works_while_accepted() {
-    assert!(
-        keylet_ext::V1_ACCEPTED,
-        "remove this test with the v1 window"
-    );
+async fn v1_from_an_unpinned_pairing_follows_the_window() {
     let rig = Rig::new(true);
     let mut ini = rig.paired_browser("Yab").await;
+    let key = b64(&ini.public());
     ini.v = 1;
-    let mut c = rig.session(ini).await;
-    assert_eq!(c.call("status", json!({})).await["ok"], true);
+    if keylet_ext::V1_ACCEPTED {
+        let mut c = rig.session(ini).await;
+        assert_eq!(c.call("status", json!({})).await["ok"], true);
+        assert!(!rig.store.paired()[0].v2, "a v1 session never pins");
+        assert!(!rig.core.update_needed(&key));
+    } else {
+        let sink = rig.raw(&ini.open_message()).await;
+        assert!(sink.closed());
+        assert!(sink.next().is_none());
+        assert!(rig.core.update_needed(&key));
+    }
 }
 
 #[tokio::test]
@@ -999,14 +1007,123 @@ async fn v1_is_refused_once_the_window_closes() {
     let rig = Rig::new(true);
     rig.core.refuse_v1();
     let mut ini = rig.paired_browser("Yab").await;
+    let key = b64(&ini.public());
     ini.v = 1;
     let sink = rig.raw(&ini.open_message()).await;
     assert!(sink.closed());
     assert!(sink.next().is_none(), "no open2, no unpaired");
-    // v2 is unaffected.
+    assert!(rig.core.update_needed(&key), "Settings asks for an update");
+    // An unpaired v1 extension gets no note (there is no row to put it on).
+    let mut stranger = Ini::new();
+    stranger.v = 1;
+    let sink = rig.raw(&stranger.open_message()).await;
+    assert!(sink.closed() && sink.next().is_none());
+    assert!(!rig.core.update_needed(&b64(&stranger.public())));
+    // v2 is unaffected, and its session clears the note.
     ini.v = 2;
     let mut c = rig.session(ini).await;
     assert_eq!(c.call("status", json!({})).await["ok"], true);
+    assert!(!rig.core.update_needed(&key));
+}
+
+#[tokio::test]
+async fn v2_pin_is_set_only_after_the_first_valid_v2_frame() {
+    let rig = Rig::new(true);
+    let ini = rig.paired_browser("Yab").await;
+    assert!(!rig.store.paired()[0].v2, "a new pairing starts unpinned");
+    let mut c = rig.session(ini).await;
+    // open2 went out, but the extension has not proven its keys yet.
+    assert!(!rig.store.paired()[0].v2);
+    assert_eq!(c.call("status", json!({})).await["ok"], true);
+    assert!(rig.store.paired()[0].v2);
+    // The pin is on disk: a fresh bridge on the same files refuses v1 too.
+    let again = BridgeCore::new(
+        rig.vault.clone(),
+        rig.ui.clone(),
+        rig.store.clone(),
+        "1.2.3",
+    );
+    let mut old = c.ini;
+    old.v = 1;
+    let sink = Arc::new(TestSink::default());
+    let id = again.connect(sink.clone());
+    again.receive(id, &old.open_message()).await;
+    assert!(sink.closed() && sink.next().is_none());
+    assert!(again.update_needed(&b64(&old.public())));
+}
+
+#[tokio::test]
+async fn v1_is_refused_from_a_pinned_pairing_inside_the_window() {
+    let rig = Rig::new(true);
+    let ini = rig.paired_browser("Yab").await;
+    let key = b64(&ini.public());
+    let mut c = rig.session(ini).await;
+    assert_eq!(c.call("status", json!({})).await["ok"], true);
+    let mut ini = c.ini;
+    ini.v = 1;
+    let sink = rig.raw(&ini.open_message()).await;
+    assert!(sink.closed());
+    assert!(sink.next().is_none(), "no open2, no unpaired");
+    assert!(rig.core.update_needed(&key));
+    // Another, unpinned pairing still gets v1 while the window is open.
+    let mut other = rig.paired_browser("Ice").await;
+    other.v = 1;
+    if keylet_ext::V1_ACCEPTED {
+        let mut o = rig.session(other).await;
+        assert_eq!(o.call("status", json!({})).await["ok"], true);
+    }
+    // A v2 session clears the note; the pin stays.
+    ini.v = 2;
+    let mut c = rig.session(ini).await;
+    assert_eq!(c.call("status", json!({})).await["ok"], true);
+    assert!(!rig.core.update_needed(&key));
+    assert!(rig.store.paired().iter().any(|p| p.pub_key == key && p.v2));
+    // Unpairing removes the pin with the pairing, and any note.
+    rig.core.remove_paired(&key);
+    assert!(rig.store.paired().iter().all(|p| p.pub_key != key));
+}
+
+#[tokio::test]
+async fn a_failed_v2_handshake_never_pins() {
+    let rig = Rig::new(true);
+    let mut ini = rig.paired_browser("Yab").await;
+    let pinned = |rig: &Rig| rig.store.paired()[0].v2;
+
+    // open2 and then nothing (the extension's conf check failed, or it went away).
+    let sink = rig.raw(&ini.open_message()).await;
+    assert_eq!(sink.next_json().unwrap()["t"], "open2");
+    assert!(!pinned(&rig));
+
+    // A first frame that fails to open (tampered ciphertext) closes without pinning.
+    let sink = Arc::new(TestSink::default());
+    let id = rig.core.connect(sink.clone());
+    rig.core.receive(id, &ini.open_message()).await;
+    ini.finish_open(&sink.next_json().unwrap());
+    let mut f: Value =
+        serde_json::from_slice(&ini.frame(&json!({"id": 1, "op": "status"}))).unwrap();
+    let mut d = unb64(f["d"].as_str().unwrap());
+    let last = d.len() - 1;
+    d[last] ^= 1;
+    f["d"] = json!(b64(&d));
+    rig.core.receive(id, &bytes_of(&f)).await;
+    assert!(sink.closed());
+    assert!(!pinned(&rig));
+
+    // A man in the middle who downgrades to v1 gets a v1 session at most, which never pins.
+    let mut v1 = ini;
+    v1.v = 1;
+    if keylet_ext::V1_ACCEPTED {
+        let mut c = rig.session(v1).await;
+        assert_eq!(c.call("status", json!({})).await["ok"], true);
+    }
+    assert!(!pinned(&rig));
+
+    // An unpaired key speaking v2 gets `unpaired` and no record at all.
+    let mut stranger = Ini::new();
+    let sink = rig.raw(&stranger.open_message()).await;
+    assert_eq!(sink.next_json().unwrap()["t"], "unpaired");
+    assert_eq!(rig.store.paired().len(), 1);
+    assert!(!pinned(&rig));
 }
 
 #[tokio::test]
@@ -1065,21 +1182,26 @@ async fn v2_downgrade_and_tamper_fail_at_the_extension() {
     m.as_object_mut().unwrap().remove("kem_pk");
     m["v"] = json!(1);
     let sink = rig.raw(&bytes_of(&m)).await;
-    let mut o2 = sink.next_json().unwrap();
-    assert!(o2.get("kem_ct").is_none());
-    let other = Responder::open_v2(
-        &StaticKey::generate().unwrap(),
-        &ini.public(),
-        &ini.eph.public(),
-        &ini.n,
-        &ini.kem.as_ref().unwrap().public(),
-    )
-    .unwrap();
-    o2["kem_ct"] = json!(b64(&other.kem_ct));
-    assert_eq!(
-        ini.try_finish_open(&o2).err(),
-        Some(keylet_ext::Error::Authentication)
-    );
+    if keylet_ext::V1_ACCEPTED {
+        let mut o2 = sink.next_json().unwrap();
+        assert!(o2.get("kem_ct").is_none());
+        let other = Responder::open_v2(
+            &StaticKey::generate().unwrap(),
+            &ini.public(),
+            &ini.eph.public(),
+            &ini.n,
+            &ini.kem.as_ref().unwrap().public(),
+        )
+        .unwrap();
+        o2["kem_ct"] = json!(b64(&other.kem_ct));
+        assert_eq!(
+            ini.try_finish_open(&o2).err(),
+            Some(keylet_ext::Error::Authentication)
+        );
+    } else {
+        // Once the window closes there is no v1 answer to downgrade to.
+        assert!(sink.closed() && sink.next().is_none());
+    }
 
     // A flipped bit in kem_ct.
     let sink = rig.raw(&ini.open_message()).await;

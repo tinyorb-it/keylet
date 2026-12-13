@@ -470,6 +470,27 @@ fn version_policy() {
     for v in [-1, 0, 3, 256] {
         assert!(!version_accepted(v));
     }
+    assert_eq!(open_accepted(1, false), V1_ACCEPTED);
+    assert!(!open_accepted(1, true));
+    assert!(open_accepted(2, true) && open_accepted(2, false));
+}
+
+/// Both states of the v1 window, so flipping [`V1_ACCEPTED`] is covered before it happens.
+#[test]
+fn version_policy_window_open_and_closed() {
+    for window in [true, false] {
+        for pinned in [false, true] {
+            assert!(open_accepted_under(window, 2, pinned));
+            assert_eq!(open_accepted_under(window, 1, pinned), window && !pinned);
+            for v in [-1, 0, 3, 256] {
+                assert!(!open_accepted_under(window, v, pinned));
+            }
+        }
+    }
+    assert_eq!(
+        version_accepted(1),
+        open_accepted_under(V1_ACCEPTED, 1, false)
+    );
 }
 
 /// The v2 vector file's text, generated from fixed inputs (the v1 secrets and nonce, plus a

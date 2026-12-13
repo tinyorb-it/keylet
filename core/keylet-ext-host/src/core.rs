@@ -11,7 +11,7 @@ use crate::vault::{
     BridgeError, BridgeUi, BridgeVault, CopyField, ItemSummary, LoginInput, PasskeyCaller,
     PasskeyCandidate, PasskeyCreateInput, VaultResult,
 };
-use keylet_ext::{KEM_PK_LEN, Responder, Session, StaticKey, pair_sas, version_accepted};
+use keylet_ext::{KEM_PK_LEN, Responder, Session, StaticKey, open_accepted, pair_sas};
 use serde_json::{Map, Value, json};
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -95,7 +95,12 @@ struct ActiveSite {
 enum Stage {
     Fresh,
     Pairing,
-    Session { session: Session, confirmed: bool },
+    /// `v2`: the session came from `open` v2, so its first valid frame pins the pairing.
+    Session {
+        session: Session,
+        confirmed: bool,
+        v2: bool,
+    },
 }
 
 struct Conn {
@@ -125,6 +130,10 @@ struct State {
     agent: Option<Arc<dyn AgentHandler>>,
     /// Refuse `open` v1 even while [`keylet_ext::V1_ACCEPTED`] (tests of the closed window).
     refuse_v1: bool,
+    /// Paired extensions (base64url `E_s`) whose `open` v1 was refused since their last v2
+    /// session: Settings > Browser asks the owner to update them (ADR 0013 Phase 5b). Memory only;
+    /// an old extension retries, so the note comes back after a restart.
+    update_needed: HashSet<String>,
 }
 
 struct Inner<V, U> {
@@ -297,6 +306,7 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
                     prefs: ExtensionPreferences::default(),
                     agent: None,
                     refuse_v1: false,
+                    update_needed: HashSet::new(),
                 }),
             }),
         }
@@ -427,8 +437,15 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
     }
 
     /// Forgets a browser and closes its sessions.
+    /// A refused `open` v1 says this paired extension is too old (ADR 0013 Phase 5b): Settings >
+    /// Browser says "Update the Keylet extension in this browser." until it opens a v2 session.
+    pub fn update_needed(&self, pub_key: &str) -> bool {
+        self.inner.st().update_needed.contains(pub_key)
+    }
+
     pub fn remove_paired(&self, pub_key: &str) {
         let _ = self.inner.store.remove(pub_key);
+        self.inner.st().update_needed.remove(pub_key);
         let ids: Vec<_> = self
             .inner
             .st()
@@ -726,8 +743,7 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
         ) else {
             return self.drop_conn(id);
         };
-        let refuse_v1 = self.inner.st().refuse_v1;
-        if !version_accepted(v) || (v == 1 && refuse_v1) {
+        if v != 1 && v != 2 {
             return self.drop_conn(id);
         }
         let kem_pk = match (v, m.get("kem_pk")) {
@@ -745,7 +761,18 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
         ) else {
             return self.drop_conn(id);
         };
-        if !self.inner.store.is_paired(&ext_pub) {
+        let refuse_v1 = self.inner.st().refuse_v1;
+        let pairing = self.inner.store.find(&ext_pub);
+        let pinned = pairing.as_ref().is_some_and(|p| p.v2);
+        if !open_accepted(v, pinned) || (v == 1 && refuse_v1) {
+            // A paired extension still speaking v1 is out of date: say so in Settings. The note
+            // is all an unauthenticated peer can cause; it never touches the pin.
+            if let Some(p) = pairing {
+                self.inner.st().update_needed.insert(p.pub_key);
+            }
+            return self.drop_conn(id);
+        }
+        if pairing.is_none() {
             self.send(id, &json!({"t": "unpaired"}));
             return self.drop_conn(id);
         }
@@ -778,6 +805,7 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
         c.stage = Stage::Session {
             session,
             confirmed: false,
+            v2: kem_pk.is_some(),
         };
         c.ext_pub = Some(b64_encode(&ext_pub));
         if let Ok(data) = serde_json::to_vec(&msg) {
@@ -802,16 +830,28 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
             return self.drop_conn(id);
         };
         // The first valid frame proves the extension holds its static key (section 3).
-        let owed = {
+        let (owed, newly_v2) = {
             let mut st = self.inner.st();
             let Some(c) = st.conns.get_mut(&id) else {
                 return;
             };
-            if let Stage::Session { confirmed, .. } = &mut c.stage {
+            let mut newly_v2 = None;
+            if let Stage::Session { confirmed, v2, .. } = &mut c.stage {
+                if !*confirmed && *v2 {
+                    newly_v2 = c.ext_pub.clone();
+                }
                 *confirmed = true;
             }
-            std::mem::take(&mut c.owes_unlocked)
+            (std::mem::take(&mut c.owes_unlocked), newly_v2)
         };
+        // A confirmed v2 session pins its pairing to v2 and clears the update note (ADR 0013
+        // Phase 5b). Only here: after `conf` and a frame sealed under the v2 keys.
+        if let Some(pub_key) = newly_v2 {
+            self.inner.st().update_needed.remove(&pub_key);
+            if let Some(raw) = b64_decode(&pub_key) {
+                let _ = self.inner.store.pin_v2(&raw);
+            }
+        }
         let response = self.handle(&req, id);
         self.send_sealed(id, &response);
         let locked = self.inner.st().locked;

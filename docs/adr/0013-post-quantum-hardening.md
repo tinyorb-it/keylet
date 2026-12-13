@@ -1889,5 +1889,5 @@ Throwaway crate `spikes/0013/frodo/` (own workspace, never shipped). Checked: `f
 ### Findings that shape the build
 1. **No zeroize on drop.** The crate marks `DecryptionKey` and `SharedSecret` `ZeroizeOnDrop` but implements no `Drop`, so neither is wiped when dropped. `decapsulate` also returns `mu'` in a plain `Vec` (with the public salt and key hash it gives the shared secret). The product wrapper zeroizes the secret key in its own `Drop`, and wipes the shared secret and `mu'` right after use.
 2. **A wrong salt length panics** (`assert_eq!` in the hazmat `encapsulate`); a wrong `mu` length is an error. The product passes fixed-size arrays only.
-3. **Unaudited**, as §4.6 says. Not in the RustSec database (no `cargo audit` on this machine; checked against the advisory list by hand). One new transitive crate: `sha3 0.11.0` (the workspace already has `sha3 0.12.0` and `keccak 0.2.2`).
+3. **Unaudited**, as §4.6 says. No RustSec advisory for `frodo-kem`, `sha3` or `serdect` (the advisory-db repository has no entry for any of them, checked 2026-12-13; `cargo audit` isn't installed here). One new transitive crate: `sha3 0.11.0` (the workspace already has `sha3 0.12.0` and `keccak 0.2.2`).
 4. `frodo-kem` builds `no_std` with `alloc`; it pulls `serdect` (no `serde` feature) and `rand_core 0.10.1` (already in the tree).

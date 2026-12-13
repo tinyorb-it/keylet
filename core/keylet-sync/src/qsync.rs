@@ -591,7 +591,7 @@ impl QSync {
             && self.has_keys(&c)
         {
             let bodies = self.cut.enrol(&old, &c, signer.qkeys, false);
-            rep.written += self.write(&c, &bodies, signer, now_ms)?;
+            rep.written += self.write_bodies(&c, &bodies, signer, now_ms)?;
             self.notify_enrolment(&old, &c);
         }
         rep.written += self.relay(&old, signer, now_ms)?;
@@ -650,7 +650,7 @@ impl QSync {
         let mut n = 0;
         for (c, bodies) in self.cut.relays(old, signer.qkeys) {
             if self.has_keys(&c) {
-                n += self.write(&c, &bodies, signer, now_ms)?;
+                n += self.write_bodies(&c, &bodies, signer, now_ms)?;
             }
         }
         Ok(n)
@@ -744,7 +744,7 @@ impl QSync {
             self.queue_old(c, [x].into(), vec![QObject::Invite(i.encode())]);
         }
         let bodies = self.cut.enrol(&old, &c, signer.qkeys, true);
-        self.write(&c, &bodies, signer, now_ms)?;
+        self.write_bodies(&c, &bodies, signer, now_ms)?;
         Ok((c, vkq, ask))
     }
 
@@ -805,7 +805,29 @@ impl QSync {
     /// Signs `bodies` as this device's next records on chain `c` and adds them. Needs the
     /// chain's ASKq for admin kinds. Item content goes under the chain key [`Self::content_key`]
     /// picks (rotating first if needed, QK5); everything else under the genesis key.
+    ///
+    /// A `kit_set` without FPK (`QBody::Kit { fpk: None, .. }`) is refused unless the test-only
+    /// feature `pre-phase4-kit` is on (ADR 0013 Phase 4b, review S5): no product build authors a
+    /// pre-Phase-4 Kit. (A mover still carries its own earlier `kit_set` across, CU5/V6.)
     pub fn write(
+        &mut self,
+        c: &ChainId,
+        bodies: &[QBody],
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<usize, Error> {
+        if !cfg!(feature = "pre-phase4-kit")
+            && bodies
+                .iter()
+                .any(|b| matches!(b, QBody::Kit { fpk: None, .. }))
+        {
+            return Err(Error::Malformed("kit without fpk"));
+        }
+        self.write_bodies(c, bodies, signer, now_ms)
+    }
+
+    /// [`Self::write`] without the authoring checks: the cutover's own writes (carries).
+    fn write_bodies(
         &mut self,
         c: &ChainId,
         bodies: &[QBody],
@@ -1247,7 +1269,7 @@ impl QSync {
                 lost: false,
             })
             .collect();
-        self.write(&c, &bodies, signer, now_ms)?;
+        self.write_bodies(&c, &bodies, signer, now_ms)?;
         Ok(x)
     }
 
@@ -1562,7 +1584,7 @@ impl QSync {
             });
             bodies.push(QBody::Wipe { target: *id });
         }
-        out.q_written = self.write(&c, &bodies, signer, now_ms)?;
+        out.q_written = self.write_bodies(&c, &bodies, signer, now_ms)?;
         // QK6: the rotation goes with the removal, in the same action (as the old chain's).
         out.q_written += self.maintain_keys(&c, signer, now_ms)?;
         Ok(out)
@@ -1600,9 +1622,31 @@ impl QSync {
     /// `kit_set` under ASKq. The caller seals VKq (and ASKq) to it only after this succeeds
     /// (CRYPTO §7.1 two-phase: the old Kit works until the new one is committed).
     /// `fpk` is the Kit's FrodoKEM public key (ADR 0013 Phase 4, B8: published only here, under
-    /// the admin signature); every Kit the apps make has one. `None` writes a pre-Phase-4 Kit,
-    /// which only tests of the upgrade do.
+    /// the admin signature). It is required (Phase 4b, review S5): a pre-Phase-4 Kit is written
+    /// only by [`Self::set_kit_pre_phase4`], behind the test-only feature `pre-phase4-kit`.
     pub fn set_kit(
+        &mut self,
+        rpk: &[u8],
+        fpk: &[u8],
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<(), Error> {
+        self.set_kit_inner(rpk, Some(fpk), signer, now_ms)
+    }
+
+    /// Tests only: [`Self::set_kit`] as builds before ADR 0013 Phase 4 did it (no FPK), to test
+    /// the upgrade and the FPK ratchet (Phase 4b, S5). Never in a product build.
+    #[cfg(feature = "pre-phase4-kit")]
+    pub fn set_kit_pre_phase4(
+        &mut self,
+        rpk: &[u8],
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<(), Error> {
+        self.set_kit_inner(rpk, None, signer, now_ms)
+    }
+
+    fn set_kit_inner(
         &mut self,
         rpk: &[u8],
         fpk: Option<&[u8]>,
@@ -1621,7 +1665,7 @@ impl QSync {
             rpk: rpk.to_vec(),
             fpk: fpk.map(<[u8]>::to_vec),
         };
-        self.write(&c, &[body], signer, now_ms)?;
+        self.write_bodies(&c, &[body], signer, now_ms)?;
         if self.kit().is_none_or(|(d, k)| d != self.me || k != rpk)
             || self.kit_fpk().as_deref() != fpk
         {

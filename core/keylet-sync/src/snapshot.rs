@@ -6,8 +6,8 @@ use crate::{
 };
 use keylet_cbor::Value;
 use keylet_crypto::{
-    DeviceId, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, Kind, Olk, VaultId, VaultKey, aad, open,
-    padding, random_bytes, seal, verify_strict,
+    DeviceId, DeviceKeys, ED25519_PK_LEN, ED25519_SIG_LEN, FRODO_PK_LEN, Kind, Olk, VaultId,
+    VaultKey, aad, open, padding, random_bytes, seal, verify_strict,
 };
 use sha2::{Digest, Sha256};
 use zeroize::{Zeroize, Zeroizing};
@@ -52,6 +52,8 @@ struct Body<'a> {
     snapshot_id: &'a [u8; 16],
     created: Hlc,
     export: &'a Export,
+    /// The sponsor's Recovery Kit `FPK` (ADR 0013 Phase 4b, review S4), key 13.
+    fpk: Option<&'a [u8]>,
 }
 
 impl Body<'_> {
@@ -93,6 +95,9 @@ impl Body<'_> {
         if let Some(apk) = self.export.anchor.admin_pk {
             m.push((Value::Int(12), Value::Bytes(apk.to_vec())));
         }
+        if let Some(fpk) = self.fpk {
+            m.push((Value::Int(13), Value::Bytes(fpk.to_vec())));
+        }
         let mut v = Value::Map(m);
         let out = Zeroizing::new(keylet_cbor::encode(&v));
         v.zeroize();
@@ -132,7 +137,18 @@ impl Engine {
     /// Seals everything a joining device needs into the §11 wire form, signed by this device.
     /// Fails if this device is not active or its keys do not match its registered key.
     pub fn seal_export(&self) -> Result<SealedExport, Error> {
+        self.seal_export_kit(None)
+    }
+
+    /// [`Self::seal_export`] carrying the sponsor's Recovery Kit `FPK` (ADR 0013 Phase 4b,
+    /// review S4): the old chain publishes its Kit nowhere else, so a joiner learns FPK here
+    /// (the Welcome pins its SHA-256) and seals its Recovery seals with suite 0x02 from the start.
+    /// `fpk` must be exactly [`FRODO_PK_LEN`] bytes.
+    pub fn seal_export_kit(&self, fpk: Option<&[u8]>) -> Result<SealedExport, Error> {
         self.require_active()?;
+        if fpk.is_some_and(|f| f.len() != FRODO_PK_LEN) {
+            return Err(Error::Malformed("export fpk"));
+        }
         let mut snapshot_id = random_bytes::<16>()?;
         while snapshot_id == [0; 16] {
             snapshot_id = random_bytes::<16>()?;
@@ -145,6 +161,7 @@ impl Engine {
             snapshot_id: &snapshot_id,
             created: self.last_hlc(),
             export: &export,
+            fpk,
         }
         .encode();
         let wire = seal_wire(
@@ -177,6 +194,23 @@ impl Engine {
         wire: &[u8],
         now_ms: u64,
     ) -> Result<Engine, Error> {
+        Self::join_sealed_kit(vault_id, anchor, keys, vk, epoch, wire, now_ms).map(|(e, _)| e)
+    }
+
+    /// [`Self::join_sealed`] that also returns the export's Recovery Kit `FPK` (key 13; ADR 0013
+    /// Phase 4b), exactly [`FRODO_PK_LEN`] bytes when present. It is covered by the sponsor's
+    /// signature and by the export hash the Welcome pins; the caller checks it against the
+    /// Welcome's `SHA-256(FPK)`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn join_sealed_kit(
+        vault_id: VaultId,
+        anchor: Anchor,
+        keys: DeviceKeys,
+        vk: VaultKey,
+        epoch: u32,
+        wire: &[u8],
+        now_ms: u64,
+    ) -> Result<(Engine, Option<Vec<u8>>), Error> {
         if wire.len() < PREFIX_LEN {
             return Err(Error::Malformed("export"));
         }
@@ -205,7 +239,8 @@ impl Engine {
         let (body_bytes, sig) = signed.split_at(split);
         let sig: [u8; ED25519_SIG_LEN] = sig.try_into().map_err(|_| Error::Malformed("export"))?;
 
-        let export = decode_body(body_bytes, &vault_id, epoch, &author, &snapshot_id, &anchor)?;
+        let (export, fpk) =
+            decode_body(body_bytes, &vault_id, epoch, &author, &snapshot_id, &anchor)?;
         let engine = Engine::join(vault_id, anchor, keys, vk, epoch, &export, now_ms)?;
         let dpk = engine
             .registry()
@@ -215,7 +250,7 @@ impl Engine {
             .ok_or(Error::Malformed("export signature"))?;
         verify_strict(&dpk, &sig_message(body_bytes), &sig)
             .map_err(|_| Error::Malformed("export signature"))?;
-        Ok(engine)
+        Ok((engine, fpk))
     }
 }
 
@@ -226,18 +261,28 @@ fn decode_body(
     author: &DeviceId,
     snapshot_id: &[u8; 16],
     anchor: &Anchor,
-) -> Result<Export, Error> {
+) -> Result<(Export, Option<Vec<u8>>), Error> {
     let mut v = Zeroizing::new(keylet_cbor::decode(bytes)?);
     if keylet_cbor::encode(&v) != bytes {
         v.zeroize();
         return Err(Error::Malformed("export"));
     }
-    let n = if codec::pairs(&v)?.len() == 13 {
-        13
-    } else {
-        12
-    };
-    let f = codec::exact_map(&v, n)?;
+    // Keys 0..=11 always; 12 (APK) and 13 (FPK, ADR 0013 Phase 4b) each optional, in order,
+    // nothing else (canonical CBOR sorts the keys, so the order check is the uniqueness check).
+    let pairs = codec::pairs(&v)?;
+    let mut f: Vec<&Value> = Vec::with_capacity(12);
+    let (mut apk_v, mut fpk_v) = (None, None);
+    for (i, (k, x)) in pairs.iter().enumerate() {
+        match (i, codec::int(k)?) {
+            (i, k) if i < 12 && k == i as u64 => f.push(x),
+            (12 | 13, 12) if apk_v.is_none() && fpk_v.is_none() => apk_v = Some(x),
+            (12 | 13, 13) if fpk_v.is_none() => fpk_v = Some(x),
+            _ => return Err(Error::Malformed("map keys")),
+        }
+    }
+    if f.len() != 12 {
+        return Err(Error::Malformed("map size"));
+    }
     if codec::int(f[0])? != BODY_VERSION
         || codec::array::<16>(f[1])? != *vault_id
         || codec::int(f[2])? != u64::from(epoch)
@@ -252,9 +297,12 @@ fn decode_body(
     {
         return Err(Error::Malformed("export genesis"));
     }
-    let admin_pk = f
-        .get(12)
-        .map(|x| codec::array::<ED25519_PK_LEN>(x))
+    let admin_pk = apk_v.map(codec::array::<ED25519_PK_LEN>).transpose()?;
+    let fpk = fpk_v
+        .map(|x| match codec::bytes(x) {
+            Ok(b) if b.len() == FRODO_PK_LEN => Ok(b.to_vec()),
+            _ => Err(Error::Malformed("export fpk")),
+        })
         .transpose()?;
     if admin_pk != anchor.admin_pk {
         return Err(Error::Malformed("export admin key"));
@@ -276,11 +324,14 @@ fn decode_body(
         .map(|r| codec::bytes(r).map(<[u8]>::to_vec))
         .collect::<Result<Vec<_>, _>>()?;
     let ring = KeyRing::from_value(vault_id, f[11])?;
-    Ok(Export {
-        base_vv,
-        base_items,
-        records,
-        ring,
-        anchor: *anchor,
-    })
+    Ok((
+        Export {
+            base_vv,
+            base_items,
+            records,
+            ring,
+            anchor: *anchor,
+        },
+        fpk,
+    ))
 }

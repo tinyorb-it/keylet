@@ -576,7 +576,7 @@ impl Vault {
         };
         // The export carries its own APK; `join_sealed` rejects it unless it equals the one
         // derived from the Welcome's ASK.
-        let mut engine = Engine::join_sealed(
+        let (mut engine, fpk) = Engine::join_sealed_kit(
             vault_id,
             anchor,
             keys,
@@ -586,6 +586,16 @@ impl Vault {
             engine_ms(),
         )
         .map_err(|_| Error::InvalidWelcome)?;
+        // ADR 0013 Phase 4b (review S4): the sponsor's Kit FPK travels in the export and the
+        // Welcome pins its hash. Both or neither, and equal; then every Recovery seal this
+        // device writes is suite 0x02 from the start.
+        match (&fpk, &welcome.fpk_sha256) {
+            (None, None) => {}
+            (Some(f), Some(h)) if Sha256::digest(f).as_slice() == h => {
+                fpk_of(Some(f)).map_err(|_| Error::InvalidWelcome)?;
+            }
+            _ => return Err(Error::InvalidWelcome),
+        }
         if !engine.can_author() {
             return Err(Error::InvalidWelcome);
         }
@@ -605,13 +615,11 @@ impl Vault {
         let luk = derive_luk(&mkey, &vault_id, &device_id);
         let (admin_wrap, admin_rk_wrap) = match &welcome.admin {
             Some(a) => {
-                // The Welcome carries RPK only (small for BLE): suite 0x01 until the chain's
-                // `kit_set` (with FPK) is seen and the seals are redone (ADR 0013 Phase 4).
                 let (w, r) = admin_wraps(
                     a,
                     &mkey,
                     welcome.rpk.as_deref(),
-                    None,
+                    fpk.as_deref(),
                     &vault_id,
                     &device_id,
                 )?;
@@ -624,7 +632,12 @@ impl Vault {
             Some(rpk) => {
                 let rpk = XWingPublicKey::from_bytes(rpk)?;
                 Some(make_recovery_wrap(
-                    &rpk, None, &vk, epoch, &vault_id, &device_id,
+                    &rpk,
+                    fpk.as_deref(),
+                    &vk,
+                    epoch,
+                    &vault_id,
+                    &device_id,
                 )?)
             }
             None => None,
@@ -640,7 +653,7 @@ impl Vault {
             wrap_pw: wrap_vk(&luk, &vk, epoch, &vault_id, &device_id)?,
             rpk: welcome.rpk.clone(),
             recovery_wrap,
-            fpk: None,
+            fpk,
             genesis: Some(Genesis {
                 device_id: welcome.genesis_id,
                 dpk: welcome.genesis_dpk,
@@ -1879,7 +1892,11 @@ impl UnlockedVault {
         // The commit also runs key maintenance (which grants the joiner every key) and may
         // switch epoch, so the Welcome below reads the CURRENT key and epoch.
         self.commit()?;
-        let export = self.engine.seal_export()?;
+        // ADR 0013 Phase 4b (review S4): the Kit's FPK rides in the export (the Welcome pins its
+        // hash), so the joiner seals its Recovery seals with suite 0x02 from the start. Only
+        // with RPK: an FPK without the Kit it belongs to is never sent.
+        let kit_fpk = self.meta.fpk.clone().filter(|_| self.meta.rpk.is_some());
+        let export = self.engine.seal_export_kit(kit_fpk.as_deref())?;
         // The joiner starts from exactly this state, so it holds the export's version vector
         // (ADR 0003 §14 step 5): the mailbox needn't wait for it to say so.
         let export_vv = self.engine.version_vector().clone();
@@ -1899,6 +1916,7 @@ impl UnlockedVault {
             genesis_id,
             genesis_dpk,
             m.rpk.clone(),
+            kit_fpk.as_deref().map(|f| Sha256::digest(f).into()),
             PwVerify {
                 salt_pw: m.salt_pw,
                 params,

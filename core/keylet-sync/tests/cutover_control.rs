@@ -166,8 +166,13 @@ impl Dev {
     fn set_kit(&mut self, rpk: &[u8], now: u64) -> Result<(), Error> {
         let signer = signer!(self);
         let fpk = keylet_crypto::FrodoKeyPair::from_seed(&[rpk[0]; keylet_crypto::FRODO_SEED_LEN]);
-        self.q
-            .set_kit(rpk, Some(fpk.public().as_bytes()), &signer, now)
+        self.q.set_kit(rpk, fpk.public().as_bytes(), &signer, now)
+    }
+
+    /// A Kit without FPK, as builds before ADR 0013 Phase 4 wrote it (test-only feature).
+    fn set_kit_pre_phase4(&mut self, rpk: &[u8], now: u64) -> Result<(), Error> {
+        let signer = signer!(self);
+        self.q.set_kit_pre_phase4(rpk, &signer, now)
     }
 
     fn sponsor(&mut self, n: u8, now: u64) -> Result<QSponsored, Error> {
@@ -628,6 +633,54 @@ fn bt13_a_kit_counts_only_under_its_setter_and_a_recut_asks_for_a_new_one() {
         .unwrap();
     assert!(plan.needs_kit);
     let _ = c;
+}
+
+/// ADR 0013 Phase 4b, review S5 (the FPK ratchet): once a Kit with FPK is on the chain, a Kit
+/// without FPK never counts there again: not a newer one (the downgrade attempt), not an older one
+/// after the FPK Kit's setter is removed (the chain asks for a new Kit instead). Before any FPK Kit,
+/// a pre-Phase-4 Kit still counts (and asks for the upgrade).
+#[test]
+fn s5_a_kit_without_fpk_never_counts_once_one_with_fpk_is_on_the_chain() {
+    let (mut g, mut s, _c, t) = crossed(&[1]);
+    let rpk = |n: u8| {
+        RecoveryKey::from_bytes([n; 16])
+            .public_key()
+            .as_bytes()
+            .to_vec()
+    };
+    // A pre-Phase-4 Kit by device 2 counts while nothing better exists.
+    g[1].set_kit_pre_phase4(&rpk(2), t).unwrap();
+    assert_eq!(g[1].q.kit(), Some((id(2), rpk(2))));
+    assert!(g[1].q.kit_needs_upgrade());
+    rounds(&mut g[..2], &mut s, 2, t + SEC);
+    // Device 1 makes a Kit with FPK: it counts everywhere.
+    g[0].set_kit(&rpk(1), t + 2 * SEC).unwrap();
+    rounds(&mut g[..2], &mut s, 2, t + 3 * SEC);
+    for x in &g[..2] {
+        assert_eq!(x.q.kit(), Some((id(1), rpk(1))));
+        assert!(x.q.kit_fpk().is_some() && !x.q.kit_needs_upgrade());
+    }
+    // The downgrade: a newer Kit without FPK (an ASKq holder on an old build) doesn't count.
+    assert_eq!(
+        g[1].set_kit_pre_phase4(&rpk(3), t + 4 * SEC),
+        Err(Error::Malformed("kit did not count"))
+    );
+    rounds(&mut g[..2], &mut s, 2, t + 5 * SEC);
+    for x in &g[..2] {
+        assert_eq!(x.q.kit(), Some((id(1), rpk(1))));
+        assert!(x.q.kit_fpk().is_some());
+    }
+    // The FPK Kit's setter is removed: its Kit is void, and the chain does NOT fall back to
+    // device 2's Kits without FPK; it asks for a new Kit.
+    g[1].rw(&[1], false, t + 10 * SEC).unwrap();
+    assert_eq!(g[1].q.kit(), None);
+    assert!(g[1].q.needs_kit() && !g[1].q.kit_needs_upgrade());
+    assert!(g[1].set_kit_pre_phase4(&rpk(4), t + 11 * SEC).is_err());
+    assert_eq!(g[1].q.kit(), None);
+    // A new Kit with FPK counts.
+    g[1].set_kit(&rpk(5), t + 12 * SEC).unwrap();
+    assert_eq!(g[1].q.kit(), Some((id(2), rpk(5))));
+    assert!(g[1].q.kit_fpk().is_some());
 }
 
 // ---- V10 / B-T10 ------------------------------------------------------------------------------

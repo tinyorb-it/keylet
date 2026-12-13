@@ -341,11 +341,23 @@ fn welcome_strictness() {
     assert_eq!(*w.encode(), *s.welcome);
 
     // Without an RPK.
+    // (Key 11, SHA-256 of the Kit's FPK, goes with it: never without an RPK.)
+    let mut m = good.clone();
+    m.retain(|(k, _)| *k != int(6) && *k != int(11));
+    let w = Welcome::decode(&enc(m)).unwrap();
+    assert!(w.rpk.is_none() && w.fpk_sha256.is_none());
+    assert_eq!(w.encode().len(), s.welcome.len() - 4 - 1216 - 35);
     let mut m = good.clone();
     m.retain(|(k, _)| *k != int(6));
-    let w = Welcome::decode(&enc(m)).unwrap();
-    assert!(w.rpk.is_none());
-    assert_eq!(w.encode().len(), s.welcome.len() - 4 - 1216);
+    assert_invalid(&enc(m));
+
+    // Key 11 (ADR 0013 Phase 4b): exactly 32 bytes.
+    assert!(Welcome::decode(&s.welcome).unwrap().fpk_sha256.is_some());
+    for bad in [bytes(31), bytes(33), int(1)] {
+        let mut m = good.clone();
+        *entry(&mut m, 11) = bad;
+        assert_invalid(&enc(m));
+    }
 
     // Key 9 is the admin signing key: 32 bytes, optional.
     assert!(w_has_admin(&s.welcome));
@@ -540,4 +552,145 @@ fn passkey_reaches_a_second_device_and_can_sign_there() {
     let ra = a.records_missing_from(b.version_vector());
     b.receive(&ra).unwrap();
     assert!(lo(&b, &id).passkey.is_none());
+}
+
+/// The suite byte of a Recovery seal (`"TS" ‖ 0x01 ‖ kind ‖ suite`).
+fn suites(path: &Path) -> (u8, u8, Option<Vec<u8>>) {
+    let m = keylet_store::Store::open(path).unwrap().meta().unwrap();
+    (
+        m.recovery_wrap.as_deref().unwrap()[4],
+        m.admin_rk_wrap.as_deref().unwrap()[4],
+        m.fpk,
+    )
+}
+
+/// ADR 0013 Phase 4b, review S4 (the reviewer's check made permanent): a device paired on the old
+/// chain to a vault whose Kit has FPK used to seal its `recovery_wrap` and `admin_rk_wrap` in
+/// suite 0x01 for good (sponsor 0x02, joiner 0x01). Now the export carries FPK and the Welcome
+/// its hash, and the joiner is suite 0x02 from the start, after sync rounds and a password
+/// unlock too, and the vault's Kit still recovers it.
+#[test]
+fn old_chain_joiner_seals_recovery_in_suite_2_from_the_start() {
+    let mut f = fixture();
+    populate(&mut f.a);
+    let (sa, sk, sponsor_fpk) = suites(&f.a_path);
+    assert_eq!((sa, sk), (0x02, 0x02));
+    let sponsor_fpk = sponsor_fpk.unwrap();
+    let s = sponsor(&mut f, &joiner_keys());
+    let w = Welcome::decode(&s.welcome).unwrap();
+    use sha2::Digest;
+    assert_eq!(
+        w.fpk_sha256,
+        Some(<[u8; 32]>::from(sha2::Sha256::digest(&sponsor_fpk)))
+    );
+    let mut b = join(&f, &s, "b.db").unwrap();
+    let path = b.path().to_owned();
+    assert_eq!(suites(&path), (0x02, 0x02, Some(sponsor_fpk.clone())));
+
+    // Sync rounds both ways, then a password unlock: still suite 0x02.
+    let mut a = f.a;
+    let (a_id, b_id) = (*a.engine().device_id(), *b.engine().device_id());
+    for _ in 0..2 {
+        let ra = a.records_missing_from(b.version_vector());
+        let rb = b.records_missing_from(a.version_vector());
+        b.receive(&ra).unwrap();
+        a.receive(&rb).unwrap();
+        let (va, vb) = (a.version_vector().clone(), b.version_vector().clone());
+        a.record_ack(b_id, &vb).unwrap();
+        b.record_ack(a_id, &va).unwrap();
+    }
+    let b = b.lock().unlock(PW, joiner_keys()).unwrap();
+    assert_eq!(suites(&path), (0x02, 0x02, Some(sponsor_fpk.clone())));
+    // The vault's Kit recovers the joiner, and its seals stay suite 0x02.
+    let b = b.lock().recover(&f.kit, "new pw", joiner_keys()).unwrap();
+    same_items(&a, &b);
+    assert_eq!(suites(&path), (0x02, 0x02, Some(sponsor_fpk)));
+}
+
+/// ADR 0013 Phase 4b: the Welcome's `SHA-256(FPK)` and the export's FPK go together. A Welcome
+/// that drops the hash, or names another one, fails the join and leaves nothing on disk (so
+/// nobody can strip FPK on the way and push the joiner back to suite 0x01).
+#[test]
+fn a_welcome_whose_fpk_hash_disagrees_with_the_export_fails_the_join() {
+    let mut f = fixture();
+    let s = sponsor(&mut f, &joiner_keys());
+    let good = decoded(&s.welcome);
+    let mut missing = good.clone();
+    missing.retain(|(k, _)| *k != int(11));
+    let mut other = good.clone();
+    *entry(&mut other, 11) = bytes(32);
+    for (i, m) in [missing, other].into_iter().enumerate() {
+        let w = Welcome::decode(&enc(m)).unwrap();
+        let path = f.dir.path().join(format!("t{i}.db"));
+        let e = Vault::join_with_params(&path, &w, PW, params(), joiner_keys(), &s.export.wire)
+            .unwrap_err();
+        assert!(matches!(e, Error::InvalidWelcome), "{e:?}");
+        assert!(db_files(&path).is_empty());
+    }
+    join(&f, &s, "ok.db").unwrap();
+}
+
+/// A vault whose Kit predates Phase 4 (no FPK) pairs as before: no key 11, no FPK in the export,
+/// the joiner seals in suite 0x01 like its sponsor; a key 11 added to that Welcome fails the join.
+#[test]
+fn a_pre_phase4_kit_pairs_in_suite_1_and_a_forged_fpk_hash_fails() {
+    use keylet_crypto::{RecoveryKey, SealedKind, aad_rk_admin, aad_rk_wrap, seal_to};
+    let f = fixture();
+    let s0 = keylet_store::Store::open(&f.a_path).unwrap();
+    let m = s0.meta().unwrap();
+    let rk = RecoveryKey::parse(&f.kit).unwrap();
+    let open = |k, w: &[u8], aad: &[u8]| rk.open(k, w, aad).unwrap().to_vec();
+    let vk_ep = open(
+        SealedKind::RecoveryVk,
+        m.recovery_wrap.as_deref().unwrap(),
+        &aad_rk_wrap(&m.vault_id, &m.device_id),
+    );
+    let admin = open(
+        SealedKind::RecoveryAdmin,
+        m.admin_rk_wrap.as_deref().unwrap(),
+        &aad_rk_admin(&m.vault_id, &m.device_id),
+    );
+    let old = RecoveryKey::from_bytes([0x44; 16]);
+    let rpk = old.public_key();
+    let seal = |k, pt: &[u8], aad: &[u8]| seal_to(k, &rpk, pt, aad).unwrap();
+    s0.update_meta(&keylet_store::Meta {
+        rpk: Some(rpk.as_bytes().to_vec()),
+        fpk: None,
+        recovery_wrap: Some(seal(
+            SealedKind::RecoveryVk,
+            &vk_ep,
+            &aad_rk_wrap(&m.vault_id, &m.device_id),
+        )),
+        admin_rk_wrap: Some(seal(
+            SealedKind::RecoveryAdmin,
+            &admin,
+            &aad_rk_admin(&m.vault_id, &m.device_id),
+        )),
+        ..m
+    })
+    .unwrap();
+    drop(s0);
+    let mut f = Fixture {
+        a: f.a.lock().unlock(PW, keys()).unwrap(),
+        ..f
+    };
+    let s = sponsor(&mut f, &joiner_keys());
+    let w = Welcome::decode(&s.welcome).unwrap();
+    assert!(w.rpk.is_some() && w.fpk_sha256.is_none());
+    let mut forged = decoded(&s.welcome);
+    forged.push((int(11), bytes(32)));
+    let wf = Welcome::decode(&enc(forged)).unwrap();
+    let path = f.dir.path().join("forged.db");
+    let e = Vault::join_with_params(&path, &wf, PW, params(), joiner_keys(), &s.export.wire)
+        .unwrap_err();
+    assert!(matches!(e, Error::InvalidWelcome), "{e:?}");
+    let b = join(&f, &s, "b.db").unwrap();
+    assert_eq!(suites(b.path()), (0x01, 0x01, None));
+    // The old Kit recovers the joiner.
+    let path = b.path().to_owned();
+    drop(b);
+    LockedVault::open(&path)
+        .unwrap()
+        .recover(&old.kit_text(), "x", joiner_keys())
+        .unwrap();
 }

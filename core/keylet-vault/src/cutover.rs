@@ -209,6 +209,9 @@ impl UnlockedVault {
             genesis_id,
             genesis_dpk,
             q.kit().map(|(_, rpk)| rpk),
+            // ADR 0013 Phase 4b: pins the counting Kit's FPK, which the export's admin-signed
+            // `kit_set` carries; `Welcome::join_chain` checks they agree.
+            q.kit_fpk().map(|f| Sha256::digest(&f).into()),
             PwVerify {
                 salt_pw: m.salt_pw,
                 params: KdfParams {
@@ -276,12 +279,17 @@ impl UnlockedVault {
         // to it is suite 0x02.
         // `with_frodo` is false only for tests of the upgrade (a pre-Phase-4 Kit).
         let fpk = with_frodo.then(|| rk.frodo_public_key());
-        q.set_kit(
-            rpk.as_bytes(),
-            fpk.as_ref().map(|f| f.as_bytes()),
-            signer,
-            engine_ms(),
-        )?;
+        match &fpk {
+            Some(f) => q.set_kit(rpk.as_bytes(), f.as_bytes(), signer, engine_ms())?,
+            #[cfg(feature = "pre-phase4-kit")]
+            None => q.set_kit_pre_phase4(rpk.as_bytes(), signer, engine_ms())?,
+            #[cfg(not(feature = "pre-phase4-kit"))]
+            None => {
+                return Err(Error::Sync(keylet_sync::Error::Malformed(
+                    "kit without fpk",
+                )));
+            }
+        }
         let (vid, did) = (self.meta.vault_id, self.meta.device_id);
         let pt = kit_plain(&vkq, &q.chain_ring(&c));
         let row = QRecoveryRow {

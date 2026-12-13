@@ -470,3 +470,93 @@ fn join_rejects_an_export_ring_without_the_welcome_key() {
     ex.ring = ring;
     assert!(Engine::join(V, g.anchor(), keys(2), vk(), 1, &ex, T0 + 100).is_err());
 }
+
+/// ADR 0013 Phase 4b (review S4): key 13 carries the sponsor's Kit FPK (exactly 15 632 bytes),
+/// under the export's signature; anything else at key 13, or a key after it, is refused.
+#[test]
+fn the_export_carries_the_kit_fpk_at_key_13() {
+    use keylet_crypto::FRODO_PK_LEN;
+    let g = sponsor();
+    let fpk = vec![0x5a; FRODO_PK_LEN];
+    let wire = g.seal_export_kit(Some(&fpk)).unwrap().wire;
+    let (_, got) =
+        Engine::join_sealed_kit(V, g.anchor(), keys(2), vk(), 1, &wire, T0 + 100).unwrap();
+    assert_eq!(got, Some(fpk.clone()));
+    // The plain join still reads it (and ignores the FPK); an export without one gives None.
+    join(&g, &wire).unwrap();
+    let plain = g.seal_export().unwrap().wire;
+    let (_, none) =
+        Engine::join_sealed_kit(V, g.anchor(), keys(2), vk(), 1, &plain, T0 + 100).unwrap();
+    assert_eq!(none, None);
+    for n in [FRODO_PK_LEN - 1, FRODO_PK_LEN + 1] {
+        assert_eq!(
+            g.seal_export_kit(Some(&vec![1; n])).err(),
+            Some(Error::Malformed("export fpk"))
+        );
+    }
+    // Crafted bodies: wrong length or type at key 13, or an unknown key 14.
+    let c = Craft::of(&g, IDS[0], keys(1));
+    let with = |extra: Vec<(Value, Value)>| {
+        let Value::Map(mut m) = keylet_cbor::decode(&c.body()).unwrap() else {
+            panic!()
+        };
+        m.extend(extra);
+        c.seal_body(&keylet_cbor::encode(&Value::Map(m)))
+    };
+    let k = |n: i128| Value::Int(n);
+    assert_eq!(
+        join(&g, &with(vec![(k(13), Value::Bytes(fpk.clone()))]))
+            .map(|_| ())
+            .err(),
+        None
+    );
+    for bad in [
+        Value::Bytes(vec![1; FRODO_PK_LEN - 1]),
+        Value::Bytes(vec![1; FRODO_PK_LEN + 1]),
+        Value::Int(1),
+    ] {
+        assert_eq!(
+            join(&g, &with(vec![(k(13), bad)])).err(),
+            Some(Error::Malformed("export fpk"))
+        );
+    }
+    assert_eq!(
+        join(&g, &with(vec![(k(14), Value::Int(1))])).err(),
+        Some(Error::Malformed("map keys"))
+    );
+    assert_eq!(
+        join(
+            &g,
+            &with(vec![
+                (k(13), Value::Bytes(fpk.clone())),
+                (k(14), Value::Int(1))
+            ])
+        )
+        .err(),
+        Some(Error::Malformed("map keys"))
+    );
+    // Without the admin key (12), key 13 alone still parses (the anchor check comes after).
+    let mut c2 = Craft::of(&g, IDS[0], keys(1));
+    c2.anchor.admin_pk = None;
+    let Value::Map(mut m) = keylet_cbor::decode(&c2.body()).unwrap() else {
+        panic!()
+    };
+    m.push((k(13), Value::Bytes(fpk)));
+    let none = Anchor {
+        admin_pk: None,
+        ..g.anchor()
+    };
+    assert_eq!(
+        Engine::join_sealed(
+            V,
+            none,
+            keys(2),
+            vk(),
+            1,
+            &c2.seal_body(&keylet_cbor::encode(&Value::Map(m))),
+            T0
+        )
+        .err(),
+        Some(Error::NotAdded)
+    );
+}

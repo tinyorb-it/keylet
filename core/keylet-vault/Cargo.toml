@@ -10,7 +10,7 @@ description = "The vault data model"
 [features]
 # Lets tests make a chain Recovery Kit without FPK, as builds before ADR 0013 Phase 4 did, to
 # test the upgrade. Never a default feature; only this crate's own dev-dependency enables it.
-pre-phase4-kit = []
+pre-phase4-kit = ["keylet-sync/pre-phase4-kit"]
 
 [dependencies]
 keylet-crypto = { path = "../keylet-crypto" }

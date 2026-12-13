@@ -939,6 +939,21 @@ fn a_pre_phase4_chain_kit_is_upgraded_by_a_new_kit_everywhere() {
     for (d, old) in [&a, &b, &n].into_iter().zip(&old_seals) {
         assert_seals_gone(d, old);
     }
+    // Phase 4b, review S5: the downgrade. A member (with ASKq) writing a Kit without FPK now
+    // gets an error, the counting Kit stays the new one, and every seal stays suite 0x02.
+    let down = keylet_crypto::RecoveryKey::generate().unwrap();
+    assert!(b.v.q_commit_kit_pre_phase4(PW, &down).is_err());
+    rounds(&mut [&mut a, &mut b, &mut n], &mut s, 2);
+    for d in [&a, &b, &n] {
+        assert!(
+            recovery_seals(d)
+                .iter()
+                .all(|(su, r)| *su == 0x02 && *r == new_rpk),
+            "still suite 0x02 to the new Kit on {}",
+            d.n
+        );
+        assert!(!d.v.cutover_status(now()).needs_kit, "no nag on {}", d.n);
+    }
     // A device paired after the upgrade seals to the counting Kit (from its kit_set) at once.
     let mut m = pair_q(&mut a, dir.path(), 4);
     rounds(&mut [&mut a, &mut m], &mut s, 2);

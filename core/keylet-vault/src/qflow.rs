@@ -340,6 +340,8 @@ pub struct UnknownInviteesQuestion {
     pub chain_id: ChainId,
     /// The devices it invites that this device doesn't know.
     pub devices: Vec<UnknownInvitee>,
+    /// F6b: "Remove this device" is offered ([`UnlockedVault::q_remove_unknown_invitee`]).
+    pub can_remove: bool,
 }
 
 /// One device as the upgraded vault's Devices list shows it.
@@ -913,6 +915,7 @@ impl UnlockedVault {
         Some(UnknownInviteesQuestion {
             chain_id: c,
             devices,
+            can_remove: q.unknown_removal_offered(&self.engine, &c),
         })
     }
 
@@ -1141,7 +1144,7 @@ impl UnlockedVault {
             return Err(Error::SelfRemoval);
         }
         let now = engine_ms();
-        let (Some(q), Some(d)) = (self.q.as_mut(), self.qdev.as_ref()) else {
+        let (Some(q), Some(_)) = (self.q.as_ref(), self.qdev.as_ref()) else {
             return Err(Error::QKeysUnavailable);
         };
         let reg = q.cutover().reg(&c);
@@ -1152,26 +1155,141 @@ impl UnlockedVault {
         if !(reg.known.contains(&device) || frozen_known) || reg.cut.contains_key(&device) {
             return Err(Error::Sync(keylet_sync::Error::UnknownDevice));
         }
-        let joined = reg.claimed.contains_key(&device);
+        self.q_write_removal(&c, device, lost, old_admin.as_ref(), now)?;
+        self.q_dirty = true;
+        self.commit()
+    }
+
+    /// Writes the removal of `device` on chain `c` (this device's chain, ASKq open): a q
+    /// `device_remove` with the cutoff at its current seq, then key upkeep (QK6: the chain key
+    /// rotates). A device that never joined `c` is also removed on the old chain with the old
+    /// ASK, if the old registry knows it and hasn't removed it (it still obeys that, V4).
+    fn q_write_removal(
+        &mut self,
+        c: &ChainId,
+        device: DeviceId,
+        lost: bool,
+        old_admin: Option<&AdminKey>,
+        now: u64,
+    ) -> Result<(), Error> {
+        let (Some(q), Some(d)) = (self.q.as_mut(), self.qdev.as_ref()) else {
+            return Err(Error::QKeysUnavailable);
+        };
+        let joined = q.cutover().reg(c).claimed.contains_key(&device);
         let signer = d.signer(self.engine.device_keys());
         let body = QBody::Remove {
             target: device,
-            cutoff: q.cutover().vv(&c, &device),
-            origin: keylet_sync::qbody::RemoveOrigin::Chain(c),
+            cutoff: q.cutover().vv(c, &device),
+            origin: keylet_sync::qbody::RemoveOrigin::Chain(*c),
             lost,
         };
-        q.write(&c, &[body], &signer, now)?;
-        q.maintain_keys(&c, &signer, now)?;
+        q.write(c, &[body], &signer, now)?;
+        q.maintain_keys(c, &signer, now)?;
         if !joined
             && !self.q_only
             && self.engine.registry().is_known(&device)
             && self.engine.registry().cut(&device).is_none()
             && let Some(a) = old_admin
         {
-            self.engine.remove_device(device, lost, &a, now)?;
+            self.engine.remove_device(device, lost, a, now)?;
         }
+        Ok(())
+    }
+
+    /// ADR 0013 F6b: "Remove this device" on the "Unknown device in this upgrade" question
+    /// about `chain` ([`CutoverStatus::unknown_invitees`], when its `can_remove` is set). The
+    /// master password is checked first. A crossed device removes `device` on the chain it sits
+    /// on, as [`UnlockedVault::remove_device`] does (q `device_remove`, chain key rotation, and
+    /// the old-chain removal when the old registry knows it). A device that hasn't crossed has
+    /// no chain to remove it on: it joins `chain` first (as "Continue"), then removes it there.
+    /// Then the device settles as after a password entry: the removal is relayed into the other
+    /// chains it opened and the chain choice runs again (it may move, ask again, or need a
+    /// re-cut). Not a listed unknown device, or removal not offered: [`Error::UpgradeUnavailable`].
+    pub fn q_remove_unknown_invitee(
+        &mut self,
+        password: &str,
+        chain: &ChainId,
+        device: DeviceId,
+    ) -> Result<QEntryOutcome, Error> {
+        self.q_remove_unknown_invitee_at(password, chain, device, engine_ms())
+    }
+
+    /// [`Self::q_remove_unknown_invitee`] at `now`.
+    #[doc(hidden)]
+    pub fn q_remove_unknown_invitee_at(
+        &mut self,
+        password: &str,
+        chain: &ChainId,
+        device: DeviceId,
+        now: u64,
+    ) -> Result<QEntryOutcome, Error> {
+        let none = || Error::UpgradeUnavailable("no unknown device waits for an answer");
+        let mkey = self.check_password(password)?;
+        let old_admin = open_admin(&self.meta, &mkey).ok();
+        drop(mkey);
+        if device == self.meta.device_id {
+            return Err(Error::SelfRemoval);
+        }
+        let Some(q) = self.q.as_ref() else {
+            return Err(none());
+        };
+        match q.unknown_invitees_question(&self.engine) {
+            Some((c, ids)) if c == *chain && ids.contains(&device) => {}
+            _ => return Err(none()),
+        }
+        if !q.unknown_removal_offered(&self.engine, chain) {
+            return Err(Error::UpgradeUnavailable(
+                "this device can't remove that device before it joins the upgrade",
+            ));
+        }
+        let mut expired = Vec::new();
+        if !q.cutover().crossed() {
+            let (Some(q), Some(d)) = (self.q.as_mut(), self.qdev.as_ref()) else {
+                return Err(Error::QKeysUnavailable);
+            };
+            let signer = d.signer(self.engine.device_keys());
+            let rep = q
+                .answer_unknown_invitees(&self.engine, chain, true, &signer, now)
+                .map_err(|e| match e {
+                    keylet_sync::Error::Malformed(_) => none(),
+                    e => e.into(),
+                })?;
+            expired.extend(rep.expired);
+            let joined = q.cutover().current() == Some(*chain);
+            self.q_dirty = true;
+            if !joined {
+                self.commit()?;
+                return Err(Error::UpgradeUnavailable(
+                    "this device couldn't join the upgrade",
+                ));
+            }
+            self.q_seal_local()?;
+            self.q_refresh_items();
+        }
+        let c = self.q_admin_with(password)?;
+        self.q_write_removal(&c, device, false, old_admin.as_ref(), now)?;
+        let (Some(q), Some(d)) = (self.q.as_mut(), self.qdev.as_ref()) else {
+            return Err(Error::QKeysUnavailable);
+        };
+        let signer = d.signer(self.engine.device_keys());
+        let mut rep = keylet_sync::qsync::EntryReport::default();
+        q.settle(&self.engine, &signer, now, &mut rep)?;
+        expired.extend(rep.expired.iter().copied());
+        let out = QEntryOutcome {
+            joined: Vec::new(),
+            expired,
+            start_needed: matches!(rep.decision, Some(Decision::StartFromOld | Decision::Recut))
+                && self.q.as_ref().is_some_and(|q| q.cutover().crossed()),
+            confirm_needed: match rep.decision {
+                Some(Decision::Confirm(c)) => Some(c),
+                _ => None,
+            },
+        };
+        self.q_last_expired.extend(out.expired.iter().copied());
+        self.q_seal_local()?;
         self.q_dirty = true;
-        self.commit()
+        self.commit()?;
+        Ok(out)
     }
 
     /// Remove and wipe on the q-chain (step 3d), with the old ASK for devices that never joined.

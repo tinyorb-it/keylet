@@ -792,6 +792,25 @@ impl Cutover {
         Ok(())
     }
 
+    /// F6b: "Remove this device" is offered on the question about chain `c` (it
+    /// [`Self::needs_answer`]). A crossed device removes on the chain it sits on, so it must be
+    /// active there and not removed anywhere. A device that hasn't crossed has no q-chain to
+    /// remove on and its old registry doesn't know the device (else it wouldn't be unknown): it
+    /// is offered only when the question is a move to `c` ([`Decision::Move`] but for the
+    /// question), and the removal joins `c` first, then removes the device there.
+    pub fn removal_offered(&self, old: &OldView, c: &ChainId) -> bool {
+        if !self.needs_answer(old, c) {
+            return false;
+        }
+        match self.cur {
+            Some(cur) => {
+                self.reg(&cur).active.contains(&self.me)
+                    && !self.removed_anywhere().contains(&self.me)
+            }
+            None => self.choose_cu7(old) == Decision::Move(*c),
+        }
+    }
+
     /// F6: chains the owner refused to join.
     pub fn refused(&self) -> &BTreeSet<ChainId> {
         &self.refused

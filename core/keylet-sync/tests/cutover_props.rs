@@ -315,6 +315,8 @@ struct World {
     content_writes: Vec<ContentWrite>,
     /// 3f: the last abstract password value handed out.
     pw_counter: u32,
+    /// F6b: the owner's answer on the phantom: "Remove this device" (true) or "Don't join".
+    remove_phantom: bool,
 }
 
 fn cid(i: usize) -> ChainId {
@@ -367,6 +369,7 @@ impl World {
             rkey: BTreeMap::new(),
             content_writes: vec![],
             pw_counter: 0,
+            remove_phantom: false,
         }
     }
     fn now_ms(&self) -> u64 {
@@ -1232,8 +1235,9 @@ impl World {
                 }
                 Decision::Recut => self.recut(d),
                 Decision::Confirm(t) => {
-                    self.owner_answers(d, &old, t);
-                    continue;
+                    if self.owner_answers(d, &old, t) {
+                        continue;
+                    }
                 }
             }
             return;
@@ -1242,11 +1246,46 @@ impl World {
     }
 
     /// F6 ("Unknown device in this upgrade"): the owner of an honest device refuses a chain that
-    /// invites a device they don't own (the phantom, the forger's device, the accomplice) and
-    /// continues otherwise. The thief answers "Continue".
-    fn owner_answers(&mut self, d: Dev, old: &OldView, t: ChainId) {
+    /// invites the phantom and continues otherwise. The thief answers "Continue".
+    /// F6b: the forger's device 9 is unknown only to devices that crossed before its forged
+    /// old-chain add reached them; refusing there splits devices (P1). The owner of a crossed
+    /// device removes it instead ("Remove this device", [`Self::owner_removes`]); before
+    /// crossing the button isn't offered, and the owner leaves the question open. Returns false
+    /// when the question stays open.
+    fn owner_answers(&mut self, d: Dev, old: &OldView, t: ChainId) -> bool {
         let unknown = Self::set(&self.reps[&d].cut.unknown_invitees(old, &t));
         self.note("F6: the owner was asked about an unknown invitee");
+        if self.is_honest(d) && unknown.contains(&F) {
+            if self.reps[&d].cut.removal_offered(old, &t) {
+                return self.owner_removes(d, old, t, F);
+            }
+            self.note(
+                "F6b: removal not offered (start or re-cut before crossing): owner continued",
+            );
+            if self
+                .reps
+                .get_mut(&d)
+                .unwrap()
+                .cut
+                .answer(old, &t, true)
+                .is_err()
+            {
+                self.fail(format!(
+                    "F6: device {d} could not answer the question on {t:02x?}"
+                ));
+            }
+            return true;
+        }
+        // F6b: in half the cases the owner removes the phantom instead of refusing its chain;
+        // where removal isn't offered, the question stays open.
+        if self.is_honest(d) && unknown.contains(&PH) && self.remove_phantom {
+            if self.reps[&d].cut.removal_offered(old, &t) {
+                self.note("F6b: owner removed the phantom instead of refusing");
+                return self.owner_removes(d, old, t, PH);
+            }
+            self.note("F6b: phantom removal not offered: owner left the question open");
+            return false;
+        }
         let strange = [PH];
         let refuse = self.is_honest(d) && unknown.iter().any(|x| strange.contains(x));
         if refuse {
@@ -1272,6 +1311,48 @@ impl World {
                 "F6: device {d} could not answer the question on {t:02x?}"
             ));
         }
+        true
+    }
+
+    /// F6b "Remove this device" on the question about `t`, as
+    /// `UnlockedVault::q_remove_unknown_invitee` ([`Cutover::removal_offered`]): a device that
+    /// hasn't crossed joins `t` first (the answer "Continue", then the move). Then a q
+    /// `device_remove` on the chain it sits on (cutoff at the target's seq), the old-chain
+    /// removal too when its old registry knows the device and hasn't removed it, and key upkeep
+    /// (QK6 rotation); the caller re-evaluates.
+    fn owner_removes(&mut self, d: Dev, old: &OldView, t: ChainId, x: Dev) -> bool {
+        if !self.crossed(d) {
+            let rep = self.reps.get_mut(&d).unwrap();
+            if rep.cut.answer(old, &t, true).is_err() || rep.cut.choose(old) != Decision::Move(t) {
+                self.fail(format!(
+                    "F6b: device {d} could not join {t:02x?} to remove {x}"
+                ));
+                return false;
+            }
+            let c = self.by_id[&t];
+            self.enrol(d, c);
+            self.note("F6b: owner joined, then removed the forged device (before crossing)");
+        }
+        let c = self.cur(d).expect("crossed");
+        let cutoff = self.reps[&d].cut.vv(&cid(c), &id(x));
+        self.write_q(
+            d,
+            c,
+            QBody::Remove {
+                target: id(x),
+                cutoff,
+                origin: RemoveOrigin::Chain(cid(c)),
+                lost: false,
+            },
+        );
+        if old.keys.contains_key(&id(x)) && !old.removed.contains(&id(x)) {
+            self.write_old(d, OldOp::Remove(x));
+            self.note("F6b: owner removed the forged device (q-chain and old chain)");
+        } else {
+            self.note("F6b: owner removed the forged device (q-chain)");
+        }
+        self.maintain_keys(d);
+        true
     }
 
     // ---------- 3f: q password changes and Recovery (build note 3e-4) ----------
@@ -2697,6 +2778,9 @@ struct Case {
     n: u8,
     thief: bool,
     steps: Vec<Step>,
+    /// F6b: the owner removes the phantom instead of refusing its chain (half the cases; taken
+    /// from the length so the random stream is unchanged).
+    remove_phantom: bool,
 }
 
 fn gen_case(rng: &mut Rng) -> Case {
@@ -2733,11 +2817,17 @@ fn gen_case(rng: &mut Rng) -> Case {
             }
         });
     }
-    Case { n, thief, steps }
+    Case {
+        n,
+        thief,
+        steps,
+        remove_phantom: len.is_multiple_of(2),
+    }
 }
 
 fn run_case(c: &Case) -> World {
     let mut w = World::new(c.n, c.thief);
+    w.remove_phantom = c.remove_phantom;
     for s in &c.steps {
         w.run(s);
         if w.fail.is_some() {
@@ -2887,6 +2977,7 @@ fn p1_thief_chain_split_by_forged_removal() {
     let seed3 = Case {
         n: 4,
         thief: true,
+        remove_phantom: false,
         steps: vec![
             Step::Forge {
                 kind: 154,
@@ -2925,6 +3016,7 @@ fn p1_thief_chain_split_by_forged_removal() {
     let seed4 = Case {
         n: 5,
         thief: true,
+        remove_phantom: false,
         steps: vec![
             Step::Forge {
                 kind: 19,
@@ -2987,6 +3079,7 @@ fn p7_wipers_removed_or_left_out() {
     let c = Case {
         n: 4,
         thief: true,
+        remove_phantom: false,
         steps: vec![
             Step::Forge {
                 kind: 247,
@@ -3042,6 +3135,7 @@ fn p11_change_applied_before_its_authors_removal() {
     let c = Case {
         n: 4,
         thief: true,
+        remove_phantom: false,
         steps: vec![
             Step::Honest {
                 dev: 188,

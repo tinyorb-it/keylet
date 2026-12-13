@@ -632,6 +632,14 @@ impl QSync {
         Ok(rep)
     }
 
+    /// ADR 0013 F6b: "Remove this device" is offered on the question about chain `c`
+    /// ([`Cutover::removal_offered`]); before crossing also only while this device holds `c`'s
+    /// keys, since it joins `c` first and removes the device there.
+    pub fn unknown_removal_offered(&self, engine: &Engine, c: &ChainId) -> bool {
+        let old = engine.old_view();
+        self.cut.removal_offered(&old, c) && (self.cut.crossed() || self.has_keys(c))
+    }
+
     /// CU8/V7: writes every relay into every chain it holds the keys of.
     pub fn relay(
         &mut self,

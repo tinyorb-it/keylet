@@ -1312,3 +1312,97 @@ fn f6_devices_keyed_on_the_current_chain_are_known() {
     u.answer(&old, &r.chain_id, true).unwrap();
     assert_eq!(u.choose(&old), Decision::Move(r.chain_id));
 }
+
+/// F6b: the forged-device split of build note F6, closed by "Remove this device". 1 crossed onto
+/// its own chain before the forged old-chain add of 9 reached it; 2 saw the add first (9 is in
+/// its old view), so 1's chain fails 2's list check and 2's chain invites 9. Refusing at 1 splits
+/// them; 1 removes 9 on its chain instead. Then 1 moves to 2's chain (no unknown invitee left),
+/// and at 2 the removal explains 1's chain's omission of 9 (both chains pass, the later wins).
+#[test]
+fn f6b_removing_the_forged_device_closes_the_split() {
+    let old1 = old_view(&[1, 2]);
+    let old2 = old_view(&[1, 2, 9]);
+    let a = info(1, 1, &[2], NOW, &[]);
+    let b = info(2, 2, &[1, 9], NOW + 10, &[]);
+    // Device 1, crossed on a.
+    let mut c1 = opened(1, &[&a]);
+    c1.enrol(&old1, &a.chain_id, &dev(1).qkeys(), true);
+    c1.open(b.clone(), None, &Byte, NOW + 10).unwrap();
+    assert_eq!(c1.unknown_invitees(&old1, &b.chain_id), [id(9)].into());
+    assert_eq!(c1.choose(&old1), Decision::Confirm(b.chain_id));
+    assert!(c1.removal_offered(&old1, &b.chain_id));
+    assert!(
+        !c1.removal_offered(&old1, &a.chain_id),
+        "nothing asked there"
+    );
+    // Device 2 refuses a (9 is a candidate a leaves out) and sits on b.
+    let mut c2 = opened(2, &[&a, &b]);
+    assert_eq!(c2.level(&old2, &a.chain_id), 0);
+    assert_eq!(c2.choose(&old2), Decision::Move(b.chain_id));
+    c2.enrol(&old2, &b.chain_id, &dev(2).qkeys(), true);
+    // "Remove this device" at 1: a q device_remove on a (9 never wrote there: cutoff 0).
+    let r = remove(
+        1,
+        1,
+        9,
+        c1.vv(&a.chain_id, &id(9)),
+        RemoveOrigin::Chain(a.chain_id),
+    );
+    c1.insert(&a.chain_id, r.clone());
+    assert!(c1.unknown_invitees(&old1, &b.chain_id).is_empty());
+    assert!(
+        !c1.removal_offered(&old1, &b.chain_id),
+        "nothing to ask any more"
+    );
+    assert_eq!(c1.choose(&old1), Decision::Move(b.chain_id));
+    // The removal reaches 2 through a; 2 stays on b, and a no longer fails its list check.
+    c2.insert(&a.chain_id, r);
+    assert!(c2.removed_anywhere().contains(&id(9)));
+    assert_eq!(c2.level(&old2, &a.chain_id), 2);
+    assert_eq!(c2.choose(&old2), Decision::Stay);
+    // 1 moves and relays the removal into b, where 9 is then removed for every member.
+    c1.enrol(&old1, &b.chain_id, &dev(1).qkeys(), false);
+    let relays = c1.relays(&old1, &dev(1).qkeys());
+    assert!(relays.iter().any(|(x, bodies)| {
+        *x == b.chain_id
+            && bodies
+                .iter()
+                .any(|q| matches!(q, QBody::Remove { target, .. } if *target == id(9)))
+    }));
+}
+
+/// F6b: where "Remove this device" is offered. A crossed device removes on the chain it sits
+/// on, so only while it is active there. A device that hasn't crossed has nowhere to remove the
+/// device but the chain asked about: only when the question is a move there (it joins, then
+/// removes), not when it would start a chain from its old view.
+#[test]
+fn f6b_removal_is_offered_on_a_move_or_once_crossed() {
+    let old = old_view(&[1, 2, 3]);
+    // Uncrossed, the question is a move to r.
+    let r = info(7, 1, &[2, 3, 5], NOW + 10, &[]);
+    let u = opened(2, &[&r]);
+    assert_eq!(u.choose(&old), Decision::Confirm(r.chain_id));
+    assert!(u.removal_offered(&old, &r.chain_id));
+    // Uncrossed, the question comes before a start: t leaves 1 out (list check fails), so 2
+    // would start from its old view, and t's unknown invitee would be a candidate.
+    let t = info(8, 3, &[2, 5], NOW + 10, &[]);
+    let s = opened(2, &[&t]);
+    assert_eq!(s.level(&old, &t.chain_id), 0);
+    assert_eq!(s.choose(&old), Decision::Confirm(t.chain_id));
+    assert!(!s.removal_offered(&old, &t.chain_id));
+    // Crossed and active: offered for a re-cut question too (the F6 re-cut case).
+    let a = info(1, 1, &[2, 3], NOW, &[]);
+    let mut c = opened(2, &[&a]);
+    c.enrol(&old, &a.chain_id, &dev(2).qkeys(), false);
+    c.insert(&a.chain_id, enrol(2, 1));
+    let p = info(9, 3, &[2, 9], NOW + 10, &[]);
+    c.open(p.clone(), None, &Byte, NOW + 10).unwrap();
+    assert_eq!(c.choose(&old), Decision::Confirm(p.chain_id));
+    assert!(c.removal_offered(&old, &p.chain_id));
+    // Removed on its own chain: nowhere to write a removal.
+    c.insert(
+        &a.chain_id,
+        remove(1, 1, 2, 1, RemoveOrigin::Chain(a.chain_id)),
+    );
+    assert!(!c.removal_offered(&old, &p.chain_id));
+}

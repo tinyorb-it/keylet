@@ -35,6 +35,8 @@ export const TEXT = {
   unknownAction: "Review…",
   unknownContinue: "Continue",
   unknownDontJoin: "Don't join",
+  // F6b owner answer: mixed answers across devices can split them.
+  unknownSameAnswer: "Answer the same way on every device that asks. If one device chooses Don't join and another continues or removes the device, they can stop syncing with each other.",
   unknownJoined: "This device joined the upgrade.",
   unknownRefused: "This device didn't join that upgrade. If you don't recognise the device, change your master password and reset vault keys.",
   // F6b: remove an unknown device from the question (asks for the master password).

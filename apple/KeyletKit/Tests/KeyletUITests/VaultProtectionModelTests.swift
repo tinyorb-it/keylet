@@ -82,6 +82,7 @@ private let now = Date(timeIntervalSince1970: 1_800_000_000)
         #expect(VaultProtectionText.unknownAddedBy(d) == "Added by Mac")
         #expect(VaultProtectionText.unknownContinue == "Continue")
         #expect(VaultProtectionText.unknownDontJoin == "Don't join")
+        #expect(VaultProtectionText.unknownSameAnswer.hasPrefix("Answer the same way on every device"))
         #expect(p.unknownInvitees?.canRemove == false, "removal is offered only when the core says so")
     }
 

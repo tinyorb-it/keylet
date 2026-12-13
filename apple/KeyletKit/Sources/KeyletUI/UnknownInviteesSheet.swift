@@ -82,6 +82,10 @@ struct UnknownInviteesSheet: View {
                     }
                 }
             }
+            Text(VaultProtectionText.unknownSameAnswer)
+                .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("unknownInvitees.sameAnswer")
             if let error = model.errorMessage {
                 Text(error).keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletTokens.Colors.warn)
             }

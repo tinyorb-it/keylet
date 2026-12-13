@@ -262,6 +262,8 @@ public enum VaultProtectionText {
     public static let unknownAction = "Review…"
     public static let unknownContinue = "Continue"
     public static let unknownDontJoin = "Don't join"
+    /// F6b owner answer: mixed answers across devices can split them.
+    public static let unknownSameAnswer = "Answer the same way on every device that asks. If one device chooses Don't join and another continues or removes the device, they can stop syncing with each other."
     public static let unknownJoined = "This device joined the upgrade."
     public static let unknownRefused = "This device didn't join that upgrade. If you don't recognise the device, change your master password and reset vault keys."
     /// F6b: remove an unknown device from the question (asks for the master password).

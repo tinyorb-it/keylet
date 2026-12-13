@@ -389,6 +389,7 @@
             {#if canRemoveUnknown}<button class="secondary danger" type="button" style="align-self: flex-start; margin-top: 4px;" disabled={busy} onclick={() => askRemoveUnknown(d.deviceId)}>{TEXT.unknownRemove}</button>{/if}</li>
         {/each}
       </ul>
+      <p class="muted">{TEXT.unknownSameAnswer}</p>
       {#if error}<p class="notice" role="alert">{error}</p>{/if}
       <div class="confirm-actions">
         <button class="secondary" type="button" disabled={busy} onclick={() => answerUnknown(false)}>{TEXT.unknownDontJoin}</button>

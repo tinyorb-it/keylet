@@ -148,6 +148,7 @@ test("F6: an unknown invitee is asked about before joining, with Continue and Do
   assert.equal(unknownAddedBy(d), "Added by Old laptop");
   assert.equal(TEXT.unknownContinue, "Continue");
   assert.equal(TEXT.unknownDontJoin, "Don't join");
+  assert.ok(TEXT.unknownSameAnswer.startsWith("Answer the same way on every device"));
 });
 
 test("F6b: Remove this device on the question, then the password-change row as after any removal", () => {

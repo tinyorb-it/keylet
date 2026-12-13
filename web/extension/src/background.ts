@@ -4,7 +4,7 @@ import {
   Handshake, SessionError, b64u, beginHandshake, formatSas, loadStaticKey, openFrame, pairSas, randomBytes, sealFrame,
   unb64u,
 } from "./crypto.ts";
-import type { Session, StaticKey } from "./crypto.ts";
+import type { Open2Message, Session, StaticKey } from "./crypto.ts";
 import { PkError, createPasskeyBg } from "./passkey-bg.ts";
 import { createActiveSiteReporter, siteTitle } from "./activesite.ts";
 import type { Site } from "./activesite.ts";
@@ -403,7 +403,7 @@ function ensureSession(): Promise<Session> {
     }
     let s: Session;
     try {
-      s = await hs.finish(m as unknown as { t: "open2"; eph: string; conf: string });
+      s = await hs.finish(m as unknown as Open2Message);
     } catch (e) {
       dropConnection();
       throw new BgError(e instanceof SessionError ? "session" : "error");

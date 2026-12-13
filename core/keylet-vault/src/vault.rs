@@ -66,7 +66,8 @@ mod qflow;
 pub use generator::{GENERATOR_HISTORY_CAP, GeneratorEntry, GeneratorKind};
 pub use qflow::{
     AdminKeyWarning, ChainDevice, CutoverPhase, CutoverStatus, MemQKeyStore, QDevice,
-    QEntryOutcome, QKeySlot, QKeyStore, UpgradeBlock, UpgradePreview, device_record_q,
+    QEntryOutcome, QKeySlot, QKeyStore, UnknownInvitee, UnknownInviteesQuestion, UpgradeBlock,
+    UpgradePreview, device_record_q,
 };
 
 fn engine_ms() -> u64 {

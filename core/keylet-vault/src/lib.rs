@@ -37,7 +37,8 @@ pub use sync_round::{
 };
 pub use vault::{
     AdminKeyWarning, ChainDevice, CutoverPhase, CutoverStatus, MemQKeyStore, QDevice,
-    QEntryOutcome, QKeySlot, QKeyStore, UpgradeBlock, UpgradePreview, device_record_q,
+    QEntryOutcome, QKeySlot, QKeyStore, UnknownInvitee, UnknownInviteesQuestion, UpgradeBlock,
+    UpgradePreview, device_record_q,
 };
 pub use vault::{
     ChainSponsored, CollectionInfo, CreatedVault, ExportBundle, ExportItem, GENERATOR_HISTORY_CAP,

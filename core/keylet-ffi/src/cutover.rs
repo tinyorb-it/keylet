@@ -13,7 +13,8 @@ use keylet_vault::keylet_sync::DeviceRecord;
 use keylet_vault::keylet_sync::qsync::DeviceChain;
 use keylet_vault::{
     AdminKeyWarning, ChainDevice, CutoverPhase, CutoverStatus, DeviceMeta, DeviceStatus, QDevice,
-    QKeySlot, QKeyStore, UnlockedVault, UpgradeBlock, UpgradePreview, Vault,
+    QKeySlot, QKeyStore, UnknownInviteesQuestion, UnlockedVault, UpgradeBlock, UpgradePreview,
+    Vault,
 };
 use zeroize::Zeroizing;
 
@@ -85,7 +86,9 @@ impl QKeyStore for StoreAdapter {
     }
 
     fn store(&self, slot: QKeySlot, secret: &[u8; 32]) -> Result<(), keylet_vault::Error> {
-        self.0.store(slot.into(), secret.to_vec()).map_err(store_err)
+        self.0
+            .store(slot.into(), secret.to_vec())
+            .map_err(store_err)
     }
 }
 
@@ -114,13 +117,19 @@ impl PqKeyStore for MemoryPqKeyStore {
     }
 
     fn load(&self, slot: PqKeySlot) -> Result<Option<Vec<u8>>, KeyletError> {
-        let g = self.slots.lock().map_err(|_| internal("key store unavailable"))?;
+        let g = self
+            .slots
+            .lock()
+            .map_err(|_| internal("key store unavailable"))?;
         Ok(g.iter().find(|(s, _)| *s == slot).map(|(_, v)| v.to_vec()))
     }
 
     fn store(&self, slot: PqKeySlot, secret: Vec<u8>) -> Result<(), KeyletError> {
         let secret = Zeroizing::new(secret);
-        let mut g = self.slots.lock().map_err(|_| internal("key store unavailable"))?;
+        let mut g = self
+            .slots
+            .lock()
+            .map_err(|_| internal("key store unavailable"))?;
         if g.iter().any(|(s, _)| *s == slot) {
             return Err(KeyletError::InvalidInput {
                 message: "key slot already holds a seed".into(),
@@ -265,6 +274,46 @@ pub struct AdminKeyWarningRecord {
     pub added_by_them: Vec<AddedDeviceRecord>,
 }
 
+/// ADR 0013 F6: a device invited to the upgrade this device would join that this device doesn't
+/// know.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UnknownInviteeRecord {
+    pub device_id: Vec<u8>,
+    /// Its name, if known.
+    pub meta: Option<DeviceMetaRecord>,
+    /// The device that added (or invited) it.
+    pub added_by: Vec<u8>,
+    /// That device's name, if known.
+    pub added_by_meta: Option<DeviceMetaRecord>,
+}
+
+/// ADR 0013 F6: "Unknown device in this upgrade". Show the devices with "Continue" and "Don't
+/// join"; answer with `answer_unknown_invitees(chain_id, ...)`.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct UnknownInviteesRecord {
+    /// The chain this device would join (32 bytes).
+    pub chain_id: Vec<u8>,
+    pub devices: Vec<UnknownInviteeRecord>,
+}
+
+impl From<UnknownInviteesQuestion> for UnknownInviteesRecord {
+    fn from(q: UnknownInviteesQuestion) -> Self {
+        Self {
+            chain_id: q.chain_id.to_vec(),
+            devices: q
+                .devices
+                .into_iter()
+                .map(|d| UnknownInviteeRecord {
+                    device_id: d.id.to_vec(),
+                    meta: d.meta.map(Into::into),
+                    added_by: d.added_by.to_vec(),
+                    added_by_meta: d.added_by_meta.map(Into::into),
+                })
+                .collect(),
+        }
+    }
+}
+
 /// Everything the app shows about the upgrade, in one call.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct CutoverStatusRecord {
@@ -285,6 +334,9 @@ pub struct CutoverStatusRecord {
     /// the last password unlock: ask once for "the master password you used before" and call
     /// `open_invite_with_earlier_password`.
     pub earlier_password_invites: Vec<Vec<u8>>,
+    /// ADR 0013 F6: the upgrade this device would join invites devices it doesn't know: show
+    /// "Unknown device in this upgrade" and call `answer_unknown_invitees`.
+    pub unknown_invitees: Option<UnknownInviteesRecord>,
     /// "Make a new Recovery Kit" (V6): the chain has none yet.
     pub needs_new_recovery_kit: bool,
     pub admin_key_warning: Option<AdminKeyWarningRecord>,
@@ -302,7 +354,9 @@ pub enum DeviceChainRecord {
     /// On this device's chain.
     Here,
     /// "On another chain": seen on a chain this device can't open.
-    Elsewhere { chain_id: Vec<u8> },
+    Elsewhere {
+        chain_id: Vec<u8>,
+    },
     Unknown,
 }
 
@@ -403,6 +457,7 @@ fn status_of(v: &UnlockedVault, now_ms: u64) -> CutoverStatusRecord {
             .into_iter()
             .map(|c| c.to_vec())
             .collect(),
+        unknown_invitees: s.unknown_invitees.map(Into::into),
         needs_new_recovery_kit: s.needs_kit,
         admin_key_warning: s.admin_key_warning.map(|w| warning_record(w, &names)),
         has_admin_key: s.has_admin_key,
@@ -536,11 +591,37 @@ impl KeyletVault {
     ) -> Result<(), KeyletError> {
         let password = Zeroizing::new(password);
         let earlier = Zeroizing::new(earlier_password);
-        let c: [u8; 32] = chain_id.as_slice().try_into().map_err(|_| KeyletError::InvalidInput {
-            message: "chain id must be 32 bytes".into(),
-        })?;
+        let c: [u8; 32] =
+            chain_id
+                .as_slice()
+                .try_into()
+                .map_err(|_| KeyletError::InvalidInput {
+                    message: "chain id must be 32 bytes".into(),
+                })?;
         self.with_unlocked(|v| {
             v.q_open_invite_with_earlier_password(&c, &password, &earlier)?;
+            Ok(())
+        })
+    }
+
+    /// ADR 0013 F6: the owner's answer to "Unknown device in this upgrade" (`cutover_status`'s
+    /// `unknown_invitees`). `join` true ("Continue") joins that upgrade; false ("Don't join")
+    /// refuses it for good on this device. No password needed. A chain that isn't asked about:
+    /// `InvalidInput`. Run a sync round afterwards.
+    pub fn answer_unknown_invitees(
+        &self,
+        chain_id: Vec<u8>,
+        join: bool,
+    ) -> Result<(), KeyletError> {
+        let c: [u8; 32] =
+            chain_id
+                .as_slice()
+                .try_into()
+                .map_err(|_| KeyletError::InvalidInput {
+                    message: "chain id must be 32 bytes".into(),
+                })?;
+        self.with_unlocked(|v| {
+            v.q_answer_unknown_invitees(&c, join)?;
             Ok(())
         })
     }
@@ -710,7 +791,10 @@ mod tests {
             .unwrap();
         assert_eq!(chain.len(), 32);
 
-        assert_eq!(a.cutover_status().unwrap().phase, CutoverPhaseRecord::Upgraded);
+        assert_eq!(
+            a.cutover_status().unwrap().phase,
+            CutoverPhaseRecord::Upgraded
+        );
 
         // Relock; the password unlock reopens the chain keys (the store is kept on the handle).
         a.lock().unwrap();
@@ -744,13 +828,20 @@ mod tests {
             platform: "iOS".into(),
             model: "iPhone16,1".into(),
         };
-        let rec =
-            joiner_record_pq(jkeys.clone(), KdfClass::Constrained, Some(meta), jstore.clone())
-                .unwrap();
+        let rec = joiner_record_pq(
+            jkeys.clone(),
+            KdfClass::Constrained,
+            Some(meta),
+            jstore.clone(),
+        )
+        .unwrap();
         let bundle = a.sponsor(PW.into(), rec).unwrap();
         let jdir = tempfile::tempdir().unwrap();
         let b = KeyletVault::join_with_key_store(
-            jdir.path().join("b.keyletdb").to_string_lossy().into_owned(),
+            jdir.path()
+                .join("b.keyletdb")
+                .to_string_lossy()
+                .into_owned(),
             bundle.welcome,
             PW.into(),
             KdfClass::Constrained,
@@ -762,7 +853,11 @@ mod tests {
         let sb = b.cutover_status().unwrap();
         assert_eq!(sb.phase, CutoverPhaseRecord::Upgraded, "{sb:?}");
         assert_eq!(sb.chain_id.as_deref(), Some(chain.as_slice()));
-        assert_eq!(b.list().unwrap().len(), 2, "the q-only vault has the content");
+        assert_eq!(
+            b.list().unwrap().len(),
+            2,
+            "the q-only vault has the content"
+        );
 
         // A sees the new device with its name, added by A.
         let devs = a.chain_devices().unwrap();
@@ -775,11 +870,19 @@ mod tests {
 
         // The q-only vault reopens from disk with its key store.
         drop(b);
-        let b = KeyletVault::open(jdir.path().join("b.keyletdb").to_string_lossy().into_owned())
-            .unwrap();
+        let b = KeyletVault::open(
+            jdir.path()
+                .join("b.keyletdb")
+                .to_string_lossy()
+                .into_owned(),
+        )
+        .unwrap();
         b.set_key_store(jstore).unwrap();
         b.unlock(PW.into(), jkeys).unwrap();
-        assert_eq!(b.cutover_status().unwrap().phase, CutoverPhaseRecord::Upgraded);
+        assert_eq!(
+            b.cutover_status().unwrap().phase,
+            CutoverPhaseRecord::Upgraded
+        );
         assert_eq!(b.list().unwrap().len(), 2);
     }
 
@@ -787,8 +890,8 @@ mod tests {
     fn a_file_store_never_makes_keys_and_gives_a_classic_record() {
         let file = MemoryPqKeyStore::new(false);
         let keys = generate_device_keys().unwrap();
-        let rec = joiner_record_pq(keys.clone(), KdfClass::Constrained, None, file.clone())
-            .unwrap();
+        let rec =
+            joiner_record_pq(keys.clone(), KdfClass::Constrained, None, file.clone()).unwrap();
         let classic = DeviceRecord::decode(&rec).unwrap();
         assert!(classic.ext.keys.is_empty());
         assert!(file.load(PqKeySlot::MlDsaSeed).unwrap().is_none());

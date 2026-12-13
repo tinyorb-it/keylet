@@ -567,9 +567,24 @@ impl QSync {
                 keys.push((c, o));
             }
         }
+        self.settle(engine, signer, now_ms, &mut rep)?;
+        Ok((rep, keys))
+    }
+
+    /// The part of a password entry after the invites: V9 removals, the CU7 decision (a move is
+    /// made here; [`Decision::Confirm`] waits for the owner), relays and key upkeep. Needs no
+    /// password: it also runs after the owner's F6 answer ([`QSync::answer_unknown_invitees`]).
+    pub fn settle(
+        &mut self,
+        engine: &Engine,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+        rep: &mut EntryReport,
+    ) -> Result<(), Error> {
         let old = engine.old_view();
-        rep.expired = self.remove_expired(signer, now_ms)?;
-        rep.written += rep.expired.len();
+        let expired = self.remove_expired(signer, now_ms)?;
+        rep.written += expired.len();
+        rep.expired.extend(expired);
         let d = self.cut.choose(&old);
         rep.decision = Some(d);
         if let Decision::Move(c) = d
@@ -581,7 +596,40 @@ impl QSync {
         }
         rep.written += self.relay(&old, signer, now_ms)?;
         rep.written += self.maintain_all_keys(signer, now_ms)?;
-        Ok((rep, keys))
+        Ok(())
+    }
+
+    /// ADR 0013 F6: the chain whose unknown invitees wait for the owner, with them (the
+    /// "Unknown device in this upgrade" question), if any.
+    pub fn unknown_invitees_question(&self, engine: &Engine) -> Option<(ChainId, Vec<DeviceId>)> {
+        let old = engine.old_view();
+        match self.cut.choose(&old) {
+            Decision::Confirm(c) => {
+                Some((c, self.cut.unknown_invitees(&old, &c).into_iter().collect()))
+            }
+            _ => None,
+        }
+    }
+
+    /// ADR 0013 F6: the owner's answer on chain `c` (it must be the chain
+    /// [`QSync::unknown_invitees_question`] asks about): `accept` continues, `false` is "Don't
+    /// join". The answer is kept; then the device settles as after a password entry.
+    pub fn answer_unknown_invitees(
+        &mut self,
+        engine: &Engine,
+        c: &ChainId,
+        accept: bool,
+        signer: &QSigner<'_>,
+        now_ms: u64,
+    ) -> Result<EntryReport, Error> {
+        if self.unknown_invitees_question(engine).map(|(q, _)| q) != Some(*c) {
+            return Err(Error::Malformed("no question on this chain"));
+        }
+        let old = engine.old_view();
+        self.cut.answer(&old, c, accept)?;
+        let mut rep = EntryReport::default();
+        self.settle(engine, signer, now_ms, &mut rep)?;
+        Ok(rep)
     }
 
     /// CU8/V7: writes every relay into every chain it holds the keys of.
@@ -2771,7 +2819,7 @@ impl QSync {
                 ),
             ]));
         }
-        let v = Value::Array(vec![
+        let mut v = vec![
             int(STATE_VERSION),
             Value::Array(p.current.iter().map(|c| bytes(c)).collect()),
             Value::Array(p.frozen.iter().map(view_value).collect()),
@@ -2843,8 +2891,13 @@ impl QSync {
                         .collect(),
                 ),
             ]),
-        ]);
-        Zeroizing::new(keylet_cbor::encode(&v))
+        ];
+        // F6 answers, only once there are any (state without them keeps its old shape).
+        if !p.accepted.is_empty() || !p.refused.is_empty() {
+            let chains = |s: &BTreeSet<ChainId>| Value::Array(s.iter().map(|c| bytes(c)).collect());
+            v.push(Value::Array(vec![chains(&p.accepted), chains(&p.refused)]));
+        }
+        Zeroizing::new(keylet_cbor::encode(&Value::Array(v)))
     }
 
     /// Rebuilds the state from [`QSync::encode`]: every genesis re-verified, every record
@@ -2854,9 +2907,10 @@ impl QSync {
         let bad = || Error::Malformed("cutover state");
         let v = keylet_cbor::decode(b)?;
         let all = codec::items(&v)?;
-        let (fixed, control) = match all.len() {
-            11 => (&all[..11], None),
-            12 => (&all[..11], Some(&all[11])),
+        let (fixed, control, answers) = match all.len() {
+            11 => (&all[..11], None, None),
+            12 => (&all[..11], Some(&all[11]), None),
+            13 => (&all[..11], Some(&all[11]), Some(&all[12])),
             _ => return Err(bad()),
         };
         let [
@@ -2884,7 +2938,20 @@ impl QSync {
             current: opt(cur)?.map(codec::array::<32>).transpose()?,
             frozen: opt(frozen)?.map(view_from).transpose()?,
             old_taint: opt(taint)?.map(id_set).transpose()?,
+            accepted: BTreeSet::new(),
+            refused: BTreeSet::new(),
         };
+        let mut parts = parts;
+        if let Some(a) = answers {
+            let chain_set = |v: &Value| -> Result<BTreeSet<ChainId>, Error> {
+                codec::items(v)?.iter().map(codec::array::<32>).collect()
+            };
+            let [acc, refd] = codec::items(a)? else {
+                return Err(bad());
+            };
+            parts.accepted = chain_set(acc)?;
+            parts.refused = chain_set(refd)?;
+        }
         let mut q = Self::new(vault_id, me);
         q.cut = Cutover::restore(me, parts);
         q.clock = Clock::resume(Hlc(codec::int(clock)?));
@@ -3301,7 +3368,7 @@ impl QSync {
         match self.cut.choose(old) {
             Decision::Recut | Decision::StartFromOld => true,
             Decision::Move(m) => self.cut.level(old, &c) == 0 && !self.has_keys(&m),
-            Decision::Stay => false,
+            Decision::Stay | Decision::Confirm(_) => false,
         }
     }
 

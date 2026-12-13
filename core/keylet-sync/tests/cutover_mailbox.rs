@@ -14,6 +14,7 @@ use keylet_crypto::{
 use keylet_sync::cutover::Decision;
 use keylet_sync::mailbox::{decode_download_body, encode_ack_body, open_segment};
 use keylet_sync::qchain::{ChainId, QKeys};
+use keylet_sync::qreg::InviteeKeys;
 use keylet_sync::qsync::{ARCHIVE_KEEP_MS, DeviceChain, JOIN_WINDOW_MS, QSigner, QSync};
 use keylet_sync::{DeviceRecord, Download, Engine, Error, KeyId, PlannedUpload, WipeStatus};
 use std::collections::{BTreeMap, BTreeSet};
@@ -128,6 +129,54 @@ impl Dev {
 
     fn current(&self) -> Option<ChainId> {
         self.q.cutover().current()
+    }
+
+    /// The thief's "Upgrade vault protection" (a member nobody removed, F6): its plan also
+    /// invites a phantom device under keys it chose.
+    fn start_with_phantom(&mut self, phantom: u8, now: u64) -> ChainId {
+        let signer = QSigner {
+            keys: &self.keys,
+            pq: &self.pq,
+            qkeys: &self.qkeys,
+            qdk: &XWingKeyPair::from_seed(&[self.n.wrapping_add(200); 32]),
+        };
+        let old = self.e.old_view();
+        let mut plan = self
+            .q
+            .cutover()
+            .plan_from_old(&old, QSync::nonce().unwrap());
+        plan.invitees.insert(
+            id(phantom),
+            InviteeKeys {
+                dpk: keys(phantom).dpk(),
+                dkpk: keys(phantom).dkpk().as_bytes().to_vec(),
+            },
+        );
+        let (c, _, _) = self
+            .q
+            .start(
+                &self.e,
+                plan,
+                PW,
+                KdfClass::Constrained.params(),
+                &signer,
+                now,
+            )
+            .unwrap();
+        c
+    }
+
+    /// The owner's answer to "Unknown device in this upgrade".
+    fn answer(&mut self, c: &ChainId, join: bool, now: u64) -> keylet_sync::qsync::EntryReport {
+        let signer = QSigner {
+            keys: &self.keys,
+            pq: &self.pq,
+            qkeys: &self.qkeys,
+            qdk: &XWingKeyPair::from_seed(&[self.n.wrapping_add(200); 32]),
+        };
+        self.q
+            .answer_unknown_invitees(&self.e, c, join, &signer, now)
+            .unwrap()
     }
 
     fn live(&self) -> BTreeSet<ItemId> {
@@ -714,7 +763,8 @@ fn bt15_an_unpatched_build_ignores_invites_and_q_segments() {
     assert_eq!(old.version_vector(), &before_vv);
     assert_eq!(old.state_bytes(), before_items);
     // It still reads and writes the old chain: its own write reaches an uncrossed peer.
-    old.put(item(77), vec![(1, Value::Int(77))], T0 + 410).unwrap();
+    old.put(item(77), vec![(1, Value::Int(77))], T0 + 410)
+        .unwrap();
     common::mbserver::round(&mut old, &mut s, T0 + 420);
     // The author keeps it pending (it never enrols).
     rounds(&mut devs, &mut s, 2, T0 + 500);
@@ -728,4 +778,104 @@ fn bt15_an_unpatched_build_ignores_invites_and_q_segments() {
     assert_eq!(devs[0].current(), Some(c));
     // An uncrossed peer (device 4, no password typed yet) still gets the old device's write.
     assert!(devs[3].e.item(&item(77)).is_some());
+}
+
+/// ADR 0013 F6: a member nobody removed (the thief, 4) starts an upgrade that also invites a
+/// phantom device (6) under keys it chose, after an honest one (1's). A device that opens both
+/// doesn't cross silently: the phantom makes 1's chain fail the list check, the thief's chain is
+/// the best, and the device asks first ("Unknown device in this upgrade"). "Don't join" refuses
+/// the thief's chain for good (kept in the state): its list adds no unknown device, it is out,
+/// and the device joins the honest chain. "Continue" joins the thief's chain (the insider limit,
+/// the owner's call). Devices the old chain knows never make a question.
+#[test]
+fn f6_unknown_invitee_asks_before_joining_and_dont_join_is_kept() {
+    let mut s = Server::default();
+    let mut g = group();
+    rounds(&mut g, &mut s, 2, T0 + 200);
+    let t1 = T0 + DAY;
+    let h = g[0].start(t1);
+    let t = g[3].start_with_phantom(6, t1 + 5);
+    rounds(&mut g, &mut s, 3, t1 + 10);
+
+    // 2 enters its password: both invites open, nothing is joined, the owner is asked.
+    let r = g[1].entry(t1 + 20);
+    assert_eq!(r.opened.len(), 2);
+    assert_eq!(r.decision, Some(Decision::Confirm(t)));
+    assert_eq!(g[1].current(), None, "no silent crossing");
+    assert_eq!(
+        g[1].q.unknown_invitees_question(&g[1].e),
+        Some((t, vec![id(6)])),
+        "only the phantom is unknown (5 never ran but the old chain knows it)"
+    );
+    assert_eq!(
+        g[1].q.cutover().unknown_invitees(&g[1].e.old_view(), &h),
+        BTreeSet::new(),
+        "the honest chain has no unknown invitee"
+    );
+    // Only the chain asked about can be answered.
+    let before = g[1].q.encode();
+    {
+        let d = &mut g[1];
+        let signer = QSigner {
+            keys: &d.keys,
+            pq: &d.pq,
+            qkeys: &d.qkeys,
+            qdk: &XWingKeyPair::from_seed(&[d.n.wrapping_add(200); 32]),
+        };
+        assert!(
+            d.q.answer_unknown_invitees(&d.e, &h, false, &signer, t1 + 21)
+                .is_err()
+        );
+    }
+    assert_eq!(
+        *g[1].q.encode(),
+        *before,
+        "a refused answer changes nothing"
+    );
+
+    // "Don't join": the thief's chain is out, the phantom is no candidate, 2 joins 1's chain.
+    let r = g[1].answer(&t, false, t1 + 22);
+    assert_eq!(r.decision, Some(Decision::Move(h)));
+    assert_eq!(g[1].current(), Some(h));
+    let old = g[1].e.old_view();
+    let cut = g[1].q.cutover();
+    assert!(cut.refused().contains(&t));
+    assert_eq!(cut.level(&old, &t), 0);
+    assert!(!cut.candidates(&old).contains(&id(6)));
+    assert_eq!(
+        cut.invite_keys(&old, &id(6)),
+        None,
+        "V1 takes no keys from it"
+    );
+    assert_eq!(g[1].q.unknown_invitees_question(&g[1].e), None);
+    // The answer survives a restart, and the next password entry asks nothing.
+    let back = QSync::decode(V, id(2), &g[1].q.encode()).unwrap();
+    assert_eq!(back.cutover().parts(), g[1].q.cutover().parts());
+    assert!(back.cutover().refused().contains(&t));
+    let r = g[1].entry(t1 + 30);
+    assert_eq!(r.decision, Some(Decision::Stay));
+    // Nothing is relayed into the refused chain (2 never enrols there).
+    rounds(&mut g, &mut s, 3, t1 + 40);
+    for d in &g {
+        if let Some(ch) = d.q.cutover().chain(&t) {
+            assert!(
+                !ch.records().values().any(|r| r.author == id(2)),
+                "2 wrote nothing on the refused chain (seen by {})",
+                d.n
+            );
+        }
+    }
+
+    // 3 answers "Continue": it joins the thief's chain (the owner accepted the device).
+    let r = g[2].entry(t1 + 50);
+    assert_eq!(r.decision, Some(Decision::Confirm(t)));
+    let r = g[2].answer(&t, true, t1 + 51);
+    assert_eq!(r.decision, Some(Decision::Move(t)));
+    assert_eq!(g[2].current(), Some(t));
+    assert_eq!(g[2].q.unknown_invitees_question(&g[2].e), None);
+
+    // 1 (crossed, on its own chain) is asked too before it moves.
+    let r = g[0].entry(t1 + 60);
+    assert_eq!(r.decision, Some(Decision::Confirm(t)));
+    assert_eq!(g[0].current(), Some(h), "it stays until the owner answers");
 }

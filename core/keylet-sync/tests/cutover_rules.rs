@@ -1152,7 +1152,10 @@ fn f3_phantom_invitee_of_a_removed_authors_chain_is_ignored() {
     c.enrol(&old, &a.chain_id, &dev(2).qkeys(), false);
     c.insert(&a.chain_id, enrol(2, 1));
     // 1 removes the thief 3 with cutoff 0.
-    c.insert(&a.chain_id, remove(1, 1, 3, 0, RemoveOrigin::Chain(a.chain_id)));
+    c.insert(
+        &a.chain_id,
+        remove(1, 1, 3, 0, RemoveOrigin::Chain(a.chain_id)),
+    );
     assert_eq!(c.choose(&old), Decision::Stay);
     let before = c.level(&old, &a.chain_id);
     // The removed thief's chain: invites 2 and a phantom 9.
@@ -1163,7 +1166,11 @@ fn f3_phantom_invitee_of_a_removed_authors_chain_is_ignored() {
         !c.candidates(&old).contains(&id(9)),
         "a removed author's list makes no candidate"
     );
-    assert_eq!(c.level(&old, &a.chain_id), before, "the honest chain passes CU6");
+    assert_eq!(
+        c.level(&old, &a.chain_id),
+        before,
+        "the honest chain passes CU6"
+    );
     assert_eq!(c.choose(&old), Decision::Stay, "no re-cut is forced");
     assert_eq!(
         c.invite_keys(&old, &id(9)),
@@ -1179,7 +1186,10 @@ fn f3_phantom_invitee_of_a_removed_authors_chain_is_ignored() {
     c2.insert(&a.chain_id, enrol(2, 1));
     c2.open(t.clone(), None, &Byte, NOW + 10).unwrap();
     assert!(c2.candidates(&old).contains(&id(9)));
-    assert_eq!(c2.invite_keys(&old, &id(9)).unwrap().dkpk, dev(9).row().dkpk);
+    assert_eq!(
+        c2.invite_keys(&old, &id(9)).unwrap().dkpk,
+        dev(9).row().dkpk
+    );
 }
 
 /// O2 before crossing: a device that hasn't crossed lives on its old view; a thief removed there
@@ -1219,7 +1229,86 @@ fn o2_a_removed_authors_list_still_vouches_for_known_members() {
     let c = opened(2, &[&a, &t]);
     let cand = c.candidates(&old);
     assert!(cand.contains(&id(3)), "known to the old view, listed by 1");
-    assert!(!cand.contains(&id(9)), "a phantom is never added by a removed author's list");
-    assert!(!c.list_ok(&old, &t.chain_id), "the thief's chain must explain leaving 3 out");
+    assert!(
+        !cand.contains(&id(9)),
+        "a phantom is never added by a removed author's list"
+    );
+    assert!(
+        !c.list_ok(&old, &t.chain_id),
+        "the thief's chain must explain leaving 3 out"
+    );
     assert_eq!(c.level(&old, &t.chain_id), 0);
+}
+
+/// F6, crossed: a device on an honest chain opens a chain by a member nobody removed that also
+/// invites a phantom (9) and leaves a member out. The phantom makes its own chain fail CU6 and
+/// the other chain is out too, so CU7 would re-cut (and invite the phantom): the owner is asked
+/// first. "Don't join" puts everything back: no candidate, no keys, no re-cut.
+#[test]
+fn f6_a_recut_waits_for_the_answer_and_dont_join_restores_the_chain() {
+    let old = old_view(&[1, 2, 3]);
+    let a = info(1, 1, &[2, 3], NOW, &[]);
+    let mut c = opened(2, &[&a]);
+    c.enrol(&old, &a.chain_id, &dev(2).qkeys(), false);
+    c.insert(&a.chain_id, enrol(2, 1));
+    assert_eq!(c.choose(&old), Decision::Stay);
+    let t = info(9, 3, &[2, 9], NOW + 10, &[]);
+    c.open(t.clone(), None, &Byte, NOW + 10).unwrap();
+    assert_eq!(
+        c.level(&old, &a.chain_id),
+        0,
+        "the phantom counts as a candidate"
+    );
+    assert_eq!(c.unknown_invitees(&old, &t.chain_id), [id(9)].into());
+    assert_eq!(
+        c.choose(&old),
+        Decision::Confirm(t.chain_id),
+        "no silent re-cut"
+    );
+    assert!(
+        c.answer(&old, &a.chain_id, false).is_err(),
+        "nothing asked there"
+    );
+    c.answer(&old, &t.chain_id, false).unwrap();
+    assert!(c.answer(&old, &t.chain_id, true).is_err(), "answered once");
+    assert!(!c.candidates(&old).contains(&id(9)));
+    assert_eq!(c.level(&old, &t.chain_id), 0);
+    assert_eq!(c.level(&old, &a.chain_id), 2);
+    assert_eq!(c.choose(&old), Decision::Stay);
+    assert_eq!(c.invite_keys(&old, &id(9)), None);
+    let plan = c.plan_recut(&old, [2; 32]).unwrap();
+    assert!(!plan.invitees.contains_key(&id(9)) && !plan.unsealable.contains(&id(9)));
+    // Nothing is relayed into the refused chain.
+    assert!(
+        c.relays(&old, &dev(2).qkeys())
+            .iter()
+            .all(|(x, _)| *x != t.chain_id)
+    );
+    // The answer is part of the persisted state.
+    let back = Cutover::restore(id(2), c.parts());
+    assert!(back.refused().contains(&t.chain_id));
+}
+
+/// F6: "known" is the old view plus devices keyed on the chain the device sits on (or on a
+/// chain the owner confirmed), never the chain asked about. 5 joined the honest chain without
+/// being in 2's old view: a later chain inviting it asks nothing; before 5 enrolled, it would.
+#[test]
+fn f6_devices_keyed_on_the_current_chain_are_known() {
+    let old = old_view(&[1, 2]);
+    let a = info(1, 1, &[2, 5], NOW, &[]);
+    let r = info(7, 1, &[2, 5], NOW + 10, &[]);
+    let mut c = opened(2, &[&a]);
+    c.enrol(&old, &a.chain_id, &dev(2).qkeys(), false);
+    c.insert(&a.chain_id, enrol(2, 1));
+    c.open(r.clone(), None, &Byte, NOW + 10).unwrap();
+    assert_eq!(c.unknown_invitees(&old, &r.chain_id), [id(5)].into());
+    assert_eq!(c.choose(&old), Decision::Confirm(r.chain_id));
+    c.insert(&a.chain_id, enrol(5, 1));
+    assert!(c.unknown_invitees(&old, &r.chain_id).is_empty());
+    assert_eq!(c.choose(&old), Decision::Move(r.chain_id));
+    // An uncrossed device: only its old view counts; "Continue" makes the chain's invitees known.
+    let mut u = opened(2, &[&r]);
+    assert_eq!(u.choose(&old), Decision::Confirm(r.chain_id));
+    u.answer(&old, &r.chain_id, true).unwrap();
+    assert_eq!(u.choose(&old), Decision::Move(r.chain_id));
 }

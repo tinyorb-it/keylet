@@ -315,9 +315,11 @@ pub fn seal_to2(
     plaintext: &[u8],
     ctx_aad: &[u8],
 ) -> Result<Vec<u8>, Error> {
-    let mut mu = crate::random_bytes::<FRODO_MU_LEN>()?;
+    // `mu` is the Frodo message (with ct_f and FPK it gives ss_f): wiped on every path,
+    // including a failed salt draw (Phase 4 security review S2).
+    let mu = Zeroizing::new(crate::random_bytes::<FRODO_MU_LEN>()?);
     let salt = crate::random_bytes::<FRODO_SALT_LEN>()?;
-    let r = seal_to2_inner(kind, fpk, ctx_aad, &mu, &salt, |mode, aad| {
+    seal_to2_inner(kind, fpk, ctx_aad, &mu, &salt, |mode, aad| {
         single_shot_seal::<ChaCha20Poly1305, HkdfSha256, XWing>(
             mode,
             &pk.key,
@@ -327,9 +329,7 @@ pub fn seal_to2(
         )
         .map(|(e, c)| (e.to_bytes().to_vec(), c))
         .map_err(|_| Error::Encrypt)
-    });
-    mu.zeroize();
-    r
+    })
 }
 
 /// Deterministic suite-0x02 seal for the vectors: fixed `mu`, `salt` and X-Wing randomness.

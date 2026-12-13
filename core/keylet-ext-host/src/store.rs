@@ -5,7 +5,19 @@ use data_encoding::BASE64URL_NOPAD;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, MutexGuard};
 use zeroize::Zeroizing;
+
+/// Serialises every read-modify-write of `ext-paired.json` in this process. Pairing (`add`),
+/// Settings (`remove`) and the v2 pin (`pin_v2`, on a connection task) run on different threads;
+/// without it a stale read could write a removed pairing back (ADR 0013 Phase 5 review, S1).
+static LIST_LOCK: Mutex<()> = Mutex::new(());
+
+fn list_lock() -> MutexGuard<'static, ()> {
+    LIST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
 
 /// A browser the owner approved in the pairing dialog. The JSON keys match the Swift app's file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -111,6 +123,7 @@ impl ExtStore {
     /// pairing exists and was not pinned; a removed pairing stays removed.
     pub fn pin_v2(&self, pub_key: &[u8]) -> Result<(), StoreError> {
         let k = b64_encode(pub_key);
+        let _guard = list_lock();
         let mut list = self.paired();
         let Some(p) = list.iter_mut().find(|p| p.pub_key == k) else {
             return Ok(());
@@ -124,6 +137,7 @@ impl ExtStore {
 
     pub fn add(&self, pub_key: &[u8], name: &str, at_ms: i64) -> Result<(), StoreError> {
         let k = b64_encode(pub_key);
+        let _guard = list_lock();
         let mut list: Vec<_> = self
             .paired()
             .into_iter()
@@ -139,6 +153,7 @@ impl ExtStore {
     }
 
     pub fn remove(&self, pub_key: &str) -> Result<(), StoreError> {
+        let _guard = list_lock();
         let list: Vec<_> = self
             .paired()
             .into_iter()
@@ -250,6 +265,31 @@ mod tests {
         assert!(s.find(&[7; 32]).is_none());
         s.add(&[7; 32], "Yab", 7).unwrap();
         assert!(!s.find(&[7; 32]).unwrap().v2);
+    }
+
+    /// ADR 0013 Phase 5 review, S1: `pin_v2` runs on a connection task while Settings removes
+    /// another pairing. Without one lock around each read-modify-write of the list, the pin's
+    /// stale read brought the removed pairing back.
+    #[test]
+    fn concurrent_pin_and_remove_never_resurrect_a_pairing() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = ExtStore::new(dir.path());
+        for _ in 0..300 {
+            s.add(&[1; 32], "Gone", 1).unwrap();
+            s.add(&[2; 32], "Kept", 2).unwrap();
+            let gate = std::sync::Arc::new(std::sync::Barrier::new(2));
+            let (s1, g1) = (s.clone(), gate.clone());
+            let pin = std::thread::spawn(move || {
+                g1.wait();
+                s1.pin_v2(&[2; 32]).unwrap();
+            });
+            gate.wait();
+            s.remove(&b64_encode(&[1; 32])).unwrap();
+            pin.join().unwrap();
+            assert!(s.find(&[1; 32]).is_none(), "a removed pairing came back");
+            assert!(s.find(&[2; 32]).unwrap().v2);
+            s.remove(&b64_encode(&[2; 32])).unwrap();
+        }
     }
 
     #[test]

@@ -1344,6 +1344,24 @@ async fn removing_a_browser_closes_its_sessions() {
     assert_eq!(s.next_json().unwrap()["t"], "unpaired");
 }
 
+#[tokio::test]
+async fn removing_a_browser_mid_open_never_installs_the_session() {
+    // ADR 0013 Phase 5 review, S3: the removal lands after `open` looked the pairing up and
+    // computed the keys, before it installs the session.
+    let rig = Rig::new(true);
+    let mut ini = rig.paired_browser("Yab").await;
+    let pub_key = b64(&ini.public());
+    let core = rig.core.clone();
+    let k = pub_key.clone();
+    rig.core.set_open_hook(move || core.remove_paired(&k));
+    let m = ini.open_message();
+    let s = rig.raw(&m).await;
+    assert_eq!(s.next_json().unwrap()["t"], "unpaired");
+    assert!(s.next().is_none());
+    assert!(s.closed());
+    assert!(rig.core.paired_browsers().is_empty());
+}
+
 // -------------------------------------------------------------------------------------- requests
 
 #[tokio::test]

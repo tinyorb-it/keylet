@@ -144,6 +144,10 @@ struct Inner<V, U> {
     usage: Arc<UsageStore>,
     now_ms: Arc<dyn Fn() -> i64 + Send + Sync>,
     state: Mutex<State>,
+    /// Runs once inside `open`, after the keys are computed and before the session is installed:
+    /// lets a test interleave `remove_paired` there (ADR 0013 Phase 5 review, S3).
+    #[cfg(test)]
+    open_hook: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 /// The bridge protocol over a vault and the app's UI. Cheap to clone.
@@ -308,6 +312,8 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
                     refuse_v1: false,
                     update_needed: HashSet::new(),
                 }),
+                #[cfg(test)]
+                open_hook: Mutex::new(None),
             }),
         }
     }
@@ -328,6 +334,12 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
             i.now_ms = Arc::new(now_ms);
         }
         self
+    }
+
+    /// See `Inner::open_hook`.
+    #[cfg(test)]
+    pub(crate) fn set_open_hook(&self, f: impl FnOnce() + Send + 'static) {
+        *self.inner.open_hook.lock().unwrap() = Some(Box::new(f));
     }
 
     pub fn usage(&self) -> &Arc<UsageStore> {
@@ -797,8 +809,21 @@ impl<V: BridgeVault, U: BridgeUi> BridgeCore<V, U> {
         let Some((session, msg)) = opened else {
             return self.drop_conn(id);
         };
-        // Stage and reply go out under one lock so nothing can interleave.
+        #[cfg(test)]
+        if let Some(hook) = self.inner.open_hook.lock().unwrap().take() {
+            hook();
+        }
+        // Stage and reply go out under one lock so nothing can interleave. The pairing is looked
+        // up again under that lock: `remove_paired` writes the list first and only then takes this
+        // lock to close every connection with this `ext_pub`. A removal written since the lookup
+        // above is seen here; one written later finds this connection already installed (ADR 0013
+        // Phase 5 review, S3).
         let mut st = self.inner.st();
+        if !self.inner.store.is_paired(&ext_pub) {
+            drop(st);
+            self.send(id, &json!({"t": "unpaired"}));
+            return self.drop_conn(id);
+        }
         let Some(c) = st.conns.get_mut(&id) else {
             return;
         };

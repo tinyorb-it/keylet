@@ -1,5 +1,5 @@
 //! FrodoKEM-976-SHAKE (ADR 0013 §4.6, Phase 4): the salted FrodoKEM of ISO/IEC 18033-2 Amd 2
-//! and the FrodoKEM standard proposal, **not** eFrodoKEM, through `frodo-kem =0.1.0` (RustCrypto,
+//! and the FrodoKEM standard proposal, **not** eFrodoKEM, through `frodo-kem =0.2.0` (RustCrypto,
 //! unaudited; passes the reference KATs, `tests/frodo_kat.rs`).
 //!
 //! Used only under X-Wing in suite 0x02 of the Recovery seals (`sealed::seal_to2`). Key
@@ -7,12 +7,13 @@
 //! crate in one call, exactly as the reference `crypto_kem_keypair` reads `randombytes`), so the
 //! key pair comes from the Recovery Key like the X-Wing one.
 //!
-//! The crate marks its secret types `ZeroizeOnDrop` but implements no `Drop` (checked in the
-//! Phase 4 spike), so this module zeroizes them itself.
+//! 0.1.0 marked its secret types `ZeroizeOnDrop` without a `Drop` impl (Phase 4 spike); 0.2.0
+//! wipes them on drop (RustCrypto/KEMs#471). This module still zeroizes them itself, so the
+//! guarantee doesn't depend on the crate's features.
 
 use crate::Error;
 use core::convert::Infallible;
-use frodo_kem::{Algorithm, Ciphertext, DecryptionKey, EncryptionKey};
+use frodo_kem::dynamic::{Algorithm, Ciphertext, DecryptionKey, EncryptionKey};
 use rand_core::{TryCryptoRng, TryRng};
 use zeroize::{Zeroize, Zeroizing};
 
@@ -100,7 +101,7 @@ impl FrodoPublicKey {
         mu: &[u8; FRODO_MU_LEN],
         salt: &[u8; FRODO_SALT_LEN],
     ) -> Result<(Vec<u8>, Zeroizing<[u8; FRODO_SS_LEN]>), Error> {
-        // Fixed-size arrays: the crate checks a wrong salt length with a panic (spike finding).
+        // Fixed-size arrays: 0.1.0 panicked on a wrong salt length (0.2.0 returns an error).
         let (ct, mut ss) = ALG
             .encapsulate(&self.key, mu, salt)
             .map_err(|_| Error::Encrypt)?;
@@ -134,7 +135,8 @@ impl FrodoKeyPair {
     /// Deterministic key generation from an 88-byte seed (reference Algorithm 1 of the ISO
     /// annex, with `randombytes` replaced by the seed).
     pub fn from_seed(seed: &[u8; FRODO_SEED_LEN]) -> Self {
-        let (pk, sk) = ALG.generate_keypair(&mut SeedRng { seed, pos: 0 });
+        // 0.2.0 returns (secret, public), the reverse of 0.1.0.
+        let (sk, pk) = ALG.generate_keypair_from_rng(&mut SeedRng { seed, pos: 0 });
         Self {
             sk,
             public: FrodoPublicKey { key: pk },
@@ -154,9 +156,8 @@ impl FrodoKeyPair {
             return Err(Error::Truncated);
         }
         let ct: Ciphertext = ALG.ciphertext_from_bytes(ct).map_err(|_| Error::Decrypt)?;
-        let (mut ss, mut mu) = ALG.decapsulate(&self.sk, &ct).map_err(|_| Error::Decrypt)?;
-        // mu' with the public salt and pk hash gives the shared secret: wipe it.
-        mu.zeroize();
+        // Since 0.2.0 the crate keeps mu' internal and wipes it (RustCrypto/KEMs#471).
+        let mut ss = ALG.decapsulate(&self.sk, &ct).map_err(|_| Error::Decrypt)?;
         let mut out = Zeroizing::new([0u8; FRODO_SS_LEN]);
         out.copy_from_slice(ss.value());
         ss.zeroize();
@@ -189,7 +190,7 @@ mod tests {
             seed: &seed,
             pos: 0,
         };
-        let _ = ALG.generate_keypair(&mut r);
+        let _ = ALG.generate_keypair_from_rng(&mut r);
         assert_eq!(r.pos, FRODO_SEED_LEN);
         let mut other = seed;
         other[FRODO_SEED_LEN - 1] ^= 1;

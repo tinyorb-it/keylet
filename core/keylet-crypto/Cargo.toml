@@ -38,7 +38,7 @@ slh-dsa = { version = "=0.2.0", features = ["zeroize"] }
 # ADR 0013 Phase 4: FrodoKEM-976-SHAKE under X-Wing in the Recovery seals (suite 0x02). Salted
 # FrodoKEM only (no eFrodoKEM, AES, serde or std). Unaudited RustCrypto crate, pinned exactly;
 # passes the reference KATs (tests/frodo_kat.rs). rand_core feeds it the seed (same version).
-frodo-kem = { version = "=0.1.0", default-features = false, features = ["frodo976shake"] }
+frodo-kem = { version = "=0.2.0", default-features = false, features = ["frodo976shake"] }
 rand_core = "=0.10.1"
 
 [dev-dependencies]
@@ -50,4 +50,4 @@ serde_json = "=1.0.154"
 # tests/frodo_kat.rs: the NIST AES-256 CTR_DRBG of the reference PQCgenKAT, to regenerate the
 # FrodoKEM reference KAT file.
 aes = "=0.9.4"
-frodo-kem = { version = "=0.1.0", default-features = false, features = ["frodo976shake"] }
+frodo-kem = { version = "=0.2.0", default-features = false, features = ["frodo976shake"] }

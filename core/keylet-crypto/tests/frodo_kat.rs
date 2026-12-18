@@ -8,7 +8,7 @@
 use aes::Aes256;
 use aes::cipher::{BlockCipherEncrypt, KeyInit};
 use core::convert::Infallible;
-use frodo_kem::Algorithm;
+use frodo_kem::dynamic::Algorithm;
 use keylet_crypto::{FRODO_SEED_LEN, FrodoKeyPair};
 use rand_core::{TryCryptoRng, TryRng};
 use sha2::{Digest, Sha256};
@@ -99,7 +99,7 @@ fn all_100_reference_kats_and_seeded_keygen() {
         let mine = FrodoKeyPair::from_seed(&kseed);
 
         let mut rng = CtrDrbg::new(&seed);
-        let (pk, sk) = ALG.generate_keypair(&mut rng);
+        let (sk, pk) = ALG.generate_keypair_from_rng(&mut rng);
         assert_eq!(
             mine.public().as_bytes(),
             pk.value(),
@@ -108,7 +108,7 @@ fn all_100_reference_kats_and_seeded_keygen() {
         let mut mu = [0u8; 24 + 48];
         rng.fill(&mut mu);
         let (ct, ss) = ALG.encapsulate(&pk, &mu[..24], &mu[24..]).unwrap();
-        let (ss2, _) = ALG.decapsulate(&sk, &ct).unwrap();
+        let ss2 = ALG.decapsulate(&sk, &ct).unwrap();
         assert_eq!(ss.value(), ss2.value());
         let up = |b: &[u8]| hex::encode_upper(b);
         out.push_str(&format!(

@@ -214,6 +214,8 @@ public final class AppModel {
 
     public let settings: KeyletSettings
     public let service: VaultService
+    /// Joining another device's vault: this device's keys while the pairing runs (see `JoinDeviceModel`).
+    @ObservationIgnored var joinRequest: JoinRequest?
     #if os(macOS)
     /// Website icons for lists, details and the Pocket (encrypted per-domain cache; see `SiteIconService`).
     public let siteIcons: SiteIconLoader

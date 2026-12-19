@@ -5,9 +5,10 @@ import KeyletKit
 public struct OnboardingView: View {
     let model: AppModel
 
-    private enum Step { case welcome, choose, confirm, kit }
+    private enum Step { case welcome, choose, confirm, kit, join }
 
     @State private var step = Step.welcome
+    @State private var joinFlow: JoinDeviceModel?
     @State private var password = ""
     @State private var confirmation = ""
     @State private var revealed = false
@@ -30,6 +31,10 @@ public struct OnboardingView: View {
             case .confirm: confirm
             case .kit:
                 if let kit { KitFlowView(kit: kit, onFinish: finish) }
+            case .join:
+                if let joinFlow {
+                    JoinDeviceFlowView(model: model, flow: joinFlow) { step = .welcome; self.joinFlow = nil }
+                }
             }
         }
         .frame(maxWidth: 400)
@@ -44,7 +49,7 @@ public struct OnboardingView: View {
         #endif
         .keyletScrollableCentered()
         .background(KeyletTokens.Colors.paper.ignoresSafeArea())
-        .onDisappear { kit = nil }
+        .onDisappear { kit = nil; joinFlow?.cancel() }
         #if DEBUG
         .task(id: model.debugOnboardingKit) {
             if let debugKit = model.debugOnboardingKit {
@@ -74,6 +79,12 @@ public struct OnboardingView: View {
             Button("Get started") { step = .choose }
                 .keyletPrimaryButton()
                 .keyboardShortcut(.defaultAction)
+            Button(JoinDeviceCopy.entry) {
+                joinFlow = JoinDeviceModel(host: model)
+                step = .join
+            }
+            .buttonStyle(KeyletButtonStyle())
+            .accessibilityIdentifier("onboarding.join")
         }
     }
 

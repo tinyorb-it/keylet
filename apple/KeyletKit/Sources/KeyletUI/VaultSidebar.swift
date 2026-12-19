@@ -43,6 +43,7 @@ struct VaultSidebar: View {
             Section { scopeRow(.trash) }
         }
         .listStyle(.sidebar)
+        .safeAreaBar(edge: .bottom, spacing: 0) { SyncStatusFooter(model: model) }
         .accessibilityIdentifier("sidebar")
     }
 

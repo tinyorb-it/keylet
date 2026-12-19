@@ -1,21 +1,17 @@
 import CoreGraphics
 
-/// The vault window's sidebar (the scope column) width rules (#23): drag within a few points of the default and it snaps there;
-/// double-click the divider and it goes back to the default. Pure, so the numbers are tested.
+/// The vault window's sidebar (the scope column) width rules (#23): double-click the divider and it goes back to the
+/// default. Pure, so the numbers are tested.
+///
+/// Dragging used to snap near the default by moving the divider from inside the split view's resize notification. On
+/// macOS 26 that re-entered SwiftUI's column sizing during AppKit's constraint pass, which looped until AppKit aborted
+/// ("too many Update Constraints passes"): resizing the sidebar crashed the app. The drag is the system's own now.
 nonisolated public enum SidebarSnap {
     public static let defaultWidth: CGFloat = 220
     public static let minWidth: CGFloat = 190
     public static let maxWidth: CGFloat = 300
-    /// Dragging this close (either side) to the default snaps to it.
-    public static let threshold: CGFloat = 12
     /// How far from the divider a double-click still counts as on it.
     public static let dividerSlop: CGFloat = 8
-
-    /// The width to snap a dragged `width` to, or nil when it is already there or too far away.
-    public static func snapTarget(for width: CGFloat) -> CGFloat? {
-        let distance = abs(width - defaultWidth)
-        return distance <= threshold && distance > 0.5 ? defaultWidth : nil
-    }
 
     /// Whether a click at `x` hit the divider that sits at `dividerX`.
     public static func isOnDivider(x: CGFloat, dividerX: CGFloat) -> Bool {
@@ -28,7 +24,7 @@ import AppKit
 import SwiftUI
 
 extension View {
-    /// Adds snapping and double-click reset to the sidebar divider of the window this view is in.
+    /// Adds the double-click reset to the sidebar divider of the window this view is in.
     func sidebarSnapping() -> some View {
         background(SidebarSnapHost().frame(width: 0, height: 0).accessibilityHidden(true))
     }
@@ -39,12 +35,11 @@ private struct SidebarSnapHost: NSViewRepresentable {
     func updateNSView(_ view: SidebarSnapView, context: Context) {}
 }
 
-/// Finds the window's sidebar split view (SwiftUI builds it around this view) and watches its divider.
+/// Finds the window's sidebar split view (SwiftUI builds it around this view) and watches for a double-click on its
+/// divider. It never moves the divider while a resize is in progress.
 private final class SidebarSnapView: NSView {
     private weak var split: NSSplitView?
-    private var resizeObserver: NSObjectProtocol?
     private var mouseMonitor: Any?
-    private var snapping = false
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -63,11 +58,6 @@ private final class SidebarSnapView: NSView {
             return
         }
         self.split = split
-        resizeObserver = NotificationCenter.default.addObserver(
-            forName: NSSplitView.didResizeSubviewsNotification, object: split, queue: .main
-        ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.splitDidResize() }
-        }
         mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             MainActor.assumeIsolated { self?.handleMouseDown(event) }
             return event
@@ -75,9 +65,7 @@ private final class SidebarSnapView: NSView {
     }
 
     private func detach() {
-        if let resizeObserver { NotificationCenter.default.removeObserver(resizeObserver) }
         if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
-        resizeObserver = nil
         mouseMonitor = nil
         split = nil
     }
@@ -94,20 +82,13 @@ private final class SidebarSnapView: NSView {
         return nil
     }
 
-    /// While the mouse is down (a drag of the divider), a width near the default is pulled to it.
-    private func splitDidResize() {
-        guard !snapping, NSEvent.pressedMouseButtons & 1 != 0, let split, let sidebar = split.arrangedSubviews.first,
-              let target = SidebarSnap.snapTarget(for: sidebar.frame.width) else { return }
-        snapping = true
-        split.setPosition(sidebar.frame.minX + target, ofDividerAt: 0)
-        snapping = false
-    }
-
     private func handleMouseDown(_ event: NSEvent) {
         guard event.clickCount == 2, event.window === window, let split, let sidebar = split.arrangedSubviews.first else { return }
         let point = split.convert(event.locationInWindow, from: nil)
         guard split.bounds.contains(point), SidebarSnap.isOnDivider(x: point.x, dividerX: sidebar.frame.maxX) else { return }
-        split.setPosition(sidebar.frame.minX + SidebarSnap.defaultWidth, ofDividerAt: 0)
+        // After the click's own event handling and layout, never inside them.
+        let target = sidebar.frame.minX + SidebarSnap.defaultWidth
+        DispatchQueue.main.async { [weak split] in split?.setPosition(target, ofDividerAt: 0) }
     }
 }
 #endif

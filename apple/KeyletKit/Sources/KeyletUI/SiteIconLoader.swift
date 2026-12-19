@@ -53,11 +53,19 @@ public final class SiteIconLoader {
         guard isEnabled, let host = SiteIconRules.publicHost(host), let slot = slot(for: host), slot.image == nil else { return }
         let started = epoch
         guard let icon = await service.icon(for: host), started == epoch, isEnabled else { return }
-        guard let source = CGImageSourceCreateWithData(icon.png as CFData, nil),
-            let image = CGImageSourceCreateImageAtIndex(source, 0, nil)
-        else { return }
+        // Decoded off the main thread, all the way to pixels: a lazily decoded image is decoded on first draw, on the
+        // main thread, which made fast scrolling through new rows stutter (#11).
+        let png = icon.png
+        guard let image = await Self.decode(png), started == epoch, isEnabled else { return }
         slot.full = icon.full
         slot.image = image
+    }
+
+    @concurrent
+    private static func decode(_ png: Data) async -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(png as CFData, nil) else { return nil }
+        let options = [kCGImageSourceShouldCacheImmediately: true] as CFDictionary
+        return CGImageSourceCreateImageAtIndex(source, 0, options)
     }
 
     // MARK: Session

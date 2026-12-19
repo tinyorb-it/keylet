@@ -295,34 +295,36 @@ struct ItemDetailActions: ViewModifier {
 
     #if os(macOS)
     @ToolbarContentBuilder private var toolbarActions: some ToolbarContent {
+        ToolbarItem {
+            // `id` per item: picking another item flows its buttons in again.
+            VaultToolbarCluster(actions: actions, animateIn: true).id(item.id)
+        }
+        .sharedBackgroundVisibility(.hidden)
+    }
+
+    private var actions: [VaultToolbarAction] {
         let what = item.kind.singular.lowercased()
         if item.trashed {
-            ToolbarItem {
-                Button { Task { await model.restore(id: item.id); onGone() } } label: {
-                    Label("Restore", systemImage: "arrow.uturn.backward")
-                }
-                .help("Restore this \(what)")
-                .disabled(!model.canEdit)
-            }
-            ToolbarItem {
-                Button { askDelete() } label: { Label("Delete Forever", systemImage: "trash") }
-                    .help("Delete this \(what) forever")
-                    .disabled(!model.canEdit)
-            }
-        } else {
-            ToolbarItem {
-                Button { model.editorRequest = .edit(item.id) } label: { Label("Edit", systemImage: "pencil") }
-                    .help("Edit this \(what)")
-                    .disabled(!model.canEdit)
-            }
-            ToolbarItem {
-                Button { Task { await model.trash(id: item.id); onGone() } } label: {
-                    Label("Move to Trash", systemImage: "trash")
-                }
-                .help("Move this \(what) to the Trash")
-                .disabled(!model.canEdit)
-            }
+            return [
+                VaultToolbarAction(
+                    id: "restore", title: "Restore", symbol: "arrow.uturn.backward",
+                    help: "Restore this \(what)", enabled: model.canEdit
+                ) { Task { await model.restore(id: item.id); onGone() } },
+                VaultToolbarAction(
+                    id: "deleteForever", title: "Delete Forever", symbol: "trash",
+                    help: "Delete this \(what) forever", enabled: model.canEdit
+                ) { askDelete() },
+            ]
         }
+        return [
+            VaultToolbarAction(
+                id: "edit", title: "Edit", symbol: "pencil", help: "Edit this \(what)", enabled: model.canEdit
+            ) { model.editorRequest = .edit(item.id) },
+            VaultToolbarAction(
+                id: "moveToTrash", title: "Move to Trash", symbol: "trash",
+                help: "Move this \(what) to the Trash", enabled: model.canEdit
+            ) { Task { await model.trash(id: item.id); onGone() } },
+        ]
     }
     #endif
 }

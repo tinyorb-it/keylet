@@ -83,7 +83,10 @@ public struct OnboardingView: View {
                 joinFlow = JoinDeviceModel(host: model)
                 step = .join
             }
-            .buttonStyle(KeyletButtonStyle())
+            .buttonStyle(.plain)
+            .keyletType(KeyletTokens.Typography.body)
+            .foregroundStyle(KeyletInk2())
+            .frame(minHeight: KeyletMetrics.control)
             .accessibilityIdentifier("onboarding.join")
         }
     }

@@ -111,41 +111,14 @@ private struct VaultBrowser: View {
         // column is laid out against the sidebar's trailing edge, so while the column animates open or closed AppKit
         // re-lays out and re-renders every item (and its glass) on each frame (the #11 stutter).
         .toolbar {
-            ToolbarItem(placement: Self.actionPlacement) { newMenu }
-            if case .collection(let id) = scope {
-                ToolbarItem(placement: Self.actionPlacement) {
-                    Button { model.collectionEditorRequest = .edit(id) } label: { Label("Edit Collection", systemImage: "pencil") }
-                        .help("Edit this collection's name, icon and colour")
-                        .disabled(!model.canEdit)
-                        .accessibilityIdentifier("toolbar.editCollection")
-                }
-            }
             ToolbarItem(placement: Self.actionPlacement) {
-                Button { model.devicesPageRequested.toggle() } label: {
-                    Label("Devices and Recovery Kit", systemImage: "laptopcomputer.and.iphone")
-                }
-                .help("Devices and Recovery Kit (⌘4)")
-                .accessibilityIdentifier("toolbar.devices")
+                VaultToolbarCluster(leading: newMenu, actions: toolbarActions)
             }
-            ToolbarItem(placement: Self.actionPlacement) {
-                Button { model.generatorRequested = true } label: { Label("Password Generator…", systemImage: "dice") }
-                    .help("Password Generator (⌥⌘G)")
-            }
-            if showingTrash && !trashIsEmpty {
-                ToolbarItem(placement: Self.actionPlacement) {
-                    Button { model.emptyTrashRequested = true } label: { Label("Empty Trash…", systemImage: "trash.slash") }
-                        .help("Delete everything in the Trash forever")
-                        .disabled(!model.canEdit)
-                }
-            }
-            ToolbarItem(placement: Self.actionPlacement) {
-                Button { model.lock() } label: { Label("Lock Keylet", systemImage: "lock") }
-                    .help("Lock Keylet (⌘L)")
-            }
+            .sharedBackgroundVisibility(.hidden)
         }
-        .searchable(text: $query, placement: .toolbar, prompt: "Search")
-        .searchFocused($searchFocused)
-        .syncSubtitle(model)
+        // No title in the toolbar: with the sidebar hidden it ran into the list/detail divider (the sync status it
+        // carried as a subtitle is at the foot of the sidebar now). The window keeps its title for the Window menu.
+        .toolbar(removing: .title)
         .sidebarSnapping()
         // Esc with an item open closes it (back to "Select an item"). A sheet (the editor) takes Esc first, and the
         // search field uses it to clear itself before it gets here.
@@ -265,6 +238,32 @@ private struct VaultBrowser: View {
 
     // MARK: Toolbar
 
+    /// The glass cluster's buttons after "+", in order. Edit Collection and Empty Trash come and go with the scope.
+    private var toolbarActions: [VaultToolbarAction] {
+        var list: [VaultToolbarAction] = []
+        if case .collection(let id) = scope {
+            list.append(VaultToolbarAction(
+                id: "editCollection", title: "Edit Collection", symbol: "pencil",
+                help: "Edit this collection's name, icon and colour", enabled: model.canEdit
+            ) { model.collectionEditorRequest = .edit(id) })
+        }
+        list.append(VaultToolbarAction(
+            id: "devices", title: "Devices and Recovery Kit", symbol: "laptopcomputer.and.iphone",
+            help: "Devices and Recovery Kit (⌘4)") { model.devicesPageRequested.toggle() })
+        list.append(VaultToolbarAction(
+            id: "generator", title: "Password Generator…", symbol: "dice",
+            help: "Password Generator (⌥⌘G)") { model.generatorRequested = true })
+        if showingTrash && !trashIsEmpty {
+            list.append(VaultToolbarAction(
+                id: "emptyTrash", title: "Empty Trash…", symbol: "trash.slash",
+                help: "Delete everything in the Trash forever", enabled: model.canEdit
+            ) { model.emptyTrashRequested = true })
+        }
+        list.append(VaultToolbarAction(
+            id: "lock", title: "Lock Keylet", symbol: "lock", help: "Lock Keylet (⌘L)") { model.lock() })
+        return list
+    }
+
     /// The "+" menu: one entry per kind, then a collection.
     private var newMenu: some View {
         Menu {
@@ -278,9 +277,16 @@ private struct VaultBrowser: View {
             Button { model.collectionEditorRequest = .new } label: { Label("Collection", systemImage: "folder.badge.plus") }
                 .accessibilityIdentifier("new.collection")
         } label: {
-            Label("New", systemImage: "plus")
+            Image(systemName: "plus")
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(model.canEdit ? AnyShapeStyle(KeyletTokens.Colors.ink) : AnyShapeStyle(KeyletInk2()))
+                .frame(width: 38, height: 34)
+                .contentShape(Rectangle())
         }
+        .menuStyle(.button)
+        .buttonStyle(GlassPressStyle())
         .menuIndicator(.hidden)
+        .accessibilityLabel("New")
         .help("New item or collection")
         .disabled(!model.canEdit)
         .accessibilityIdentifier("toolbar.new")
@@ -298,6 +304,7 @@ private struct VaultBrowser: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .safeAreaBar(edge: .top, spacing: 0) {
             VStack(spacing: KeyletTokens.Spacing.sm) {
+                VaultSearchBar(query: $query, focused: $searchFocused, moveToList: selectFirstRow)
                 if !model.canEdit { ReadOnlyBanner() }
                 if model.hasProtectionWarnings { VaultProtectionPanel(model: model, warningsOnly: true) }
                 if let notice = model.newTypesNotice {
@@ -305,7 +312,8 @@ private struct VaultBrowser: View {
                 }
             }
             .padding(.horizontal, KeyletTokens.Spacing.md)
-            .padding(.top, (!model.canEdit || model.newTypesNotice != nil || model.hasProtectionWarnings) ? KeyletTokens.Spacing.md : 0)
+            .padding(.top, KeyletTokens.Spacing.sm)
+            .padding(.bottom, KeyletTokens.Spacing.sm)
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             if bulk.isActive && scope.allowsBulk {
@@ -348,12 +356,20 @@ private struct VaultBrowser: View {
     }
 
     private var itemList: some View {
-        List(listed, id: \.id, selection: $selection) { item in
-            VaultRow(
-                item: item, selected: selection == item.id, rowSelection: rowSelection(for: item),
-                dragIDs: model.canEdit ? dragIDs(for: item) : nil)
+        ScrollViewReader { proxy in
+            List(listed, id: \.id, selection: $selection) { item in
+                VaultRow(
+                    item: item, selected: selection == item.id, rowSelection: rowSelection(for: item),
+                    dragIDs: model.canEdit ? dragIDs(for: item) : nil)
+                    .id(item.id)
+            }
+            .listStyle(.inset)
+            // Leaving a search keeps the item that was picked in it, and brings its row into view in the full list.
+            .onChange(of: searching) { _, now in
+                guard !now, let selection else { return }
+                DispatchQueue.main.async { proxy.scrollTo(selection, anchor: .center) }
+            }
         }
-        .listStyle(.inset)
         // ⌘A while the checkbox mode is on (the search field keeps its own ⌘A).
         .onKeyPress("a", phases: .down) { press in
             guard bulk.isActive, press.modifiers == .command else { return .ignored }
@@ -476,6 +492,13 @@ private struct VaultBrowser: View {
         selection = id
     }
 
+    /// ↓ in the search field: open the first row and hand the keyboard to the list.
+    private func selectFirstRow() {
+        guard let first = listed.first else { return }
+        selection = first.id
+        searchFocused = false
+    }
+
     private func runSearch() {
         let q = query
         guard !q.trimmingCharacters(in: .whitespaces).isEmpty else { hits = nil; return }
@@ -518,14 +541,25 @@ private struct VaultRow: View {
     @State private var hovering = false
 
     var body: some View {
+        let checked = rowSelection?.checked == true
         ItemRow(item: item, selection: rowSelection)
             .tag(item.id)
-            .onHover { hovering = $0 }
-            // Checked rows keep the stronger fill; clicking elsewhere in the row still opens the item.
+            // The hover fill is drawn by the row's own content. Changing `listRowBackground` makes AppKit rebuild the
+            // row view, and while scrolling every row that passes under the pointer changed it (#11 scroll lag).
+            .background {
+                RoundedRectangle(cornerRadius: KeyletTokens.Radii.row, style: .continuous)
+                    .fill(KeyletFill())
+                    .opacity(hovering && !selected && !checked ? 1 : 0)
+                    .padding(.horizontal, -KeyletTokens.Spacing.sm)
+                    .padding(.vertical, -2)
+                    .allowsHitTesting(false)
+            }
+            .onHover { inside in if hovering != inside { hovering = inside } }
+            // Checked rows keep the stronger fill (it changes only when a box is ticked).
             .listRowBackground(
                 RoundedRectangle(cornerRadius: KeyletTokens.Radii.row, style: .continuous)
-                    .fill(KeyletFill(strong: rowSelection?.checked == true))
-                    .opacity(rowSelection?.checked == true || (hovering && !selected) ? 1 : 0)
+                    .fill(KeyletFill(strong: true))
+                    .opacity(checked ? 1 : 0)
                     .padding(.horizontal, KeyletTokens.Spacing.xs))
             .modifier(OptionalDrag(ids: dragIDs))
     }

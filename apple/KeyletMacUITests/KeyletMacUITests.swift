@@ -40,7 +40,7 @@ final class KeyletMacUITests: KeyletMacTestCase {
         waitForVault()
         XCTAssertTrue(exists(listRow("Birch Notes")))
         XCTAssertTrue(exists(listRow("Maple Shop")))
-        try type("Maple", into: app.searchFields.firstMatch, "search field")
+        try type("Maple", into: searchField, "search field")
         XCTAssertTrue(listRow("Birch Notes").waitForNonExistence(timeout: 15), "Birch Notes filtered out")
         XCTAssertTrue(exists(listRow("Maple Shop"), 10), "Maple Shop stays")
     }

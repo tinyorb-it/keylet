@@ -111,6 +111,9 @@ class KeyletMacTestCase: XCTestCase {
         try click(unlockButton, "Unlock button")
     }
 
+    /// The search bar over the list (a plain text field in a glass capsule, not a toolbar search field).
+    var searchField: XCUIElement { vaultWindow.textFields["search.field"].firstMatch }
+
     func listRow(_ title: String) -> XCUIElement {
         vaultWindow.cells.containing(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", title, title)).firstMatch
     }

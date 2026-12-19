@@ -31,7 +31,7 @@ public final class KeyletSettings {
     public var stayUnlocked: StayUnlocked {
         get {
             access(keyPath: \.stayUnlocked)
-            return defaults.string(forKey: Keys.stayUnlocked).flatMap(StayUnlocked.init(rawValue:)) ?? .whileUsing
+            return defaults.string(forKey: Keys.stayUnlocked).flatMap(StayUnlocked.init(rawValue:)) ?? .withMac
         }
         set {
             withMutation(keyPath: \.stayUnlocked) { defaults.set(newValue.rawValue, forKey: Keys.stayUnlocked) }

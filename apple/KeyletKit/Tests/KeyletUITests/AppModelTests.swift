@@ -436,6 +436,7 @@ import KeyletKit
         defer { try? FileManager.default.removeItem(at: dir) }
         await model.start()
         await model.createVault(password: password)
+        model.settings.stayUnlocked = .whileUsing
         model.settings.autoLockMinutes = 5
         clock.now.addTimeInterval(4 * 60)
         #expect(!model.lockIfIdle())
@@ -449,8 +450,10 @@ import KeyletKit
 
     // MARK: Stay unlocked (#9, ADR 0005 amendment)
 
-    @Test func stayUnlockedDefaultsToWhileUsing() {
-        #expect(KeyletSettings(defaults: TestDefaults.make("keyletui-stay")).stayUnlocked == .whileUsing)
+    @Test func stayUnlockedDefaultsToWithMac() {
+        #expect(KeyletSettings(defaults: TestDefaults.make("keyletui-stay")).stayUnlocked == .withMac)
+        #expect(!StayUnlocked.withMac.locksOnSystemLock)
+        #expect(!StayUnlocked.withMac.shouldLock(idleFor: 86_400, unlockedFor: 86_400, idleLimit: 60))
         #expect(StayUnlocked.whileUsing.locksOnSystemLock)
         #expect(StayUnlocked.allCases.filter(\.locksOnSystemLock) == [.whileUsing])
         #expect(StayUnlocked.allCases.compactMap(\.sessionLimit) == [3600, 14400, 28800])
@@ -462,8 +465,24 @@ import KeyletKit
         defer { try? FileManager.default.removeItem(at: dir) }
         await model.start()
         await model.createVault(password: password)
+        model.settings.stayUnlocked = .whileUsing
         model.systemDidLock()
         #expect(model.phase == .locked)
+    }
+
+    /// "Unlock with the Mac" (owner, 2026-12-19): screen lock, sleep and idle leave the vault unlocked.
+    @Test func withMacSurvivesScreenLockAndIdle() async throws {
+        let clock = Clock()
+        let (model, _, dir) = try makeModel(clock: clock)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        await model.start()
+        await model.createVault(password: password)
+        model.settings.stayUnlocked = .withMac
+        model.settings.autoLockMinutes = 1
+        clock.now.addTimeInterval(24 * 60 * 60)
+        model.systemDidLock()
+        #expect(!model.lockIfIdle())
+        #expect(model.phase == .unlocked)
     }
 
     @Test(arguments: [StayUnlocked.oneHour, .fourHours, .eightHours])

@@ -31,17 +31,33 @@ final class KeyletMacTransferUITests: KeyletMacTestCase {
     func testMacPasskeyRow() throws {
         launch(seed: true)
         waitForVault()
-        try type("WebAuthn", into: app.searchFields.firstMatch, "search field")
+        try type("WebAuthn", into: searchField, "search field")
         let row = listRow("WebAuthn.io")
         try click(row, "WebAuthn.io row")
         XCTAssertTrue(exists(vaultWindow.descendants(matching: .any)["detail.passkey"].firstMatch, 15), "passkey row\n\(windowsTree)")
+    }
+
+    /// A row picked from search results opens (#2), and stays open and selected when the search is cleared (#10).
+    func testMacSearchResultOpensAndSurvivesClearing() throws {
+        launch(seed: true)
+        waitForVault()
+        try type("WebAuthn", into: searchField, "search field")
+        try click(listRow("WebAuthn.io"), "WebAuthn.io search result")
+        let detail = vaultWindow.descendants(matching: .any)["detail.passkey"].firstMatch
+        XCTAssertTrue(exists(detail, 15), "search result opens\n\(windowsTree)")
+        try click(searchField, "search field")
+        try requireForeground()
+        searchField.typeKey(.escape, modifierFlags: [])
+        XCTAssertTrue(exists(listRow("Birch Notes"), 15), "full list back after clearing")
+        XCTAssertTrue(exists(detail, 5), "item still open after clearing the search")
+        XCTAssertTrue(listRow("WebAuthn.io").isSelected, "row still selected")
     }
 
     /// Item and Vault menu commands. Never clicks a Copy item (it would touch the real clipboard).
     func testMacMenuCommands() throws {
         launch(seed: true)
         waitForVault()
-        try type("WebAuthn", into: app.searchFields.firstMatch, "search field")
+        try type("WebAuthn", into: searchField, "search field")
         try click(listRow("WebAuthn.io"), "WebAuthn.io row")
         XCTAssertTrue(exists(vaultWindow.descendants(matching: .any)["detail.passkey"].firstMatch, 15), "detail pane")
 

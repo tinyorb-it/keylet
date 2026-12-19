@@ -216,24 +216,8 @@ import KeyletKit
 
 @MainActor
 @Suite struct SidebarSnapTests {
-    @Test func withinTwelvePointsSnapsToTheDefault() {
-        #expect(SidebarSnap.snapTarget(for: 208) == 220)
-        #expect(SidebarSnap.snapTarget(for: 232) == 220)
-        #expect(SidebarSnap.snapTarget(for: 215.3) == 220)
-    }
-
-    @Test func beyondTwelveOrExactlyAtTheDefaultLeavesTheWidthAlone() {
-        #expect(SidebarSnap.snapTarget(for: 207.9) == nil)
-        #expect(SidebarSnap.snapTarget(for: 232.1) == nil)
-        #expect(SidebarSnap.snapTarget(for: 220) == nil)
-        #expect(SidebarSnap.snapTarget(for: 0) == nil)  // a hidden sidebar
-        #expect(SidebarSnap.snapTarget(for: 300) == nil)
-    }
-
-    @Test func theDefaultIsInsideTheLimitsAndTheSnapWindowDoesNotReachThem() {
+    @Test func theDefaultIsInsideTheLimits() {
         #expect((SidebarSnap.minWidth...SidebarSnap.maxWidth).contains(SidebarSnap.defaultWidth))
-        #expect(SidebarSnap.defaultWidth - SidebarSnap.threshold > SidebarSnap.minWidth)
-        #expect(SidebarSnap.defaultWidth + SidebarSnap.threshold < SidebarSnap.maxWidth)
     }
 
     @Test func aClickNearTheDividerHitsIt() {

@@ -134,7 +134,10 @@ nonisolated public enum BackgroundLockPolicy {
 /// window and the browser extension alike; the vault locks only when this policy says so, never because a window or
 /// the Pocket opened.
 nonisolated public enum StayUnlocked: String, CaseIterable, Identifiable, Sendable {
-    /// Default. Locks on sleep, screen lock and after the idle time (Auto-lock). Logout and quit end the session.
+    /// Default. Stays unlocked while the Mac's own session is: screen lock and sleep don't lock it, so unlocking the
+    /// Mac is the only unlock needed (the Mac's lock screen guards it). Logout and quit end the session.
+    case withMac
+    /// Locks on sleep, screen lock and after the idle time (Auto-lock). Logout and quit end the session.
     case whileUsing
     /// Opt-in: stays unlocked through screen lock and sleep, and locks that long after the unlock.
     case oneHour, fourHours, eightHours
@@ -144,7 +147,7 @@ nonisolated public enum StayUnlocked: String, CaseIterable, Identifiable, Sendab
     /// Hours after the unlock when the vault locks, whatever the activity; nil for `whileUsing`.
     public var sessionLimit: TimeInterval? {
         switch self {
-        case .whileUsing: nil
+        case .withMac, .whileUsing: nil
         case .oneHour: 60 * 60
         case .fourHours: 4 * 60 * 60
         case .eightHours: 8 * 60 * 60
@@ -156,7 +159,8 @@ nonisolated public enum StayUnlocked: String, CaseIterable, Identifiable, Sendab
 
     public var title: String {
         switch self {
-        case .whileUsing: "While I'm using this Mac"
+        case .withMac: "While my Mac is unlocked"
+        case .whileUsing: "While I'm using Keylet"
         case .oneHour: "1 hour"
         case .fourHours: "4 hours"
         case .eightHours: "8 hours"
@@ -166,6 +170,8 @@ nonisolated public enum StayUnlocked: String, CaseIterable, Identifiable, Sendab
     /// One plain sentence under the picker.
     public var summary: String {
         switch self {
+        case .withMac:
+            "Keylet stays unlocked while your Mac is, so unlocking your Mac is enough. Quitting Keylet or logging out locks it. Anyone who gets past your Mac's lock screen can open Keylet."
         case .whileUsing:
             "Keylet locks when the Mac sleeps or locks its screen, and after the idle time below."
         case .oneHour, .fourHours, .eightHours:
@@ -179,6 +185,7 @@ nonisolated public enum StayUnlocked: String, CaseIterable, Identifiable, Sendab
     ///   - unlockedFor: seconds since the vault was unlocked.
     ///   - idleLimit: the Auto-lock setting in seconds (used by `whileUsing` only).
     public func shouldLock(idleFor: TimeInterval, unlockedFor: TimeInterval, idleLimit: TimeInterval) -> Bool {
+        if self == .withMac { return false }
         if let sessionLimit { return unlockedFor >= sessionLimit }
         return idleFor >= idleLimit
     }

@@ -116,6 +116,8 @@ struct KeyletApp: App {
                 .modifier(VaultWindowOpener())
         }
         .defaultSize(width: 1040, height: 620)
+        // The window can't be made smaller than its content's minimum (the three columns, or onboarding/unlock).
+        .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.presented)
         .commands { KeyletCommands(model: model) }
 

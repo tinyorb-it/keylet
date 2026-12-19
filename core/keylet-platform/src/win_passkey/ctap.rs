@@ -2,12 +2,12 @@
 //!
 //! Windows hands the plugin a CTAP2 request (`authenticatorMakeCredential` or
 //! `authenticatorGetAssertion`, CBOR, with or without the leading command byte) and expects the
-//! CTAP2 response CBOR back. This module parses and encodes those with `tuck-cbor` and routes
-//! them to a [`PasskeyBackend`], which the app implements over `TuckVault::passkey_register` /
+//! CTAP2 response CBOR back. This module parses and encodes those with `keylet-cbor` and routes
+//! them to a [`PasskeyBackend`], which the app implements over `KeyletVault::passkey_register` /
 //! `passkey_assert`. The authenticator data, attestation and signature are built by
-//! `tuck-passkey`; nothing is duplicated here.
+//! `keylet-passkey`; nothing is duplicated here.
 //!
-//! Mapping to `tuck-ffi`:
+//! Mapping to `keylet-ffi`:
 //! - [`MakeCredentialRequest`] -> `PasskeyCreateInput` (`user_handle` = `user_id`,
 //!   `user_verification_required` = `user_verification`, `user_verified` is decided by the
 //!   backend after it has unlocked/verified). Caller is `PasskeyCaller::OsVerified`: Windows has
@@ -15,16 +15,16 @@
 //! - [`GetAssertionRequest`] -> `passkey_candidates` (allow list) then `passkey_assert`.
 //! - `PasskeyRegistration` / `PasskeyAssertion` -> the response structs here.
 //!
-//! `tuck-cbor` only accepts deterministic CBOR. CTAP2 canonical form differs from it only for
+//! `keylet-cbor` only accepts deterministic CBOR. CTAP2 canonical form differs from it only for
 //! text map keys longer than 23 bytes, which these requests do not use at the top level.
 
+use keylet_cbor::{Value, decode, encode};
 use std::fmt;
-use tuck_cbor::{Value, decode, encode};
 
 /// A window handle (`HWND`) as an integer, so the trait is the same on every OS.
 pub type Hwnd = isize;
 
-/// The Keylet authenticator AAGUID, same as `tuck_passkey::AAGUID` (checked by a test).
+/// The Keylet authenticator AAGUID, same as `keylet_passkey::AAGUID` (checked by a test).
 pub const AAGUID: [u8; 16] = [
     0x3d, 0x2d, 0xb9, 0x78, 0xcf, 0x99, 0x47, 0x98, 0xa0, 0x99, 0x0e, 0x3b, 0xd5, 0xf4, 0x17, 0xfc,
 ];
@@ -86,8 +86,8 @@ impl CtapError {
     }
 }
 
-impl From<tuck_cbor::CborError> for CtapError {
-    fn from(_: tuck_cbor::CborError) -> Self {
+impl From<keylet_cbor::CborError> for CtapError {
+    fn from(_: keylet_cbor::CborError) -> Self {
         Self::InvalidCbor
     }
 }
@@ -187,7 +187,7 @@ pub struct CredentialMeta {
     pub credential_id: Vec<u8>,
 }
 
-/// The vault side of the plugin. The app implements it over `tuck-ffi`:
+/// The vault side of the plugin. The app implements it over `keylet-ffi`:
 /// `make_credential` -> `passkey_register(PasskeyCaller::OsVerified, ..)`, `get_assertion` ->
 /// `passkey_candidates` + a picker + `passkey_assert`. Methods run on COM worker threads and may
 /// block (unlock UI, Windows Hello). Return [`CtapError::OperationDenied`] when the user cancels.
@@ -398,7 +398,7 @@ fn int_map(entries: Vec<(i128, Value)>) -> Value {
 }
 
 /// Encodes the `authenticatorMakeCredential` response `{1: fmt, 2: authData, 3: attStmt}`.
-/// The attestation object from `tuck-passkey` is re-keyed from its WebAuthn text form.
+/// The attestation object from `keylet-passkey` is re-keyed from its WebAuthn text form.
 ///
 /// # Errors
 /// [`CtapError::Other`] if the backend's attestation object is not the expected map.
@@ -803,7 +803,7 @@ mod tests {
 
     #[test]
     fn authenticator_info_is_valid_and_uses_our_aaguid() {
-        assert_eq!(AAGUID, tuck_passkey::AAGUID);
+        assert_eq!(AAGUID, keylet_passkey::AAGUID);
         let Value::Map(m) = decode(&authenticator_info()).unwrap() else {
             panic!()
         };

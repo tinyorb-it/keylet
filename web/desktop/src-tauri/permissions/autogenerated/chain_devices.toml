@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chain-devices"
+description = "Enables the chain_devices command without any pre-configured scope."
+commands.allow = ["chain_devices"]
+
+[[permission]]
+identifier = "deny-chain-devices"
+description = "Denies the chain_devices command without any pre-configured scope."
+commands.deny = ["chain_devices"]

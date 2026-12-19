@@ -27,7 +27,7 @@
   function tone(title: string): string {
     let h = 0;
     for (const ch of title) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
-    return `var(--tuck-mono-${MONO[h % MONO.length]})`;
+    return `var(--keylet-mono-${MONO[h % MONO.length]})`;
   }
   const letter = (t: string): string => ([...t.trim()][0] ?? "?").toUpperCase();
 
@@ -174,58 +174,58 @@
 </main>
 
 <style>
-  :global(html), :global(body) { margin: 0; background: var(--tuck-paper); overflow: hidden; }
+  :global(html), :global(body) { margin: 0; background: var(--keylet-paper); overflow: hidden; }
   main {
     box-sizing: border-box;
-    color: var(--tuck-ink);
-    background: var(--tuck-paper);
-    font: 13px/1.35 var(--tuck-font-ui);
+    color: var(--keylet-ink);
+    background: var(--keylet-paper);
+    font: 13px/1.35 var(--keylet-font-ui);
     -webkit-font-smoothing: antialiased;
     min-height: 40px;
   }
-  ul { list-style: none; margin: 0; padding: var(--tuck-space-xs); max-height: 288px; overflow-y: auto; }
+  ul { list-style: none; margin: 0; padding: var(--keylet-space-xs); max-height: 288px; overflow-y: auto; }
   li { margin: 0; }
   li button {
     all: unset;
     box-sizing: border-box;
     display: flex;
     align-items: center;
-    gap: var(--tuck-space-md);
+    gap: var(--keylet-space-md);
     width: 100%;
-    padding: 6px var(--tuck-space-sm);
-    border-radius: var(--tuck-radius-row);
+    padding: 6px var(--keylet-space-sm);
+    border-radius: var(--keylet-radius-row);
     cursor: pointer;
   }
-  li button.on { background: var(--tuck-fill); }
-  li button:focus-visible { outline: 2px solid var(--tuck-lining); outline-offset: -2px; }
+  li button.on { background: var(--keylet-fill); }
+  li button:focus-visible { outline: 2px solid var(--keylet-lining); outline-offset: -2px; }
   .mono {
     flex: none;
     display: grid;
     place-items: center;
     width: 32px;
     height: 32px;
-    border-radius: calc(32px * var(--tuck-mono-radius-ratio));
-    color: var(--tuck-mono-text);
-    font: 600 14px/1 var(--tuck-font-display);
+    border-radius: calc(32px * var(--keylet-mono-radius-ratio));
+    color: var(--keylet-mono-text);
+    font: 600 14px/1 var(--keylet-font-display);
   }
   .text { display: flex; flex-direction: column; min-width: 0; }
   .title { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .user { color: var(--tuck-ink-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-  .pk { font-weight: 600; color: var(--tuck-ink); }
-  .state { padding: var(--tuck-space-lg); display: flex; flex-direction: column; gap: var(--tuck-space-xs); }
+  .user { color: var(--keylet-ink-2); font-size: 12px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .pk { font-weight: 600; color: var(--keylet-ink); }
+  .state { padding: var(--keylet-space-lg); display: flex; flex-direction: column; gap: var(--keylet-space-xs); }
   .head { margin: 0; font-weight: 600; }
-  .note { margin: 0; color: var(--tuck-ink-2); font-size: 12px; }
+  .note { margin: 0; color: var(--keylet-ink-2); font-size: 12px; }
   .primary {
     all: unset;
     box-sizing: border-box;
-    margin-top: var(--tuck-space-sm);
+    margin-top: var(--keylet-space-sm);
     align-self: flex-start;
-    padding: 7px var(--tuck-space-lg);
-    border-radius: var(--tuck-radius-button);
-    background: var(--tuck-lining);
-    color: var(--tuck-lining-on);
+    padding: 7px var(--keylet-space-lg);
+    border-radius: var(--keylet-radius-button);
+    background: var(--keylet-lining);
+    color: var(--keylet-lining-on);
     font-weight: 600;
     cursor: pointer;
   }
-  .primary:focus-visible { outline: 2px solid var(--tuck-lining-ink); outline-offset: 2px; }
+  .primary:focus-visible { outline: 2px solid var(--keylet-lining-ink); outline-offset: 2px; }
 </style>

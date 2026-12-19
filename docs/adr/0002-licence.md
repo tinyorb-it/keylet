@@ -8,14 +8,14 @@
 | Part | Licence | SPDX |
 |---|---|---|
 | Rust core, Apple/Android apps, browser extension, desktop shell, tools (everything not listed below) | GNU GPL v3 only | `GPL-3.0-only` |
-| Tuck Sync server (`server/`) | GNU AGPL v3 only | `AGPL-3.0-only` |
+| Keylet Sync server (`server/`) | GNU AGPL v3 only | `AGPL-3.0-only` |
 | Design tokens (`design/`) | MIT | `MIT` |
 
 Licence texts: `LICENSE` (from gnu.org, SHA-256 `3972dc97…6986`), `server/LICENSE` (from gnu.org, SHA-256 `0d96a4ff…abcb0`), `design/LICENSE`.
 
 ## Why
-- **Free forever is enforced, not promised.** Anyone may use, study, change and share Tuck. Anyone who ships a modified app must publish their source under the same terms, so a security tool can't be turned into a closed product.
-- **AGPL for the server** closes the "run it as a service" gap. Anyone who hosts a modified Tuck Sync for other people must publish their changes.
+- **Free forever is enforced, not promised.** Anyone may use, study, change and share Keylet. Anyone who ships a modified app must publish their source under the same terms, so a security tool can't be turned into a closed product.
+- **AGPL for the server** closes the "run it as a service" gap. Anyone who hosts a modified Keylet Sync for other people must publish their changes.
 - **MIT for tokens** lets designers and other projects reuse the palette and motion values freely. Tokens aren't the protected part.
 - **Proven split:** Bitwarden uses GPL clients + AGPL server and ships on the App Store, Play Store and browser stores.
 - **"Only" rather than "or later":** future GPL versions only apply if the project chooses them.

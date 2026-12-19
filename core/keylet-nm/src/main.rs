@@ -3,9 +3,15 @@
 //! data (ADR 0006). Port of `apple/KeyletNM/main.swift` (ADR 0007 section 4).
 //!
 //! Host-only messages: `ping` -> `pong`, `launch` -> `launched`; `noapp` when the app is not
-//! reachable; `closed` when the app ends the connection. Everything else goes to the app verbatim.
+//! reachable; `closed` when the app ends the connection. Everything else goes to the app verbatim,
+//! except a `host` message, which only this relay may send: on every new connection its first frame
+//! is `{"t":"host","v":1,"automation":bool}`, whether the browser that started it runs under
+//! automation (ADR 0009 strict mode).
 
 #![deny(unsafe_code)]
+
+#[cfg(windows)]
+mod winproc;
 
 use interprocess::local_socket::traits::Stream as _;
 use interprocess::local_socket::{RecvHalf, SendHalf, Stream};
@@ -65,6 +71,117 @@ struct Shared {
 struct Relay {
     shared: Mutex<Shared>,
     out: Mutex<io::Stdout>,
+    /// The `host` frame sent first on every connection.
+    host_frame: Vec<u8>,
+}
+
+/// The first frame on each connection: what this relay knows about its browser.
+fn host_frame(automation: bool) -> Vec<u8> {
+    format!(r#"{{"t":"host","v":1,"automation":{automation}}}"#).into_bytes()
+}
+
+/// The browser's command line: the parent process's, since the browser starts this host directly.
+/// `None` when it can't be read.
+#[cfg(target_os = "linux")]
+fn browser_args() -> Option<Vec<String>> {
+    let ppid = std::os::unix::process::parent_id();
+    let buf = std::fs::read(format!("/proc/{ppid}/cmdline")).ok()?;
+    Some(keylet_agent_host::strict::parse_proc_cmdline(&buf))
+}
+
+/// Windows: the browser's command line, found by walking up past `cmd.exe` (Chromium starts the
+/// host through it, so the browser is the grandparent): see `winproc`.
+#[cfg(windows)]
+fn browser_args() -> Option<Vec<String>> {
+    winproc::browser_args()
+}
+
+/// macOS uses the Swift host, which reads `KERN_PROCARGS2`; there is nothing to read here.
+#[cfg(not(any(target_os = "linux", windows)))]
+fn browser_args() -> Option<Vec<String>> {
+    None
+}
+
+/// A Windows command line as the program receives it (the rules of `CommandLineToArgvW`: the
+/// program name stops at the first space or at the closing quote; after it, `2n` backslashes before
+/// a quote are `n` backslashes and a quote switch, `2n+1` are `n` backslashes and a literal quote,
+/// a doubled quote inside quotes is a literal quote). Only the Windows host reads command lines
+/// this way, but the rules are plain text, so they are tested everywhere.
+#[cfg_attr(not(windows), allow(dead_code))]
+fn split_command_line(line: &str) -> Vec<String> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut i = 0;
+    let mut args = Vec::new();
+    // argv[0]: no escape processing.
+    while chars.get(i).is_some_and(|c| c.is_whitespace()) {
+        i += 1;
+    }
+    if i >= chars.len() {
+        return args;
+    }
+    let mut prog = String::new();
+    if chars[i] == '"' {
+        i += 1;
+        while i < chars.len() && chars[i] != '"' {
+            prog.push(chars[i]);
+            i += 1;
+        }
+        i += 1;
+    } else {
+        while i < chars.len() && !chars[i].is_whitespace() {
+            prog.push(chars[i]);
+            i += 1;
+        }
+    }
+    args.push(prog);
+    loop {
+        while chars.get(i).is_some_and(|c| c.is_whitespace()) {
+            i += 1;
+        }
+        if i >= chars.len() {
+            return args;
+        }
+        let mut arg = String::new();
+        let mut quoted = false;
+        while i < chars.len() {
+            let c = chars[i];
+            if c == '\\' {
+                let mut n = 0;
+                while chars.get(i) == Some(&'\\') {
+                    n += 1;
+                    i += 1;
+                }
+                if chars.get(i) == Some(&'"') {
+                    arg.extend(std::iter::repeat_n('\\', n / 2));
+                    if n % 2 == 1 {
+                        arg.push('"');
+                        i += 1;
+                    }
+                } else {
+                    arg.extend(std::iter::repeat_n('\\', n));
+                }
+            } else if c == '"' {
+                if quoted && chars.get(i + 1) == Some(&'"') {
+                    arg.push('"');
+                    i += 2;
+                } else {
+                    quoted = !quoted;
+                    i += 1;
+                }
+            } else if c.is_whitespace() && !quoted {
+                break;
+            } else {
+                arg.push(c);
+                i += 1;
+            }
+        }
+        args.push(arg);
+    }
+}
+
+/// Strict mode: the browser runs under automation (a debugging port, `--enable-automation`, …).
+fn browser_automated() -> bool {
+    browser_args().is_some_and(|a| keylet_agent_host::strict::is_automated(&a))
 }
 
 impl Relay {
@@ -80,7 +197,7 @@ impl Relay {
 
     fn connect() -> Option<Stream> {
         let ns = std::env::var("KEYLET_NM_NAMESPACE").ok();
-        let name = tuck_ext_host::default_name(ns.as_deref())
+        let name = keylet_ext_host::default_name(ns.as_deref())
             .ok()?
             .to_name()
             .ok()?;
@@ -96,7 +213,14 @@ impl Relay {
         let Some(stream) = Self::connect() else {
             return false;
         };
-        let (recv, send) = stream.split();
+        let (recv, mut send) = stream.split();
+        if send
+            .write_all(&frame(&self.host_frame, Endian::Big))
+            .is_err()
+            || send.flush().is_err()
+        {
+            return false;
+        }
         sh.gen_id += 1;
         let gen_id = sh.gen_id;
         sh.link = Some(Link { send, gen_id });
@@ -203,6 +327,7 @@ fn main() {
     let relay = Arc::new(Relay {
         shared: Mutex::new(Shared::default()),
         out: Mutex::new(io::stdout()),
+        host_frame: host_frame(browser_automated()),
     });
     let mut stdin = io::stdin().lock();
     while let Some(msg) = read_frame(&mut stdin, Endian::Little, MAX_FROM_BROWSER) {
@@ -215,6 +340,8 @@ fn main() {
                 launch_app();
                 relay.to_browser(br#"{"t":"launched"}"#);
             }
+            // Only this relay speaks for the host.
+            Some("host") => {}
             _ => relay.forward(&msg),
         }
     }
@@ -251,5 +378,61 @@ mod tests {
         assert!(origin_ok(Some(&ok)));
         assert!(!origin_ok(Some("chrome-extension://abc/")));
         assert!(!origin_ok(None));
+    }
+
+    #[test]
+    fn command_lines_split_like_the_windows_runtime() {
+        let v = |l: &str| split_command_line(l);
+        assert_eq!(
+            v(r#""C:\Program Files\Chrome\chrome.exe" --remote-debugging-port=9222 about:blank"#),
+            [
+                "C:\\Program Files\\Chrome\\chrome.exe",
+                "--remote-debugging-port=9222",
+                "about:blank"
+            ]
+        );
+        assert_eq!(v("chrome --headless=new"), ["chrome", "--headless=new"]);
+        assert_eq!(v("  chrome\t--a   --b "), ["chrome", "--a", "--b"]);
+        // Quotes group, and a quote can sit inside an argument.
+        assert_eq!(
+            v(r#"x "--user-data-dir=C:\my dir" --f="a b""#),
+            ["x", "--user-data-dir=C:\\my dir", "--f=a b"]
+        );
+        // Backslashes before a quote: 2n -> n and a switch, 2n+1 -> n and a literal quote.
+        assert_eq!(v(r#"x a\\"b c" d"#), ["x", "a\\b c", "d"]);
+        assert_eq!(v(r#"x a\"b"#), ["x", "a\"b"]);
+        assert_eq!(v(r#"x "a""b""#), ["x", "a\"b"]);
+        // Backslashes elsewhere are literal. The program name has no escape processing.
+        assert_eq!(v(r#"C:\x\y.exe a\b"#), ["C:\\x\\y.exe", "a\\b"]);
+        assert!(v("").is_empty());
+        assert!(v("   ").is_empty());
+        // The automation switches are found the way the shared vectors expect.
+        for (line, automated) in [
+            (r#""chrome.exe" --enable-automation --no-first-run"#, true),
+            (r#"chrome.exe --load-extension="C:\ext dir""#, true),
+            (r#"chrome.exe "--headless=new""#, true),
+            (
+                r#"chrome.exe "https://example.com/?--enable-automation""#,
+                false,
+            ),
+            (r#"chrome.exe -- --headless"#, false),
+            (r#"chrome.exe --Remote-Debugging-Port=9222"#, false),
+        ] {
+            assert_eq!(
+                keylet_agent_host::strict::is_automated(&v(line)),
+                automated,
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn host_frame_is_json() {
+        for a in [true, false] {
+            let v: serde_json::Value = serde_json::from_slice(&host_frame(a)).unwrap();
+            assert_eq!(v, serde_json::json!({"t": "host", "v": 1, "automation": a}));
+        }
+        // The test process's parent is cargo or a shell, never an automated browser.
+        assert!(!browser_automated());
     }
 }

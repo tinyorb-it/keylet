@@ -1,0 +1,43 @@
+<!doctype html><meta charset=utf-8><title>S3 injection coverage</title>
+<style>iframe{width:300px;height:70px;border:1px solid #888;margin:2px}body{font:13px sans-serif}</style>
+<body>
+<h3>S3 injection coverage (each region holds exactly one password field unless noted)</h3>
+<input type=password id=top-pw value=top style="background:#f0f">
+<div>blank: <iframe id=f-blank src="about:blank"></iframe></div>
+<div>blank-noattr: <iframe id=f-noattr></iframe></div>
+<div>srcdoc: <iframe id=f-srcdoc srcdoc='<input type=password value=x style="background:#f0f">'></iframe></div>
+<div>sandbox allow-scripts srcdoc: <iframe id=f-sb-scripts sandbox="allow-scripts" srcdoc='<input type=password value=x style="background:#f0f">'></iframe></div>
+<div>sandbox "" srcdoc: <iframe id=f-sb-none sandbox="" srcdoc='<input type=password value=x style="background:#f0f">'></iframe></div>
+<div>sandbox allow-scripts src: <iframe id=f-sb-src sandbox="allow-scripts" src="/frame-pw.html"></iframe></div>
+<div>sandbox allow-same-origin src: <iframe id=f-sb-same sandbox="allow-same-origin allow-scripts" src="/frame-pw.html"></iframe></div>
+<div>sandbox "" src: <iframe id=f-sb-src-none sandbox="" src="/frame-pw.html"></iframe></div>
+<div>same-origin: <iframe id=f-same src="/frame-pw.html"></iframe></div>
+<div>cross-origin: <iframe id=f-cross src="http://localhost:4101/frame-pw.html"></iframe></div>
+<div>data: URL: <iframe id=f-data src='data:text/html,<input type=password value=x style="background:%23f0f">'></iframe></div>
+<div>blob: URL: <iframe id=f-blob></iframe></div>
+<div>nested (srcdoc in same-origin; contains 2 pw): <iframe id=f-nested src="/frame-nested.html" style="height:160px"></iframe></div>
+<div>closed shadow host: <span id=h-closed></span></div>
+<div>open shadow host: <span id=h-open></span></div>
+<div>closed-in-closed: <span id=h-cc></span></div>
+<div>closed shadow with iframe inside: <span id=h-cf></span></div>
+<div id=late-slot>late frames land here</div>
+<script>
+window.__late = {};
+const mk = (html) => html;
+// about:blank written by parent, after load
+const fb = document.getElementById('f-blank'); fb.contentDocument.open(); fb.contentDocument.write('<input type=password value=x style="background:#f0f">'); fb.contentDocument.close();
+const fn = document.getElementById('f-noattr'); fn.contentDocument.open(); fn.contentDocument.write('<input type=password value=x style="background:#f0f">'); fn.contentDocument.close();
+document.getElementById('f-blob').src = URL.createObjectURL(new Blob(['<input type=password value=x style="background:#f0f">'], { type: 'text/html' }));
+const closed = document.getElementById('h-closed').attachShadow({ mode: 'closed' }); closed.innerHTML = '<input type=password id=cpw value=x style="background:#f0f">';
+const open = document.getElementById('h-open').attachShadow({ mode: 'open' }); open.innerHTML = '<input type=password id=opw value=x style="background:#f0f">';
+const cc = document.getElementById('h-cc').attachShadow({ mode: 'closed' }); const inner = document.createElement('div'); cc.appendChild(inner);
+const innerRoot = inner.attachShadow({ mode: 'closed' }); innerRoot.innerHTML = '<input type=password value=x style="background:#f0f">';
+const cf = document.getElementById('h-cf').attachShadow({ mode: 'closed' }); cf.innerHTML = '<iframe srcdoc=\'<input type=password value=x style="background:#f0f">\' style="width:300px;height:70px"></iframe>';
+function late(name, make, delay) { setTimeout(() => { window.__late[name] = { createdAt: Date.now() }; const el = make(); document.getElementById('late-slot').appendChild(el); }, delay); }
+late('srcdoc300', () => { const f = document.createElement('iframe'); f.id = 'l-srcdoc'; f.srcdoc = '<input type=password value=x style="background:#f0f">'; return f; }, 300);
+late('cross1500', () => { const f = document.createElement('iframe'); f.id = 'l-cross'; f.src = 'http://localhost:4101/frame-pw.html'; return f; }, 1500);
+late('blank3000', () => { const f = document.createElement('iframe'); f.id = 'l-blank'; f.addEventListener('load', () => {}); setTimeout(() => { const d = f.contentDocument; d.open(); d.write('<input type=password value=x style="background:#f0f">'); d.close(); }, 20); return f; }, 3000);
+late('sandbox4500', () => { const f = document.createElement('iframe'); f.id = 'l-sandbox'; f.sandbox = 'allow-scripts'; f.srcdoc = '<input type=password value=x style="background:#f0f">'; return f; }, 4500);
+// frame that navigates after the runtime was injected (new document in same frame)
+setTimeout(() => { window.__late.navigated = { createdAt: Date.now() }; document.getElementById('f-same').src = '/frame-pw.html?second=1'; }, 6000);
+</script>

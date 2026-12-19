@@ -1,0 +1,30 @@
+[package]
+name = "keylet-ext"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "The browser-extension channel: pairing SAS and the sealed session (ADR 0006 sections 2 and 3, ADR 0013 section 4.2)"
+
+[features]
+# Exposes the extension-side `Initiator` and the deterministic constructors, for tests in
+# other crates. Never enabled in a shipped build.
+test-util = []
+
+[dependencies]
+aes-gcm = "=0.11.1"
+getrandom = "=0.4.3"
+hkdf = "=0.13.0"
+# ADR 0013 Phase 5: the ML-KEM-768 half of the v2 session handshake. Same crate and version the
+# HPKE X-Wing suite already pulls in (via `hpke`), pinned exactly. `EncapsulationKey::new` does
+# the FIPS 203 modulus check; the shared FIPS 203 ACVP vectors are in core/vectors/mlkem768-acvp.json.
+ml-kem = { version = "=0.3.4", default-features = false, features = ["zeroize"] }
+sha2 = "=0.11.1"
+thiserror = "=2.0.21"
+x25519-dalek = { version = "=3.0.0", default-features = false, features = ["zeroize", "static_secrets"] }
+zeroize = { version = "=1.9.1", features = ["derive"] }
+
+[dev-dependencies]
+data-encoding = "=2.11.1"
+serde_json = "=1.0.154"

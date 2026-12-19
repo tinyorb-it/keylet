@@ -1,12 +1,15 @@
-//! The sync driver (ports `TuckKit` `VaultService.sync`, `HTTPTransport`, `SyncSettings`).
+//! The sync driver (ports `KeyletKit` `VaultService.sync`, `HTTPTransport`, `SyncSettings`).
 //!
-//! The core is sans-IO: `TuckVault::begin_sync` hands out `HttpRequestRecord`s and takes the
+//! The core is sans-IO: `KeyletVault::begin_sync` hands out `HttpRequestRecord`s and takes the
 //! answers. This module is the IO half. Rounds run on a worker thread, never on the UI thread, and
 //! are event-driven: after an edit ([`Driver::kick`]), after an unlock, and on a 5-minute timer
 //! that does nothing while the vault is locked. Requests and responses are never logged: they carry
 //! proof-of-work tokens and encrypted vault segments.
 
 use crate::error::ApiError;
+use keylet_ffi::{
+    HttpHeader, HttpRequestRecord, HttpResponseRecord, KeyletVault, SyncReportRecord,
+};
 use serde::Serialize;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::Path;
@@ -14,7 +17,6 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
-use tuck_ffi::{HttpHeader, HttpRequestRecord, HttpResponseRecord, SyncReportRecord, TuckVault};
 
 pub const ROUND_INTERVAL: Duration = Duration::from_secs(5 * 60);
 /// Edits made within this window share one round.
@@ -105,7 +107,30 @@ fn network_error() -> ApiError {
     ApiError::new("network", "Couldn't reach the sync server.")
 }
 
-/// reqwest over rustls: no cookies, no cache, 30 s timeout, redirects are never followed (a 3xx
+/// The TLS provider of every HTTPS client in the desktop app (ADR 0013 section 4.5): aws-lc-rs,
+/// offering the hybrid X25519MLKEM768 first and keeping the classical groups for self-hosted
+/// proxies that don't speak it yet. Payloads are end-to-end encrypted anyway; this protects the
+/// metadata (mailbox ids, bearer tokens) against record-now-decrypt-later.
+pub fn tls_provider() -> rustls::crypto::CryptoProvider {
+    use rustls::crypto::aws_lc_rs::{self, kx_group};
+    rustls::crypto::CryptoProvider {
+        kx_groups: vec![
+            kx_group::X25519MLKEM768,
+            kx_group::X25519,
+            kx_group::SECP256R1,
+            kx_group::SECP384R1,
+        ],
+        ..aws_lc_rs::default_provider()
+    }
+}
+
+/// Installs [`tls_provider`] as the process default (reqwest picks it up). Idempotent.
+pub fn install_tls_provider() {
+    let _ = tls_provider().install_default();
+}
+
+/// reqwest over rustls: TLS 1.3 only (TLS 1.2 has no hybrid group, so a 1.2-only server would be
+/// silently classical), no cookies, no cache, 30 s timeout, redirects are never followed (a 3xx
 /// reaches the core as that status).
 pub struct ReqwestTransport {
     client: reqwest::blocking::Client,
@@ -114,8 +139,9 @@ pub struct ReqwestTransport {
 impl ReqwestTransport {
     pub fn new() -> Result<Self, ApiError> {
         // Idempotent: also covers tests and any caller that skips `run`.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        install_tls_provider();
         let client = reqwest::blocking::Client::builder()
+            .tls_version_min(reqwest::tls::Version::TLS_1_3)
             .redirect(reqwest::redirect::Policy::none())
             .timeout(Duration::from_secs(30))
             .build()
@@ -164,7 +190,7 @@ impl Transport for ReqwestTransport {
 /// Runs one sync round to its end. `still_current` is false once the vault was locked, unlocked
 /// again or replaced meanwhile: the round then ends quietly with `Ok(None)`.
 pub fn run_round(
-    vault: &Arc<TuckVault>,
+    vault: &Arc<KeyletVault>,
     server: &str,
     transport: &dyn Transport,
     still_current: &dyn Fn() -> bool,
@@ -217,13 +243,17 @@ fn now_ms() -> i64 {
 /// What the driver needs from the app.
 pub trait SyncHost: Send + Sync {
     /// The vault, if one is open. The driver only syncs it while it is unlocked.
-    fn vault(&self) -> Option<Arc<TuckVault>>;
+    fn vault(&self) -> Option<Arc<KeyletVault>>;
     /// The configured server address.
     fn server(&self) -> Option<String>;
     /// Called whenever the status changes (the app emits `sync-status`).
     fn publish(&self, status: &SyncStatus);
     /// Called after a round received records, so the UI can reload its lists.
     fn changed(&self);
+    /// Called after every round that ran, with its report when it finished. The core may have
+    /// locked this device (another device's "Lock all") or erased it (a remote wipe) in the round
+    /// (ADR 0008); the app then shows it.
+    fn round_ended(&self, _report: Option<&SyncReportRecord>) {}
 }
 
 enum Msg {
@@ -357,7 +387,19 @@ impl Driver {
         if received {
             self.host.changed();
         }
+        self.host.round_ended(match &result {
+            Ok(Some(r)) => Some(r),
+            _ => None,
+        });
         self.status()
+    }
+
+    /// Sends requests the core handed out outside a round (the signed `wiped` report). Answers
+    /// don't matter and nothing is logged.
+    pub fn send_all(&self, requests: &[HttpRequestRecord]) {
+        for q in requests {
+            let _ = self.transport.send(q);
+        }
     }
 }
 
@@ -366,8 +408,80 @@ impl Driver {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// ADR 0013 P1-6 (config and wire level): the provider offers X25519MLKEM768 first, and the
+    /// ClientHello the sync client's settings produce carries the hybrid share first and offers
+    /// TLS 1.3 only. (Negotiation against a real Caddy is checked by hand; see SELF_HOSTING.md.)
+    #[test]
+    fn tls_offers_the_hybrid_group_first_and_only_tls13() {
+        use rustls::NamedGroup;
+        let names: Vec<NamedGroup> = tls_provider().kx_groups.iter().map(|g| g.name()).collect();
+        assert_eq!(
+            names,
+            [
+                NamedGroup::X25519MLKEM768,
+                NamedGroup::X25519,
+                NamedGroup::secp256r1,
+                NamedGroup::secp384r1
+            ]
+        );
+        install_tls_provider();
+        let installed = rustls::crypto::CryptoProvider::get_default().unwrap();
+        assert_eq!(installed.kx_groups[0].name(), NamedGroup::X25519MLKEM768);
+        assert!(ReqwestTransport::new().is_ok(), "TLS 1.3 minimum builds");
+
+        // The ClientHello for the same settings (TLS 1.3 only, this provider).
+        let config = rustls::ClientConfig::builder_with_provider(Arc::new(tls_provider()))
+            .with_protocol_versions(&[&rustls::version::TLS13])
+            .unwrap()
+            .with_root_certificates(rustls::RootCertStore::empty())
+            .with_no_client_auth();
+        let name = rustls::pki_types::ServerName::try_from("sync.example").unwrap();
+        let mut conn = rustls::ClientConnection::new(Arc::new(config), name).unwrap();
+        let mut rec = Vec::new();
+        conn.write_tls(&mut rec).unwrap();
+        assert_eq!(
+            (rec[0], rec[5]),
+            (0x16, 0x01),
+            "a handshake record with a ClientHello"
+        );
+        let u16_at = |i: usize| usize::from(u16::from_be_bytes([rec[i], rec[i + 1]]));
+        // record(5) handshake header(4) legacy_version(2) random(32)
+        let mut i = 5 + 4 + 2 + 32;
+        i += 1 + usize::from(rec[i]); // session id
+        i += 2 + u16_at(i); // cipher suites
+        i += 1 + usize::from(rec[i]); // compression
+        let end = i + 2 + u16_at(i);
+        i += 2;
+        let (mut groups, mut shares, mut versions) = (vec![], vec![], vec![]);
+        while i < end {
+            let (ty, len) = (u16_at(i), u16_at(i + 2));
+            let d = i + 4;
+            match ty {
+                0x000a => groups = (0..u16_at(d) / 2).map(|k| u16_at(d + 2 + 2 * k)).collect(),
+                0x0033 => {
+                    let (mut j, stop) = (d + 2, d + 2 + u16_at(d));
+                    while j < stop {
+                        shares.push((u16_at(j), u16_at(j + 2)));
+                        j += 4 + u16_at(j + 2);
+                    }
+                }
+                0x002b => {
+                    versions = (0..usize::from(rec[d]) / 2)
+                        .map(|k| u16_at(d + 1 + 2 * k))
+                        .collect();
+                }
+                _ => {}
+            }
+            i = d + len;
+        }
+        assert_eq!(groups.first(), Some(&0x11ec), "{groups:x?}");
+        // X25519MLKEM768 client share: ML-KEM-768 encapsulation key (1184) || X25519 (32).
+        assert_eq!(shares.first(), Some(&(0x11ec, 1216)), "{shares:x?}");
+        assert_eq!(versions, [0x0304], "TLS 1.3 only");
+    }
+    use keylet_ffi::{self as core, DeviceMetaRecord, KdfClass};
     use std::sync::Mutex as StdMutex;
-    use tuck_ffi::{self as core, DeviceMetaRecord, KdfClass};
 
     /// Answers like a fresh mailbox server (the same stub the Mac tests use): GETs 404, the first
     /// segment POST 403 until proof of work is attached, `GET /v1/pow` a 24-byte challenge, uploads
@@ -404,7 +518,7 @@ pub(crate) mod tests {
                 let pow = q
                     .headers
                     .iter()
-                    .any(|h| h.name.eq_ignore_ascii_case("tuck-pow"));
+                    .any(|h| h.name.eq_ignore_ascii_case("keylet-pow"));
                 return if pow {
                     r(200, vec![1; 8])
                 } else {
@@ -434,13 +548,13 @@ pub(crate) mod tests {
     }
 
     struct Host {
-        vault: Arc<TuckVault>,
+        vault: Arc<KeyletVault>,
         server: Option<String>,
         published: StdMutex<Vec<SyncStatus>>,
         changed: StdMutex<u32>,
     }
     impl SyncHost for Host {
-        fn vault(&self) -> Option<Arc<TuckVault>> {
+        fn vault(&self) -> Option<Arc<KeyletVault>> {
             Some(Arc::clone(&self.vault))
         }
         fn server(&self) -> Option<String> {
@@ -454,11 +568,11 @@ pub(crate) mod tests {
         }
     }
 
-    fn vault(dir: &Path) -> Arc<TuckVault> {
+    fn vault(dir: &Path) -> Arc<KeyletVault> {
         let id = core::new_vault_id().unwrap();
         let keys = core::generate_device_keys().unwrap();
-        let v = TuckVault::create(
-            dir.join("v.tuckdb").to_string_lossy().into_owned(),
+        let v = KeyletVault::create(
+            dir.join("v.keyletdb").to_string_lossy().into_owned(),
             "pw-one".into(),
             KdfClass::Constrained,
             keys,
@@ -477,7 +591,7 @@ pub(crate) mod tests {
         v
     }
 
-    fn host(v: Arc<TuckVault>, server: Option<&str>) -> Arc<Host> {
+    fn host(v: Arc<KeyletVault>, server: Option<&str>) -> Arc<Host> {
         Arc::new(Host {
             vault: v,
             server: server.map(str::to_owned),

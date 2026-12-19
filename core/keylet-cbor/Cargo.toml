@@ -1,0 +1,12 @@
+[package]
+name = "keylet-cbor"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "Deterministic CBOR (RFC 8949 §4.2.1) codec"
+
+[dependencies]
+zeroize = "=1.9.1"
+thiserror = "=2.0.21"

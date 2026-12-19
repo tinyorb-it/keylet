@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-chain-kit-cancel"
+description = "Enables the chain_kit_cancel command without any pre-configured scope."
+commands.allow = ["chain_kit_cancel"]
+
+[[permission]]
+identifier = "deny-chain-kit-cancel"
+description = "Denies the chain_kit_cancel command without any pre-configured scope."
+commands.deny = ["chain_kit_cancel"]

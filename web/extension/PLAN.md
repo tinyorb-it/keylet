@@ -14,24 +14,24 @@
 **Spec:** `docs/adr/0006-browser-extension-channel.md` (every step follows it exactly). The design follows DESIGN.md and `web/ui/src/tokens.css`.
 
 ## Steps
-- [x] **1 Spike: socket across the sandbox (opus).** Prove a host signed sandboxed with identifier `app.tuck.Tuck` reaches a Unix socket the sandboxed app bound in the shared container, with no prompt, when launched by Yab. Record the result in ADR 0006 §1.
-- [x] **2 Core `tuck-ext` crate (sonnet).**
-  - New crate `core/tuck-ext`, sans-IO, built on x25519 and hkdf/sha2 from the workspace. Add `aes-gcm` (exact pin, RustCrypto version compatible with `aes =0.9.4`).
+- [x] **1 Spike: socket across the sandbox (opus).** Prove a host signed sandboxed with identifier `app.keylet.Keylet` reaches a Unix socket the sandboxed app bound in the shared container, with no prompt, when launched by Yab. Record the result in ADR 0006 §1.
+- [x] **2 Core `keylet-ext` crate (sonnet).**
+  - New crate `core/keylet-ext`, sans-IO, built on x25519 and hkdf/sha2 from the workspace. Add `aes-gcm` (exact pin, RustCrypto version compatible with `aes =0.9.4`).
   - API: `StaticKey::{generate, from_bytes, public}`; `pair_sas(app_secret, ext_pub, n_e, n_a) -> u32`; `Responder::open(app_static, ext_pub, eph_pub, n) -> (Session, eph_pub, conf_bytes)`; `Session::{seal(&mut self, pt) -> Vec<u8>, open(&mut self, ct) -> Result<Vec<u8>>}` with the counters and AAD of §3. Every secret is zeroized.
   - An `Initiator` exists only in tests, to round-trip.
   - Vectors: `core/vectors/ext-channel.json` with fixed keys/nonces giving SAS, th, k_e2a, k_a2e, conf and two sealed frames each way.
-  - FFI in `tuck-ffi`: object `ExtResponder`/`ExtSession` plus `ext_pair_sas`, with `TuckError` variants.
-  - Done: `cd core && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p tuck-ext -p tuck-ffi`.
+  - FFI in `keylet-ffi`: object `ExtResponder`/`ExtSession` plus `ext_pair_sas`, with `KeyletError` variants.
+  - Done: `cd core && cargo fmt --all --check && cargo clippy --workspace --all-targets -- -D warnings && cargo test -p keylet-ext -p keylet-ffi`.
 - [x] **3 Native host + installer (sonnet).**
-  - xcodegen tool target `KeyletNM` (Swift, product `keylet-nm`), embedded into the `Tuck` app at `Contents/Helpers`. Sandbox entitlement, signing identifier `app.tuck.Tuck`.
+  - xcodegen tool target `KeyletNM` (Swift, product `keylet-nm`), embedded into the `Keylet` app at `Contents/Helpers`. Sandbox entitlement, signing identifier `app.keylet.Keylet`.
   - It relays per §1: framing, limits, `ping`/`launch`/`noapp`, and the `argv[1]` check.
-  - `apple/scripts/install-native-host.sh` writes `app.tuck.nm.json` (path = the installed app's helper, `allowed_origins` = the ID from `web/extension/extension-id.txt`) into each existing browser NMH folder. `install-mac-app.sh` calls it.
+  - `apple/scripts/install-native-host.sh` writes `app.keylet.nm.json` (path = the installed app's helper, `allowed_origins` = the ID from `web/extension/extension-id.txt`) into each existing browser NMH folder. `install-mac-app.sh` calls it.
   - Done: the app builds; a Python test script pipes `ping` through the built host and gets `pong`.
 - [x] **4 App bridge (sonnet).**
-  - `TuckKit` / `TuckUI`: `ExtensionBridge`, a Unix-socket server (BSD sockets + DispatchSource) on the macOS app, started at launch. It runs pairing (§2), sessions (§3) and the request table (§4) through `VaultService`, and is wired to lock/unlock events.
+  - `KeyletKit` / `KeyletUI`: `ExtensionBridge`, a Unix-socket server (BSD sockets + DispatchSource) on the macOS app, started at launch. It runs pairing (§2), sessions (§3) and the request table (§4) through `VaultService`, and is wired to lock/unlock events.
   - Pairing alert with the SAS. Settings › Browser lists paired browsers with Remove.
   - A request-handler unit test with a temp vault covers `matches`, the `fill` origin and frame rules, `force`, `save_check`/`save_commit`, `locked`, and `list` paging.
-  - Done: `swift test` in TuckKit, and the macOS build-for-testing.
+  - Done: `swift test` in KeyletKit, and the macOS build-for-testing.
 - [x] **5 Extension core (sonnet).**
   - `web/extension`: esbuild + `esbuild-svelte` (Svelte 5) builds background, content, popup, inline-menu and save-bar into `dist/`. The manifest gets a `key` (generate an RSA key; keep the private PEM out of git in `~/.keylet/extension-key.pem`), and the derived ID goes in `extension-id.txt`.
   - Permissions: `nativeMessaging`, `storage`, `activeTab`, `scripting`, `tabs`, host `<all_urls>`. The command `fill` is `Ctrl+Shift+L` (⇧⌘L on macOS).

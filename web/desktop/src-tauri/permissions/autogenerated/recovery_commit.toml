@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-recovery-commit"
+description = "Enables the recovery_commit command without any pre-configured scope."
+commands.allow = ["recovery_commit"]
+
+[[permission]]
+identifier = "deny-recovery-commit"
+description = "Denies the recovery_commit command without any pre-configured scope."
+commands.deny = ["recovery_commit"]

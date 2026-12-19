@@ -1,5 +1,5 @@
 {
-  "description": "ADR 0006 sections 2-3. A_s, E_s, A_e, E_e = X25519 public keys of a_s, e_s, a_e, e_e. sas = u32be(HKDF-Expand(HKDF-Extract(salt='tuck/v1/ext/pair', ikm=ss||E_s||A_s||n_e||n_a), 'tuck/v1/ext/sas', 4)) mod 1000000 with ss = X25519(a_s,E_s). th = SHA-256('tuck/v1/ext/session'||E_s||A_s||E_e||A_e||n); okm = HKDF-SHA256(salt=th, ikm=X25519(a_e,E_e)||X25519(a_s,E_e)||X25519(a_e,E_s), info='tuck/v1/ext/keys', 64), k_e2a = okm[0..32], k_a2e = okm[32..64]. AES-256-GCM, nonce = 00000000||u64be(counter), aad = 'tuck/v1/ext/m'||dir (01 e2a, 02 a2e). conf = a2e counter 0 over the empty plaintext. Ciphertexts are ct||tag.",
+  "description": "ADR 0006 sections 2-3. A_s, E_s, A_e, E_e = X25519 public keys of a_s, e_s, a_e, e_e. sas = u32be(HKDF-Expand(HKDF-Extract(salt='keylet/v1/ext/pair', ikm=ss||E_s||A_s||n_e||n_a), 'keylet/v1/ext/sas', 4)) mod 1000000 with ss = X25519(a_s,E_s). th = SHA-256('keylet/v1/ext/session'||E_s||A_s||E_e||A_e||n); okm = HKDF-SHA256(salt=th, ikm=X25519(a_e,E_e)||X25519(a_s,E_e)||X25519(a_e,E_s), info='keylet/v1/ext/keys', 64), k_e2a = okm[0..32], k_a2e = okm[32..64]. AES-256-GCM, nonce = 00000000||u64be(counter), aad = 'keylet/v1/ext/m'||dir (01 e2a, 02 a2e). conf = a2e counter 0 over the empty plaintext. Ciphertexts are ct||tag.",
   "a_s": "101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f",
   "e_s": "404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f",
   "a_e": "707172737475767778797a7b7c7d7e7f808182838485868788898a8b8c8d8e8f",
@@ -11,15 +11,15 @@
   "E_s": "79a631eede1bf9c98f12032cdeadd0e7a079398fc786b88cc846ec89af85a51a",
   "A_e": "23b7bb8c91ae008711fb12846780bcdf1e065f821bdfec49f57e7c7dcd4c4823",
   "E_e": "605a725d2a4adfeeb1a29e17edd621c1b7593ee8cdbc44ac6c4ab6e2f805d23c",
-  "sas": 591034,
-  "th": "867aba273e1403cb962e1d3b8bca3367ebfe06e6f41d0d87f6d0c3a87eb114a4",
-  "k_e2a": "84ccfa42bd502d40b502b26ab14f53b135a85f06e5d089485c3eb8e7068a765d",
-  "k_a2e": "afa74251cef8a670ba6512e13dccb067bfc9415a303023f7242ef766888b5fb6",
-  "conf": "7fc5a032a053aecafa36a02c8fe80be5",
+  "sas": 287404,
+  "th": "b771dd9f58b869e42639d8aef2a82a51d2e627eb605f83672f06cb91f6def833",
+  "k_e2a": "968be9cf907e5b4afd8951b2bec369f64744f6a977247b0cf2b0e3f8cef69be7",
+  "k_a2e": "0a87d9aab8b2e4dc4b979f0bd11fc3adfdbf3c1a3437eff18062322d04994857",
+  "conf": "7492fa5dda10f5d9888b1533ba2d70d4",
   "frames": [
-    {"dir": "e2a", "counter": 0, "plaintext": "65787420746f206170702c20636f756e7465722030", "ciphertext": "64f85a2fe93c65fe4fc9b91cfa78da042d59c7762648c463e8c9aa8124e3e6ed1a4f121416"},
-    {"dir": "e2a", "counter": 1, "plaintext": "7b226964223a312c226f70223a22737461747573227d", "ciphertext": "13ae240237dc974839c6343c887b448dc12a45fa2923d3af64a1782f47c8cb5466a39f675b1f"},
-    {"dir": "a2e", "counter": 1, "plaintext": "61707020746f206578742c20636f756e7465722031", "ciphertext": "d0a5209983edff4cd719c0555755217bf7a2a1f5c85622bfb506aab981e2b6de26fc9d501a"},
-    {"dir": "a2e", "counter": 2, "plaintext": "7b226964223a312c226f6b223a747275652c226c6f636b6564223a66616c73657d", "ciphertext": "a3ff70b8127e441337ef74cd2d83d16e7a30bb10196ce42308ac27e0dc54820a4a5b1a7e8a567f0648d1a6d3f822def348"}
+    {"dir": "e2a", "counter": 0, "plaintext": "65787420746f206170702c20636f756e7465722030", "ciphertext": "c95d086c42001e52b29c6e295d055f91fe04f0dad7c24670823ee1c99ca58b0eae6bb6dfe3"},
+    {"dir": "e2a", "counter": 1, "plaintext": "7b226964223a312c226f70223a22737461747573227d", "ciphertext": "fdc05cb319eb04198ab3702f26fe51ef06421d485772a72a3fffe799b51ce64e4bdd951e9703"},
+    {"dir": "a2e", "counter": 1, "plaintext": "61707020746f206578742c20636f756e7465722031", "ciphertext": "0bdf0e0d5fad84a6d09a44828ef2050cbe74c38f9a747d6b6e761fcec02323fefd80eba1a0"},
+    {"dir": "a2e", "counter": 2, "plaintext": "7b226964223a312c226f6b223a747275652c226c6f636b6564223a66616c73657d", "ciphertext": "b91f7c74de61b80a970156e2e37ee487097ddb7cab166adb67e4ac67880269871e2fa53e21dc0515661d47e6755e8de64e"}
   ]
 }

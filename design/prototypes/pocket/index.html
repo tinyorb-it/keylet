@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Tuck · The Pocket</title>
+<title>Keylet · The Pocket</title>
 <script>document.documentElement.dataset.theme=matchMedia('(prefers-color-scheme: dark)').matches?'dark':'light'</script>
 <style>
 /* ───────── Tokens ───────── */
@@ -340,7 +340,7 @@ input[type=range]{width:100%;height:28px;margin:0;background:transparent;accent-
 .segsmall .segbtn{height:26px;padding:0 10px;font-size:12px;border-radius:8px;white-space:nowrap}
 .segsmall .segbtn[aria-pressed="true"]{background:var(--card);box-shadow:0 0 0 1px var(--hair)}
 
-/* Ghost layer for the tuck */
+/* Ghost layer for the keylet */
 .ghost-layer{position:absolute;inset:0;z-index:55;pointer-events:none;overflow:hidden}
 .ghost{position:absolute;transform-origin:0 0;will-change:transform,opacity}
 
@@ -577,13 +577,13 @@ input[type=range]{width:100%;height:28px;margin:0;background:transparent;accent-
 <symbol id="i-card" viewBox="0 0 24 24"><rect x="3" y="5.5" width="18" height="13" rx="3"/><path d="M3 10h18M7 15h3"/></symbol>
 <symbol id="i-note" viewBox="0 0 24 24"><path d="M7 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5h-9.5A1.5 1.5 0 0 1 5.5 19V5A1.5 1.5 0 0 1 7 3.5z"/><path d="M14 3.5V8h4M8.5 12.5h7M8.5 15.5h5"/></symbol>
 <symbol id="i-back" viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7"/></symbol>
-<symbol id="i-tuck" viewBox="0 0 24 24"><path d="M5 8.5a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3V15a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4z"/><path d="M5 10.5c3 2.5 11 2.5 14 0"/></symbol>
+<symbol id="i-keylet" viewBox="0 0 24 24"><path d="M5 8.5a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3V15a4 4 0 0 1-4 4H9a4 4 0 0 1-4-4z"/><path d="M5 10.5c3 2.5 11 2.5 14 0"/></symbol>
 <symbol id="i-bluetooth" viewBox="0 0 24 24"><path d="M7 7.5l10 9-5 4.5V3l5 4.5-10 9"/></symbol>
 <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/></symbol>
 </defs></svg>
 
 <main id="stage"></main>
-<div class="hint" role="note"><b>T</b> theme · <b data-k="w">W</b> wallpaper · <b data-k="g">G</b> reduce transparency · <b data-k="c">C</b> contrast · <b>R</b> replay tuck · <b>⌥⇧Space</b> panel</div>
+<div class="hint" role="note"><b>T</b> theme · <b data-k="w">W</b> wallpaper · <b data-k="g">G</b> reduce transparency · <b data-k="c">C</b> contrast · <b>R</b> replay keylet · <b>⌥⇧Space</b> panel</div>
 <svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false"><filter id="rf-f" x="0" y="0" width="360" height="560" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
   <feGaussianBlur in="SourceGraphic" stdDeviation="24" result="soft"/>
   <feGaussianBlur in="SourceGraphic" stdDeviation="3" result="crisp"/>
@@ -602,7 +602,7 @@ input[type=range]{width:100%;height:28px;margin:0;background:transparent;accent-
 
 <script>
 'use strict';
-/* ═════════════════════════════ Tuck · the Pocket ═════════════════════════════
+/* ═════════════════════════════ Keylet · the Pocket ═════════════════════════════
    All secrets below are fake demo data for the fictional "Sam Rivera". */
 
 const $ = (s, r = document) => r.querySelector(s);
@@ -740,7 +740,7 @@ function setStatus(s, msg, tone = 'ok', ms = 2600) {
 function say(app, msg) { const r = $('.sr', app.root); if (r) { r.textContent = ''; setTimeout(() => { r.textContent = msg; }, 30); } }
 const COPIED = () => `Copied. Clears in ${prefs.clear} seconds.`;
 function scopeOf(el) { let p = el.parentElement; while (p && !p.querySelector('.js-status')) p = p.parentElement; return p; }
-/* Clipboard hygiene: after the clear delay, wipe it ONLY if it still holds what Tuck copied.
+/* Clipboard hygiene: after the clear delay, wipe it ONLY if it still holds what Keylet copied.
    Reading needs permission; if it isn't available we skip silently rather than clobber something else. */
 let clipTimer = 0, lastClip = null;
 function writeClip(t) {
@@ -887,7 +887,7 @@ const PAIR_WORDS = 'maple · orbit · velvet · cactus · lunar · ember';
 function pairHTML(app) {
   const p = app.pair;
   if (p.step === 1) return `<div class="pair">
-    <div><h3>Add a device</h3><p>Open Tuck on your other device and scan this.</p></div>
+    <div><h3>Add a device</h3><p>Open Keylet on your other device and scan this.</p></div>
     ${qrHTML()}
     <div class="card words"><div class="txt"><span class="cap">Or type these 6 words</span><div class="w">${PAIR_WORDS}</div><div class="s js-status">Works even without a camera.</div></div>
       <button type="button" class="ib cp" data-act="copy-words" aria-label="Copy the 6 words" title="Copy the 6 words">${cpIcons('pw')}</button></div>
@@ -930,12 +930,12 @@ function saveNew(app) {
   const it = { id: 'new-' + Date.now().toString(36), title: site, domain: site, user: ($('#nf-user', app.root).value || '').trim() || 'sam.rivera@gmail.com', secret: $('#nf-pw', app.root).value || genPassword(18, { upper: true, lower: true, digits: true, symbols: true }).text, label: 'password', passkey: false, totp: false };
   it.sub = it.user;
   app.items.splice(1, 0, it);
-  app.v.tuck(app, it);
+  app.v.keylet(app, it);
 }
 
-/* ── the tuck: shared FLIP choreography (card folds into its slot, siblings make room) ── */
+/* ── the keylet: shared FLIP choreography (card folds into its slot, siblings make room) ── */
 const SPRING = (() => { const v = getComputedStyle(rootEl).getPropertyValue('--spring').trim(); return v || 'cubic-bezier(0.32,0.72,0,1)'; })();
-function tuckFlip(app, { fromEl, container, mutate, getNew }) {
+function keyletFlip(app, { fromEl, container, mutate, getNew }) {
   const layer = $('.ghost-layer', app.root), pr = app.root.getBoundingClientRect();
   const rel = r => ({ x: r.left - pr.left, y: r.top - pr.top, w: r.width, h: r.height });
   const before = new Map($$('[data-flip]', container).map(e => [e.dataset.row, e.getBoundingClientRect()]));
@@ -970,8 +970,8 @@ function tuckFlip(app, { fromEl, container, mutate, getNew }) {
   tr.finished.then(done, done);
   return nEl;
 }
-function tuckedNote(app, nEl, scope) {
-  const s = (scope || nEl).querySelector('.js-status'); setStatus(s, 'Saved and tucked away.', 'ok', 3200); say(app, 'Saved and tucked away.');
+function keyletedNote(app, nEl, scope) {
+  const s = (scope || nEl).querySelector('.js-status'); setStatus(s, 'Saved and locked away.', 'ok', 3200); say(app, 'Saved and locked away.');
 }
 
 /* ── global actions (event delegation) ── */
@@ -1003,15 +1003,15 @@ const ACTS = {
   'pref-clear'(app, el) { prefs.clear = +el.dataset.v; app.v.renderSheet(app); },
   'pref-glyph'(app) { prefs.glyph = !prefs.glyph; $('.glyph').hidden = !prefs.glyph; updateClosedHint(); app.v.renderSheet(app); },
 };
-function updateClosedHint() { const h = $('.closed-hint'); if (h) h.textContent = prefs.glyph ? 'Click the Tuck icon, or press ⌥⇧Space' : 'Menu bar icon is off. Press ⌥⇧Space'; }
+function updateClosedHint() { const h = $('.closed-hint'); if (h) h.textContent = prefs.glyph ? 'Click the Keylet icon, or press ⌥⇧Space' : 'Menu bar icon is off. Press ⌥⇧Space'; }
 
 /* ── app lifecycle ── */
 let APP = null;
 const VARIANTS = {};
 const menubarHTML = () => `<div class="menubar"><div class="mb-l" aria-hidden="true"><b>Finder</b><span>File</span><span>Edit</span><span>View</span><span>Go</span><span>Window</span><span>Help</span></div>
   <div class="mb-r" aria-hidden="true">${ic('wifi')}<span class="batt"></span><span>Mon 9:41</span></div></div>
-  <button type="button" class="glyph" aria-label="Tuck" aria-haspopup="dialog" aria-expanded="true" ${prefs.glyph ? '' : 'hidden'}>${ic('tuck')}</button>
-  <div class="closed-hint glass" hidden>${prefs.glyph ? 'Click the Tuck icon, or press ⌥⇧Space' : 'Menu bar icon is off. Press ⌥⇧Space'}</div>`;
+  <button type="button" class="glyph" aria-label="Keylet" aria-haspopup="dialog" aria-expanded="true" ${prefs.glyph ? '' : 'hidden'}>${ic('keylet')}</button>
+  <div class="closed-hint glass" hidden>${prefs.glyph ? 'Click the Keylet icon, or press ⌥⇧Space' : 'Menu bar icon is off. Press ⌥⇧Space'}</div>`;
 
 function newApp(V) {
   stopTicker();
@@ -1026,7 +1026,7 @@ function newApp(V) {
 }
 function mountVariant(V) {
   const app = newApp(V);
-  const html = menubarHTML() + `<section class="panel v-${V.name}${V.cls ? ' ' + V.cls : ''}" role="dialog" aria-label="Tuck">${V.shell(app)}<div class="ghost-layer" aria-hidden="true"></div><div class="sr" role="status" aria-live="polite"></div></section>`;
+  const html = menubarHTML() + `<section class="panel v-${V.name}${V.cls ? ' ' + V.cls : ''}" role="dialog" aria-label="Keylet">${V.shell(app)}<div class="ghost-layer" aria-hidden="true"></div><div class="sr" role="status" aria-live="polite"></div></section>`;
   queueMicrotask(() => boot(app));
   return html;
 }
@@ -1056,7 +1056,7 @@ function boot(app) {
   $('.glyph').onclick = () => setOpen(app, !app.open, true);
   app.v.init(app);
   setOpen(app, true, false);
-  if (window.__demoTuck) { window.__demoTuck = false; app.v.demoTuck(app); }
+  if (window.__demoKeylet) { window.__demoKeylet = false; app.v.demoKeylet(app); }
 }
 function wireGlobalKeys() {
   document.addEventListener('keydown', e => {
@@ -1085,7 +1085,7 @@ function hintSync() {
   w.textContent = 'W'; w.nextSibling.textContent = ' wallpaper (' + wn + ') · ';
   g.toggleAttribute('data-on', rootEl.hasAttribute('data-rt')); c.toggleAttribute('data-on', rootEl.hasAttribute('data-hc'));
 }
-function demoTuckFlag() { window.__demoTuck = true; }
+function demoKeyletFlag() { window.__demoKeylet = true; }
 const defaultCtx = (app, id, kind) => { const sc = $(`[data-row="${id}"]`, app.root); return { scope: sc, btn: sc && sc.querySelector(`.cp[data-kind="${kind}"]`) }; };
 const keysBar = app => `<div class="keys" aria-hidden="true"><span><span class="kbd">⏎</span> ${app.view === 'codes' ? 'code' : 'password'}</span><span><span class="kbd">⇧⏎</span> username</span><span><span class="kbd">⌥⏎</span> code</span><span><span class="kbd">↑↓</span> move</span></div>`;
 function rowHTML(app, it, i) {
@@ -1118,8 +1118,8 @@ function sheetInner(app) {
   return `<div class="card">
     <div class="set-row"><div><div class="st">Appearance</div><div class="sd">Follows your Mac, or pick one</div></div>${seg('pref-theme', prefs.theme, [['system', 'Auto'], ['light', 'Light'], ['dark', 'Dark']])}</div>
     <div class="set-row"><div><div class="st">Clear copied items</div><div class="sd">Passwords leave your clipboard after</div></div>${seg('pref-clear', prefs.clear, [[15, '15 s'], [30, '30 s'], [60, '60 s']])}</div>
-    <div class="set-row"><div><div class="st">Menu bar icon</div><div class="sd">Off? ⌥⇧Space still opens Tuck</div></div><button type="button" class="switch" role="switch" data-act="pref-glyph" aria-checked="${prefs.glyph}" aria-label="Show Tuck in the menu bar"></button></div>
-  </div><p class="s wrap" style="margin:12px 4px 0">Tuck is free and keeps your vault on your own devices. Nothing here leaves them unless you sync.</p>`;
+    <div class="set-row"><div><div class="st">Menu bar icon</div><div class="sd">Off? ⌥⇧Space still opens Keylet</div></div><button type="button" class="switch" role="switch" data-act="pref-glyph" aria-checked="${prefs.glyph}" aria-label="Show Keylet in the menu bar"></button></div>
+  </div><p class="s wrap" style="margin:12px 4px 0">Keylet is free and keeps your vault on your own devices. Nothing here leaves them unless you sync.</p>`;
 }
 const VBase = {
   grid: false,
@@ -1165,7 +1165,7 @@ const VBase = {
     if (!fromClick && e) { if (e.altKey) kind = 'code'; else if (e.shiftKey) kind = 'user'; }
     doCopy(app, kind, ent.it.id);
   },
-  demoTuck(app) { this.openNew(app); setTimeout(() => { if (app.root.isConnected && $('#nf', app.root)) saveNew(app); }, 850); },
+  demoKeylet(app) { this.openNew(app); setTimeout(() => { if (app.root.isConnected && $('#nf', app.root)) saveNew(app); }, 850); },
 };
 /* ═════════ The Pocket (Liquid) — the whole panel is one glass surface ═════════
    Sheets don't stack a second layer: the panel's content swaps in place and the panel height
@@ -1290,7 +1290,7 @@ const VGlass = {
   shell(app) {
     const on = app.devices.filter(d => d.st !== 'off').length;
     return `<div class="pg-wash" aria-hidden="true"></div><div class="pg-edge" aria-hidden="true"><i class="pg-spec"></i></div>
-    <div class="pg-views"><div class="pv pv-home"><div class="top"><div class="field">${ic('search')}<input id="q" type="text" role="combobox" aria-expanded="true" aria-controls="listbox" aria-label="Search Tuck or type a command" placeholder="Search, or type a command" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="ib" data-act="new" aria-label="New login" title="New login">${ic('plus')}</button></div></div>
+    <div class="pg-views"><div class="pv pv-home"><div class="top"><div class="field">${ic('search')}<input id="q" type="text" role="combobox" aria-expanded="true" aria-controls="listbox" aria-label="Search Keylet or type a command" placeholder="Search, or type a command" autocomplete="off" autocapitalize="off" spellcheck="false"><button type="button" class="ib" data-act="new" aria-label="New login" title="New login">${ic('plus')}</button></div></div>
       <div class="body scroller" id="body"></div></div></div>
     <div class="pv pv-sheet" role="dialog" aria-modal="true" aria-label="Details" hidden><i class="morph-fill" aria-hidden="true"></i>
       <div class="shead"><h3 class="h sh-title"></h3><button type="button" class="ib x" data-act="sheet-close" aria-label="Close" title="Close">${ic('close')}</button></div>
@@ -1401,15 +1401,15 @@ const VGlass = {
     const lf = app.lastFocus;
     if (lf && lf.isConnected && !lf.closest('.pv-sheet')) lf.focus({ preventScroll: true }); else this.focus(app);
   },
-  /* the tuck, glass edition: the form folds into one row at the top of the results */
-  tuck(app, it) {
+  /* the keylet, glass edition: the form folds into one row at the top of the results */
+  keylet(app, it) {
     const form = $('#nf', app.root);
-    const nEl = tuckFlip(app, {
+    const nEl = keyletFlip(app, {
       fromEl: form, container: $('.body', app.root),
       mutate: () => { this.closeSheet(app, 'none'); app.q = it.title; $('#q', app.root).value = it.title; app.sel = 0; this.render(app); },
       getNew: () => $(`[data-row="${it.id}"]`, $('.body', app.root)),
     });
-    if (nEl) { nEl.classList.add('new-hl'); tuckedNote(app, nEl); }
+    if (nEl) { nEl.classList.add('new-hl'); keyletedNote(app, nEl); }
   },
 };
 function openFocus(app, mode) { setTimeout(() => { if (app.root.isConnected && app.sheet) app.v.focus(app); }, mode === 'none' ? 0 : 30); }
@@ -1423,10 +1423,10 @@ const VLiquid = { ...VGlass, name: 'liquid', cls: 'pg pgl', liquid: true };
 wireGlobalKeys();
 const stage = document.getElementById('stage');
 function mount() { stage.innerHTML = ''; requestAnimationFrame(() => { stage.innerHTML = mountVariant(VLiquid); }); }
-// R replays the signature tuck: re-mount, open the form, save it.
+// R replays the signature keylet: re-mount, open the form, save it.
 document.addEventListener('keydown', e => {
   if (isTyping(e.target) || e.metaKey || e.ctrlKey || e.altKey) return;
-  if (e.key === 'r' || e.key === 'R') { demoTuckFlag(); mount(); }
+  if (e.key === 'r' || e.key === 'R') { demoKeyletFlag(); mount(); }
 });
 mount();
 </script>

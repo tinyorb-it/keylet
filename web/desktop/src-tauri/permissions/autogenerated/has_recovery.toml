@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-has-recovery"
+description = "Enables the has_recovery command without any pre-configured scope."
+commands.allow = ["has_recovery"]
+
+[[permission]]
+identifier = "deny-has-recovery"
+description = "Denies the has_recovery command without any pre-configured scope."
+commands.deny = ["has_recovery"]

@@ -1,0 +1,52 @@
+{
+ "scroll40AfterCapture_retake": {
+  "settle": true,
+  "n": 20,
+  "ok": 20,
+  "failClosed": 0,
+  "leaks": 0
+ },
+ "shift60AfterCapture_retake": {
+  "settle": true,
+  "n": 20,
+  "ok": 20,
+  "failClosed": 0,
+  "leaks": 0
+ },
+ "osc60_compareOnly": {
+  "n": 30,
+  "ok": 0,
+  "failClosed": 30,
+  "leaks": 0
+ },
+ "osc60_signals": {
+  "n": 30,
+  "ok": 2,
+  "failClosed": 28,
+  "leaks": 0
+ },
+ "osc90_compareOnly": {
+  "n": 30,
+  "ok": 7,
+  "failClosed": 23,
+  "leaks": 0
+ },
+ "osc90_signals": {
+  "n": 30,
+  "ok": 5,
+  "failClosed": 25,
+  "leaks": 0
+ },
+ "css_compareOnly": {
+  "n": 25,
+  "ok": 1,
+  "failClosed": 24,
+  "leaks": 0
+ },
+ "css_signals": {
+  "n": 25,
+  "ok": 0,
+  "failClosed": 25,
+  "leaks": 0
+ }
+}

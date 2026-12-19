@@ -34,7 +34,8 @@ await step("unlock", async () => {
 });
 
 async function addLogin({ title, user, url, totp, notes, generate }) {
-  await m.getByRole("button", { name: "New login" }).first().click();
+  await m.getByRole("button", { name: "New item" }).first().click();
+  await m.getByRole("menuitem", { name: "Login", exact: true }).click();
   await m.getByLabel("Title", { exact: true }).fill(title);
   await m.getByLabel("Username", { exact: true }).fill(user);
   if (generate) {
@@ -63,11 +64,11 @@ await step("add logins", async () => {
 });
 
 await step("search", async () => {
-  await m.getByLabel("Search logins").fill("git");
+  await m.getByLabel("Search items").fill("git");
   await sleep(400);
   const rows = await m.locator(".row-main").count();
   check("search 'git' finds 1", rows === 1, `${rows}`);
-  await m.getByLabel("Search logins").fill("mail.example.com");
+  await m.getByLabel("Search items").fill("mail.example.com");
   await sleep(400);
   check("search by host finds Example Mail", (await m.locator(".row-main").first().innerText()).includes("Example Mail"));
   await m.getByRole("button", { name: "Clear search" }).click();
@@ -164,7 +165,7 @@ await step("generator", async () => {
   await g.waitFor();
   const pw1 = await g.getByLabel("Generated password").innerText();
   check("generator makes a password", pw1.length >= 16, `${pw1.length} chars`);
-  await g.getByRole("button", { name: "Passphrase" }).click();
+  await g.getByRole("radio", { name: "Passphrase" }).click();
   await sleep(300);
   const pp = await g.getByLabel("Generated passphrase").innerText();
   check("passphrase mode", pp.split(/[-\s]/).length >= 4, pp.replace(/\w/g, "x"));
@@ -178,22 +179,22 @@ await step("generator", async () => {
   check("Esc closes generator", !(await g.isVisible()));
 });
 
-await step("settings tabs", async () => {
+await step("settings cards", async () => {
   await m.keyboard.press("Control+Comma");
   await sleep(500);
-  for (const t of ["Unlock", "Browser", "General", "Vault"]) {
-    await m.getByRole("tab", { name: t }).click().catch(async () => m.getByRole("button", { name: t, exact: true }).click());
-    await sleep(400);
-    await shot(m, `settings-${t.toLowerCase()}`);
+  for (const [i, y] of [0, 600, 99999].entries()) {
+    await m.locator(".sx-scroll").evaluate((e, y) => (e.scrollTop = y), y);
+    await sleep(300);
+    await shot(m, `settings-${i}`);
   }
-  check("settings tabs render", true);
+  check("settings cards render", (await m.locator(".sx-card").count()) === 7, "six, plus Agents");
 });
 
 await step("devices", async () => {
   await m.keyboard.press("Escape");
   await sleep(300);
-  check("Esc closes the Settings sheet", !(await m.getByRole("tab", { name: "Unlock" }).isVisible()));
-  await m.getByRole("button", { name: "Devices" }).click();
+  check("Esc closes the Settings sheet", !(await m.locator(".settings").isVisible().catch(() => false)));
+  await m.getByRole("button", { name: "Devices", exact: true }).click();
   await sleep(600);
   const t = await m.locator("body").innerText();
   check("devices lists this device", t.includes("This device"));

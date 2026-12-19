@@ -9,6 +9,11 @@ export interface LoginForm {
   /** What it is: both fields, a username-only first step, a password-only re-auth, or a new account/password. */
   step: Step;
   username: HTMLInputElement | null;
+  /**
+   * Echoed identity: read-only or hidden inputs that repeat the username the site already knows (Amazon's password
+   * step has `<input type=hidden name=email>`). Only offered when `username` is null. Detection never reads values.
+   */
+  echoed: HTMLInputElement[];
   /** The existing-password field (never an autocomplete="new-password" one). */
   password: HTMLInputElement | null;
   /** autocomplete="new-password" fields and sign-up confirm fields. Never filled with an existing password. */
@@ -54,7 +59,7 @@ export function parentOf(n: Node): Node | null {
   if (p && (p as ShadowRoot).host) return (p as ShadowRoot).host;
   return p;
 }
-function containsDeep(scope: Node, el: Node): boolean {
+export function containsDeep(scope: Node, el: Node): boolean {
   for (let n: Node | null = el; n; n = parentOf(n)) if (n === scope) return true;
   return false;
 }
@@ -164,7 +169,7 @@ function scopeButtons(scope: Element): string {
  * Finds the container that holds a password field and its username: the <form>, else the first ancestor
  * that also holds a username candidate before the password.
  */
-function scopeFor(pw: HTMLInputElement, order: Map<HTMLInputElement, number>, cands: HTMLInputElement[]): Element {
+function scopeFor(pw: HTMLInputElement, order: Map<HTMLInputElement, number>, cands: HTMLInputElement[], passwords: HTMLInputElement[]): Element {
   if (pw.form) return pw.form;
   const at = order.get(pw) ?? 0;
   let a: Node | null = parentOf(pw);
@@ -175,7 +180,39 @@ function scopeFor(pw: HTMLInputElement, order: Map<HTMLInputElement, number>, ca
     fallback ??= el;
     if (cands.some((c) => (order.get(c) ?? 0) < at && containsDeep(el, c))) return el;
   }
+  // No username to anchor on (a password-only step, or a sign-up whose fields sit in separate wrappers): the
+  // closest ancestor that also holds the other password fields, as long as it holds no other text field.
+  if (passwords.length > 1) {
+    let b: Node | null = parentOf(pw);
+    for (let hops = 0; b && b.nodeType === 1 && hops < 4; b = parentOf(b), hops++) {
+      const el = b as Element;
+      if (el === el.ownerDocument.body || el === el.ownerDocument.documentElement) break;
+      if (cands.some((c) => containsDeep(el, c))) break;
+      const inside = passwords.filter((p) => containsDeep(el, p));
+      if (inside.length > 3) break;
+      if (inside.length > 1) return el;
+    }
+  }
   return fallback ?? pw.ownerDocument.documentElement;
+}
+
+const NOT_ECHO_RE = /token|csrf|xsrf|nonce|authenticity|session|state|captcha|honeypot|search|query/i;
+/** Read-only or hidden inputs in `scope` before `anchor` that carry the username the site already knows. */
+function echoedFor(scope: Element, anchor: HTMLInputElement, inputs: HTMLInputElement[], order: Map<HTMLInputElement, number>): HTMLInputElement[] {
+  const at = order.get(anchor) ?? 0;
+  const out: HTMLInputElement[] = [];
+  for (const i of inputs) {
+    if (i === anchor || i.disabled || (order.get(i) ?? 0) >= at || !containsDeep(scope, i)) continue;
+    const type = (attr(i, "type") || "text").toLowerCase();
+    const hidden = type === "hidden";
+    if (!hidden && !(i.readOnly && TEXTY.has(type))) continue;
+    const ac = tokens(i);
+    const h = hints(i);
+    if (NOT_ECHO_RE.test(h.replace(/autocomplete/g, "")) && !ac.includes("username") && !ac.includes("email")) continue;
+    if (ac.includes("username") || ac.includes("email") || type === "email" || USER_RE.test(h)) out.push(i);
+  }
+  // Explicit autocomplete first, then document order.
+  return out.sort((a, b) => Number(tokens(b).some((t) => t === "username" || t === "email")) - Number(tokens(a).some((t) => t === "username" || t === "email")));
 }
 
 /** Scans one document (and its open shadow roots). */
@@ -224,7 +261,7 @@ export function scan(doc: Document): Detection {
 
   for (const pw of passwords) {
     if (done.has(pw)) continue;
-    const scope = scopeFor(pw, order, cands);
+    const scope = scopeFor(pw, order, cands, passwords);
     const group = passwords.filter((p) => !done.has(p) && containsDeep(scope, p));
     group.forEach((p) => done.add(p));
 
@@ -250,7 +287,8 @@ export function scan(doc: Document): Detection {
     const username = pickUser(scope, anchor);
     if (username) claimedUser.add(username);
     const step: Step = current ? (username ? "login" : "password") : "signup";
-    forms.push({ scope, step, username, password: current, newPasswords: fresh });
+    const echoed = username ? [] : echoedFor(scope, anchor, inputs, order);
+    forms.push({ scope, step, username, echoed, password: current, newPasswords: fresh });
   }
 
   // Username-only steps (Google, Microsoft, Apple, Amazon style): no password in view yet.
@@ -276,7 +314,7 @@ export function scan(doc: Document): Detection {
     const textsInScope = cands.filter((x) => containsDeep(scope, x)).length;
     if (strong || (looksUser && nextish && textsInScope === 1)) {
       claimedUser.add(c);
-      forms.push({ scope, step: "username", username: c, password: null, newPasswords: [] });
+      forms.push({ scope, step: "username", username: c, echoed: [], password: null, newPasswords: [] });
     }
   }
 

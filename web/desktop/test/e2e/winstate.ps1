@@ -14,6 +14,7 @@ public static class U {
   public static void Front(IntPtr h) { SetWindowPos(h, new IntPtr(-1), 0, 0, 0, 0, 3); SetWindowPos(h, new IntPtr(-2), 0, 0, 0, 0, 3); SetForegroundWindow(h); }
   [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
   [DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, IntPtr e);
+  [DllImport("user32.dll")] public static extern IntPtr SendMessage(IntPtr h, uint m, IntPtr w, IntPtr l);
   [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h, IntPtr dc, uint f);
   [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr h, int i);
   public delegate bool P(IntPtr h, IntPtr l);
@@ -33,8 +34,10 @@ public static class U {
 }
 '@
 $h = [U]::Find((Get-Process keylet | Select-Object -First 1).Id)
-$r = New-Object U+R; [U]::GetWindowRect($h, [ref]$r) | Out-Null
+$r = New-Object U+R; if ($h -ne [IntPtr]::Zero) { [U]::GetWindowRect($h, [ref]$r) | Out-Null }
+if ($op -eq "visible") { "visible=$($h -ne [IntPtr]::Zero)"; exit 0 }
 switch ($op) {
+  "close" { [U]::SendMessage($h, 0x10, [IntPtr]::Zero, [IntPtr]::Zero) | Out-Null; "ok" }
   "state" { $style = [U]::GetWindowLong($h, -16); "iconic=$([U]::IsIconic($h)) zoomed=$([U]::IsZoomed($h)) rect=$($r.L),$($r.T),$($r.Rt),$($r.B) caption=$(($style -band 0x00C00000) -eq 0x00C00000) thickframe=$(($style -band 0x00040000) -ne 0)" }
   "size" { [U]::MoveWindow($h, $r.L, $r.T, $x, $y, $true) | Out-Null; "ok" }
   "restore" { [U]::ShowWindow($h, 9) | Out-Null; [U]::SetForegroundWindow($h) | Out-Null; "ok" }

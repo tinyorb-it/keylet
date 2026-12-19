@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-other"
+description = "Enables the add_other command without any pre-configured scope."
+commands.allow = ["add_other"]
+
+[[permission]]
+identifier = "deny-add-other"
+description = "Denies the add_other command without any pre-configured scope."
+commands.deny = ["add_other"]

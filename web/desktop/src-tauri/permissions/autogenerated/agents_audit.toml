@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agents-audit"
+description = "Enables the agents_audit command without any pre-configured scope."
+commands.allow = ["agents_audit"]
+
+[[permission]]
+identifier = "deny-agents-audit"
+description = "Denies the agents_audit command without any pre-configured scope."
+commands.deny = ["agents_audit"]

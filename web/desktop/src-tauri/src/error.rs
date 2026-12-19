@@ -1,8 +1,8 @@
 //! Errors as the UI sees them: `{code, message}` (API.md). Messages never hold secrets.
 
+use keylet_ffi::KeyletError;
 use keylet_platform::Error as PlatformError;
 use serde::Serialize;
-use tuck_ffi::TuckError;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ApiError {
@@ -36,12 +36,26 @@ impl ApiError {
     }
 }
 
-impl From<TuckError> for ApiError {
-    fn from(e: TuckError) -> Self {
+/// "notes too long" becomes "Notes too long."
+fn sentence(s: &str) -> String {
+    let mut c = s.trim().chars();
+    let mut out: String = c
+        .next()
+        .map(|f| f.to_uppercase().collect())
+        .unwrap_or_default();
+    out.push_str(c.as_str());
+    if !out.ends_with(['.', '!', '?']) {
+        out.push('.');
+    }
+    out
+}
+
+impl From<KeyletError> for ApiError {
+    fn from(e: KeyletError) -> Self {
         let msg = e.to_string();
         match e {
-            TuckError::WrongPassword => Self::new("wrong_password", "Wrong password."),
-            TuckError::TooManyAttempts { retry_after_ms } => Self::new(
+            KeyletError::WrongPassword => Self::new("wrong_password", "Wrong password."),
+            KeyletError::TooManyAttempts { retry_after_ms } => Self::new(
                 "rate_limited",
                 format!(
                     "Too many wrong passwords. Try again in {} seconds.",
@@ -50,34 +64,56 @@ impl From<TuckError> for ApiError {
             ),
             // Their own codes (CRYPTO section 11): a wrong archive password must never reach the
             // master-password back-off, so it is not `wrong_password`.
-            TuckError::ArchivePasswordRequired
-            | TuckError::ImportEncryptedBitwarden {
+            KeyletError::ArchivePasswordRequired
+            | KeyletError::ImportEncryptedBitwarden {
                 password_protected: true,
             } => Self::new("archive_password_required", msg),
-            TuckError::ArchiveWrongPassword => Self::new("archive_wrong_password", msg),
-            TuckError::Locked => Self::locked(),
-            TuckError::NotFound => Self::not_found(),
-            TuckError::WrongRecoveryKey | TuckError::InvalidRecoveryKey | TuckError::NoRecovery => {
-                Self::new("bad_recovery_key", msg)
-            }
+            KeyletError::ArchiveWrongPassword => Self::new("archive_wrong_password", msg),
+            KeyletError::Locked => Self::locked(),
+            KeyletError::NotFound => Self::not_found(),
+            KeyletError::WrongRecoveryKey
+            | KeyletError::InvalidRecoveryKey
+            | KeyletError::NoRecovery => Self::new("bad_recovery_key", msg),
             // A migrating vault needs the password once; the UI falls back to the password field.
-            TuckError::PasswordRequired => Self::new("wrong_password", msg),
-            TuckError::ReadOnly => Self::unsupported(msg),
-            TuckError::Io { .. } => Self::new("io", msg),
-            TuckError::NoPendingRecovery
-            | TuckError::InvalidInput { .. }
-            | TuckError::PasskeyNotAllowed
-            | TuckError::PasskeyUnsupported
-            | TuckError::PasskeyUserVerificationRequired
-            | TuckError::PasskeyExcluded
-            | TuckError::PasskeyOccupied
-            | TuckError::ImportTooLarge
-            | TuckError::ImportUnrecognized
-            | TuckError::ImportMalformed { .. }
-            | TuckError::ImportEncryptedBitwarden { .. }
-            | TuckError::WeakExportPassword
-            | TuckError::FileExists => Self::bad_request(msg),
-            TuckError::Corrupt | TuckError::ExtChannel | TuckError::Internal { .. } => {
+            KeyletError::PasswordRequired => Self::new("wrong_password", msg),
+            KeyletError::ReadOnly => Self::unsupported(msg),
+            // Another device removed this one and the core erased the vault (ADR 0008 §3).
+            KeyletError::DeviceRemoved => Self::new("device_removed", msg),
+            KeyletError::Io { .. } => Self::new("io", msg),
+            // The key file needs its passphrase: the page asks for it and tries again.
+            KeyletError::SshPassphraseRequired => Self::new(
+                "ssh_passphrase_required",
+                "That key is protected by a passphrase. Enter it to import the key.",
+            ),
+            KeyletError::SshWrongPassphrase => Self::new(
+                "ssh_wrong_passphrase",
+                "That passphrase doesn't open the key.",
+            ),
+            // The core's fixed words ("notes too long") as a sentence.
+            KeyletError::InvalidItem { message } => Self::bad_request(sentence(&message)),
+            KeyletError::TooManyCollections => {
+                Self::bad_request("A vault holds at most 500 collections.")
+            }
+            KeyletError::TooManyMemberships => {
+                Self::bad_request("An item can be in at most 100 collections.")
+            }
+            KeyletError::WrongItemKind => {
+                Self::bad_request("That doesn't work for this kind of item.")
+            }
+            KeyletError::NoPendingRecovery
+            | KeyletError::InvalidInput { .. }
+            | KeyletError::PasskeyNotAllowed
+            | KeyletError::PasskeyUnsupported
+            | KeyletError::PasskeyUserVerificationRequired
+            | KeyletError::PasskeyExcluded
+            | KeyletError::PasskeyOccupied
+            | KeyletError::ImportTooLarge
+            | KeyletError::ImportUnrecognized
+            | KeyletError::ImportMalformed { .. }
+            | KeyletError::ImportEncryptedBitwarden { .. }
+            | KeyletError::WeakExportPassword
+            | KeyletError::FileExists => Self::bad_request(msg),
+            KeyletError::Corrupt | KeyletError::ExtChannel | KeyletError::Internal { .. } => {
                 Self::internal(msg)
             }
         }
@@ -96,9 +132,9 @@ impl From<PlatformError> for ApiError {
                 "Quick unlock is no longer valid. Use your password.",
             ),
             PlatformError::Io(_) => Self::new("io", "A file could not be read or written."),
-            PlatformError::InvalidVaultId | PlatformError::Platform(_) => {
-                Self::internal(e.to_string())
-            }
+            PlatformError::InvalidVaultId
+            | PlatformError::Occupied
+            | PlatformError::Platform(_) => Self::internal(e.to_string()),
         }
     }
 }
@@ -116,29 +152,40 @@ mod tests {
     #[test]
     fn maps_core_errors_to_codes() {
         assert_eq!(
-            ApiError::from(TuckError::WrongPassword).code,
+            ApiError::from(KeyletError::WrongPassword).code,
             "wrong_password"
         );
-        assert_eq!(ApiError::from(TuckError::Locked).code, "locked");
+        assert_eq!(ApiError::from(KeyletError::Locked).code, "locked");
         assert_eq!(
-            ApiError::from(TuckError::WrongRecoveryKey).code,
+            ApiError::from(KeyletError::WrongRecoveryKey).code,
             "bad_recovery_key"
         );
-        let r = ApiError::from(TuckError::TooManyAttempts {
+        let r = ApiError::from(KeyletError::TooManyAttempts {
             retry_after_ms: 1500,
         });
         assert_eq!(r.code, "rate_limited");
         assert!(r.message.contains("2 seconds"));
-        assert_eq!(ApiError::from(TuckError::FileExists).code, "bad_request");
+        assert_eq!(ApiError::from(KeyletError::FileExists).code, "bad_request");
         assert_eq!(
-            ApiError::from(TuckError::ArchiveWrongPassword).code,
+            ApiError::from(KeyletError::ArchiveWrongPassword).code,
             "archive_wrong_password"
         );
         assert_eq!(
-            ApiError::from(TuckError::ArchivePasswordRequired).code,
+            ApiError::from(KeyletError::ArchivePasswordRequired).code,
             "archive_password_required"
         );
         assert_eq!(ApiError::from(PlatformError::Cancelled).code, "cancelled");
+        assert_eq!(
+            ApiError::from(KeyletError::SshPassphraseRequired).code,
+            "ssh_passphrase_required"
+        );
+        assert_eq!(
+            ApiError::from(KeyletError::InvalidItem {
+                message: "notes too long".into()
+            })
+            .message,
+            "Notes too long."
+        );
         assert_eq!(
             ApiError::from(PlatformError::Invalidated).code,
             "wrong_password"

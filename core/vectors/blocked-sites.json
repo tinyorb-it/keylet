@@ -1,0 +1,31 @@
+{
+  "description": "Blocked websites (Settings > Autofill). `normalize` is the app's cleanup of what the owner types (Swift, BlockedSites.normalize); `match` is the host test both the app and the extension run (BlockedSites.isBlocked / prefs.ts isBlocked). A blocked domain covers its subdomains, never a lookalike.",
+  "normalize": [
+    ["example.com", "example.com"],
+    ["  Example.COM  ", "example.com"],
+    ["https://www.Example.com/login?next=/a#x", "example.com"],
+    ["http://user:pw@bank.example.co.uk:8443/", "bank.example.co.uk"],
+    ["*.example.com", "example.com"],
+    ["example.com.", "example.com"],
+    ["localhost", "localhost"],
+    ["192.168.1.1", "192.168.1.1"],
+    ["nodot", null],
+    ["a b.com", null],
+    ["..com", null],
+    ["", null]
+  ],
+  "match": {
+    "list": ["example.com", "bank.co.uk"],
+    "cases": [
+      ["example.com", true],
+      ["www.example.com", true],
+      ["login.eu.EXAMPLE.com", true],
+      ["example.com.", true],
+      ["bank.co.uk", true],
+      ["notexample.com", false],
+      ["example.com.evil.org", false],
+      ["co.uk", false],
+      ["example.org", false]
+    ]
+  }
+}

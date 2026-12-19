@@ -350,6 +350,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "keylet-sync-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64",
+ "getrandom",
+ "hex",
+ "hmac",
+ "http-body-util",
+ "rusqlite",
+ "sha2",
+ "subtle",
+ "tokio",
+ "tower",
+]
+
+[[package]]
 name = "libc"
 version = "0.2.191"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -707,23 +724,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
 dependencies = [
  "once_cell",
-]
-
-[[package]]
-name = "tuck-sync-server"
-version = "0.1.0"
-dependencies = [
- "axum",
- "base64",
- "getrandom",
- "hex",
- "hmac",
- "http-body-util",
- "rusqlite",
- "sha2",
- "subtle",
- "tokio",
- "tower",
 ]
 
 [[package]]

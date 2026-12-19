@@ -1,0 +1,144 @@
+{
+ "chrome": "159.0.8154.6",
+ "base": [
+  "Read and change all your data on all websites",
+  "Communicate with cooperating native applications"
+ ],
+ "minimalNoHost": [
+  "Read and change all your data on all websites",
+  "Communicate with cooperating native applications"
+ ],
+ "perms": {
+  "tabGroups": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [
+    "View and manage your tab groups"
+   ],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "webNavigation": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "browsingData": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "scripting": {
+   "alreadyInKeylet": true,
+   "asRequiredAddsLines": [],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "tabs": {
+   "alreadyInKeylet": true,
+   "asRequiredAddsLines": [],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "activeTab": {
+   "alreadyInKeylet": true,
+   "asRequiredAddsLines": [],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "debugger": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [
+    "Access the page debugger backend"
+   ],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "cookies": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "webRequest": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "management": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [
+    "Manage your apps, extensions, and themes"
+   ],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "history": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [
+    "Read and change your browsing history on all your signed-in devices"
+   ],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "downloads": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [
+    "Manage your downloads"
+   ],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "declarativeNetRequest": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "clipboardRead": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [
+    "Read data you copy and paste"
+   ],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "offscreen": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  },
+  "sidePanel": {
+   "alreadyInKeylet": false,
+   "asRequiredAddsLines": [],
+   "asRequiredRemovesLines": [],
+   "asOptionalInstallWarnings": []
+  }
+ },
+ "cleanBase": [
+  "Communicate with cooperating native applications"
+ ],
+ "cleanPerms": {
+  "tabs": [
+   "Read your browsing history"
+  ],
+  "tabGroups": [
+   "View and manage your tab groups"
+  ],
+  "webNavigation": [
+   "Read your browsing history"
+  ],
+  "browsingData": [],
+  "debugger": [
+   "Access the page debugger backend",
+   "Read and change all your data on all websites"
+  ],
+  "cookies": []
+ },
+ "allThreeAdd": [
+  "View and manage your tab groups"
+ ]
+}

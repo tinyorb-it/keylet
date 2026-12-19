@@ -1,0 +1,322 @@
+{
+ "big": [
+  {
+   "n": 1000,
+   "domNodes": 1007,
+   "injectMs": 8,
+   "runs": [
+    {
+     "cap": 4000,
+     "i": 0,
+     "runtimeMs": 9,
+     "wallMs": 14,
+     "nodesOut": 601,
+     "visited": 1003,
+     "truncated": false,
+     "kb": 21
+    },
+    {
+     "cap": 4000,
+     "i": 1,
+     "runtimeMs": 3,
+     "wallMs": 8,
+     "nodesOut": 601,
+     "visited": 1003,
+     "truncated": false,
+     "kb": 21
+    },
+    {
+     "cap": 4000,
+     "i": 2,
+     "runtimeMs": 3,
+     "wallMs": 9,
+     "nodesOut": 601,
+     "visited": 1003,
+     "truncated": false,
+     "kb": 21
+    },
+    {
+     "cap": 4000,
+     "i": 3,
+     "runtimeMs": 3,
+     "wallMs": 6,
+     "nodesOut": 601,
+     "visited": 1003,
+     "truncated": false,
+     "kb": 21
+    },
+    {
+     "cap": 1000000000,
+     "i": 0,
+     "runtimeMs": 2,
+     "wallMs": 5,
+     "nodesOut": 601,
+     "visited": 1003,
+     "truncated": false,
+     "kb": 21
+    },
+    {
+     "cap": 1000000000,
+     "i": 1,
+     "runtimeMs": 2,
+     "wallMs": 6,
+     "nodesOut": 601,
+     "visited": 1003,
+     "truncated": false,
+     "kb": 21
+    },
+    {
+     "cap": 1000000000,
+     "i": 2,
+     "runtimeMs": 2,
+     "wallMs": 6,
+     "nodesOut": 601,
+     "visited": 1003,
+     "truncated": false,
+     "kb": 21
+    },
+    {
+     "cap": 1000000000,
+     "i": 3,
+     "runtimeMs": 2,
+     "wallMs": 5,
+     "nodesOut": 601,
+     "visited": 1003,
+     "truncated": false,
+     "kb": 21
+    }
+   ],
+   "report": [
+    {
+     "runtimeMs": 2,
+     "wallMs": 36,
+     "rects": 1
+    },
+    {
+     "runtimeMs": 2,
+     "wallMs": 67,
+     "rects": 1
+    },
+    {
+     "runtimeMs": 2,
+     "wallMs": 67,
+     "rects": 1
+    }
+   ],
+   "scanMs": 3,
+   "scanFound": 1
+  },
+  {
+   "n": 10000,
+   "domNodes": 10007,
+   "injectMs": 11,
+   "runs": [
+    {
+     "cap": 4000,
+     "i": 0,
+     "runtimeMs": 227,
+     "wallMs": 251,
+     "nodesOut": 4000,
+     "visited": 7339,
+     "truncated": true,
+     "kb": 148
+    },
+    {
+     "cap": 4000,
+     "i": 1,
+     "runtimeMs": 19,
+     "wallMs": 37,
+     "nodesOut": 4000,
+     "visited": 7339,
+     "truncated": true,
+     "kb": 148
+    },
+    {
+     "cap": 4000,
+     "i": 2,
+     "runtimeMs": 18,
+     "wallMs": 44,
+     "nodesOut": 4000,
+     "visited": 7339,
+     "truncated": true,
+     "kb": 148
+    },
+    {
+     "cap": 4000,
+     "i": 3,
+     "runtimeMs": 17,
+     "wallMs": 106,
+     "nodesOut": 4000,
+     "visited": 7339,
+     "truncated": true,
+     "kb": 148
+    },
+    {
+     "cap": 1000000000,
+     "i": 0,
+     "runtimeMs": 116,
+     "wallMs": 139,
+     "nodesOut": 6001,
+     "visited": 10003,
+     "truncated": false,
+     "kb": 225
+    },
+    {
+     "cap": 1000000000,
+     "i": 1,
+     "runtimeMs": 23,
+     "wallMs": 51,
+     "nodesOut": 6001,
+     "visited": 10003,
+     "truncated": false,
+     "kb": 225
+    },
+    {
+     "cap": 1000000000,
+     "i": 2,
+     "runtimeMs": 23,
+     "wallMs": 45,
+     "nodesOut": 6001,
+     "visited": 10003,
+     "truncated": false,
+     "kb": 225
+    },
+    {
+     "cap": 1000000000,
+     "i": 3,
+     "runtimeMs": 24,
+     "wallMs": 45,
+     "nodesOut": 6001,
+     "visited": 10003,
+     "truncated": false,
+     "kb": 225
+    }
+   ],
+   "report": [
+    {
+     "runtimeMs": 15,
+     "wallMs": 41,
+     "rects": 1
+    },
+    {
+     "runtimeMs": 15,
+     "wallMs": 66,
+     "rects": 1
+    },
+    {
+     "runtimeMs": 15,
+     "wallMs": 66,
+     "rects": 1
+    }
+   ],
+   "scanMs": 12,
+   "scanFound": 1
+  },
+  {
+   "n": 50000,
+   "domNodes": 50007,
+   "injectMs": 4,
+   "runs": [
+    {
+     "cap": 4000,
+     "i": 0,
+     "runtimeMs": 998,
+     "wallMs": 1023,
+     "nodesOut": 4000,
+     "visited": 15339,
+     "truncated": true,
+     "kb": 148
+    },
+    {
+     "cap": 4000,
+     "i": 1,
+     "runtimeMs": 23,
+     "wallMs": 165,
+     "nodesOut": 4000,
+     "visited": 15339,
+     "truncated": true,
+     "kb": 148
+    },
+    {
+     "cap": 4000,
+     "i": 2,
+     "runtimeMs": 20,
+     "wallMs": 36,
+     "nodesOut": 4000,
+     "visited": 15339,
+     "truncated": true,
+     "kb": 148
+    },
+    {
+     "cap": 4000,
+     "i": 3,
+     "runtimeMs": 18,
+     "wallMs": 32,
+     "nodesOut": 4000,
+     "visited": 15339,
+     "truncated": true,
+     "kb": 148
+    },
+    {
+     "cap": 1000000000,
+     "i": 0,
+     "runtimeMs": 6535,
+     "wallMs": 6684,
+     "nodesOut": 30001,
+     "visited": 50003,
+     "truncated": false,
+     "kb": 1166
+    },
+    {
+     "cap": 1000000000,
+     "i": 1,
+     "runtimeMs": 135,
+     "wallMs": 241,
+     "nodesOut": 30001,
+     "visited": 50003,
+     "truncated": false,
+     "kb": 1166
+    },
+    {
+     "cap": 1000000000,
+     "i": 2,
+     "runtimeMs": 131,
+     "wallMs": 236,
+     "nodesOut": 30001,
+     "visited": 50003,
+     "truncated": false,
+     "kb": 1166
+    },
+    {
+     "cap": 1000000000,
+     "i": 3,
+     "runtimeMs": 120,
+     "wallMs": 225,
+     "nodesOut": 30001,
+     "visited": 50003,
+     "truncated": false,
+     "kb": 1166
+    }
+   ],
+   "report": [
+    {
+     "runtimeMs": 80,
+     "wallMs": 109,
+     "rects": 1
+    },
+    {
+     "runtimeMs": 72,
+     "wallMs": 92,
+     "rects": 1
+    },
+    {
+     "runtimeMs": 69,
+     "wallMs": 98,
+     "rects": 1
+    }
+   ],
+   "scanMs": 67,
+   "scanFound": 1
+  }
+ ]
+}

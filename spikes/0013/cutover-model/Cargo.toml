@@ -1,0 +1,18 @@
+[package]
+name = "cutover-model-spike"
+version = "0.0.0"
+edition = "2024"
+publish = false
+license = "GPL-3.0-only"
+description = "ADR 0013 Phase 3 alternative: executable model of the clean cutover, with property tests. Never shipped."
+
+# Own workspace: not a member of core/Cargo.toml, never built by the product.
+[workspace]
+
+[dependencies]
+
+[profile.dev]
+opt-level = 1
+
+[profile.release]
+opt-level = 3

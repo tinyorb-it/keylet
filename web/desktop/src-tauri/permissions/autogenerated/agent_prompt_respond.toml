@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-agent-prompt-respond"
+description = "Enables the agent_prompt_respond command without any pre-configured scope."
+commands.allow = ["agent_prompt_respond"]
+
+[[permission]]
+identifier = "deny-agent-prompt-respond"
+description = "Denies the agent_prompt_respond command without any pre-configured scope."
+commands.deny = ["agent_prompt_respond"]

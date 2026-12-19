@@ -11,9 +11,9 @@ const { chromium } = await import(process.env.PLAYWRIGHT_CORE ?? "playwright-cor
 export const REPO = path.resolve(new URL("../../../../", import.meta.url).pathname);
 export const EXT = path.join(REPO, "web/extension/dist");
 export const ID = fs.readFileSync(path.join(REPO, "web/extension/extension-id.txt"), "utf8").trim();
-export const CONTAINER = path.join(os.homedir(), "Library/Containers/app.tuck.Tuck/Data/Library/Application Support");
+export const CONTAINER = path.join(os.homedir(), "Library/Containers/app.keylet.Keylet/Data/Library/Application Support");
 export const APP = process.env.KEYLET_DEBUG_APP ??
-  path.join(os.homedir(), "Library/Developer/Xcode/DerivedData/Tuck-ekxjrzvhmtegoueebbfvmnqcxmft/Build/Products/Debug/Keylet.app");
+  path.join(os.homedir(), "Library/Developer/Xcode/DerivedData/Keylet-ekxjrzvhmtegoueebbfvmnqcxmft/Build/Products/Debug/Keylet.app");
 export const SOCK = path.join(CONTAINER, "e2e-kx.sock");
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -45,7 +45,7 @@ export class Report {
 export async function startApp(work, extra = [], { locked = false } = {}) {
   const log = fs.openSync(path.join(work, `app-${Date.now()}.log`), "w");
   // Without --seed-demo an existing vault opens locked.
-  const args = ["--vault-path", path.join(work, "vault"), ...(locked ? [] : ["--seed-demo"]), "--defaults-suite", "tuckext-e2e",
+  const args = ["--vault-path", path.join(work, "vault"), ...(locked ? [] : ["--seed-demo"]), "--defaults-suite", "keyletext-e2e",
     "--ext-namespace", "e2e", "--ext-auto-allow", "-ApplePersistenceIgnoreState", "YES", ...extra];
   const proc = spawn(path.join(APP, "Contents/MacOS/Keylet"), args, { stdio: ["ignore", log, log] });
   await until(() => fs.existsSync(SOCK), 30000);
@@ -71,8 +71,8 @@ export async function startBrowser(work, { dark = false } = {}) {
   fs.mkdirSync(path.join(udd, "NativeMessagingHosts"), { recursive: true });
   const wrapper = path.join(work, "nm.sh");
   fs.writeFileSync(wrapper, `#!/bin/sh\nKEYLET_NM_NAMESPACE=e2e exec "${APP}/Contents/Helpers/keylet-nm" "$@"\n`, { mode: 0o755 });
-  fs.writeFileSync(path.join(udd, "NativeMessagingHosts", "app.tuck.nm.json"), JSON.stringify({
-    name: "app.tuck.nm", description: "Keylet e2e", path: wrapper, type: "stdio", allowed_origins: [`chrome-extension://${ID}/`],
+  fs.writeFileSync(path.join(udd, "NativeMessagingHosts", "app.keylet.nm.json"), JSON.stringify({
+    name: "app.keylet.nm", description: "Keylet e2e", path: wrapper, type: "stdio", allowed_origins: [`chrome-extension://${ID}/`],
   }));
   const ctx = await chromium.launchPersistentContext(udd, {
     headless: false,

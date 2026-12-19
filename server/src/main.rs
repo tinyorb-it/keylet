@@ -1,9 +1,9 @@
+use keylet_sync_server::{Config, Server};
 use std::{
     net::SocketAddr,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
-use tuck_sync_server::{Config, Server};
 
 fn env_or(key: &str, default: &str) -> String {
     std::env::var(key).unwrap_or_else(|_| default.to_string())
@@ -13,7 +13,7 @@ fn env_or(key: &str, default: &str) -> String {
 /// no shell or curl, so its HEALTHCHECK runs the binary itself.
 fn healthcheck() -> ! {
     use std::io::{Read, Write};
-    let listen = env_or("TUCK_LISTEN", "127.0.0.1:8787");
+    let listen = env_or("KEYLET_LISTEN", "127.0.0.1:8787");
     let port = listen.rsplit(':').next().unwrap_or("8787");
     let ok = std::net::TcpStream::connect(format!("127.0.0.1:{port}"))
         .and_then(|mut c| {
@@ -32,11 +32,11 @@ async fn main() {
     if std::env::args().nth(1).as_deref() == Some("--healthcheck") {
         healthcheck();
     }
-    let secret: [u8; 32] = match std::env::var("TUCK_SECRET") {
+    let secret: [u8; 32] = match std::env::var("KEYLET_SECRET") {
         Ok(h) => hex::decode(h.trim())
             .ok()
             .and_then(|v| v.try_into().ok())
-            .expect("TUCK_SECRET must be 64 hex characters"),
+            .expect("KEYLET_SECRET must be 64 hex characters"),
         Err(_) => {
             let mut s = [0u8; 32];
             getrandom::fill(&mut s).expect("random secret");
@@ -44,20 +44,20 @@ async fn main() {
         }
     };
     let mut cfg = Config::new(secret);
-    cfg.pow_bits = env_or("TUCK_POW_BITS", "20")
+    cfg.pow_bits = env_or("KEYLET_POW_BITS", "20")
         .parse()
-        .expect("TUCK_POW_BITS must be a number");
-    cfg.trust_proxy = matches!(env_or("TUCK_TRUST_PROXY", "").trim(), "1" | "true");
-    let listen: SocketAddr = env_or("TUCK_LISTEN", "127.0.0.1:8787")
+        .expect("KEYLET_POW_BITS must be a number");
+    cfg.trust_proxy = matches!(env_or("KEYLET_TRUST_PROXY", "").trim(), "1" | "true");
+    let listen: SocketAddr = env_or("KEYLET_LISTEN", "127.0.0.1:8787")
         .parse()
-        .expect("TUCK_LISTEN must be host:port");
+        .expect("KEYLET_LISTEN must be host:port");
     let clock = Arc::new(|| {
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs())
     });
     let server =
-        Server::open(&env_or("TUCK_DB", "tuck-sync.db"), cfg, clock).expect("open database");
+        Server::open(&env_or("KEYLET_DB", "keylet-sync.db"), cfg, clock).expect("open database");
 
     let sweeper = server.clone();
     tokio::spawn(async move {
@@ -72,7 +72,7 @@ async fn main() {
     });
 
     let listener = tokio::net::TcpListener::bind(listen).await.expect("bind");
-    eprintln!("tuck-sync-server listening on {listen}");
+    eprintln!("keylet-sync-server listening on {listen}");
     axum::serve(
         listener,
         server

@@ -1,0 +1,415 @@
+import SwiftUI
+import KeyletKit
+
+/// Header (back + title) and body of a Pocket sheet. The sheet replaces the panel body in place.
+struct PocketSheetHost: View {
+    let model: AppModel
+    let sheet: PocketSheet
+    let close: () -> Void
+    /// Keyboard focus lands on the sheet itself (the editor focuses its first field), so typing never reaches the
+    /// search field behind it and Esc still reaches the panel.
+    @FocusState private var hostFocused: Bool
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button(action: close) { Image(systemName: "chevron.left") }
+                    .buttonStyle(KeyletIconButtonStyle())
+                    .accessibilityLabel("Back")
+                    .help("Back (Esc)")
+                Text(sheet.title).keyletType(KeyletTokens.Typography.headline)
+                Spacer()
+            }
+            .padding(.horizontal, KeyletTokens.Spacing.md)
+            .padding(.vertical, KeyletTokens.Spacing.sm)
+
+            switch sheet {
+            case .codes: CodesSheet(model: model)
+            case .generate: GenerateSheet(model: model)
+            case .devices: DevicesView(model: model, compact: true)
+            case .settings: SettingsSheet(model: model)
+            case .editor(let request):
+                ItemEditorView(model: model, request: request, onDone: close)
+            }
+        }
+        .focusable()
+        .focusEffectDisabled()
+        .focused($hostFocused)
+        .onAppear { if case .editor = sheet {} else { hostFocused = true } }
+    }
+}
+
+// MARK: - Codes
+
+struct CodesSheet: View {
+    let model: AppModel
+    @State private var ticker = CodeTicker()
+
+    private var withCodes: [ItemSummary] { model.logins.filter(\.hasTotp) }
+
+    var body: some View {
+        Group {
+            if withCodes.isEmpty {
+                VStack(spacing: KeyletTokens.Spacing.sm) {
+                    Text("No codes yet").keyletType(KeyletTokens.Typography.title)
+                    Text("Add a one-time code to a login and it will show up here.")
+                        .keyletType(KeyletTokens.Typography.body)
+                        .foregroundStyle(KeyletInk2())
+                        .multilineTextAlignment(.center)
+                }
+                .padding(KeyletTokens.Spacing.xl)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollView {
+                    LazyVStack(spacing: 2) {
+                        ForEach(withCodes, id: \.id) { item in codeRow(item) }
+                    }
+                    .padding(.horizontal, KeyletTokens.Spacing.sm)
+                }
+            }
+        }
+        .liveCodes(ticker, ids: withCodes.map(\.id), model: model)
+    }
+
+    private func codeRow(_ item: ItemSummary) -> some View {
+        Button {
+            Task { await model.copy(.code, itemID: item.id) }
+        } label: {
+            HStack(spacing: KeyletTokens.Spacing.md) {
+                Monogram(item: item, size: 30)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text(item.title).keyletType(KeyletTokens.Typography.title).lineLimit(1)
+                    if !item.username.isEmpty {
+                        Text(item.username).keyletType(KeyletTokens.Typography.body)
+                            .foregroundStyle(KeyletInk2()).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: 4)
+                CodeDigits(text: ticker.codes[item.id].map { groupedCode($0.code) } ?? "--- ---",
+                           copied: model.isCopied(.code, itemID: item.id), animated: model.lastCopy?.animated ?? true)
+                    .font(.system(size: 16, weight: .semibold, design: .rounded).monospacedDigit())
+                    .contentTransition(.identity)
+                if let code = ticker.codes[item.id] {
+                    CodeRing(remaining: Int(code.secondsRemaining), period: Int(code.period), size: 18)
+                }
+            }
+            .padding(.horizontal, KeyletTokens.Spacing.md)
+            .frame(height: KeyletTokens.Layout.rowHeight + 4)
+            .background(model.lastCopy?.itemID == item.id && model.lastCopy?.kind == .code
+                        ? AnyShapeStyle(KeyletFill(strong: true)) : AnyShapeStyle(KeyletFill()),
+                        in: RoundedRectangle(cornerRadius: KeyletTokens.Radii.row))
+            .contentShape(Rectangle())
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(item.username.isEmpty ? item.title : "\(item.title), \(item.username)")
+            .accessibilityValue(model.isCopied(.code, itemID: item.id) ? "Copied" : ticker.codes[item.id].map(spokenCode) ?? "Loading")
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("Copies the code")
+        .padding(.vertical, 1)
+    }
+}
+
+// MARK: - Settings
+
+struct SettingsSheet: View {
+    let model: AppModel
+    @Environment(\.openVaultWindow) private var openVaultWindow
+    #if os(iOS)
+    @State private var kitRequest: RecoveryKitRequest?
+    @State private var changingPassword = false
+    @State private var importing = false
+    @State private var exporting = false
+    #endif
+
+    var body: some View {
+        #if os(macOS)
+        MacSettingsView(model: model)
+        #else
+        iOSBody
+        #endif
+    }
+
+    #if os(iOS)
+    private var iOSBody: some View {
+        @Bindable var settings = model.settings
+        return ScrollView {
+            VStack(alignment: .leading, spacing: KeyletTokens.Spacing.lg) {
+                Button { model.lock() } label: {
+                    Label("Lock now", systemImage: "lock")
+                }
+                .buttonStyle(KeyletButtonStyle())
+
+                autoLockPicker(settings)
+
+                VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
+                    Text("Clear clipboard after").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
+                        .accessibilityHidden(true)
+                    Picker("Clear clipboard after", selection: $settings.clipboardClearSeconds) {
+                        ForEach(KeyletSettings.clipboardClearChoices, id: \.self) {
+                            Text($0 == 0 ? "Never" : "\($0) s").tag($0)
+                        }
+                    }
+                    .keyletSettingPicker()
+                }
+
+                passwordRow
+
+                recoveryKitRow
+
+                vaultProtectionRow
+
+                importExportRow
+
+                SyncSection(model: model)
+
+                Text("Keylet also locks as soon as you leave the app when auto-lock is 1 min, and whenever the device locks. Copied items stay on this device and clear on their own.")
+                    .keyletType(KeyletTokens.Typography.body)
+                    .foregroundStyle(KeyletInk2())
+            }
+            .padding(.horizontal, KeyletTokens.Spacing.lg)
+        }
+        .task {
+            await model.refreshRecovery()
+            await model.refreshProtection()
+        }
+        .sheet(isPresented: $changingPassword) {
+            ChangePasswordView(model: model) { changingPassword = false }
+                .tint(KeyletTokens.Colors.lining)
+                .privacyCover()
+        }
+        .sheet(isPresented: $importing) {
+            ImportView(model: model) { importing = false }
+                .tint(KeyletTokens.Colors.lining)
+                .privacyCover()
+        }
+        .sheet(isPresented: $exporting) {
+            ExportView(model: model) { exporting = false }
+                .tint(KeyletTokens.Colors.lining)
+                .privacyCover()
+        }
+        .sheet(item: $kitRequest) { request in
+            RecoveryKitSheet(model: model, request: request) { kitRequest = nil }
+                .tint(KeyletTokens.Colors.lining)
+                .privacyCover()
+        }
+    }
+
+    private func autoLockPicker(_ settings: KeyletSettings) -> some View {
+        @Bindable var settings = settings
+        return VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
+            Text("Auto-lock after").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
+                .accessibilityHidden(true)
+            Picker("Auto-lock after", selection: $settings.autoLockMinutes) {
+                ForEach(KeyletSettings.autoLockChoices, id: \.self) {
+                    Text($0 == 60 ? "1 hr" : "\($0) min").tag($0)
+                }
+            }
+            .keyletSettingPicker()
+        }
+    }
+
+    private var passwordRow: some View {
+        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
+            Text("Password").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
+            Text("Change the master password that unlocks this vault.")
+                .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                .fixedSize(horizontal: false, vertical: true)
+            Button { openChangePassword() } label: {
+                Label("Change Password…", systemImage: "key")
+            }
+            .buttonStyle(KeyletButtonStyle())
+            .disabled(model.phase != .unlocked)
+            .accessibilityIdentifier("settings.changePassword")
+        }
+        .padding(KeyletTokens.Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(KeyletFill(), in: RoundedRectangle(cornerRadius: KeyletTokens.Radii.card))
+        .accessibilityElement(children: .contain)
+    }
+
+    /// "Vault protection" (ADR 0013): the upgrade, its banners and the 90-day countdown.
+    @ViewBuilder private var vaultProtectionRow: some View {
+        if model.phase == .unlocked, model.protection != nil {
+            VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
+                Text("Vault protection").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
+                VaultProtectionPanel(model: model)
+            }
+            .accessibilityElement(children: .contain)
+            .accessibilityIdentifier("settings.protection")
+        }
+    }
+
+    private var importExportRow: some View {
+        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
+            Text("Import & Export").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
+            Text("Bring in logins from another password manager, or save a copy of your vault.")
+                .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                .fixedSize(horizontal: false, vertical: true)
+            Button { openTransfer(export: false) } label: {
+                Label("Import…", systemImage: "square.and.arrow.down")
+            }
+            .buttonStyle(KeyletButtonStyle())
+            .disabled(!model.canImport)
+            .accessibilityIdentifier("settings.import")
+            Button { openTransfer(export: true) } label: {
+                Label("Export…", systemImage: "square.and.arrow.up")
+            }
+            .buttonStyle(KeyletButtonStyle())
+            .disabled(model.phase != .unlocked)
+            .accessibilityIdentifier("settings.export")
+        }
+        .padding(KeyletTokens.Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(KeyletFill(), in: RoundedRectangle(cornerRadius: KeyletTokens.Radii.card))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func openTransfer(export: Bool) {
+        #if os(macOS)
+        if export { model.exportRequested = true } else { model.importRequested = true }
+        openVaultWindow()
+        #else
+        if export { exporting = true } else { importing = true }
+        #endif
+    }
+
+    private func openChangePassword() {
+        #if os(macOS)
+        model.changePasswordRequested = true
+        openVaultWindow()
+        #else
+        changingPassword = true
+        #endif
+    }
+
+    private var recoveryKitRequest: RecoveryKitRequest { model.hasRecovery ? .replace : .setUp }
+
+    /// A calm row when a kit exists, a warning-style one when it doesn't.
+    private var recoveryKitRow: some View {
+        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
+            Text("Recovery Kit").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
+            if model.hasRecovery {
+                Text("The way back in if you forget your master password.")
+                    .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                    .fixedSize(horizontal: false, vertical: true)
+                Button { openKit() } label: {
+                    Label("Make a new Recovery Kit", systemImage: "doc.badge.plus")
+                }
+                .buttonStyle(KeyletButtonStyle())
+            } else {
+                Text("Without one, a forgotten master password can't be recovered.")
+                    .keyletType(KeyletTokens.Typography.body)
+                    .foregroundStyle(KeyletTokens.Colors.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button { openKit() } label: {
+                    Label("Set up a Recovery Kit", systemImage: "exclamationmark.triangle")
+                }
+                .buttonStyle(KeyletButtonStyle())
+            }
+        }
+        .padding(KeyletTokens.Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(KeyletFill(), in: RoundedRectangle(cornerRadius: KeyletTokens.Radii.card))
+        .accessibilityElement(children: .contain)
+    }
+
+    private func openKit() {
+        #if os(macOS)
+        // The Pocket is a small panel, so the kit (and its print panel) opens in the vault window.
+        model.recoveryKitRequest = recoveryKitRequest
+        openVaultWindow()
+        #else
+        kitRequest = recoveryKitRequest
+        #endif
+    }
+    #endif
+}
+
+/// Server field, status line and "Sync Now". (iPhone; the Mac's is a row in `MacSettings.swift`.)
+private struct SyncSection: View {
+    let model: AppModel
+    @State private var draft = ""
+    @State private var problem: String?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.sm) {
+            Text("Sync").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
+            TextField("https://sync.example.com", text: $draft)
+                .textFieldStyle(.plain)
+                .keyletType(KeyletTokens.Typography.input)
+                .focused($focused)
+                .autocorrectionDisabled().keyletNoAutocapitalization()
+                .onSubmit(commit)
+                .keyletField(focused: focused)
+                .accessibilityLabel("Keylet Sync server")
+                .accessibilityIdentifier("sync.server")
+            if let problem {
+                Text(problem).keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletTokens.Colors.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            TimelineView(.periodic(from: .now, by: 30)) { context in
+                Text(SyncStatusText.detail(model.syncStatus, now: context.date))
+                    .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("sync.status")
+            }
+            Button { Task { await model.syncNow() } } label: {
+                Label("Sync Now", systemImage: "arrow.triangle.2.circlepath")
+            }
+            .buttonStyle(KeyletButtonStyle())
+            .disabled(model.syncServer == nil || model.phase != .unlocked || model.syncStatus == .syncing)
+            .accessibilityIdentifier("sync.now")
+        }
+        .padding(KeyletTokens.Spacing.md)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(KeyletFill(), in: RoundedRectangle(cornerRadius: KeyletTokens.Radii.card))
+        .accessibilityElement(children: .contain)
+        .onAppear { draft = model.syncServer?.absoluteString ?? "" }
+        .onChange(of: focused) { _, now in if !now { commit() } }
+    }
+
+    private func commit() {
+        let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if text.isEmpty {
+            problem = nil
+            model.syncServer = nil
+            return
+        }
+        guard let url = URL(string: text), SyncSettings.isAllowed(url) else {
+            problem = SyncSettings.rejectionMessage
+            return
+        }
+        problem = nil
+        if model.syncServer != url { model.syncServer = url }
+    }
+}
+
+private extension View {
+    /// Segmented on the Mac; a menu on iPhone where four segments don't fit large text.
+    func keyletSettingPicker() -> some View {
+        #if os(iOS)
+        pickerStyle(.menu).labelsHidden()
+        #else
+        pickerStyle(.segmented).labelsHidden()
+        #endif
+    }
+}
+
+#if os(macOS)
+/// The Mac Settings window (⌘,): the same content as the Pocket's Settings sheet.
+public struct SettingsView: View {
+    let model: AppModel
+    public init(model: AppModel) { self.model = model }
+
+    public var body: some View {
+        SettingsSheet(model: model)
+            .padding(.vertical, KeyletTokens.Spacing.lg)
+            .keyletType(KeyletTokens.Typography.body)
+            .keyletNeutralControls()
+            // Tall enough for every card at the default text size (fits a 13-inch MacBook); it scrolls beyond that.
+            .frame(width: 460, height: 680)
+            .background(KeyletTokens.Colors.paper)
+    }
+}
+#endif

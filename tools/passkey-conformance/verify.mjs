@@ -1,4 +1,4 @@
-// Verifies Tuck's output with @simplewebauthn/server. Usage: node verify.mjs cases.json
+// Verifies Keylet's output with @simplewebauthn/server. Usage: node verify.mjs cases.json
 import { readFileSync } from 'node:fs';
 import assert from 'node:assert/strict';
 import {

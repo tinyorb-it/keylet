@@ -1,0 +1,242 @@
+{
+  "encrypted": false,
+  "folders": [
+    {
+      "id": "f1",
+      "name": "Work"
+    },
+    {
+      "id": "f2",
+      "name": "Work/Sub"
+    },
+    {
+      "id": "f3",
+      "name": "Empty"
+    }
+  ],
+  "items": [
+    {
+      "id": "1",
+      "organizationId": null,
+      "folderId": "f1",
+      "type": 1,
+      "reprompt": 0,
+      "name": "Example",
+      "notes": "hello",
+      "favorite": true,
+      "fields": [
+        {
+          "name": "pin",
+          "value": "1234",
+          "type": 0
+        },
+        {
+          "name": "secret",
+          "value": "hidden-val",
+          "type": 1
+        },
+        {
+          "name": "linked",
+          "value": null,
+          "type": 3
+        },
+        {
+          "name": "agree",
+          "value": "true",
+          "type": 2
+        }
+      ],
+      "login": {
+        "uris": [
+          {
+            "match": null,
+            "uri": "https://example.com/login"
+          },
+          {
+            "match": 0,
+            "uri": ""
+          },
+          {
+            "match": null,
+            "uri": "https://example.org"
+          }
+        ],
+        "username": "alice",
+        "password": "p@ss,\"word\"",
+        "totp": "otpauth://totp/Example:alice?secret=JBSWY3DPEHPK3PXP&issuer=Example"
+      },
+      "collectionIds": [
+        "c1"
+      ],
+      "revisionDate": "2024-03-05T10:20:30.456Z",
+      "creationDate": "2023-01-02T03:04:05Z",
+      "deletedDate": null,
+      "unknownFuture": {
+        "a": 1
+      }
+    },
+    {
+      "id": "2",
+      "type": 1,
+      "name": null,
+      "notes": "existing notes",
+      "favorite": false,
+      "login": {
+        "uris": [
+          {
+            "uri": "https://www.Example.net/"
+          }
+        ],
+        "username": "bob",
+        "password": "hunter2",
+        "totp": "not-a-totp!!"
+      }
+    },
+    {
+      "id": "3",
+      "type": 2,
+      "name": "A note",
+      "notes": "secret note",
+      "secureNote": {
+        "type": 0
+      },
+      "folderId": "f2",
+      "favorite": true,
+      "fields": [
+        {
+          "name": "hint",
+          "value": "blue",
+          "type": 0
+        }
+      ]
+    },
+    {
+      "id": "4",
+      "type": 3,
+      "name": "A card",
+      "card": {
+        "cardholderName": "A. Lice",
+        "brand": "Visa",
+        "number": "4111111111111111",
+        "expMonth": "12",
+        "expYear": "2030",
+        "code": "123"
+      },
+      "folderId": "f1"
+    },
+    {
+      "id": "5",
+      "type": 4,
+      "name": "Someone",
+      "identity": {
+        "title": "Dr",
+        "firstName": "Alice",
+        "middleName": "B",
+        "lastName": "Smith",
+        "address1": "1 Main St",
+        "address2": "Apt 2",
+        "address3": null,
+        "city": "Springfield",
+        "state": "IL",
+        "postalCode": "62701",
+        "country": "US",
+        "company": "Acme",
+        "email": "alice@example.com",
+        "phone": "+1 555 0100",
+        "ssn": "123-45-6789",
+        "username": "asmith",
+        "passportNumber": "X1234567",
+        "licenseNumber": "D1234567"
+      },
+      "notes": "id notes",
+      "collectionIds": [
+        "c1"
+      ],
+      "folderId": "f1"
+    },
+    {
+      "id": "6",
+      "type": 5,
+      "name": "ssh",
+      "sshKey": {
+        "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACAb5mb4cQlNDKBQuHBYKCyoPo1E62lGKguOzVlEWZDzfAAAAJgy37YfMt+2\nHwAAAAtzc2gtZWQyNTUxOQAAACAb5mb4cQlNDKBQuHBYKCyoPo1E62lGKguOzVlEWZDzfA\nAAAECTs/p/gsz3cn/VVLgLraItbPSoiZ7d/ZlLAWB+rtFJgRvmZvhxCU0MoFC4cFgoLKg+\njUTraUYqC47NWURZkPN8AAAADmZpeHR1cmVAa2V5bGV0AQIDBAUGBw==\n-----END OPENSSH PRIVATE KEY-----\n",
+        "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBvmZvhxCU0MoFC4cFgoLKg+jUTraUYqC47NWURZkPN8 fixture@keylet",
+        "keyFingerprint": "SHA256:ignored-on-import"
+      }
+    },
+    {
+      "id": "7",
+      "type": 99,
+      "name": "future"
+    },
+    {
+      "id": "8",
+      "type": 1,
+      "name": 12345,
+      "login": {}
+    },
+    {
+      "id": "9",
+      "type": 1,
+      "name": null,
+      "login": {
+        "uris": [],
+        "username": null,
+        "password": null
+      }
+    },
+    {
+      "id": "10",
+      "type": 1,
+      "name": "Deleted",
+      "login": {
+        "username": "d",
+        "password": "d"
+      },
+      "deletedDate": "2024-01-01T00:00:00.000Z"
+    },
+    {
+      "id": "11",
+      "type": 3,
+      "name": "Bad number",
+      "card": {
+        "number": "12ab"
+      }
+    },
+    {
+      "id": "12",
+      "type": 3,
+      "name": "Odd expiry",
+      "card": {
+        "number": "4012888888881881",
+        "expMonth": "13",
+        "expYear": "99"
+      }
+    },
+    {
+      "id": "13",
+      "type": 5,
+      "name": "Garbage key",
+      "sshKey": {
+        "privateKey": "not a key",
+        "publicKey": ""
+      }
+    },
+    {
+      "id": "14",
+      "type": 5,
+      "name": "Mismatched key",
+      "sshKey": {
+        "privateKey": "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\nQyNTUxOQAAACAb5mb4cQlNDKBQuHBYKCyoPo1E62lGKguOzVlEWZDzfAAAAJgy37YfMt+2\nHwAAAAtzc2gtZWQyNTUxOQAAACAb5mb4cQlNDKBQuHBYKCyoPo1E62lGKguOzVlEWZDzfA\nAAAECTs/p/gsz3cn/VVLgLraItbPSoiZ7d/ZlLAWB+rtFJgRvmZvhxCU0MoFC4cFgoLKg+\njUTraUYqC47NWURZkPN8AAAADmZpeHR1cmVAa2V5bGV0AQIDBAUGBw==\n-----END OPENSSH PRIVATE KEY-----\n",
+        "publicKey": "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIJJsrWX/6ouRpT4qdFP2iBZh8JKRsok7XEYcLUXWh3Et other"
+      }
+    }
+  ],
+  "collections": [
+    {
+      "id": "c1",
+      "organizationId": "o1",
+      "name": "Shared"
+    }
+  ]
+}

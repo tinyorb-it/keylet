@@ -15,7 +15,7 @@
     </queries>
 
     <application
-        android:name=".TuckApp"
+        android:name=".KeyletApp"
         android:allowBackup="false"
         android:fullBackupContent="false"
         android:dataExtractionRules="@xml/data_extraction_rules"
@@ -45,7 +45,7 @@
             android:exported="false" />
 
         <service
-            android:name=".autofill.TuckAutofillService"
+            android:name=".autofill.KeyletAutofillService"
             android:exported="true"
             android:label="Keylet"
             android:permission="android.permission.BIND_AUTOFILL_SERVICE">

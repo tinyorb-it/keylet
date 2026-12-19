@@ -3,22 +3,33 @@
 
 use crate::clip::Clip;
 use crate::shell::Shell;
+use keylet_ext_host as host;
+use keylet_ext_host::{BridgeError, BridgeUi, BridgeVault, CopyField, VaultResult};
+use keylet_ffi::{self as core, KeyletError, KeyletVault};
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
-use tuck_ext_host as host;
-use tuck_ext_host::{BridgeError, BridgeUi, BridgeVault, CopyField, VaultResult};
-use tuck_ffi::{self as core, TuckError, TuckVault};
 use zeroize::Zeroizing;
 
 /// How long a pairing dialog waits for the owner.
 pub const PAIR_TIMEOUT: Duration = Duration::from_secs(90);
 
+/// The event the tray's "Lock all devices…" sends to the main window.
+pub const LOCK_ALL_EVENT: &str = "lock-all-request";
+/// A main window that loads within this long of the tray choice still shows the question.
+const LOCK_ALL_REPLAY_MS: i64 = 5000;
+
+fn unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 /// The one vault handle, shared by the commands and the bridge. `None` until a vault exists.
 #[derive(Default)]
 pub struct VaultSlot {
-    vault: RwLock<Option<Arc<TuckVault>>>,
+    vault: RwLock<Option<Arc<KeyletVault>>>,
     /// Called after the extension wrote to the vault (a login or a passkey), so the app can sync
     /// and refresh what Windows knows about the passkeys.
     on_write: RwLock<Option<Arc<dyn Fn() + Send + Sync>>>,
@@ -40,31 +51,38 @@ impl VaultSlot {
         }
     }
 
-    pub fn handle(&self) -> Option<Arc<TuckVault>> {
+    pub fn handle(&self) -> Option<Arc<KeyletVault>> {
         self.vault.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
-    pub fn set(&self, v: Arc<TuckVault>) {
+    pub fn set(&self, v: Arc<KeyletVault>) {
         *self.vault.write().unwrap_or_else(|e| e.into_inner()) = Some(v);
     }
 
-    fn with<T>(&self, f: impl FnOnce(&TuckVault) -> Result<T, TuckError>) -> VaultResult<T> {
+    /// Forgets the vault handle (this device was removed and erased; a new vault comes next).
+    pub fn clear(&self) {
+        *self.vault.write().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+
+    fn with<T>(&self, f: impl FnOnce(&KeyletVault) -> Result<T, KeyletError>) -> VaultResult<T> {
         let v = self.handle().ok_or(BridgeError::Locked)?;
         f(&v).map_err(|e| map_err(&e))
     }
 }
 
-pub fn map_err(e: &TuckError) -> BridgeError {
+pub fn map_err(e: &KeyletError) -> BridgeError {
     match e {
-        TuckError::Locked => BridgeError::Locked,
-        TuckError::NotFound => BridgeError::NotFound,
-        TuckError::InvalidInput { .. } => BridgeError::InvalidInput,
-        TuckError::ReadOnly => BridgeError::ReadOnly,
-        TuckError::PasskeyNotAllowed => BridgeError::PasskeyNotAllowed,
-        TuckError::PasskeyExcluded => BridgeError::PasskeyExcluded,
-        TuckError::PasskeyUnsupported => BridgeError::PasskeyUnsupported,
-        TuckError::PasskeyUserVerificationRequired => BridgeError::PasskeyUserVerificationRequired,
-        TuckError::PasskeyOccupied => BridgeError::PasskeyOccupied,
+        KeyletError::Locked => BridgeError::Locked,
+        KeyletError::NotFound => BridgeError::NotFound,
+        KeyletError::InvalidInput { .. } => BridgeError::InvalidInput,
+        KeyletError::ReadOnly => BridgeError::ReadOnly,
+        KeyletError::PasskeyNotAllowed => BridgeError::PasskeyNotAllowed,
+        KeyletError::PasskeyExcluded => BridgeError::PasskeyExcluded,
+        KeyletError::PasskeyUnsupported => BridgeError::PasskeyUnsupported,
+        KeyletError::PasskeyUserVerificationRequired => {
+            BridgeError::PasskeyUserVerificationRequired
+        }
+        KeyletError::PasskeyOccupied => BridgeError::PasskeyOccupied,
         _ => BridgeError::Other,
     }
 }
@@ -94,13 +112,24 @@ impl BridgeVault for VaultSlot {
     }
 
     fn list(&self) -> VaultResult<Vec<host::ItemSummary>> {
-        self.with(|v| v.list().map(|l| l.into_iter().map(summary).collect()))
+        self.with(|v| {
+            v.list().map(|l| {
+                l.into_iter()
+                    .filter(|s| s.kind == core::ItemKind::Login)
+                    .map(summary)
+                    .collect()
+            })
+        })
     }
 
     fn search(&self, query: &str) -> VaultResult<Vec<host::ItemSummary>> {
         self.with(|v| {
-            v.search(query.to_owned())
-                .map(|l| l.into_iter().map(summary).collect())
+            v.search(query.to_owned()).map(|l| {
+                l.into_iter()
+                    .filter(|s| s.kind == core::ItemKind::Login)
+                    .map(summary)
+                    .collect()
+            })
         })
     }
 
@@ -295,6 +324,9 @@ pub struct Hub {
     /// created on demand, so a page that loads after the event was sent asks for these.
     prompts: Mutex<Vec<(String, &'static str, serde_json::Value)>>,
     next_id: AtomicU64,
+    /// When the tray's "Lock all devices…" was last chosen (Unix ms, 0 = never): a main window that
+    /// is still loading asks for it once through `pending_prompts`.
+    lock_all_at: AtomicI64,
 }
 
 impl Hub {
@@ -308,11 +340,19 @@ impl Hub {
             pk_choose: Mutex::new(HashMap::new()),
             prompts: Mutex::new(Vec::new()),
             next_id: AtomicU64::new(1),
+            lock_all_at: AtomicI64::new(0),
         }
     }
 
+    /// The tray's "Lock all devices…": tells the main window to ask. A window that is not loaded
+    /// yet finds it in `pending_prompts` for the next few seconds.
+    pub fn ask_lock_all(&self) {
+        self.lock_all_at.store(unix_ms(), Ordering::Relaxed);
+        self.shell.emit(LOCK_ALL_EVENT, serde_json::Value::Null);
+    }
+
     /// Records a prompt, then sends it to the windows that are already loaded.
-    fn post(&self, id: &str, event: &'static str, payload: serde_json::Value) {
+    pub(crate) fn post(&self, id: &str, event: &'static str, payload: serde_json::Value) {
         self.prompts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -320,7 +360,7 @@ impl Hub {
         self.shell.emit(event, payload);
     }
 
-    fn unpost(&self, id: &str) {
+    pub(crate) fn unpost(&self, id: &str) {
         self.prompts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
@@ -329,12 +369,18 @@ impl Hub {
 
     /// Prompts still waiting, oldest first, as `{event, payload}`; for a page that just loaded.
     pub fn pending_prompts(&self) -> Vec<serde_json::Value> {
-        self.prompts
+        let mut out: Vec<serde_json::Value> = self
+            .prompts
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .iter()
             .map(|(_, event, payload)| serde_json::json!({ "event": event, "payload": payload }))
-            .collect()
+            .collect();
+        let at = self.lock_all_at.swap(0, Ordering::Relaxed);
+        if at != 0 && unix_ms() - at < LOCK_ALL_REPLAY_MS {
+            out.push(serde_json::json!({ "event": LOCK_ALL_EVENT, "payload": null }));
+        }
+        out
     }
 
     /// The owner's answer to a `pair-request`. `false` when nothing is waiting under `id`.
@@ -447,6 +493,11 @@ impl Hub {
         let secs = self.clear_secs.load(Ordering::Relaxed);
         let _ = self.clip.copy(value, secs);
     }
+
+    /// Clears the clipboard if it still holds the last value Keylet copied (a remote lock does).
+    pub fn clear_clipboard(&self) {
+        self.clip.clear();
+    }
 }
 
 /// `BridgeUi` for the app.
@@ -480,13 +531,13 @@ impl BridgeUi for HubUi {
 mod tests {
     use super::*;
     use crate::shell::NullShell;
-    use tuck_ffi::KdfClass;
+    use keylet_ffi::KdfClass;
 
-    fn slot_with_vault() -> (tempfile::TempDir, Arc<VaultSlot>, Arc<TuckVault>) {
+    fn slot_with_vault() -> (tempfile::TempDir, Arc<VaultSlot>, Arc<KeyletVault>) {
         let dir = tempfile::tempdir().unwrap();
         let keys = core::generate_device_keys().unwrap();
-        let v = TuckVault::create(
-            dir.path().join("v.tuckdb").to_string_lossy().into_owned(),
+        let v = KeyletVault::create(
+            dir.path().join("v.keyletdb").to_string_lossy().into_owned(),
             "bridge pass".into(),
             KdfClass::Constrained,
             keys,

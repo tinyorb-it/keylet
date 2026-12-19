@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-collection-delete-forever"
+description = "Enables the collection_delete_forever command without any pre-configured scope."
+commands.allow = ["collection_delete_forever"]
+
+[[permission]]
+identifier = "deny-collection-delete-forever"
+description = "Denies the collection_delete_forever command without any pre-configured scope."
+commands.deny = ["collection_delete_forever"]

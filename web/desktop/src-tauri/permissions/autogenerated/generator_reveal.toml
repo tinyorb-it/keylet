@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-generator-reveal"
+description = "Enables the generator_reveal command without any pre-configured scope."
+commands.allow = ["generator_reveal"]
+
+[[permission]]
+identifier = "deny-generator-reveal"
+description = "Denies the generator_reveal command without any pre-configured scope."
+commands.deny = ["generator_reveal"]

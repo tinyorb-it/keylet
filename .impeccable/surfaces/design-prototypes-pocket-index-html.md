@@ -8,7 +8,7 @@ related_targets: []
 # Surface brief — the Pocket
 
 ## Scope
-- Surface: the Pocket, Tuck's main panel. The same structure appears in the Mac menu bar dropdown, the browser-extension popup, the iPhone/Android home screen and the Windows/Linux tray flyout.
+- Surface: the Pocket, Keylet's main panel. The same structure appears in the Mac menu bar dropdown, the browser-extension popup, the iPhone/Android home screen and the Windows/Linux tray flyout.
 - Visitor mode: **Operate**. Build path: **code-led** (an Operate surface).
 - Reference build: `design/prototypes/pocket/index.html` (web). The native builds (SwiftUI, Compose) inherit this brief.
 
@@ -23,11 +23,11 @@ THESIS: The Pocket gives one answer first, the right secret for the site you're 
 
 OWN-WORLD: One regular Liquid Glass panel (radius 24) hanging from the menu bar. Content sits directly on the glass: monochrome ink labels, vibrant fills for groups. Colour comes only from the site monogram and its faint wash, plus one lining-violet prominent button (#5B45E0 light / #9D8FFF dark). SF Pro for UI, SF Pro Rounded for the site name and code digits, SF Mono for secrets. Round Blip-like device avatars with status dots in the footer.
 
-STORY: The visitor sees the site they're on, trusts that Tuck has its password, passkey and code, and acts with one press (⏎). Typing turns the panel into command-style search over everything.
+STORY: The visitor sees the site they're on, trusts that Keylet has its password, passkey and code, and acts with one press (⏎). Typing turns the panel into command-style search over everything.
 
 FIRST VIEWPORT: Search/command field across the top. Centred 84 pt site monogram, then site name and account, then passkey/2-step chips. Full-width "Copy password" (primary, ⏎), "Use passkey" below it, then the live code with a draining ring. Footer: overlapping device avatars + "3 of 4 synced" on the left; Codes · Generate · Devices · Settings icon buttons on the right.
 
-FORM: Focus (prototype round 1, variant 3) with the Liquid glass treatment (round 2: "For sure liquid go ahead"). Signature interactions: the tuck (a saved item folds into the pocket) and the footer icon morphing into its sheet inside the same glass. seed: none (pinned): "I liked the Focus one because it's small and close enough to blip and make it more glassy too like blip and apple design system"
+FORM: Focus (prototype round 1, variant 3) with the Liquid glass treatment (round 2: "For sure liquid go ahead"). Signature interactions: the keylet (a saved item folds into the pocket) and the footer icon morphing into its sheet inside the same glass. seed: none (pinned): "I liked the Focus one because it's small and close enough to blip and make it more glassy too like blip and apple design system"
 
 FINISH: unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance
 

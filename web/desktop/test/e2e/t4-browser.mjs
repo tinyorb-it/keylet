@@ -54,8 +54,8 @@ await m.getByLabel("Master password").fill(PW);
 await m.getByRole("button", { name: "Unlock", exact: true }).click();
 await m.getByRole("complementary", { name: "Vault" }).waitFor({ timeout: 30000 });
 const invoke = (c, a) => m.evaluate(([c, a]) => window.__TAURI_INTERNALS__.invoke(c, a), [c, a]);
-for (const it of (await invoke("search", { query: "Acme", limit: 50 }))) await invoke("delete_forever", { itemId: it.id }).catch(async () => {
-  await invoke("trash", { itemId: it.id }); await invoke("delete_forever", { itemId: it.id });
+for (const it of (await invoke("search", { query: "Acme", limit: 50 }))) await invoke("delete_forever", { itemId: it.id, password: PW }).catch(async () => {
+  await invoke("trash", { itemId: it.id }); await invoke("delete_forever", { itemId: it.id, password: PW });
 });
 await invoke("add_item", { draft: { title: "Acme", username: "sam@acme.test", password: "acme-Pw-1!", urls: [site], totpSecret: "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ" } });
 // Forget earlier test browsers so this run pairs from scratch.

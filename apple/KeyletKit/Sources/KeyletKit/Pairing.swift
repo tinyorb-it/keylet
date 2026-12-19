@@ -50,13 +50,22 @@ public protocol PairingSession: AnyObject, Sendable {
 /// The core's pairing session behind `PairingSession`.
 public final class CorePairingSession: PairingSession {
     private let session: PairSession
+    /// Sponsor only: the Bonjour advertisement, live while the pairing is open.
+    private let advertiser: PairingAdvertiser?
 
-    init(_ session: PairSession) { self.session = session }
+    init(_ session: PairSession, advertiser: PairingAdvertiser? = nil) {
+        self.session = session
+        self.advertiser = advertiser
+        advertiser?.start()
+    }
+
+    deinit { advertiser?.stop() }
 
     public var code: String? { session.code() }
 
     public func state() -> PairingState {
         let s = session.status()
+        if s.phase == .done || s.phase == .failed { advertiser?.stop() }
         let phase: PairingState.Phase =
             switch s.phase {
             case .waiting: .waiting
@@ -71,6 +80,7 @@ public final class CorePairingSession: PairingSession {
 
     @concurrent
     public func deliver(welcome: Data, export: Data) async throws {
+        defer { advertiser?.stop() }
         do { try session.deliver(bundle: SponsorBundle(welcome: welcome, export: export)) } catch { throw Self.map(error) }
     }
 
@@ -82,9 +92,15 @@ public final class CorePairingSession: PairingSession {
         } catch { throw Self.map(error) }
     }
 
-    public func finish() { session.finish() }
+    public func finish() {
+        advertiser?.stop()
+        session.finish()
+    }
 
-    public func cancel() { session.cancel() }
+    public func cancel() {
+        advertiser?.stop()
+        session.cancel()
+    }
 
     /// Pairing failures come over the boundary as `InvalidInput` carrying a sentence meant for people.
     private static func map(_ error: any Error) -> VaultError {

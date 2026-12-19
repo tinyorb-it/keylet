@@ -39,7 +39,7 @@ struct LanPairingTests {
 
         let request = try VaultService.makeJoinRequest(pqKeys: .memory(),
             kdfClass: .constrained, meta: DeviceMeta(name: "Joiner Mac", platform: "macOS", model: "Mac"))
-        let joining = try VaultService.startJoinerPairing(code: code, request: request, platform: "macOS")
+        let joining = try await VaultService.startJoinerPairing(code: code, request: request, platform: "macOS", hosts: [])
         defer { joining.cancel() }
 
         let (s, j) = (try await waitFor(sponsoring, .confirm), try await waitFor(joining, .confirm))
@@ -76,7 +76,7 @@ struct LanPairingTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let request = try VaultService.makeJoinRequest(pqKeys: .memory(),
             kdfClass: .constrained, meta: DeviceMeta(name: "Harness Mac", platform: "macOS", model: "Mac"))
-        let joining = try VaultService.startJoinerPairing(code: code, request: request, platform: "macOS")
+        let joining = try await VaultService.startJoinerPairing(code: code, request: request, platform: "macOS", hosts: [])
         defer { joining.cancel() }
         let st = try await waitFor(joining, .confirm)
         print("HARNESS pictures: \(st.sas.joined(separator: " ")) phase=\(st.phase) error=\(st.error ?? "-")")

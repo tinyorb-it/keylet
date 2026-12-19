@@ -162,17 +162,25 @@ public actor VaultService {
         guard let vault, vault.isUnlocked() else { throw VaultError.locked }
         do {
             let session = try pairStartSponsor(vault: vault, deviceKeys: try keys(for: vault), platform: platform)
-            return CorePairingSession(session)
+            return CorePairingSession(session, advertiser: PairingAdvertiser())
         } catch { throw Self.pairingError(error) }
     }
 
     /// Joiner side, step two: looks for the sponsor showing `code` (six words) on this network.
+    /// `hosts` are sponsor addresses to probe directly; `nil` browses Bonjour for about two seconds
+    /// first (a phone cannot broadcast without the multicast entitlement). The broadcast probe
+    /// still runs either way.
+    @concurrent
     public static func startJoinerPairing(
-        code: String, request: JoinRequest, platform: String = DeviceMeta.current.platform
-    ) throws -> any PairingSession {
+        code: String, request: JoinRequest, platform: String = DeviceMeta.current.platform,
+        hosts: [String]? = nil
+    ) async throws -> any PairingSession {
+        let found: [String]
+        if let hosts { found = hosts } else { found = await PairingBrowser.discoverHosts() }
         do {
-            let session = try pairStartJoiner(
-                code: code, deviceKeys: request.deviceKeys, joinerRecord: request.record, platform: platform)
+            let session = try pairStartJoinerAt(
+                code: code, deviceKeys: request.deviceKeys, joinerRecord: request.record, platform: platform,
+                hosts: found)
             return CorePairingSession(session)
         } catch { throw pairingError(error) }
     }

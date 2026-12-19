@@ -34,7 +34,7 @@
 
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpListener, TcpStream, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
@@ -396,9 +396,21 @@ fn find_sponsor(
     targets: &[SocketAddr],
     cancelled: &AtomicBool,
 ) -> Result<SocketAddr, PairFailure> {
-    let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|_| PairFailure::NotFound)?;
-    let _ = sock.set_broadcast(true);
-    let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
+    // One socket per address family; a family that cannot bind is skipped.
+    let sock4 = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).ok();
+    let sock6 = if targets.iter().any(SocketAddr::is_ipv6) {
+        UdpSocket::bind((Ipv6Addr::UNSPECIFIED, 0)).ok()
+    } else {
+        None
+    };
+    if sock4.is_none() && sock6.is_none() {
+        return Err(PairFailure::NotFound);
+    }
+    let socks: Vec<&UdpSocket> = sock4.iter().chain(sock6.iter()).collect();
+    for sock in &socks {
+        let _ = sock.set_broadcast(true);
+        let _ = sock.set_read_timeout(Some(Duration::from_millis(500 / socks.len() as u64)));
+    }
     let probe = [MAGIC_V2, name.as_bytes()].concat();
     let probe_v1 = [MAGIC_V1, name.as_bytes()].concat();
     let deadline = Instant::now() + WAIT;
@@ -409,8 +421,11 @@ fn find_sponsor(
             return Err(PairFailure::Cancelled);
         }
         for t in targets {
-            let _ = sock.send_to(&probe, t);
-            let _ = sock.send_to(&probe_v1, t);
+            let sock = if t.is_ipv6() { &sock6 } else { &sock4 };
+            if let Some(sock) = sock {
+                let _ = sock.send_to(&probe, t);
+                let _ = sock.send_to(&probe_v1, t);
+            }
         }
         let mut v1_seen = false;
         // Collect answers for a moment, then probe again.
@@ -419,7 +434,14 @@ fn find_sponsor(
             if cancelled.load(Ordering::SeqCst) {
                 return Err(PairFailure::Cancelled);
             }
-            let Ok((n, from)) = sock.recv_from(&mut buf) else {
+            let mut got = None;
+            for sock in &socks {
+                if let Ok(r) = sock.recv_from(&mut buf) {
+                    got = Some(r);
+                    break;
+                }
+            }
+            let Some((n, from)) = got else {
                 continue;
             };
             if n == probe.len() + 2 && buf[..probe.len()] == probe[..] {
@@ -626,6 +648,15 @@ fn joiner_thread(
     Ok(())
 }
 
+/// Turns host strings (IPv4 or IPv6 literals) into probe targets; anything else is skipped.
+fn host_targets(hosts: &[String]) -> Vec<SocketAddr> {
+    hosts
+        .iter()
+        .filter_map(|h| h.trim().parse::<IpAddr>().ok())
+        .map(|ip| SocketAddr::new(ip, DISCOVERY_PORT))
+        .collect()
+}
+
 /// The addresses the joiner probes: the local broadcast address, and this machine.
 fn default_targets() -> Vec<SocketAddr> {
     vec![
@@ -779,6 +810,22 @@ pub fn pair_start_joiner(
         platform,
         default_targets(),
     )
+}
+
+/// Like [`pair_start_joiner`], and also probes each of `hosts` (IPv4 or IPv6 literals) directly.
+/// For devices that cannot broadcast (iOS without the multicast entitlement) and learn the
+/// sponsor's address another way, such as Bonjour. Invalid hosts are skipped.
+#[uniffi::export]
+pub fn pair_start_joiner_at(
+    code: String,
+    device_keys: Vec<u8>,
+    joiner_record: Vec<u8>,
+    platform: String,
+    hosts: Vec<String>,
+) -> Result<Arc<PairSession>, KeyletError> {
+    let mut targets = default_targets();
+    targets.extend(host_targets(&hosts));
+    start_joiner_on(code, device_keys, joiner_record, platform, targets)
 }
 
 fn start_joiner_on(
@@ -1195,6 +1242,47 @@ mod tests {
         );
         assert!(st.sas.is_empty());
         assert!(sponsor.joiner_record().is_none());
+    }
+
+    #[test]
+    fn host_strings_become_probe_targets_and_bad_ones_are_skipped() {
+        let t = host_targets(&[
+            "192.168.1.20".into(),
+            " fe80::1 ".into(),
+            "not an address".into(),
+            "".into(),
+            "example.com".into(),
+        ]);
+        assert_eq!(
+            t,
+            vec![
+                SocketAddr::from((Ipv4Addr::new(192, 168, 1, 20), DISCOVERY_PORT)),
+                SocketAddr::new("fe80::1".parse().unwrap(), DISCOVERY_PORT),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_sponsor_is_found_through_a_named_ipv4_host_and_an_ipv6_host() {
+        for ip in ["127.0.0.1", "::1"] {
+            let addr: IpAddr = ip.parse().unwrap();
+            let Ok(sock) = UdpSocket::bind((addr, 0)) else {
+                continue; // no IPv6 loopback here
+            };
+            let port = sock.local_addr().unwrap().port();
+            let stop = Arc::new(AtomicBool::new(false));
+            let s2 = Arc::clone(&stop);
+            let h = std::thread::spawn(move || respond_to_probes(sock, "kl-test".into(), 4242, s2));
+            let found = find_sponsor(
+                "kl-test",
+                &[SocketAddr::new(addr, port)],
+                &AtomicBool::new(false),
+            )
+            .unwrap();
+            assert_eq!(found, SocketAddr::new(addr, 4242));
+            stop.store(true, Ordering::SeqCst);
+            h.join().unwrap();
+        }
     }
 
     #[test]

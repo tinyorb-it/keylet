@@ -68,6 +68,8 @@ targets:
         LSApplicationCategoryType: public.app-category.utilities
         NSHumanReadableCopyright: ""
         NSLocalNetworkUsageDescription: Keylet looks for your new device on this network when you add one to your vault.
+        NSBonjourServices:
+          - _keylet-pair._udp
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     settings:
@@ -160,6 +162,9 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: true
+        NSLocalNetworkUsageDescription: Keylet looks for your other device on this network when you add this one to your vault.
+        NSBonjourServices:
+          - _keylet-pair._udp
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
     settings:

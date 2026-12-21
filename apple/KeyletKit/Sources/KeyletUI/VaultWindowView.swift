@@ -22,7 +22,9 @@ public struct VaultWindowView: View {
             case .removed: RemovedDeviceView(model: model).keyletWindowPaper()
             }
         }
-        .frame(minWidth: 640, minHeight: 520)
+        // One minimum for every phase. It is the window's minimum too (`windowResizability`), so it must fit all three
+        // columns: a smaller one here let the window shrink while the vault inside kept its width and was cut off.
+        .frame(minWidth: VaultWindowLayout.minWidth, minHeight: VaultWindowLayout.minHeight)
         .keyletNeutralControls()
         .siteIcons(model)
     }
@@ -37,6 +39,17 @@ private extension View {
         self
         #endif
     }
+}
+
+/// The vault window's smallest size and the column widths it is made of. Pure, so the sums are tested.
+nonisolated enum VaultWindowLayout {
+    static let listMinWidth: CGFloat = 280
+    static let listIdealWidth: CGFloat = 330
+    static let listMaxWidth: CGFloat = 480
+    static let detailMinWidth: CGFloat = 340
+    /// The sidebar and list at their usual widths plus the narrowest detail, with room for the dividers.
+    static let minWidth: CGFloat = 900
+    static let minHeight: CGFloat = 520
 }
 
 /// Which logins the Codes section lists: not in the Trash, and with a one-time code.
@@ -102,9 +115,12 @@ private struct VaultBrowser: View {
                     min: SidebarSnap.minWidth, ideal: SidebarSnap.defaultWidth, max: SidebarSnap.maxWidth)
         } content: {
             listColumn
-                .navigationSplitViewColumnWidth(min: 280, ideal: 330, max: 480)
+                .navigationSplitViewColumnWidth(
+                    min: VaultWindowLayout.listMinWidth, ideal: VaultWindowLayout.listIdealWidth,
+                    max: VaultWindowLayout.listMaxWidth)
         } detail: {
             detailColumn
+                .navigationSplitViewColumnWidth(min: VaultWindowLayout.detailMinWidth, ideal: 480)
         }
         .navigationSplitViewStyle(.balanced)
         // Window-level actions sit in the window toolbar, not in a column's. A toolbar declared inside the sidebar
@@ -210,7 +226,6 @@ private struct VaultBrowser: View {
             ExportView(model: model) { model.exportRequested = false }
                 .frame(width: 460, height: min(620, sheetHeight + 40))
         }
-        .frame(minWidth: 820)
         .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { windowHeight = $0 }
         .onAppear { model.revealRequest = nil }
         .onChange(of: query) { runSearch() }
@@ -314,6 +329,8 @@ private struct VaultBrowser: View {
             .padding(.horizontal, KeyletTokens.Spacing.md)
             .padding(.top, KeyletTokens.Spacing.sm)
             .padding(.bottom, KeyletTokens.Spacing.sm)
+            // Rows scroll under a solid band up to the window's top edge, never behind the buttons and the search text.
+            .background { Rectangle().fill(.background).ignoresSafeArea(edges: .top) }
         }
         .safeAreaBar(edge: .bottom, spacing: 0) {
             if bulk.isActive && scope.allowsBulk {

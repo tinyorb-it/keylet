@@ -226,3 +226,13 @@ import KeyletKit
         #expect(!SidebarSnap.isOnDivider(x: 190, dividerX: 220))
     }
 }
+
+#if os(macOS)
+@Suite struct VaultWindowLayoutTests {
+    /// At its smallest the window still shows all three columns whole.
+    @Test func theMinimumWidthFitsEveryColumn() {
+        #expect(VaultWindowLayout.minWidth >= SidebarSnap.defaultWidth + VaultWindowLayout.listIdealWidth + VaultWindowLayout.detailMinWidth)
+        #expect(VaultWindowLayout.minWidth >= SidebarSnap.maxWidth + VaultWindowLayout.listMinWidth)
+    }
+}
+#endif

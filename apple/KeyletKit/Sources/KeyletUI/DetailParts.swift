@@ -295,7 +295,9 @@ struct ItemDetailActions: ViewModifier {
 
     #if os(macOS)
     @ToolbarContentBuilder private var toolbarActions: some ToolbarContent {
-        ToolbarItem {
+        // Pushes the item's buttons to the detail pane's trailing edge, away from the window's own.
+        ToolbarSpacer(.flexible)
+        ToolbarItem(placement: .primaryAction) {
             // `id` per item: picking another item flows its buttons in again.
             VaultToolbarCluster(actions: actions, animateIn: true).id(item.id)
         }

@@ -52,17 +52,22 @@ public final class JoinDeviceModel {
 
     public static let mismatchMessage =
         "Pairing stopped. If the pictures didn't match, someone else may know the code. Start again with a new code."
+    public static let noAnswerMessage =
+        "Your other device didn't answer. Check the six words, and keep Add a device open there."
     public static let waitSeconds = 300
 
     @ObservationIgnored private let host: any JoinerPairingHost
     @ObservationIgnored private let pollInterval: Duration
+    /// How long the other device gets to answer before the person is told. A mistyped word looks like silence.
+    @ObservationIgnored private let answerLimit: Duration
     @ObservationIgnored private var session: (any PairingSession)?
     @ObservationIgnored private var poller: Task<Void, Never>?
     @ObservationIgnored private var fetcher: Task<Void, Never>?
     @ObservationIgnored private var artifacts: (welcome: Data, export: Data)?
 
-    public init(host: any JoinerPairingHost, pollInterval: Duration = .milliseconds(250)) {
+    public init(host: any JoinerPairingHost, pollInterval: Duration = .milliseconds(250), answerLimit: Duration = .seconds(30)) {
         self.host = host
+        self.answerLimit = answerLimit
         self.pollInterval = pollInterval
     }
 
@@ -172,11 +177,17 @@ public final class JoinDeviceModel {
     private func poll(_ s: any PairingSession) {
         poller?.cancel()
         let interval = pollInterval
+        let deadline = ContinuousClock.now + answerLimit
         poller = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
                 if self.apply(s.state()) { return }
+                if self.step == .searching, ContinuousClock.now > deadline {
+                    self.step = .failed(Self.noAnswerMessage)
+                    self.stop()
+                    return
+                }
             }
         }
     }

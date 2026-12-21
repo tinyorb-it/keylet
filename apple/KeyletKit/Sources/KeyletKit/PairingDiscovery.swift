@@ -60,43 +60,87 @@ public final class PairingAdvertiser: @unchecked Sendable {
 
 /// Joiner side: finds sponsors that advertise the pairing service and returns their IP addresses.
 public enum PairingBrowser {
-    /// Browses for `seconds`, resolves each result to IP address strings, and returns them
-    /// (IPv4 first, no duplicates). Returns an empty list when nothing is found or the network
-    /// is not allowed. Never blocks the caller's thread.
-    public static func discoverHosts(seconds: Double = 2) async -> [String] {
-        let box = Collector()
-        let browser = NWBrowser(for: .bonjour(type: PairingDiscovery.serviceType, domain: nil), using: .udp)
-        browser.browseResultsChangedHandler = { results, _ in
-            for result in results { box.resolve(result.endpoint) }
+    public struct Outcome: Equatable, Sendable {
+        /// IPv4 addresses of the sponsors found.
+        public var hosts: [String]
+        /// The system is not letting Keylet use the local network (refused, or not answered yet).
+        public var blocked: Bool
+
+        public init(hosts: [String], blocked: Bool = false) {
+            self.hosts = hosts
+            self.blocked = blocked
         }
-        browser.start(queue: box.queue)
-        try? await Task.sleep(for: .seconds(seconds))
-        browser.cancel()
-        return box.finish()
+    }
+
+    /// Browses until a sponsor is found, for at most `limit` seconds. The first search on a phone makes
+    /// iOS ask about the local network, and nothing is found until the person answers, so the search
+    /// starts over every few seconds. Never blocks the caller's thread.
+    public static func discover(limit: Double) async -> Outcome {
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(limit)
+        var blocked = false
+        while clock.now < deadline, !Task.isCancelled {
+            let search = BrowseRound()
+            search.start()
+            let roundEnd = min(deadline, clock.now + .seconds(4))
+            while clock.now < roundEnd, search.hosts.isEmpty, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            // Another Mac may be advertising too: give the rest a moment.
+            if !search.hosts.isEmpty { try? await Task.sleep(for: .milliseconds(400)) }
+            let hosts = search.stop()
+            if !hosts.isEmpty { return Outcome(hosts: hosts) }
+            blocked = search.blocked
+        }
+        return Outcome(hosts: [], blocked: blocked)
     }
 }
 
-private final class Collector: @unchecked Sendable {
-    let queue = DispatchQueue(label: "app.keylet.pairing-browser")
+/// One Bonjour browse, resolving what it finds to IPv4 addresses.
+private final class BrowseRound: @unchecked Sendable {
+    private let queue = DispatchQueue(label: "app.keylet.pairing-browser")
+    private let browser = NWBrowser(for: .bonjour(type: PairingDiscovery.serviceType, domain: nil), using: .udp)
     private let lock = NSLock()
-    private var hosts: [String] = []
+    private var found: [String] = []
     private var seen: Set<String> = []
     private var connections: [NWConnection] = []
     private var finished = false
+    private var denied = false
 
-    func resolve(_ endpoint: NWEndpoint) {
+    var hosts: [String] { lock.withLock { found } }
+    var blocked: Bool { lock.withLock { denied } }
+
+    func start() {
+        browser.stateUpdateHandler = { [weak self] state in
+            guard let self else { return }
+            switch state {
+            case .waiting(let error), .failed(let error):
+                if case .dns(let code) = error, code == DNSServiceErrorType(kDNSServiceErr_PolicyDenied) {
+                    self.lock.withLock { self.denied = true }
+                }
+            case .ready: self.lock.withLock { self.denied = false }
+            default: break
+            }
+        }
+        browser.browseResultsChangedHandler = { [weak self] results, _ in
+            for result in results { self?.resolve(result.endpoint) }
+        }
+        browser.start(queue: queue)
+    }
+
+    private func resolve(_ endpoint: NWEndpoint) {
+        // The sponsor listens on IPv4 only, so an IPv6 address would never answer.
+        let parameters = NWParameters.udp
+        (parameters.defaultProtocolStack.internetProtocol as? NWProtocolIP.Options)?.version = .v4
         lock.lock()
-        let key = "\(endpoint)"
-        guard !finished, seen.insert(key).inserted else { lock.unlock(); return }
-        let connection = NWConnection(to: endpoint, using: .udp)
+        guard !finished, seen.insert("\(endpoint)").inserted else { lock.unlock(); return }
+        let connection = NWConnection(to: endpoint, using: parameters)
         connections.append(connection)
         lock.unlock()
         connection.stateUpdateHandler = { [weak self, weak connection] state in
             guard let self, let connection else { return }
             if case .ready = state {
-                if let remote = connection.currentPath?.remoteEndpoint, case .hostPort(let host, _) = remote {
-                    self.add(host)
-                }
+                if case .hostPort(.ipv4(let address), _)? = connection.currentPath?.remoteEndpoint { self.add(address) }
                 connection.cancel()
             } else if case .failed = state {
                 connection.cancel()
@@ -105,27 +149,20 @@ private final class Collector: @unchecked Sendable {
         connection.start(queue: queue)
     }
 
-    private func add(_ host: NWEndpoint.Host) {
-        let text: String
-        switch host {
-        case .ipv4(let a): text = "\(a)".split(separator: "%").first.map(String.init) ?? "\(a)"
-        case .ipv6(let a): text = "\(a)".split(separator: "%").first.map(String.init) ?? "\(a)"
-        default: return
-        }
-        lock.lock()
-        defer { lock.unlock() }
-        if !finished, !hosts.contains(text) { hosts.append(text) }
+    private func add(_ address: IPv4Address) {
+        // "192.168.1.5%en0" -> "192.168.1.5"
+        let text = "\(address)".split(separator: "%").first.map(String.init) ?? "\(address)"
+        lock.withLock { if !finished, !found.contains(text) { found.append(text) } }
     }
 
-    func finish() -> [String] {
+    func stop() -> [String] {
         lock.lock()
         finished = true
-        let result = hosts
-        let open = connections
+        let (result, open) = (found, connections)
         connections = []
         lock.unlock()
+        browser.cancel()
         for c in open { c.cancel() }
-        let v4 = result.filter { !$0.contains(":") }
-        return v4 + result.filter { $0.contains(":") }
+        return result
     }
 }

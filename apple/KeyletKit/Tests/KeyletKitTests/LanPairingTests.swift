@@ -86,4 +86,31 @@ struct LanPairingTests {
         joining.finish()
         print("HARNESS joined: \(try await joiner.items().count) items, \(try await joiner.devices().count) devices")
     }
+
+    /// Manual harness: shows a code from a throwaway vault and pairs whichever device types it, over the real
+    /// discovery (Bonjour included). Confirms by itself, so compare nothing: it holds only a made-up login.
+    /// `KEYLET_NET_TESTS=1 KEYLET_SPONSOR_SECONDS=120 swift test --filter sponsorARealDevice`
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYLET_SPONSOR_SECONDS"] != nil, "set KEYLET_SPONSOR_SECONDS"))
+    func sponsorARealDevice() async throws {
+        let seconds = Int(ProcessInfo.processInfo.environment["KEYLET_SPONSOR_SECONDS"] ?? "") ?? 120
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let sponsor = try VaultService(pqKeys: .memory(), url: dir.appending(path: "s.keyletdb"), kdfClass: .constrained)
+        _ = try await sponsor.create(password: password, meta: DeviceMeta(name: "Harness", platform: "macOS", model: "Mac"))
+        _ = try await sponsor.add(LoginInput(title: "Shared", username: "me", password: "pw-pw-pw-pw", urls: [], notes: "", totp: nil, favorite: false))
+        let pairing = try await sponsor.startSponsorPairing(platform: "macOS")
+        defer { pairing.cancel() }
+        FileHandle.standardError.write(Data("HARNESS code: \(pairing.code ?? "-")\n".utf8))
+        var state = pairing.state()
+        for _ in 0..<(seconds * 10) where state.phase == .waiting {
+            try await Task.sleep(for: .milliseconds(100))
+            state = pairing.state()
+        }
+        FileHandle.standardError.write(Data("HARNESS phase=\(state.phase) pictures=\(state.sas.joined(separator: " ")) peer=\(state.peer ?? "-") error=\(state.error ?? "-")\n".utf8))
+        let record = try #require(pairing.joinerRecord())
+        let bundle = try await sponsor.sponsor(password: password, joinerRecord: record)
+        try await pairing.deliver(welcome: bundle.welcome, export: bundle.export)
+        FileHandle.standardError.write(Data("HARNESS delivered\n".utf8))
+        try await Task.sleep(for: .seconds(3))
+    }
 }

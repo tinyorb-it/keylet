@@ -71,6 +71,14 @@ private final class FakeJoinHost: JoinerPairingHost {
         _ = await eventually { if case .confirm = m.step { true } else { false } }
     }
 
+    @Test func silenceFromTheOtherDeviceEndsTheSearch() async {
+        let host = FakeJoinHost()
+        let m = JoinDeviceModel(host: host, pollInterval: poll, answerLimit: .milliseconds(40))
+        await m.submit(code: words)
+        #expect(await eventually { m.step == .failed(JoinDeviceModel.noAnswerMessage) })
+        #expect(host.sessions[0].cancelled)
+    }
+
     @Test func codeIsCleaned() {
         #expect(JoinDeviceModel.normalizedCode("  Acid-ACORN acre,acts\nafar   affix ") == words)
         #expect(JoinDeviceModel.normalizedCode("acid acorn acre") == nil)

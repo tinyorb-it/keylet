@@ -166,17 +166,34 @@ public actor VaultService {
         } catch { throw Self.pairingError(error) }
     }
 
+    static let pairingBlockedMessage =
+        "Keylet can't use your local network. In Settings, open Keylet and turn on Local Network, then try again."
+    static let pairingNotFoundMessage =
+        "Couldn't find your other device. Keep Add a device open there, and put both devices on the same Wi-Fi."
+
     /// Joiner side, step two: looks for the sponsor showing `code` (six words) on this network.
-    /// `hosts` are sponsor addresses to probe directly; `nil` browses Bonjour for about two seconds
-    /// first (a phone cannot broadcast without the multicast entitlement). The broadcast probe
-    /// still runs either way.
+    /// `hosts` are sponsor addresses to probe directly; `nil` browses Bonjour first. A
+    /// phone cannot broadcast without the multicast entitlement, so there the search must find the
+    /// sponsor, and it says so when it can't; a Mac browses briefly and then also broadcasts.
     @concurrent
     public static func startJoinerPairing(
         code: String, request: JoinRequest, platform: String = DeviceMeta.current.platform,
         hosts: [String]? = nil
     ) async throws -> any PairingSession {
         let found: [String]
-        if let hosts { found = hosts } else { found = await PairingBrowser.discoverHosts() }
+        if let hosts {
+            found = hosts
+        } else {
+            #if os(iOS)
+            let outcome = await PairingBrowser.discover(limit: 40)
+            guard !outcome.hosts.isEmpty else {
+                throw VaultError.pairing(outcome.blocked ? pairingBlockedMessage : pairingNotFoundMessage)
+            }
+            #else
+            let outcome = await PairingBrowser.discover(limit: 2)
+            #endif
+            found = outcome.hosts
+        }
         do {
             let session = try pairStartJoinerAt(
                 code: code, deviceKeys: request.deviceKeys, joinerRecord: request.record, platform: platform,

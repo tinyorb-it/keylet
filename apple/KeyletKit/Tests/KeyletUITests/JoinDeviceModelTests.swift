@@ -85,6 +85,41 @@ private final class FakeJoinHost: JoinerPairingHost {
         #expect(JoinDeviceModel.normalizedCode("a b c d e f g") == nil)
     }
 
+    @Test func aScannedCodeIsPassedOnUntouched() async {
+        let qr = "KEYLET1:ABCDEFGHIJKLMNOPQRSTUVWXYZ23456"
+        let host = FakeJoinHost(), m = make(host)
+        #expect(await m.submit(code: qr + "\n"))
+        #expect(host.codes == [qr])
+        #expect(m.step == .searching)
+        #expect(JoinDeviceModel.pairingCode("https://example.com") == nil)
+        #expect(JoinDeviceModel.pairingCode(words) == words)
+        m.cancel()
+    }
+
+    @Test func aPasswordBeforeThePicturesIsIgnored() async {
+        let host = FakeJoinHost(), m = make(host)
+        #expect(await m.submit(password: "correct horse") == false)
+        await m.submit(code: words)
+        #expect(await m.submit(password: "correct horse") == false)
+        #expect(m.step == .searching)
+        #expect(host.joinAttempts.isEmpty)
+        m.cancel()
+    }
+
+    @Test func aVaultThatArrivesAfterStartingAgainIsNotUsed() async {
+        let host = FakeJoinHost()
+        host.onStart = { $0.artifactsDelay = .milliseconds(60) }
+        let m = make(host)
+        await toConfirm(m, host)
+        let submitted = Task { await m.submit(password: "correct horse") }
+        #expect(await eventually { m.step == .waiting })
+        m.theyDontMatch()
+        m.restart()
+        #expect(await submitted.value == false)
+        #expect(m.step == .enterCode)
+        #expect(host.joinAttempts.isEmpty)
+    }
+
     @Test func badCodeDoesNotStart() async {
         let host = FakeJoinHost(), m = make(host)
         #expect(await m.submit(code: "one two") == false)
@@ -97,8 +132,6 @@ private final class FakeJoinHost: JoinerPairingHost {
         await toConfirm(m, host)
         #expect(m.step == .confirm(sas: ["🐶", "🚗", "🌵", "🎈"], peer: "macOS"))
         #expect(host.codes == [words])
-        m.theyMatch()
-        #expect(await eventually { m.step == .password })
         #expect(await m.submit(password: "correct horse"))
         #expect(m.step == .done)
         #expect(host.sessions[0].finished)
@@ -117,8 +150,6 @@ private final class FakeJoinHost: JoinerPairingHost {
     @Test func wrongPasswordStaysAndRetries() async {
         let host = FakeJoinHost(), m = make(host)
         await toConfirm(m, host)
-        m.theyMatch()
-        #expect(await eventually { m.step == .password })
         #expect(await m.submit(password: "nope") == false)
         #expect(m.step == .password)
         #expect(m.passwordError == VaultError.wrongPassword.errorDescription)
@@ -148,16 +179,18 @@ private final class FakeJoinHost: JoinerPairingHost {
         host.onStart = { $0.artifactsDelay = .seconds(30) }
         m = make(host)
         await toConfirm(m, host)
-        m.theyMatch()
-        #expect(m.step == .waiting)
+        let submitted = Task { await m.submit(password: "correct horse") }
+        #expect(await eventually { m.step == .waiting })
         m.cancel()
+        #expect(await submitted.value == false)
+        #expect(host.joinAttempts.isEmpty)
         #expect(m.step == .cancelled)
         #expect(host.sessions[0].cancelled)
-        // At the password.
+        // At the password, after a wrong one.
         host = FakeJoinHost(); m = make(host)
         await toConfirm(m, host)
-        m.theyMatch()
-        #expect(await eventually { m.step == .password })
+        #expect(await m.submit(password: "nope") == false)
+        #expect(m.step == .password)
         m.cancel()
         #expect(m.step == .cancelled)
         #expect(host.sessions[0].cancelled)
@@ -190,8 +223,9 @@ private final class FakeJoinHost: JoinerPairingHost {
         let host = FakeJoinHost(), m = make(host)
         host.onStart = { $0.artifactsError = VaultError.pairing("The other device stopped.") }
         await toConfirm(m, host)
-        m.theyMatch()
-        #expect(await eventually { m.step == .failed("The other device stopped.") })
+        #expect(await m.submit(password: "correct horse") == false)
+        #expect(m.step == .failed("The other device stopped."))
+        #expect(host.joinAttempts.isEmpty)
         #expect(host.sessions[0].cancelled)
     }
 }

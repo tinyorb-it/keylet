@@ -15,8 +15,8 @@ public protocol SponsorPairingHost: AnyObject {
     func didPair() async
 }
 
-/// The steps of adding a device from this one: show a six-word code, compare four pictures with the
-/// new device, type the master password, send the vault. Kept out of the views so every path,
+/// The steps of adding a device from this one: show a QR code (and six words), then one screen with four
+/// pictures to compare and the master password, then send the vault. Kept out of the views so every path,
 /// including the cancel and failure ones, can be tested without a network.
 ///
 /// A wrong master password leaves the pairing open (the code is not used up). Anything that goes
@@ -29,10 +29,8 @@ public final class AddDeviceModel {
         case starting
         /// Showing the six words and waiting for the new device.
         case code(String)
-        /// Both screens show the same four pictures; the person says whether they match.
+        /// Both screens show four pictures. Submitting the master password says that they match.
         case confirm(sas: [String], peer: String?)
-        /// "They match": the master password admits the device.
-        case password
         /// Admitting the device and sending it the vault.
         case sending
         case done
@@ -43,6 +41,11 @@ public final class AddDeviceModel {
     }
 
     public private(set) var step: Step = .starting
+    /// The QR code's text while the code is shown. It is replaced about once a minute.
+    public private(set) var qr: String?
+    /// The other device's four pictures and kind, kept while the vault is being sent.
+    public private(set) var pictures: [String] = []
+    public private(set) var peer: String?
 
     /// Shown when the pictures didn't match: the one case where a person, not a bug, is the cause.
     public static let mismatchMessage =
@@ -70,6 +73,7 @@ public final class AddDeviceModel {
             // Closed while the network was opening: close what was just opened.
             guard step == .starting else { s.cancel(); return }
             session = s
+            qr = s.qr
             step = .code(s.code ?? "")
             poll(s)
         } catch {
@@ -86,12 +90,6 @@ public final class AddDeviceModel {
         await start()
     }
 
-    /// "They match": on to the master password. Only while the pictures are shown.
-    public func theyMatch() {
-        guard case .confirm = step else { return }
-        step = .password
-    }
-
     /// "They don't match": the pairing is thrown away. Someone who saw the code may be on the other side.
     public func theyDontMatch() {
         guard step != .done, step != .cancelled else { return }
@@ -99,14 +97,16 @@ public final class AddDeviceModel {
         step = .failed(Self.mismatchMessage)
     }
 
-    /// The master password admits the device and sends it the vault. `false` leaves the step where the
+    /// "They match", with the master password: admits the device and sends it the vault. Only while the
+    /// pictures are shown. `false` leaves the step where the
     /// person can try again (wrong password) or shows why it ended.
     @discardableResult
     public func submit(password: String) async -> Bool {
-        guard step == .password, let session, let record = session.joinerRecord() else { return false }
+        guard case .confirm = step, let session, let record = session.joinerRecord() else { return false }
+        let asking = step
         step = .sending
         guard let bundle = await host.admit(joinerRecord: record, password: password) else {
-            if step == .sending { step = .password }
+            if step == .sending { step = asking }
             return false
         }
         // Cancelled while Argon2 ran: nothing was sent, but the device is in the vault now.
@@ -141,9 +141,15 @@ public final class AddDeviceModel {
             while !Task.isCancelled {
                 try? await Task.sleep(for: interval)
                 guard !Task.isCancelled, let self else { return }
-                if self.apply(s.state()) { return }
+                if self.apply(s.state()) { self.qr = nil; return }
+                self.refreshQR(s)
             }
         }
+    }
+
+    private func refreshQR(_ s: any PairingSession) {
+        let next: String? = if case .code = step { s.qr } else { nil }
+        if next != qr { qr = next }
     }
 
     /// Returns true when polling should stop.
@@ -151,13 +157,17 @@ public final class AddDeviceModel {
         switch step {
         case .done, .failed, .cancelled, .starting: return true
         case .sending: return false
-        case .code, .confirm, .password: break
+        case .code, .confirm: break
         }
         switch state.phase {
         case .waiting, .done:
             return false
         case .confirm:
-            if case .code = step, state.sas.count == 4 { step = .confirm(sas: state.sas, peer: state.peer) }
+            if case .code = step, state.sas.count == 4 {
+                pictures = state.sas
+                peer = state.peer
+                step = .confirm(sas: state.sas, peer: state.peer)
+            }
             return false
         case .failed:
             step = .failed(state.error ?? "Pairing stopped. Start again with a new code.")
@@ -172,6 +182,7 @@ public final class AddDeviceModel {
 
     private func stop() {
         stopPolling()
+        qr = nil
         session?.cancel()
     }
 

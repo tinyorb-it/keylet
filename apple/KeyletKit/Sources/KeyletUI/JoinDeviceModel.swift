@@ -7,7 +7,8 @@ import KeyletKit
 /// tests pass a stand-in.
 @MainActor
 public protocol JoinerPairingHost: AnyObject {
-    /// Makes this device's keys and looks for the sponsor showing `code` (six words, already cleaned).
+    /// Makes this device's keys and looks for the sponsor showing `code` (six words, already
+    /// cleaned, or the text of its QR code).
     /// The host keeps the join request for `join`. Each call starts a fresh attempt.
     func startJoinerPairing(code: String) async throws -> any PairingSession
     /// Creates the vault from the sponsor's Welcome. Throws `VaultError.wrongPassword` for a wrong
@@ -17,25 +18,26 @@ public protocol JoinerPairingHost: AnyObject {
     func vaultJoined() async
 }
 
-/// The steps of joining an existing vault from this device: type the sponsor's six words, compare four
-/// pictures, wait for the vault, type its master password. Kept out of the views so every path can be
+/// The steps of joining an existing vault from this device: scan the sponsor's QR code (or type its
+/// six words), then one screen with four pictures to compare and the vault's master password, then wait
+/// for the vault. Kept out of the views so every path can be
 /// tested without a network.
 ///
 /// A wrong master password leaves the vault data in hand (the sponsor already sent it), so the person
-/// retries on the same step. Anything that goes wrong in the handshake ends it for good: a code gets
+/// retries with the password alone. Anything that goes wrong in the handshake ends it for good: a code gets
 /// one try, so the person starts again from the code (`restart()`).
 @MainActor @Observable
 public final class JoinDeviceModel {
     public enum Step: Equatable, Sendable {
-        /// Typing the six words.
+        /// Scanning the QR code or typing the six words.
         case enterCode
         /// Looking for the other device on this network.
         case searching
-        /// Both screens show the same four pictures; the person says whether they match.
+        /// Both screens show four pictures. Submitting the master password says that they match.
         case confirm(sas: [String], peer: String?)
-        /// "They match": waiting for the other device to send the vault (its owner types the password there).
+        /// The person confirmed: waiting for the other device to send the vault (its owner types the password there).
         case waiting
-        /// The vault is here; its master password opens it.
+        /// The vault is here, but the password was wrong: ask again.
         case password
         /// Checking the password and creating the vault.
         case joining
@@ -53,7 +55,7 @@ public final class JoinDeviceModel {
     public static let mismatchMessage =
         "Pairing stopped. If the pictures didn't match, someone else may know the code. Start again with a new code."
     public static let noAnswerMessage =
-        "Your other device didn't answer. Check the six words, and keep Add a device open there."
+        "Your other device didn't answer. Keep Add a device open there, then scan its code again or check the six words."
     public static let waitSeconds = 300
 
     @ObservationIgnored private let host: any JoinerPairingHost
@@ -62,7 +64,7 @@ public final class JoinDeviceModel {
     @ObservationIgnored private let answerLimit: Duration
     @ObservationIgnored private var session: (any PairingSession)?
     @ObservationIgnored private var poller: Task<Void, Never>?
-    @ObservationIgnored private var fetcher: Task<Void, Never>?
+    @ObservationIgnored private var fetcher: Task<(welcome: Data, export: Data), any Error>?
     @ObservationIgnored private var artifacts: (welcome: Data, export: Data)?
 
     public init(host: any JoinerPairingHost, pollInterval: Duration = .milliseconds(250), answerLimit: Duration = .seconds(30)) {
@@ -75,6 +77,15 @@ public final class JoinDeviceModel {
 
     // MARK: Code
 
+    /// What starts the text of a pairing QR code.
+    nonisolated static let qrPrefix = "KEYLET1:"
+
+    /// The text to look for the other device with: a scanned QR code as it is, or six typed words, cleaned.
+    public static func pairingCode(_ text: String) -> String? {
+        let scanned = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        return scanned.hasPrefix(qrPrefix) ? scanned : normalizedCode(text)
+    }
+
     /// The six words as the pairing wants them: lower case, single spaces. Accepts spaces, dashes,
     /// commas and line breaks between words. `nil` unless there are exactly six.
     public static func normalizedCode(_ text: String) -> String? {
@@ -86,10 +97,10 @@ public final class JoinDeviceModel {
 
     // MARK: Steps
 
-    /// The person typed the words: look for the other device. `false` when the text isn't six words.
+    /// A code was scanned or typed: look for the other device. `false` when the text isn't a pairing code.
     @discardableResult
     public func submit(code text: String) async -> Bool {
-        guard step == .enterCode, let code = Self.normalizedCode(text) else { return false }
+        guard step == .enterCode, let code = Self.pairingCode(text) else { return false }
         step = .searching
         do {
             let s = try await host.startJoinerPairing(code: code)
@@ -113,22 +124,24 @@ public final class JoinDeviceModel {
         step = .enterCode
     }
 
-    /// "They match": wait for the vault. Only while the pictures are shown.
-    public func theyMatch() {
-        guard case .confirm = step, let session else { return }
+    /// Waits for the vault. The other device sends it once its owner has typed the password there.
+    private func fetchVault() async -> Bool {
+        guard case .confirm = step, let session else { return false }
         step = .waiting
         stopPolling()
-        fetcher = Task { [weak self] in
-            do {
-                let a = try await session.takeArtifacts(waitSeconds: Self.waitSeconds)
-                guard let self, self.step == .waiting else { return }
-                self.artifacts = a
-                self.step = .password
-            } catch {
-                guard let self, self.step == .waiting else { return }
-                self.stop()
-                self.step = .failed(Self.message(error))
-            }
+        let fetch = Task { try await session.takeArtifacts(waitSeconds: Self.waitSeconds) }
+        fetcher = fetch
+        do {
+            let vault = try await fetch.value
+            // Closed, or a new attempt was started, while waiting.
+            guard step == .waiting, self.session === session else { return false }
+            artifacts = vault
+            return true
+        } catch {
+            guard step == .waiting, self.session === session else { return false }
+            stop()
+            step = .failed(Self.message(error))
+            return false
         }
     }
 
@@ -139,11 +152,17 @@ public final class JoinDeviceModel {
         step = .failed(Self.mismatchMessage)
     }
 
-    /// The vault's master password. `false` leaves the person on the password step (wrong password)
-    /// or shows why it ended.
+    /// The vault's master password. With the pictures on screen this also says "They match", and the
+    /// password waits here, in memory only, until the vault arrives. `false` asks for the password again
+    /// (it was wrong) or shows why it ended.
     @discardableResult
     public func submit(password: String) async -> Bool {
-        guard step == .password, let artifacts, let session else { return false }
+        if case .confirm = step {
+            guard await fetchVault() else { return false }
+        } else if step != .password {
+            return false
+        }
+        guard let artifacts, let session else { return false }
         step = .joining
         passwordError = nil
         do {

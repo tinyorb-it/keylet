@@ -420,9 +420,9 @@ Written ≥10 min after the last change and at most once an hour. The server kee
 "KEYLET1:" ‖ Base32(secret[16] ‖ flags u8 ‖ crc16)
 flags: bit0 = displayer is sponsor, bit1 = displayer accepts the LAN fallback,
        bit2 = displayer speaks pairing v2 (always set; a QR without it is refused: "Update Keylet on the other device first")
-Valid for 120 s. One use. Regenerated on dismiss.
+Valid for 120 s. One use. Regenerated on dismiss, and replaced on screen every 60 s (the one before it stays valid until its 120 s are up).
 ```
-6-word fallback: `code` = 6 words from the EFF short wordlist (1 296 words, ≈ 62 bits), also 120 s and one use.
+6-word fallback: `code` = 6 words from the EFF short wordlist (1 296 words, ≈ 62 bits), one use, valid while the sponsor waits (5 minutes at most).
 
 ### 8.3 Bluetooth LE transport
 - `svc_uuid = UUIDv8(HKDF(secret, salt = "keylet/v1/ble", info = "svc", 16))`, so observers see a random UUID with no link to Keylet.
@@ -449,7 +449,8 @@ Valid for 120 s. One use. Regenerated on dismiss.
      B → A  helloB   (A aborts unless it matches commit)
 5. SAS: 4 emoji = 4 × 6 bits of HKDF(K ‖ T_final, "keylet/v2/pair/sas") over a fixed 64-emoji table.
      Both screens show them, and the user must tap "They match" on both devices: the sponsor's tap sends
-     the Welcome, and the joiner's releases it (ADR 0003 §9).
+     the Welcome, and the joiner's releases it (ADR 0003 §9). The apps may put the tap and the master password
+     on one screen, as long as the emoji are on that screen and nothing is sent before the tap.
 ```
 Because the side that speaks last is bound by its commitment before it sees the other Hello, and the side that speaks first can't predict the reply, someone who saw the code and sits in the middle matches the emoji with probability 2^-24 per attempt, and each attempt burns a code. A device refuses a peer Hello without version 2 or without the nonce ("Update Keylet on the other device first"); there is no v1 mode.
 
@@ -470,7 +471,7 @@ The joiner asks for the master password and checks it against `pw_verify = { sal
 **Refined by ADR 0003 §11:** `tag = HMAC-SHA256(HKDF-SHA256(MKey_S, salt = ∅, info = "keylet/v1/pw-verify", 32), vault_id)`; the sponsor's parameters must pass the same floor and ceiling checks as a stored header.
 
 ### 8.7 Fallback transport
-For the 6-word code, or a QR on a device without Bluetooth: the same CPace handshake over the home network. Peers find each other with an mDNS service whose instance name is `HKDF(first word, ∅, "keylet/v1/pair/lan", 8)` (hex). Only the first word is used, so a LAN observer can't guess the whole code offline (ADR 0003 §9). The "Bluetooth only" setting disables this path.
+For the 6-word code, or a QR on a device without Bluetooth: the same CPace handshake over the home network. Peers find each other with an mDNS service whose instance name is `HKDF(first word, ∅, "keylet/v1/pair/lan", 8)` (hex). Only the first word is used, so a LAN observer can't guess the whole code offline (ADR 0003 §9). For a QR the name is `HKDF(secret, ∅, "keylet/v1/pair/lan-qr", 8)`: the secret has 128 random bits, so its hash can't be guessed. While adding a device the sponsor listens for the six words and the current QR at once; the first handshake message on any of them ends the others, so one session still allows one guess. The "Bluetooth only" setting disables this path.
 
 ## 9. Sync transport
 

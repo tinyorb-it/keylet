@@ -90,8 +90,8 @@ Web pages the user visits (autofill + passkeys)                               bo
 | Threat | Mitigation | Residual risk |
 |---|---|---|
 | BLE MITM / sniffing | BLE pairing not used. CPace keyed by the 128-bit QR secret (or the ≈ 62-bit 6-word code, which is safe only because CPace allows one online guess per session), key confirmation, AEAD channel, emoji SAS (CRYPTO §8) | None known while the secret stays secret |
-| Shoulder-surfing or photographing the QR | 120 s lifetime, one use, emoji confirmation on the sponsor, a sponsor-side "Pair with *iPhone 17*?" prompt | An attacker who photographs it *and* races within 120 s *and* fools the user at the emoji step |
-| Guessing the 6-word code online | ≈ 62 bits, one guess per PAKE session, 120 s, attempt limit | Negligible |
+| Shoulder-surfing or photographing the QR | 120 s lifetime, one use, emoji on the sponsor's screen above the password it asks for, with the joiner's name; nothing is sent before that | An attacker who photographs it *and* races within 120 s *and* fools the user at the emoji step |
+| Guessing the 6-word code online | ≈ 62 bits, one guess per PAKE session, which ends the attempt; the words last 5 minutes at most | Negligible |
 | Rogue joiner added silently | Every `device_add` is a signed op shown on all devices ("New device: iPhone 17, added from MacBook Air") with one-tap removal | The user ignores the notice |
 
 ### 5.4 Sync transport and Keylet Sync (A1, A2)

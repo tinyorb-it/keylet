@@ -162,6 +162,7 @@ targets:
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: true
+        NSCameraUsageDescription: Keylet uses the camera to scan the code on your other device when you add this one to your vault.
         NSLocalNetworkUsageDescription: Keylet looks for your other device on this network when you add this one to your vault.
         NSBonjourServices:
           - _keylet-pair._udp

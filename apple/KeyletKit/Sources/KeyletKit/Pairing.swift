@@ -33,6 +33,9 @@ public struct PairingState: Equatable, Sendable {
 public protocol PairingSession: AnyObject, Sendable {
     /// Sponsor: the six words to show. `nil` for a joiner.
     var code: String? { get }
+    /// Sponsor: the text of the QR code to show next to the words. It changes about once a minute, so
+    /// read it again with each poll. `nil` for a joiner, and once the other device has answered.
+    var qr: String? { get }
     /// The current state. Cheap and never blocks; poll it.
     func state() -> PairingState
     /// Sponsor, once the pictures are shown: the other device's verified record, for `VaultService.sponsor`.
@@ -45,6 +48,11 @@ public protocol PairingSession: AnyObject, Sendable {
     func finish()
     /// Stops the pairing and closes the connection. Safe to call twice.
     func cancel()
+}
+
+extension PairingSession {
+    /// Pairings without a QR code (stand-ins in tests) offer the words only.
+    public var qr: String? { nil }
 }
 
 /// The core's pairing session behind `PairingSession`.
@@ -62,6 +70,7 @@ public final class CorePairingSession: PairingSession {
     deinit { advertiser?.stop() }
 
     public var code: String? { session.code() }
+    public var qr: String? { session.qr() }
 
     public func state() -> PairingState {
         let s = session.status()

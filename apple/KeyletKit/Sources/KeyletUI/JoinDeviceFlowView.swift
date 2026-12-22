@@ -6,13 +6,19 @@ enum JoinDeviceCopy {
     static let entry = "I already use Keylet on another device"
     static let title = "Join your vault"
     static let codeIntro = "On your other device, open Keylet, go to Devices and choose Add a device."
+    static let scanIntro = "On your other device, open Keylet, go to Devices and choose Add a device. Then point this camera at the code."
+    static let useWords = "Type Six Words Instead"
+    static let useCamera = "Scan the Code"
+    static let wrongQR = "That isn't a Keylet pairing code. Scan the one under Add a device on your other device."
+    static let cameraDenied = "Allow the camera in Settings to scan the code, or type the six words instead."
     static let codeHint = "Type the six words shown on your other device"
     static let codeNote = "Keep both devices on the same network."
     static let searchingTitle = "Looking for your other device…"
-    static let confirmIntro = "Does your other device show the same four pictures?"
-    static let confirmNote = "Only continue if they match exactly. If they don't, someone else may have your code."
+    static let confirmIntro = "Check that your other device shows these four pictures, then enter the master password you use there."
+    static let confirmNote = "If the pictures are different, someone else may have your code. Don't continue."
+    static let submitTitle = "They Match, Join"
     static let waitingTitle = "Waiting for your other device…"
-    static let waitingNote = "Enter your master password there to send the vault."
+    static let waitingNote = "Finish there: enter your master password to send the vault."
     static let passwordIntro = "Enter the master password you use on your other device."
     static let joiningTitle = "Opening your vault…"
 
@@ -23,7 +29,8 @@ enum JoinDeviceCopy {
     }
 }
 
-/// "I already use Keylet on another device": code, pictures, wait, master password. Shown in place of
+/// "I already use Keylet on another device": scan (or type) the code, then pictures and master password
+/// on one screen. Shown in place of
 /// the onboarding steps; `close` goes back to onboarding.
 struct JoinDeviceFlowView: View {
     let model: AppModel
@@ -34,6 +41,12 @@ struct JoinDeviceFlowView: View {
     @State private var password = ""
     @FocusState private var focused: Field?
     private enum Field { case code, password }
+    #if os(iOS)
+    /// Scanning comes first wherever there is a camera; the words are one tap away.
+    @State private var scanning = PairingCamera.exists
+    #else
+    private let scanning = false
+    #endif
 
     var body: some View {
         VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
@@ -45,16 +58,25 @@ struct JoinDeviceFlowView: View {
         }
         .animation(.easeOut(duration: KeyletTokens.Motion.popDuration), value: flow.step)
         .onChange(of: flow.step) { _, new in
-            if new == .password { password = ""; focused = .password }
-            if new == .cancelled { close() }
+            switch new {
+            case .confirm, .password: password = ""; focused = .password
+            case .failed: password = ""
+            case .cancelled: password = ""; close()
+            default: break
+            }
         }
-        .task { await Task.yield(); focused = .code }
+        .task { await Task.yield(); if !scanning { focused = .code } }
         .onDisappear { password = "" }
     }
 
     @ViewBuilder private var stepBody: some View {
         switch flow.step {
-        case .enterCode: codeStep
+        case .enterCode:
+            #if os(iOS)
+            if scanning { scanStep } else { codeStep }
+            #else
+            codeStep
+            #endif
         case .searching:
             progress(JoinDeviceCopy.searchingTitle)
             cancelButton
@@ -83,6 +105,29 @@ struct JoinDeviceFlowView: View {
 
     private var canSearch: Bool { JoinDeviceModel.normalizedCode(code) != nil }
 
+    #if os(iOS)
+    private var scanStep: some View {
+        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
+            Text(JoinDeviceCopy.scanIntro)
+                .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                .fixedSize(horizontal: false, vertical: true)
+            PairingScanner { text in Task { await flow.submit(code: text) } }
+            Text(JoinDeviceCopy.codeNote)
+                .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                .fixedSize(horizontal: false, vertical: true)
+            AdaptiveButtonRow {
+                Button("Back") { flow.cancel() }
+                    .buttonStyle(KeyletButtonStyle()).fixedSize()
+                    .accessibilityIdentifier("joinDevice.back")
+            } trailing: {
+                Button(JoinDeviceCopy.useWords) { scanning = false; focused = .code }
+                    .buttonStyle(KeyletButtonStyle()).fixedSize()
+                    .accessibilityIdentifier("joinDevice.useWords")
+            }
+        }
+    }
+    #endif
+
     private var codeStep: some View {
         VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
             Text(JoinDeviceCopy.codeIntro)
@@ -101,6 +146,13 @@ struct JoinDeviceFlowView: View {
                 .accessibilityLabel(JoinDeviceCopy.codeHint)
                 .accessibilityIdentifier("joinDevice.code")
                 .onSubmit(search)
+            #if os(iOS)
+            if PairingCamera.exists {
+                Button(JoinDeviceCopy.useCamera, systemImage: "qrcode.viewfinder") { focused = nil; scanning = true }
+                    .buttonStyle(KeyletButtonStyle()).fixedSize()
+                    .accessibilityIdentifier("joinDevice.useCamera")
+            }
+            #endif
             Text(JoinDeviceCopy.codeNote)
                 .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                 .fixedSize(horizontal: false, vertical: true)
@@ -123,49 +175,50 @@ struct JoinDeviceFlowView: View {
             Text(JoinDeviceCopy.confirmIntro)
                 .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: KeyletTokens.Spacing.md) {
-                ForEach(Array(sas.enumerated()), id: \.offset) { _, emoji in
-                    Text(emoji).font(.system(size: 40))
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(KeyletTokens.Spacing.lg)
-            .background(KeyletFill(), in: RoundedRectangle(cornerRadius: KeyletTokens.Radii.card))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Four pictures to compare")
-            .accessibilityValue(sas.joined(separator: ", "))
-            .accessibilityIdentifier("joinDevice.pictures")
+            PairingPictures(pictures: sas)
+                .accessibilityIdentifier("joinDevice.pictures")
             Text(JoinDeviceCopy.confirmNote)
                 .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                 .fixedSize(horizontal: false, vertical: true)
+            passwordField
             AdaptiveButtonRow {
-                Button("They don't match") { flow.theyDontMatch() }
+                Button("They Don't Match") { flow.theyDontMatch() }
                     .buttonStyle(KeyletButtonStyle()).fixedSize()
                     .accessibilityIdentifier("joinDevice.noMatch")
             } trailing: {
-                Button("They match") { flow.theyMatch() }
+                Button(JoinDeviceCopy.submitTitle, action: submitPassword)
                     .keyletPrimaryButton()
+                    .disabled(!canSubmit)
                     .accessibilityIdentifier("joinDevice.match")
             }
         }
     }
 
-    private var canSubmit: Bool { !password.isEmpty && flow.step == .password }
+    private var canSubmit: Bool {
+        switch flow.step {
+        case .confirm, .password: !password.isEmpty
+        default: false
+        }
+    }
+
+    private var passwordField: some View {
+        SecureField("Master password", text: $password)
+            .textFieldStyle(.plain)
+            .keyletType(KeyletTokens.Typography.input)
+            .focused($focused, equals: .password)
+            .keyletField(focused: focused == .password)
+            .disabled(flow.step == .joining)
+            .accessibilityLabel("Master password")
+            .accessibilityIdentifier("joinDevice.password")
+            .onSubmit { if canSubmit { submitPassword() } }
+    }
 
     private var passwordStep: some View {
         VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
             Text(JoinDeviceCopy.passwordIntro)
                 .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                 .fixedSize(horizontal: false, vertical: true)
-            SecureField("Master password", text: $password)
-                .textFieldStyle(.plain)
-                .keyletType(KeyletTokens.Typography.input)
-                .focused($focused, equals: .password)
-                .keyletField(focused: focused == .password)
-                .disabled(flow.step == .joining)
-                .accessibilityLabel("Master password")
-                .accessibilityIdentifier("joinDevice.password")
-                .onSubmit { if canSubmit { submitPassword() } }
+            passwordField
             if let error = flow.passwordError {
                 Text(error)
                     .keyletType(KeyletTokens.Typography.body)
@@ -203,7 +256,7 @@ struct JoinDeviceFlowView: View {
             AdaptiveButtonRow {
                 Button("Close", action: close).buttonStyle(KeyletButtonStyle()).fixedSize()
             } trailing: {
-                Button("Try Again") { code = ""; flow.restart(); focused = .code }
+                Button("Try Again") { code = ""; flow.restart(); if !scanning { focused = .code } }
                     .keyletPrimaryButton()
                     .accessibilityIdentifier("joinDevice.retry")
             }
@@ -224,9 +277,10 @@ struct JoinDeviceFlowView: View {
 
     private func submitPassword() {
         guard canSubmit else { return }
+        // The model keeps it, in memory only, until the vault is here.
         let pw = password
-        Task {
-            if await flow.submit(password: pw) { password = "" } else { focused = .password }
-        }
+        password = ""
+        focused = nil
+        Task { await flow.submit(password: pw) }
     }
 }

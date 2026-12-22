@@ -20,6 +20,9 @@ private final class FakePairing: PairingSession, @unchecked Sendable {
     }
 
     func set(_ state: PairingState) { lock.withLock { current = state } }
+    private var currentQR: String? = "KEYLET1:ONE"
+    var qr: String? { lock.withLock { currentQR } }
+    func setQR(_ text: String?) { lock.withLock { currentQR = text } }
     func state() -> PairingState { lock.withLock { current } }
     func joinerRecord() -> Data? { record }
     func deliver(welcome: Data, export: Data) async throws {
@@ -101,15 +104,12 @@ private final class FakeHost: SponsorPairingHost {
         model.cancel()
     }
 
-    @Test func theyMatchAsksForThePasswordThenSendsTheVault() async throws {
+    @Test func thePasswordAdmitsTheDeviceAndSendsTheVault() async throws {
         let host = FakeHost()
         let model = make(host)
         await model.start()
         host.sessions[0].set(PairingState(phase: .confirm, sas: ["🐶", "🔑", "🌵", "🚀"], peer: nil))
         #expect(await eventually { if case .confirm = model.step { true } else { false } })
-        model.theyMatch()
-        #expect(model.step == .password)
-
         let ok = await model.submit(password: "correct horse")
         #expect(ok)
         #expect(model.step == .done)
@@ -126,10 +126,9 @@ private final class FakeHost: SponsorPairingHost {
         await model.start()
         host.sessions[0].set(PairingState(phase: .confirm, sas: ["🐶", "🔑", "🌵", "🚀"], peer: nil))
         #expect(await eventually { if case .confirm = model.step { true } else { false } })
-        model.theyMatch()
 
         #expect(await model.submit(password: "nope") == false)
-        #expect(model.step == .password, "still asking, the code is not burned")
+        #expect(model.step == .confirm(sas: ["🐶", "🔑", "🌵", "🚀"], peer: nil), "still asking, the code is not burned")
         #expect(host.sessions[0].delivered == nil)
         #expect(!host.sessions[0].cancelled)
         #expect(host.pairedCount == 0)
@@ -176,7 +175,6 @@ private final class FakeHost: SponsorPairingHost {
         host.sessions[0].deliverError = VaultError.pairing("The connection was lost.")
         host.sessions[0].set(PairingState(phase: .confirm, sas: ["🐶", "🔑", "🌵", "🚀"], peer: nil))
         #expect(await eventually { if case .confirm = model.step { true } else { false } })
-        model.theyMatch()
         #expect(await model.submit(password: "correct horse") == false)
         #expect(model.step == .failed("The connection was lost."))
         #expect(host.pairedCount == 1, "the device was admitted before the send, so the list must refresh")
@@ -201,22 +199,39 @@ private final class FakeHost: SponsorPairingHost {
         #expect(model.step == .cancelled)
     }
 
-    @Test func theyMatchOnlyWorksWhenThePicturesAreShown() async {
+    @Test func aPasswordBeforeThePicturesAdmitsNobody() async {
         let host = FakeHost()
         let model = make(host)
         await model.start()
-        model.theyMatch()
+        #expect(await model.submit(password: "correct horse") == false)
         #expect(model.step == .code("acid acorn acre acts afar affix"))
+        #expect(host.admitted.isEmpty)
         model.cancel()
     }
 
-    @Test func passwordStepEndsIfTheOtherSideDropsOut() async throws {
+    @Test func theQRCodeFollowsTheSessionAndGoesAwayWithTheCode() async {
+        let host = FakeHost()
+        let model = make(host)
+        await model.start()
+        #expect(model.qr == "KEYLET1:ONE")
+        host.sessions[0].setQR("KEYLET1:TWO")
+        #expect(await eventually { model.qr == "KEYLET1:TWO" })
+        host.sessions[0].set(PairingState(phase: .confirm, sas: ["🐶", "🔑", "🌵", "🚀"], peer: "iOS"))
+        #expect(await eventually { model.qr == nil })
+        #expect(model.pictures == ["🐶", "🔑", "🌵", "🚀"])
+        #expect(model.peer == "iOS")
+        await model.restart()
+        #expect(model.qr == "KEYLET1:ONE")
+        model.cancel()
+        #expect(model.qr == nil)
+    }
+
+    @Test func thePicturesEndIfTheOtherSideDropsOut() async throws {
         let host = FakeHost()
         let model = make(host)
         await model.start()
         host.sessions[0].set(PairingState(phase: .confirm, sas: ["🐶", "🔑", "🌵", "🚀"], peer: nil))
         #expect(await eventually { if case .confirm = model.step { true } else { false } })
-        model.theyMatch()
         host.sessions[0].set(PairingState(phase: .failed, error: "Pairing took too long."))
         #expect(await eventually { if case .failed = model.step { true } else { false } })
     }

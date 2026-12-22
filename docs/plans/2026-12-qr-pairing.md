@@ -13,10 +13,10 @@ Adding a phone is: scan a Keylet-styled QR on the Mac, type the vault password o
 - Master password is still typed on both devices; it is never sent.
 - Desktop (Windows/Linux) gets no QR this round.
 ## Steps
-- [ ] 1. Core: `code.rs` QR LAN name; `pairing.rs` listeners, rotation, `qr()`, joiner accepts `KEYLET1:`; tests; build-core
-- [ ] 2. Swift models: `PairingSession.qr`, merged confirm+password on both sides; tests
-- [ ] 3. Swift UI: styled QR, iOS scanner, camera usage text, copy; test that decodes the rendered QR in light and dark
-- [ ] 4. Docs: CRYPTO §8, THREAT_MODEL §5.3, ADR 0003 §9
+- [x] 1. Core: `code.rs` QR LAN name; `pairing.rs` listeners, rotation, `qr()`, joiner accepts `KEYLET1:`; tests; build-core
+- [x] 2. Swift models: `PairingSession.qr`, merged confirm+password on both sides; tests
+- [x] 3. Swift UI: styled QR, iOS scanner, camera usage text, copy; test that decodes the rendered QR in light and dark
+- [x] 4. Docs: CRYPTO §8, THREAT_MODEL §5.3, ADR 0003 §9
 - [ ] 5. Look at the screens, independent checker, commit, install on Mac and iPhone
 ## Tried and failed
 

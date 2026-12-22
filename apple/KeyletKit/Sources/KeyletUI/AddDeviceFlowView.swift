@@ -4,11 +4,12 @@ import KeyletKit
 /// The words for adding a device, kept pure so they can be tested.
 enum AddDeviceCopy {
     static let startingTitle = "Opening your network…"
-    static let codeIntro = "On the new device, open Keylet and tap “I already use Keylet on another device”, then type these six words. If it already has a vault, open its Devices tab and tap “Use another device's vault”."
-    static let codeNote = "Keep both devices on the same network. The code works once and stops working in a few minutes."
-    static let confirmIntro = "Does the new device show the same four pictures?"
-    static let confirmNote = "Only continue if they match exactly. If they don't, someone else may have your code."
-    static let passwordIntro = "Enter your master password to let this device in."
+    static let codeIntro = "On your new device, open Keylet, tap “I already use Keylet on another device” and scan this code."
+    static let wordsIntro = "Can't scan? Type these six words there instead."
+    static let codeNote = "If the new device already has a vault, open its Devices tab and tap “Use another device's vault”. Keep both devices on the same network. A code works once."
+    static let confirmIntro = "Check that the new device shows these four pictures, then enter your master password to let it in."
+    static let confirmNote = "If the pictures are different, someone else may have your code. Don't continue."
+    static let submitTitle = "They Match, Add Device"
     static let sendingTitle = "Sending your vault…"
     static let doneTitle = "Device added"
     static let doneBody = "Your passwords are on their way. It shows up in the list once it finishes syncing."
@@ -25,7 +26,7 @@ enum AddDeviceCopy {
     }
 }
 
-/// "Add a device" from this Mac: code, pictures, master password, done. Replaces the list in place
+/// "Add a device" from this Mac: QR code, then pictures and master password on one screen, done. Replaces the list in place
 /// (the Pocket is a panel that closes when a sheet takes focus, so nothing here is a sheet).
 struct AddDeviceFlowView: View {
     let model: AppModel
@@ -54,8 +55,9 @@ struct AddDeviceFlowView: View {
             .animation(.easeOut(duration: KeyletTokens.Motion.popDuration), value: flow.step)
         }
         .task { await flow.start() }
-        .onChange(of: flow.step) { _, new in
-            if new == .password { model.clearError(); focused = true }
+        .onChange(of: flow.step) { old, new in
+            // Only on arrival: after a wrong password the reason must stay.
+            if case .confirm = new, case .code = old { password = ""; model.clearError(); focused = true }
             if new == .cancelled { close() }
         }
         .onDisappear { password = "" }
@@ -71,10 +73,8 @@ struct AddDeviceFlowView: View {
             cancelButton
         case .code(let words):
             codeStep(words)
-        case .confirm(let sas, let peer):
-            confirmStep(sas: sas, peer: peer)
-        case .password, .sending:
-            passwordStep
+        case .confirm, .sending:
+            confirmStep
         case .done:
             doneStep
         case .failed(let message):
@@ -89,6 +89,18 @@ struct AddDeviceFlowView: View {
     private func codeStep(_ words: String) -> some View {
         VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
             Text(AddDeviceCopy.codeIntro)
+                .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
+                .fixedSize(horizontal: false, vertical: true)
+            if let qr = flow.qr {
+                PairingQRCode(text: qr)
+                    .frame(maxWidth: .infinity)
+                    .accessibilityIdentifier("addDevice.qr")
+            }
+            HStack(spacing: KeyletTokens.Spacing.sm) {
+                ProgressView().controlSize(.small)
+                Text("Waiting for the new device…").keyletType(KeyletTokens.Typography.body)
+            }
+            Text(AddDeviceCopy.wordsIntro)
                 .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                 .fixedSize(horizontal: false, vertical: true)
             // Three words a line: readable across a desk, and the words never split.
@@ -111,10 +123,6 @@ struct AddDeviceFlowView: View {
             .accessibilityLabel("Pairing code")
             .accessibilityValue(AddDeviceCopy.spoken(words))
             .accessibilityIdentifier("addDevice.code")
-            HStack(spacing: KeyletTokens.Spacing.sm) {
-                ProgressView().controlSize(.small)
-                Text("Waiting for the new device…").keyletType(KeyletTokens.Typography.body)
-            }
             Text(AddDeviceCopy.codeNote)
                 .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                 .fixedSize(horizontal: false, vertical: true)
@@ -122,44 +130,20 @@ struct AddDeviceFlowView: View {
         }
     }
 
-    private func confirmStep(sas: [String], peer: String?) -> some View {
+    private var canSubmit: Bool {
+        guard case .confirm = flow.step else { return false }
+        return !password.isEmpty && !model.isWorking
+    }
+
+    private var confirmStep: some View {
         VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
-            Text(AddDeviceCopy.peerLine(peer)).keyletType(KeyletTokens.Typography.title)
+            Text(AddDeviceCopy.peerLine(flow.peer)).keyletType(KeyletTokens.Typography.title)
             Text(AddDeviceCopy.confirmIntro)
                 .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                 .fixedSize(horizontal: false, vertical: true)
-            HStack(spacing: KeyletTokens.Spacing.md) {
-                ForEach(Array(sas.enumerated()), id: \.offset) { _, emoji in
-                    Text(emoji).font(.system(size: 40))
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(KeyletTokens.Spacing.lg)
-            .background(KeyletFill(), in: RoundedRectangle(cornerRadius: KeyletTokens.Radii.card))
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("Four pictures to compare")
-            .accessibilityValue(sas.joined(separator: ", "))
-            .accessibilityIdentifier("addDevice.pictures")
+            PairingPictures(pictures: flow.pictures)
+                .accessibilityIdentifier("addDevice.pictures")
             Text(AddDeviceCopy.confirmNote)
-                .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
-                .fixedSize(horizontal: false, vertical: true)
-            AdaptiveButtonRow {
-                Button("They don't match") { flow.theyDontMatch() }
-                    .buttonStyle(KeyletButtonStyle()).fixedSize()
-                    .accessibilityIdentifier("addDevice.noMatch")
-            } trailing: {
-                Button("They match") { flow.theyMatch() }
-                    .keyletPrimaryButton()
-                    .accessibilityIdentifier("addDevice.match")
-            }
-        }
-    }
-
-    private var canSubmit: Bool { !password.isEmpty && !model.isWorking && flow.step == .password }
-
-    private var passwordStep: some View {
-        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
-            Text(AddDeviceCopy.passwordIntro)
                 .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())
                 .fixedSize(horizontal: false, vertical: true)
             SecureField("Master password", text: $password)
@@ -176,7 +160,10 @@ struct AddDeviceFlowView: View {
             }
             LockoutAware(model: model) { state in
                 AdaptiveButtonRow {
-                    Button("Cancel") { flow.cancel() }.buttonStyle(KeyletButtonStyle()).fixedSize()
+                    Button("They Don't Match") { flow.theyDontMatch() }
+                        .buttonStyle(KeyletButtonStyle()).fixedSize()
+                        .disabled(flow.step == .sending)
+                        .accessibilityIdentifier("addDevice.noMatch")
                 } trailing: {
                     Button(action: submit) {
                         if flow.step == .sending {
@@ -187,7 +174,7 @@ struct AddDeviceFlowView: View {
                         } else if case .waiting(let seconds) = state {
                             Text("Try again in \(seconds) s")
                         } else {
-                            Text("Add Device")
+                            Text(AddDeviceCopy.submitTitle)
                         }
                     }
                     .keyletPrimaryButton()

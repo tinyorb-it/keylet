@@ -171,7 +171,8 @@ public actor VaultService {
     static let pairingNotFoundMessage =
         "Couldn't find your other device. Keep Add a device open there, and put both devices on the same Wi-Fi."
 
-    /// Joiner side, step two: looks for the sponsor showing `code` (six words) on this network.
+    /// Joiner side, step two: looks for the sponsor showing `code` (six words, or the
+    /// `KEYLET1:` text of its QR code) on this network.
     /// `hosts` are sponsor addresses to probe directly; `nil` browses Bonjour first. A
     /// phone cannot broadcast without the multicast entitlement, so there the search must find the
     /// sponsor, and it says so when it can't; a Mac browses briefly and then also broadcasts.

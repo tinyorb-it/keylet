@@ -234,7 +234,10 @@ fn upgrade_vault_protection_end_to_end() {
     assert_eq!(st.pending.len(), 1);
     assert_eq!(st.pending[0].device_id, b.id());
     assert!(st.has_admin_key);
-    assert_eq!(a.v.upgrade_preview().blocked, Some(UpgradeBlock::AlreadyUpgraded));
+    assert_eq!(
+        a.v.upgrade_preview().blocked,
+        Some(UpgradeBlock::AlreadyUpgraded)
+    );
     // The content crossed in the snapshot; new edits go to the chain.
     assert_eq!(a.titles(), vec!["old item"]);
     assert!(a.v.can_edit());
@@ -246,7 +249,10 @@ fn upgrade_vault_protection_end_to_end() {
     // ---- the invite reaches B; it joins at its next password unlock (CU2) ----
     rounds(&mut [&mut a, &mut b], &mut s, 2);
     assert_eq!(b.v.cutover_status(now()).phase, CutoverPhase::JoinPending);
-    assert_eq!(b.v.upgrade_preview().blocked, Some(UpgradeBlock::JoinPending));
+    assert_eq!(
+        b.v.upgrade_preview().blocked,
+        Some(UpgradeBlock::JoinPending)
+    );
     b.relock();
     let st = b.v.cutover_status(now());
     assert_eq!(st.phase, CutoverPhase::Upgraded, "{st:?}");
@@ -274,8 +280,14 @@ fn upgrade_vault_protection_end_to_end() {
         platform: "iOS".into(),
         model: String::new(),
     };
-    let rec_c =
-        device_record_q(&keys(3), [3; 16], KdfParams::INSECURE_TEST, Some(&meta_c), &qc).unwrap();
+    let rec_c = device_record_q(
+        &keys(3),
+        [3; 16],
+        KdfParams::INSECURE_TEST,
+        Some(&meta_c),
+        &qc,
+    )
+    .unwrap();
     // The old pairing is refused once crossed; the chain's is used.
     assert!(matches!(
         a.v.sponsor(PW, rec_c.clone()),
@@ -302,12 +314,11 @@ fn upgrade_vault_protection_end_to_end() {
     assert_eq!(cdev.v.cutover_status(now()).phase, CutoverPhase::Upgraded);
     assert_eq!(cdev.titles(), vec!["from b", "new item", "old item"]);
     let c_id = cdev.id();
-    let named = a
-        .v
-        .chain_devices()
-        .into_iter()
-        .find(|d| d.id == c_id)
-        .unwrap();
+    let named =
+        a.v.chain_devices()
+            .into_iter()
+            .find(|d| d.id == c_id)
+            .unwrap();
     assert_eq!(named.meta.map(|m| m.name), Some("Phone C".into()));
     assert_eq!(named.added_by.map(|x| x.0), Some(a.id()));
     rounds(&mut [&mut a, &mut b, &mut cdev], &mut s, 3);
@@ -322,7 +333,10 @@ fn upgrade_vault_protection_end_to_end() {
     // B sees C's name too (from the sealed add).
     let on_b = b.v.chain_devices();
     assert_eq!(
-        on_b.iter().find(|d| d.id == c_id).and_then(|d| d.meta.clone()).map(|m| m.name),
+        on_b.iter()
+            .find(|d| d.id == c_id)
+            .and_then(|d| d.meta.clone())
+            .map(|m| m.name),
         Some("Phone C".into())
     );
     // The q-only vault restarts on its own: quick and password unlock.
@@ -347,12 +361,11 @@ fn upgrade_vault_protection_end_to_end() {
 
     // ---- remove C on the chain: it rotates, and C is listed removed ----
     a.v.remove_device(PW, c_id, false).unwrap();
-    let c_row = a
-        .v
-        .chain_devices()
-        .into_iter()
-        .find(|d| d.id == c_id)
-        .unwrap();
+    let c_row =
+        a.v.chain_devices()
+            .into_iter()
+            .find(|d| d.id == c_id)
+            .unwrap();
     assert_eq!(c_row.status, DeviceStatus::Removed);
     rounds(&mut [&mut a, &mut b], &mut s, 2);
     a.v.add(Login::new("after removal", "me", "pw")).unwrap();
@@ -418,8 +431,12 @@ fn bt8_day_90_removes_only_unjoined_invitees() {
     rounds(&mut [&mut a, &mut b, &mut d], &mut s, 2);
     // D runs this build but never types the password again; B starts its own chain at the same
     // time as A (concurrent cutovers, CU7), so B is enrolled on a chain A opens.
-    let ca = a.v.upgrade_start(PW, &a.v.upgrade_preview().invitees).unwrap();
-    let cb = b.v.upgrade_start(PW, &b.v.upgrade_preview().invitees).unwrap();
+    let ca =
+        a.v.upgrade_start(PW, &a.v.upgrade_preview().invitees)
+            .unwrap();
+    let cb =
+        b.v.upgrade_start(PW, &b.v.upgrade_preview().invitees)
+            .unwrap();
     assert_ne!(ca, cb);
     rounds(&mut [&mut a, &mut b, &mut d], &mut s, 2);
     a.relock();
@@ -433,7 +450,10 @@ fn bt8_day_90_removes_only_unjoined_invitees() {
     let t0 = now();
     // Before day 90: D is pending, nobody is removed.
     let st = a.v.cutover_status(t0 + 89 * DAY);
-    assert_eq!(st.pending.iter().map(|p| p.device_id).collect::<Vec<_>>(), vec![d.id()]);
+    assert_eq!(
+        st.pending.iter().map(|p| p.device_id).collect::<Vec<_>>(),
+        vec![d.id()]
+    );
     assert!(st.due_for_removal.is_empty());
     let out = a.v.q_password_entry_at(PW, t0 + 89 * DAY).unwrap();
     assert!(out.expired.is_empty());
@@ -450,7 +470,12 @@ fn bt8_day_90_removes_only_unjoined_invitees() {
     assert_eq!(row(d.id()).status, DeviceStatus::Removed);
     assert_eq!(row(b.id()).status, DeviceStatus::Active);
     // A second entry removes nothing more.
-    assert!(a.v.q_password_entry_at(PW, t0 + 92 * DAY).unwrap().expired.is_empty());
+    assert!(
+        a.v.q_password_entry_at(PW, t0 + 92 * DAY)
+            .unwrap()
+            .expired
+            .is_empty()
+    );
 }
 
 /// B-T15 (vault side): a device that never ran this build (no protocol 3 published) shows as

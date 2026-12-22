@@ -15,7 +15,7 @@ public final class SystemLockObserver {
         tokens.append((workspace, workspace.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { _ in
-            MainActor.assumeIsolated { model.lockIfIdle() }
+            MainActor.assumeIsolated { _ = model.lockIfIdle() }
         }))
         tokens.append((workspace, workspace.addObserver(
             forName: NSWorkspace.willSleepNotification, object: nil, queue: .main, using: lock)))

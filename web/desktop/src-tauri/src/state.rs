@@ -3469,7 +3469,10 @@ mod tests {
         let dir = b.0.paths.dir.clone();
         for slot in keylet_platform::pqkeys::Slot::ALL {
             let seed = keylet_platform::pqkeys::load(&dir, &id, slot).unwrap();
-            assert!(seed.is_some_and(|s| *s != [9; 32]), "the joiner's own seeds");
+            assert!(
+                seed.is_some_and(|s| *s != [9; 32]),
+                "the joiner's own seeds"
+            );
         }
         let pending = std::fs::read_dir(&dir)
             .unwrap()

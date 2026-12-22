@@ -68,7 +68,7 @@ The working queue for feature development, started 2026-12-22. `PLAN.md` §3 is 
 
 - [ ] **Paid Apple Developer account.** Probably needed for password and passkey AutoFill on Mac and iPhone, moving passkeys from Apple Passwords, TestFlight and a notarised Mac build. **AutoFill is the biggest gap against every rival**, so it goes to the top of the queue once this is settled.
 - [ ] **Keylet Sync server:** on this Mac, or hosted? Nothing is started until this is answered.
-- [ ] **Merge PR #1** to `main`, which is far behind `phase-3`.
+- [x] **Merge PR #1** to `main`. · 2026-12-22: merged as `d88b256`. New work on `phase-3` needs a new PR; GitHub checks run only on PRs and on `main`.
 - [ ] **Name and trademark** (ADR 0001).
 - [ ] **ADR 0013 phase 3**, not approved.
 - [ ] **By hand:** QR scan with the real iPhone camera, Windows Hello, a Windows 11 PC for passkeys, pairing with a second PC.

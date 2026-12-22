@@ -17,7 +17,7 @@ Adding a phone is: scan a Keylet-styled QR on the Mac, type the vault password o
 - [x] 2. Swift models: `PairingSession.qr`, merged confirm+password on both sides; tests
 - [x] 3. Swift UI: styled QR, iOS scanner, camera usage text, copy; test that decodes the rendered QR in light and dark
 - [x] 4. Docs: CRYPTO §8, THREAT_MODEL §5.3, ADR 0003 §9
-- [ ] 5. Look at the screens, independent checker, commit, install on Mac and iPhone
+- [x] 5. Look at the screens, independent checker, commit, install on Mac and iPhone (left: scan with the real iPhone camera, by the owner)
 ## Tried and failed
 
 Verify: `cargo test -p keylet-pair -p keylet-ffi && swift test` in apple/KeyletKit, plus Mac and iOS builds

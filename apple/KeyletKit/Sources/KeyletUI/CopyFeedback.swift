@@ -188,7 +188,7 @@ struct CodeCopyButton: View {
             HStack(spacing: KeyletTokens.Spacing.sm) {
                 CodeDigits(text: code.map { groupedCode($0.code) } ?? "--- ---", copied: copied, animated: animated)
                     .font(font)
-                    .foregroundStyle(KeyletTokens.Colors.ink)
+                    .foregroundStyle(KeyletInk())
                 if let code, let ringSize {
                     CodeRing(remaining: Int(code.secondsRemaining), period: Int(code.period), size: ringSize)
                 }

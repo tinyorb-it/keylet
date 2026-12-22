@@ -1,3 +1,4 @@
+import CoreGraphics
 import XCTest
 
 struct InputRefused: Error, CustomStringConvertible {
@@ -17,6 +18,9 @@ class KeyletMacTestCase: XCTestCase {
 
     override func setUpWithError() throws {
         continueAfterFailure = false
+        // Connects the runner to the window server. Without it, a run whose first input is a key press aborts inside
+        // XCTest (CGS_REQUIRE_INIT, in its display lookup).
+        _ = CGMainDisplayID()
         vaultDir = URL(fileURLWithPath: "/private/tmp/keyletmacuit.\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: vaultDir, withIntermediateDirectories: true)
     }
@@ -81,11 +85,23 @@ class KeyletMacTestCase: XCTestCase {
         element.typeText(text)
     }
 
+    /// The Settings window scrolls. Scrolls it down in small steps until the button is in view, then clicks it.
+    func clickInSettings(_ identifier: String, _ what: String) throws {
+        let button = app.buttons[identifier]
+        guard exists(button) else { throw refuse("\(what) does not exist") }
+        let page = app.windows.containing(.button, identifier: identifier).firstMatch.scrollViews.firstMatch
+        for _ in 0..<20 where !button.isHittable {
+            try requireForeground()
+            page.scroll(byDeltaX: 0, deltaY: -120)
+        }
+        try click(button, what)
+    }
+
     /// Clicks a menu item of Keylet's own menu bar, e.g. `menu("Vault", "Lock Keylet")`.
     func menu(_ bar: String, _ item: String) throws {
         let barItem = app.menuBars.menuBarItems[bar]
         try click(barItem, "menu \(bar)")
-        let entry = app.menuBars.menuItems[item]
+        let entry = barItem.menuItems[item].firstMatch
         guard entry.waitForExistence(timeout: 10) else { throw refuse("menu item \(bar) > \(item) missing") }
         try click(entry, "menu item \(item)")
     }
@@ -118,10 +134,27 @@ class KeyletMacTestCase: XCTestCase {
         vaultWindow.cells.containing(NSPredicate(format: "label CONTAINS %@ OR value CONTAINS %@", title, title)).firstMatch
     }
 
-    /// The row's spoken text ("Title, username..."); on macOS it lives in the cell's static text value.
-    func rowText(_ row: XCUIElement) -> String {
-        let text = row.staticTexts.firstMatch
+    /// The second line of a login's row (its username); on macOS the text lives in the static text's value.
+    func rowSubtitle(_ row: XCUIElement) -> String {
+        let text = row.staticTexts.element(boundBy: 1)
+        guard text.exists else { return "" }
         return (text.value as? String) ?? text.label
+    }
+
+    /// A sidebar row by its section: "all", "codes", "trash"...
+    func sidebarRow(_ section: String) -> XCUIElement {
+        vaultWindow.cells.containing(.staticText, identifier: "sidebar.\(section)").firstMatch
+    }
+
+    /// A toolbar control by its action: "new", "edit", "moveToTrash"...
+    func toolbarItem(_ action: String) -> XCUIElement {
+        vaultWindow.descendants(matching: .any)["toolbar.\(action)"].firstMatch
+    }
+
+    /// What VoiceOver calls a toolbar control. AppKit names a menu button by its title and leaves the label empty.
+    func toolbarName(_ action: String) -> String {
+        let item = toolbarItem(action)
+        return item.label.isEmpty ? item.title : item.label
     }
 
     /// On macOS many static texts carry their text in `value`, not `label`.
@@ -130,6 +163,6 @@ class KeyletMacTestCase: XCTestCase {
     }
 
     func waitForVault() {
-        XCTAssertTrue(exists(app.buttons["New Login"].firstMatch, 30), "vault window toolbar\n\(windowsTree)")
+        XCTAssertTrue(exists(toolbarItem("new"), 30), "vault window toolbar\n\(windowsTree)")
     }
 }

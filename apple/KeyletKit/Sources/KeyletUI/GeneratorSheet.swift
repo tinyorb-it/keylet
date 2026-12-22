@@ -238,7 +238,6 @@ struct GenerateSheet: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .accessibilityLabel("Type")
 
                 preview
 

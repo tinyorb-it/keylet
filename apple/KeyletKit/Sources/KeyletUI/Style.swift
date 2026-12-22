@@ -123,11 +123,36 @@ struct KeyletFill: ShapeStyle {
     }
 }
 
-/// Secondary ink; uses the contrast ink-2 under Increase Contrast.
+/// The system's selected-text colour, or nil when the view isn't on a selected Mac list row. An active list draws its
+/// selection in the owner's accent colour, on which Keylet's own colours are hard to read (ink-2 on the default blue in
+/// light mode: 2.2:1).
+nonisolated private func selectedRowInk(_ environment: EnvironmentValues) -> Color? {
+    #if os(macOS)
+    if environment.backgroundProminence == .increased { return Color(nsColor: .alternateSelectedControlTextColor) }
+    #endif
+    return nil
+}
+
+/// Primary ink for list rows; follows the system's colour on a selected row.
+struct KeyletInk: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
+        selectedRowInk(environment) ?? KeyletTokens.Colors.ink
+    }
+}
+
+/// Secondary ink; uses the contrast ink-2 under Increase Contrast and follows the system's colour on a selected row.
 struct KeyletInk2: ShapeStyle {
     func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
-        environment.colorSchemeContrast == .increased
+        if let selected = selectedRowInk(environment) { return selected }
+        return environment.colorSchemeContrast == .increased
             ? KeyletTokens.Colors.ink2Contrast : KeyletTokens.Colors.ink2
+    }
+}
+
+/// Lining for the live-code ring; follows the system's colour on a selected row.
+struct KeyletLining: ShapeStyle {
+    func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
+        selectedRowInk(environment) ?? KeyletTokens.Colors.lining
     }
 }
 
@@ -445,7 +470,7 @@ struct CodeRing: View {
             Circle().stroke(KeyletFill(strong: true), lineWidth: 3)
             Circle()
                 .trim(from: 0, to: fraction)
-                .stroke(KeyletTokens.Colors.lining, style: StrokeStyle(lineWidth: 3, lineCap: .round))
+                .stroke(KeyletLining(), style: StrokeStyle(lineWidth: 3, lineCap: .round))
                 .rotationEffect(.degrees(-90))
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.3), value: remaining)
         }

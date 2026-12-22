@@ -70,7 +70,6 @@ private struct GeneralSettings: View {
                 }
                 .pickerStyle(.segmented).labelsHidden()
                 .fixedSize()
-                .accessibilityLabel("Clear clipboard after")
             }
             SettingsRow(symbol: "macwindow", hue: SettingsHue.blue, title: "Vault window") {
                 SettingsActionButton(title: "Open") { openVaultWindow() }
@@ -189,7 +188,6 @@ private struct SecuritySettings: View {
                     ForEach(StayUnlocked.allCases) { Text($0.title).tag($0) }
                 }
                 .pickerStyle(.menu).labelsHidden().fixedSize()
-                .accessibilityLabel("Stay unlocked")
                 .accessibilityIdentifier("settings.stayUnlocked")
             }
             if settings.stayUnlocked == .whileUsing {
@@ -301,7 +299,6 @@ private struct AutoLockRow: View {
                     }
                 }
                 .pickerStyle(.segmented).labelsHidden().fixedSize()
-                .accessibilityLabel("Auto-lock after")
             }
             SettingsDrawer { track }
         }

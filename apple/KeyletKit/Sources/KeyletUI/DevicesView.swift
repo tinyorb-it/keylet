@@ -531,13 +531,12 @@ struct RemoveDeviceSheet: View {
                     .keyletType(KeyletTokens.Typography.headline)
                     .accessibilityAddTraits(.isHeader)
 
-                Picker("Why", selection: $lost) {
+                Picker("Why you're removing it", selection: $lost) {
                     Text("Replacing or retiring it").tag(false)
                     Text("Lost or stolen").tag(true)
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .accessibilityLabel("Why you're removing it")
 
                 Text(DeviceCopy.removeBody)
                     .keyletType(KeyletTokens.Typography.body)

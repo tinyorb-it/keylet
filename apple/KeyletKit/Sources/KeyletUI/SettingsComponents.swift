@@ -156,8 +156,9 @@ struct SettingsToggleRow: View {
 
     var body: some View {
         SettingsRow(symbol: symbol, hue: hue, title: title, detail: detail) {
-            Toggle(title, isOn: $isOn)
-                .labelsHidden()
+            // An empty label, not `.labelsHidden()`: with that, AppKit calls the switch a checkbox and VoiceOver finds an
+            // extra view inside it.
+            Toggle("", isOn: $isOn)
                 .toggleStyle(.switch)
                 .accessibilityLabel(title)
                 .accessibilityIdentifier(identifier ?? "")

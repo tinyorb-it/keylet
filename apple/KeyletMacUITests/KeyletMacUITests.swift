@@ -16,19 +16,24 @@ final class KeyletMacUITests: KeyletMacTestCase {
         XCTAssertTrue(app.buttons["Print or save as PDF"].exists)
         try click(later, "I'll do this later")
         try click(app.buttons["Skip for now"], "Skip for now")
-        XCTAssertTrue(exists(app.staticTexts["No logins yet"], 30), "empty vault state")
+        XCTAssertTrue(exists(staticText(containing: "No items yet"), 30), "empty vault state")
     }
 
     func testSeededVaultSelectItemShowsDetail() throws {
         launch(seed: true)
         waitForVault()
-        XCTAssertTrue(exists(app.buttons["Lock Keylet"].firstMatch))
+        // Each button in the glass cluster keeps its own name for VoiceOver.
+        for (action, name) in [
+            ("new", "New"), ("devices", "Devices and Recovery Kit"), ("generator", "Password Generator…"), ("lock", "Lock Keylet"),
+        ] { XCTAssertEqual(toolbarName(action), name) }
         let row = listRow("Birch Notes")
         try click(row, "Birch Notes row")
         XCTAssertTrue(exists(vaultWindow.staticTexts["Birch Notes"].firstMatch, 10), "detail title")
         XCTAssertTrue(exists(vaultWindow.buttons["Show password"].firstMatch, 10), "detail password row")
-        let username = rowText(row).components(separatedBy: ", ").dropFirst().first ?? ""
-        XCTAssertFalse(username.isEmpty, "row label carries the username: \(rowText(row))")
+        XCTAssertEqual(toolbarName("edit"), "Edit")
+        XCTAssertEqual(toolbarName("moveToTrash"), "Move to Trash")
+        let username = rowSubtitle(row)
+        XCTAssertFalse(username.isEmpty, "row shows the username")
         // The detail pane exposes the username as one "Username" static text inside its scroll view (the list row is outside it).
         let field = vaultWindow.scrollViews.staticTexts["Username"].firstMatch
         XCTAssertTrue(exists(field, 10), "detail username field")
@@ -80,8 +85,7 @@ final class KeyletMacUITests: KeyletMacTestCase {
         launch(seed: true)
         waitForVault()
         try menu("Keylet", "Settings…")
-        let change = app.buttons["settings.changePassword"]
-        try click(change, "Change Password…")
+        try clickInSettings("settings.changePassword", "Change Password…")
         // The sheet belongs to the vault window, not to the Settings window.
         let sheet = vaultWindow.sheets.firstMatch
         XCTAssertTrue(exists(sheet), "Change Password sheet on the vault window")

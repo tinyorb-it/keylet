@@ -138,18 +138,16 @@ struct CardEditorView: View {
             Text("Expiry").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
                 .accessibilityHidden(true)
             HStack(spacing: KeyletTokens.Spacing.sm) {
-                Picker("Month", selection: $draft.expiryMonth) {
+                Picker("Expiry month", selection: $draft.expiryMonth) {
                     Text("Month").tag(Int?.none)
                     ForEach(1...12, id: \.self) { Text(String(format: "%02d", $0)).tag(Int?.some($0)) }
                 }
                 .labelsHidden()
-                .accessibilityLabel("Expiry month")
-                Picker("Year", selection: $draft.expiryYear) {
+                Picker("Expiry year", selection: $draft.expiryYear) {
                     Text("Year").tag(Int?.none)
                     ForEach(years, id: \.self) { Text(String($0)).tag(Int?.some($0)) }
                 }
                 .labelsHidden()
-                .accessibilityLabel("Expiry year")
                 Spacer(minLength: 0)
             }
             Text("Brand").keyletType(KeyletTokens.Typography.label).foregroundStyle(KeyletInk2())
@@ -160,7 +158,6 @@ struct CardEditorView: View {
                 ForEach(brands, id: \.self) { Text($0).tag($0) }
             }
             .labelsHidden()
-            .accessibilityLabel("Brand")
             .fixedSize()
         }
     }
@@ -248,7 +245,6 @@ struct IdentityEditorView: View {
                 }
             }
             .labelsHidden()
-            .accessibilityLabel("Honorific")
             .fixedSize()
         }
     }
@@ -322,7 +318,6 @@ struct SshKeyCreateView: View {
             }
             .pickerStyle(.segmented)
             .labelsHidden()
-            .accessibilityLabel("Source")
             .accessibilityIdentifier("ssh.source")
             EditorFormField(title: "Title", focused: focus == .title) {
                 TextField("e.g. GitHub deploy key", text: $draft.title).focused($focus, equals: .title)

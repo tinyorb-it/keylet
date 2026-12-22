@@ -126,7 +126,7 @@ final class MacAccessibilityAuditTests: KeyletMacTestCase {
         launch(seed: true)
         waitForVault()
         try menu("Keylet", "Settings…")
-        try click(app.buttons["settings.changePassword"], "Change Password…")
+        try clickInSettings("settings.changePassword", "Change Password…")
         let sheet = vaultWindow.sheets.firstMatch
         XCTAssertTrue(exists(sheet.secureTextFields["changePassword.old"]), "change password sheet")
         audit("changePassword", in: sheet)

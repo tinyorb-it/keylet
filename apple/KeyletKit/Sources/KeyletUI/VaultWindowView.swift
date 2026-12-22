@@ -369,6 +369,7 @@ private struct VaultBrowser: View {
             CodeListRow(model: model, item: item, code: ticker.codes[item.id])
         }
         .listStyle(.inset)
+        .accessibilityLabel("Codes")
         .liveCodes(ticker, ids: listed.map(\.id), model: model)
     }
 
@@ -381,6 +382,7 @@ private struct VaultBrowser: View {
                     .id(item.id)
             }
             .listStyle(.inset)
+            .accessibilityLabel("Items")
             // Leaving a search keeps the item that was picked in it, and brings its row into view in the full list.
             .onChange(of: searching) { _, now in
                 guard !now, let selection else { return }
@@ -419,6 +421,7 @@ private struct VaultBrowser: View {
                 }
             }
             .listStyle(.inset)
+            .accessibilityLabel("Trash")
         }
     }
 

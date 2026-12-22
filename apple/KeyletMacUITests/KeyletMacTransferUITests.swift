@@ -7,10 +7,7 @@ final class KeyletMacTransferUITests: KeyletMacTestCase {
         launch(seed: true, extra: ["--export-path", out.path])
         waitForVault()
         try menu("Keylet", "Settings…")
-        let export = app.buttons["settings.export"]
-        // At larger text sizes the Settings window scrolls; bring the button into view first.
-        if exists(export), !export.isHittable { app.scrollViews.firstMatch.scroll(byDeltaX: 0, deltaY: -600) }
-        try click(export, "Export…")
+        try clickInSettings("settings.export", "Export…")
         // The sheet belongs to the vault window, not to the Settings window.
         let sheet = vaultWindow.sheets.firstMatch
         XCTAssertTrue(exists(sheet), "Export sheet on the vault window\n\(windowsTree)")
@@ -60,15 +57,19 @@ final class KeyletMacTransferUITests: KeyletMacTestCase {
         try type("WebAuthn", into: searchField, "search field")
         try click(listRow("WebAuthn.io"), "WebAuthn.io row")
         XCTAssertTrue(exists(vaultWindow.descendants(matching: .any)["detail.passkey"].firstMatch, 15), "detail pane")
+        // VoiceOver names of the detail's icon-only buttons.
+        XCTAssertEqual(toolbarName("edit"), "Edit", "Edit button name")
+        XCTAssertEqual(toolbarName("moveToTrash"), "Move to Trash", "Move to Trash button name")
 
         try requireForeground()
-        try click(app.menuBars.menuBarItems["Item"], "Item menu")
-        for title in ["Edit Login", "Copy Username", "Copy Password", "Copy One-Time Code", "Move to Trash"] {
-            let entry = app.menuBars.menuItems[title]
+        let itemMenu = app.menuBars.menuBarItems["Item"]
+        try click(itemMenu, "Item menu")
+        for title in ["Edit", "Copy Username", "Copy Password", "Copy One-Time Code", "Move to Trash"] {
+            let entry = itemMenu.menuItems[title].firstMatch
             XCTAssertTrue(exists(entry, 10), "\(title) exists")
             XCTAssertTrue(entry.isEnabled, "\(title) enabled")
         }
-        try click(app.menuBars.menuItems["Edit Login"], "Edit Login")
+        try click(itemMenu.menuItems["Edit"].firstMatch, "Edit")
         let sheet = vaultWindow.sheets.firstMatch
         XCTAssertTrue(exists(sheet), "editor sheet\n\(windowsTree)")
         try requireForeground()
@@ -76,29 +77,39 @@ final class KeyletMacTransferUITests: KeyletMacTestCase {
         XCTAssertTrue(sheet.waitForNonExistence(timeout: 10), "editor dismissed")
 
         try menu("Item", "Move to Trash")
-        try click(vaultWindow.radioButtons["Trash"].firstMatch, "Trash segment")
+        try click(sidebarRow("trash"), "Trash in the sidebar")
         try click(listRow("WebAuthn.io"), "trashed row")
 
         try menu("Vault", "Empty Trash…")
         let dialog = vaultWindow.sheets.firstMatch
         XCTAssertTrue(exists(dialog), "Empty Trash confirmation\n\(windowsTree)")
-        XCTAssertTrue(exists(dialog.buttons["Empty Trash"], 10), "destructive button")
+        // Deleting for good asks for the master password; the button stays off until one is typed.
+        let confirm = dialog.buttons["passwordConfirm.submit"]
+        XCTAssertTrue(exists(confirm, 10), "destructive button")
+        XCTAssertFalse(confirm.isEnabled, "Empty Trash is off without a password")
+        XCTAssertTrue(exists(dialog.secureTextFields["passwordConfirm.password"], 10), "master password field")
         try requireForeground()
         app.typeKey(.escape, modifierFlags: [])
         XCTAssertTrue(dialog.waitForNonExistence(timeout: 10), "confirmation dismissed")
         XCTAssertTrue(exists(listRow("WebAuthn.io"), 10), "item still in Trash")
     }
-    /// Codes section (⌘2) and the Password Generator sheet (⌥⌘G). Never clicks a Copy button (real clipboard).
+
+    /// Codes section (⌘3) and the Password Generator sheet (⌥⌘G). Never clicks a Copy button (real clipboard).
     func testMacCodesAndGenerator() throws {
         launch(seed: true)
         waitForVault()
+        // A shortcut pressed before its menu command is enabled is dropped, so check the command first.
+        let command = app.menuBars.menuBarItems["View"].menuItems["Codes"].firstMatch
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isEnabled == true"), object: command)], timeout: 5)
         try requireForeground()
-        app.typeKey("2", modifierFlags: .command)
-        XCTAssertTrue(vaultWindow.radioButtons["Codes"].firstMatch.waitForExistence(timeout: 10), "Codes segment")
-        XCTAssertEqual(vaultWindow.radioButtons["Codes"].firstMatch.value as? Int, 1, "Codes segment selected")
+        app.typeKey("3", modifierFlags: .command)
+        let codes = sidebarRow("codes")
+        XCTAssertTrue(exists(codes, 10), "Codes in the sidebar")
+        wait(for: [XCTNSPredicateExpectation(predicate: NSPredicate(format: "isSelected == true"), object: codes)], timeout: 10)
         // "Acme Mail" is seeded with a one-time code.
         let row = listRow("Acme Mail")
         try click(row, "Acme Mail row")
+        XCTAssertTrue(row.isSelected, "Acme Mail selected")
         XCTAssertTrue(exists(vaultWindow.descendants(matching: .any)["detail.selectableRow"].firstMatch, 15), "detail pane")
 
         try requireForeground()

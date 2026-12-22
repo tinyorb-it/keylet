@@ -16,7 +16,7 @@ The working queue for feature development, started 2026-12-22. `PLAN.md` §3 is 
 ## 1. A base that can be trusted
 
 - [ ] **1.1 GitHub checks green** on `phase-3`: Rust, Swift, web, tokens and both desktop bundles. · Done: every check on PR #1 passes.
-- [ ] **1.2 Mac UI tests** match the current sidebar and all pass. · Done: `KeyletMacUITests` is green. The owner approves the macOS automation prompt.
+- [x] **1.2 Mac UI tests** match the current sidebar and all pass. · Done: `KeyletMacUITests` is green. The owner approves the macOS automation prompt.
 - [ ] **1.3 🔒 Restore a replaced vault.** The app keeps old vaults in `previous-vaults/` but offers no way back. Add a list with dates, and restore with that vault's master password. · Done: replace, restore and unlock tested on a throwaway vault; a failed restore leaves the current vault untouched.
 - [ ] **1.4 🔒 QR pairing on Windows and Linux**, showing the code. · Done: a join through the QR payload passes in tests on the PC.
 - [ ] **1.5 iPhone finds a Windows PC.** Both ends use the same discovery on the home network. · Done: each finds the other without typing an address.

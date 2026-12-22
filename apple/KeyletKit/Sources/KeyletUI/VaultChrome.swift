@@ -76,6 +76,7 @@ struct VaultSearchBar: View {
                     moveToList()
                     return .handled
                 }
+                .accessibilityLabel("Search")
                 .accessibilityIdentifier("search.field")
         }
         .padding(.horizontal, KeyletTokens.Spacing.md)
@@ -115,36 +116,49 @@ struct VaultToolbarCluster<Leading: View>: View {
     private var visible: [VaultToolbarAction] { !animateIn || shown ? actions : [] }
 
     var body: some View {
+        // The glass sits behind the buttons, not on them: united glass gives every button in it the first one's
+        // name, so VoiceOver read Move to Trash as "Edit".
         GlassEffectContainer(spacing: 0) {
             HStack(spacing: 0) {
-                if let leading {
-                    leading
-                        .frame(width: 38, height: 34)
-                        .glassEffect(.regular, in: Capsule())
-                        .glassEffectUnion(id: "cluster", namespace: glass)
-                        .glassEffectID("leading", in: glass)
-                }
+                if leading != nil { glassCell("leading") }
+                ForEach(visible) { glassCell($0.id) }
+            }
+        }
+        .accessibilityHidden(true)
+        .overlay {
+            HStack(spacing: 0) {
+                if let leading { leading.frame(width: 38, height: 34) }
                 ForEach(visible) { action in
                     Button(action: action.run) {
                         Image(systemName: action.symbol)
                             .font(.system(size: 14, weight: .medium))
                             .foregroundStyle(action.enabled ? AnyShapeStyle(KeyletTokens.Colors.ink) : AnyShapeStyle(KeyletInk2()))
                             .frame(width: 38, height: 34)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(GlassPressStyle())
                     .disabled(!action.enabled)
                     .help(action.help)
                     .accessibilityLabel(action.title)
                     .accessibilityIdentifier("toolbar.\(action.id)")
-                    .glassEffect(.regular, in: Capsule())
-                    .glassEffectUnion(id: "cluster", namespace: glass)
-                    .glassEffectID(action.id, in: glass)
                 }
             }
-            .padding(.horizontal, 4)
+            // Its own named group: without one, a toolbar item that starts with a button gives every button in it
+            // that first one's name.
+            .accessibilityElement(children: .contain)
+            .accessibilityLabel("Actions")
         }
+        .padding(.horizontal, 4)
         .animation(reduceMotion ? nil : .spring(response: 0.4, dampingFraction: 0.8), value: visible.map(\.id))
         .onAppear { shown = true }
+    }
+
+    private func glassCell(_ id: String) -> some View {
+        Color.clear
+            .frame(width: 38, height: 34)
+            .glassEffect(.regular, in: Capsule())
+            .glassEffectUnion(id: "cluster", namespace: glass)
+            .glassEffectID(id, in: glass)
     }
 }
 

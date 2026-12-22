@@ -19,7 +19,7 @@ struct ItemIdentity: View {
             icon
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.title).keyletType(KeyletTokens.Typography.title)
-                    .foregroundStyle(KeyletTokens.Colors.ink)
+                    .foregroundStyle(KeyletInk())
                     .lineLimit(ItemRowLayout.titleLines)
                     .truncationMode(.tail)
                 if !item.rowSubtitle.isEmpty {

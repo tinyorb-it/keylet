@@ -67,7 +67,7 @@ enum DebugBootstrap {
             await model.refreshDevices()
             print("DEBUG seeded demo devices")
         } catch {
-            print("DEBUG --seed-demo-devices failed: \(error.localizedDescription)")
+            print("DEBUG --seed-demo-devices failed: \(String(reflecting: error))")
         }
     }
 

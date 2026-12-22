@@ -30,7 +30,7 @@ public enum SeedKeychainError: Error, Equatable, Sendable {
 public final class SystemSeedKeychain: SeedKeychain {
     public static let shared = SystemSeedKeychain()
 
-    /// nil until the first call tells which keychain works here.
+    /// nil until the first call finds out which keychain works here.
     private let dataProtection = Mutex<Bool?>(nil)
 
     public init() {}
@@ -48,23 +48,31 @@ public final class SystemSeedKeychain: SeedKeychain {
         return q
     }
 
-    /// Runs `body` with the data-protection keychain, falling back once to the login keychain on a
-    /// Mac without the entitlement, and remembers which one works.
-    private func run<T>(_ body: (Bool) throws -> (OSStatus, T)) throws -> (OSStatus, T) {
+    /// Whether the data-protection keychain works here. A read can't tell: without the entitlement
+    /// it answers "not found" like an empty keychain, and only writes and deletes are refused. So
+    /// this deletes an item that can't exist, once, and remembers a clear answer.
+    private func usesDataProtection() -> Bool {
         #if os(macOS)
-        let known = dataProtection.withLock { $0 }
-        if let known { return try body(known) }
-        let first = try body(true)
-        if first.0 == errSecMissingEntitlement {
-            dataProtection.withLock { $0 = false }
-            return try body(false)
+        dataProtection.withLock { known in
+            if let known { return known }
+            let probe = base("app.keylet.keychain-probe", UUID().uuidString, dataProtection: true)
+            switch SecItemDelete(probe as CFDictionary) {
+            case errSecMissingEntitlement:
+                known = false
+                return false
+            case errSecSuccess, errSecItemNotFound:
+                known = true
+                return true
+            default:
+                return true  // Unclear, such as a locked keychain: ask again next time.
+            }
         }
-        dataProtection.withLock { $0 = true }
-        return first
         #else
-        return try body(true)
+        true
         #endif
     }
+
+    private func run<T>(_ body: (Bool) throws -> T) rethrows -> T { try body(usesDataProtection()) }
 
     public func read(service: String, account: String) throws -> Data? {
         let (status, data) = try run { dp -> (OSStatus, Data?) in

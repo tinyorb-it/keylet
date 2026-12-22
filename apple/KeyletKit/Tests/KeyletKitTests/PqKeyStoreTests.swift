@@ -80,6 +80,20 @@ private func tempDir() -> URL {
         #expect(keychain.count == 2)
     }
 
+    /// Joining and upgrading look for a seed before they make one. Without the keychain entitlement
+    /// that read says "not found", which must not settle on a keychain that refuses writes.
+    @Test func systemKeychainKeepsASeedAfterReadingFirst() throws {
+        let namespace = "test-" + UUID().uuidString.lowercased()
+        let store = KeychainPqKeyStore(namespace: namespace, keychain: SystemSeedKeychain())
+        defer { try? store.deleteAll() }
+        #expect(try store.load(slot: .mlDsaSeed) == nil)
+        try store.store(slot: .mlDsaSeed, secret: seed(7))
+        #expect(try store.load(slot: .mlDsaSeed) == seed(7))
+        // A fresh launch, whose first call is a read, finds the seed.
+        let relaunched = KeychainPqKeyStore(namespace: namespace, keychain: SystemSeedKeychain())
+        #expect(try relaunched.load(slot: .mlDsaSeed) == seed(7))
+    }
+
     /// The real Keychain (the login keychain under `swift test`, which has no keychain entitlement).
     @Test func systemKeychainRoundTripAndDelete() throws {
         let store = KeychainPqKeyStore(namespace: "test-" + UUID().uuidString.lowercased())

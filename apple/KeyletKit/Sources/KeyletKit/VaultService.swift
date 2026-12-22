@@ -266,6 +266,75 @@ public actor VaultService {
         } catch { throw VaultError(error) }
     }
 
+    /// Joiner side for a device that already has a vault: joins the sponsor's vault in its place and
+    /// adds the items of `archive` (a `.keylet` export of the current vault) to it.
+    ///
+    /// The current vault's file is moved aside, never deleted, and stays encrypted under its own password
+    /// (`VaultLocation.previousVaultsDirectory`). A wrong password or an unreadable archive changes
+    /// nothing. If the join itself fails the old vault is put back, locked. Returns nil when the join
+    /// worked but the items could not be added: they are then only in the file that was moved aside.
+    public func replaceByJoining(
+        _ request: JoinRequest, welcome: Data, password: String, export: Data,
+        archive: URL, archivePassword: String
+    ) throws -> ImportResult? {
+        guard let current = vault, current.isUnlocked() else { throw VaultError.locked }
+        let items: ImportPreview
+        do {
+            guard try welcomeCheckPassword(welcome: welcome, password: password) else { throw VaultError.wrongPassword }
+            let id = try welcomeVaultId(welcome: welcome).map { String(format: "%02x", $0) }.joined()
+            guard try current.vaultId() != id else {
+                throw VaultError.pairing("This device already uses that vault.")
+            }
+            items = try readImport(path: archive.path, password: archivePassword)
+        } catch { throw VaultError(error) }
+
+        let moved: [(from: URL, to: URL)]
+        do {
+            try current.lock()
+            vault = nil
+            generation += 1
+            moved = try moveVaultAside()
+        } catch {
+            items.discard()
+            throw VaultError(error)
+        }
+        do {
+            try join(request, welcome: welcome, password: password, export: export)
+        } catch {
+            items.discard()
+            vault = nil
+            let fm = FileManager.default
+            for name in Self.databaseFiles(url) { try? fm.removeItem(at: name) }
+            for file in moved { try? fm.moveItem(at: file.to, to: file.from) }
+            throw error
+        }
+        return try? commitImport(items)
+    }
+
+    private static func databaseFiles(_ url: URL) -> [URL] {
+        ["", "-wal", "-shm"].map { URL(filePath: url.path + $0) }
+    }
+
+    /// Moves the vault file with its WAL and SHM files into a new folder. All of them or none.
+    private func moveVaultAside() throws -> [(from: URL, to: URL)] {
+        let fm = FileManager.default
+        let folder = VaultLocation.previousVaultsDirectory(in: url.deletingLastPathComponent())
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+        var moved: [(from: URL, to: URL)] = []
+        do {
+            try VaultLocation.prepareDirectory(folder)
+            for file in Self.databaseFiles(url) where fm.fileExists(atPath: file.path) {
+                let target = folder.appending(path: file.lastPathComponent)
+                try fm.moveItem(at: file, to: target)
+                moved.append((file, target))
+            }
+            return moved
+        } catch {
+            for file in moved { try? fm.moveItem(at: file.to, to: file.from) }
+            throw VaultError.storage("The vault on this device could not be moved aside.")
+        }
+    }
+
     // MARK: Recovery Kit
 
     /// Whether this vault has a Recovery Kit. Works while locked.

@@ -13,7 +13,7 @@ enum JoinDeviceCopy {
     static let confirmNote = "Only continue if they match exactly. If they don't, someone else may have your code."
     static let waitingTitle = "Waiting for your other device…"
     static let waitingNote = "Enter your master password there to send the vault."
-    static let passwordIntro = "Enter the master password of your vault."
+    static let passwordIntro = "Enter the master password you use on your other device."
     static let joiningTitle = "Opening your vault…"
 
     /// "A macOS device" / "Your other device".

@@ -216,6 +216,8 @@ public final class AppModel {
     public let service: VaultService
     /// Joining another device's vault: this device's keys while the pairing runs (see `JoinDeviceModel`).
     @ObservationIgnored var joinRequest: JoinRequest?
+    /// What moving to another device's vault did, in a sentence to show once.
+    public var vaultMoveMessage: String?
     #if os(macOS)
     /// Website icons for lists, details and the Pocket (encrypted per-domain cache; see `SiteIconService`).
     public let siteIcons: SiteIconLoader
@@ -1042,6 +1044,21 @@ public final class AppModel {
         hasRecovery = await service.hasRecovery
         authenticatedAt = monotonic()
         await enterUnlocked()
+    }
+
+    /// The vault on this device was replaced by another device's: drop everything held for the old one and
+    /// open the new one with the password just typed.
+    func reopenAfterReplacing(password: String) async {
+        lock()
+        await pendingLock?.value
+        devicesLastSeen = [:]
+        await unlock(password: password)
+    }
+
+    /// The old vault could not be replaced and is back, locked.
+    func lockAfterFailedReplace(_ message: String) {
+        lock()
+        errorMessage = message
     }
 
     // MARK: Quick unlock (macOS, ADR 0005)

@@ -6,7 +6,7 @@ enum DeviceCopy {
     static let unnamed = "Unnamed device"
     static let removedConfirmation = "Removed. Your other devices get the change when they next sync."
     static let addDeviceTitle = "Add a device"
-    static let addDeviceBody = "A new phone or computer joins over your home or office network with a six-word code. This device can't start that pairing yet, so for now add this vault from a device that can, and it will appear here when it syncs."
+    static let addDeviceBody = "A new phone or computer joins over your home or office network with a six-word code. This device can't start that pairing yet. To use one vault on this device and your computer, go back and choose “Use another device's vault”."
     static let addDeviceSteps = [
         "Open Keylet on the new device and choose to join an existing vault.",
         "Keep both devices on the same network.",
@@ -123,6 +123,7 @@ struct DevicesView: View {
     @State private var selecting = false
     @State private var selected: Set<Data> = []
     @State private var wiping: WipeRequest?
+    @State private var movingVault = false
 
     private var thisDevice: DeviceSummary? { model.devices.first(where: \.isThisDevice) }
     private var others: [DeviceSummary] { model.devices.filter { !$0.isThisDevice && $0.status == .active } }
@@ -143,6 +144,9 @@ struct DevicesView: View {
             }
             .sheet(isPresented: Binding(get: { model.addDeviceRequested }, set: { if !$0 { model.endAddDevice() } })) {
                 AddDeviceStep(done: model.endAddDevice)
+            }
+            .sheet(isPresented: $movingVault) {
+                ReplaceVaultSheet(model: model) { movingVault = false }
             }
             #endif
     }
@@ -340,6 +344,12 @@ struct DevicesView: View {
                 .buttonStyle(KeyletButtonStyle())
                 .disabled(!model.canEdit)
                 .accessibilityIdentifier("devices.add")
+            #if os(iOS)
+            Button { movingVault = true } label: { Label(ReplaceVaultCopy.entry, systemImage: "arrow.triangle.merge") }
+                .buttonStyle(KeyletButtonStyle())
+                .disabled(!model.canEdit)
+                .accessibilityIdentifier("devices.useOther")
+            #endif
             if !model.canEdit {
                 Text(DeviceCopy.readOnlyNote)
                     .keyletType(KeyletTokens.Typography.body).foregroundStyle(KeyletInk2())

@@ -14,6 +14,11 @@ public enum VaultLocation {
         return dir.appending(path: "vault.keyletdb", directoryHint: .notDirectory)
     }
 
+    /// Where a vault goes when this device joins another one in its place. Each is still encrypted.
+    public static func previousVaultsDirectory(in directory: URL) -> URL {
+        directory.appending(path: "previous-vaults", directoryHint: .isDirectory)
+    }
+
     /// Creates the parent directory of `url` if needed and applies file protection.
     public static func prepareDirectory(_ dir: URL) throws {
         try FileManager.default.createDirectory(

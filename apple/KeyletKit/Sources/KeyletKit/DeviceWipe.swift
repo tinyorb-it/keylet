@@ -11,6 +11,7 @@ import Synchronization
 ///   key's handle (`dataRepresentation`, no Keychain item), so deleting the blob deletes the key
 ///   that opens the wrap,
 /// - the favicon cache (`site-icons/` next to the vault),
+/// - vaults this device used before it joined this one (`previous-vaults/`),
 /// - any files the app registers with `addFiles` (the extension's `ext-paired.json` and
 ///   `ext-key.bin`).
 ///
@@ -61,6 +62,7 @@ public final class LocalWipeExecutor: WipeExecutor, Sendable {
         for url in QuickUnlockStore(directory: directory).files(vaultID: vaultId) { remove(url) }
         #endif
         remove(Self.siteIconDirectory(in: directory))
+        remove(VaultLocation.previousVaultsDirectory(in: directory))
         for url in extra.withLock({ $0 }) { remove(url) }
         if !failed.isEmpty {
             throw KeyletError.Io(message: "couldn't delete " + failed.joined(separator: ", "))

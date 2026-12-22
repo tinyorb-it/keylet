@@ -4,7 +4,7 @@ import KeyletKit
 /// The words for adding a device, kept pure so they can be tested.
 enum AddDeviceCopy {
     static let startingTitle = "Opening your network…"
-    static let codeIntro = "On the new device, open Keylet, choose to join an existing vault, and type these six words."
+    static let codeIntro = "On the new device, open Keylet and tap “I already use Keylet on another device”, then type these six words. If it already has a vault, open its Devices tab and tap “Use another device's vault”."
     static let codeNote = "Keep both devices on the same network. The code works once and stops working in a few minutes."
     static let confirmIntro = "Does the new device show the same four pictures?"
     static let confirmNote = "Only continue if they match exactly. If they don't, someone else may have your code."

@@ -365,6 +365,8 @@ keylet/
 
 ## 10. Roadmap
 
+> **Current build order (2026-12-22):** [docs/plans/2027-roadmap.md](docs/plans/2027-roadmap.md). The phases below stay as the full scope and history.
+
 Each step lists its tier (per `lean-run`: **haiku** = scout/read, **sonnet** = build/check, **opus** = design/security calls) and a done-check. Rough estimates assume one developer working with AI help.
 
 ### Phase 0 — Foundations (≈ 2 weeks)

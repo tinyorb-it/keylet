@@ -1,4 +1,5 @@
-//! Adding a device over the home network with the six-word code (CRYPTO §8.7, ADR 0003 §9).
+//! Adding a device over the home network with a QR code or the six-word code (CRYPTO §8.2, §8.7,
+//! ADR 0003 §9).
 //!
 //! This is the transport the desktop app already runs (`web/desktop/src-tauri/src/pair.rs`),
 //! exposed to Swift and Kotlin as one polled session object. Nothing about the handshake, the
@@ -9,6 +10,12 @@
 //! **joiner** (a new device) types it. The sponsor is the CPace *displayer*, the joiner the
 //! *scanner*.
 //!
+//! - **Codes:** the sponsor offers a QR (`QrPayload`, its 16-byte secret is the CPace password) and
+//!   the six words at once. The first PAKE message does not say which one the joiner used, so each
+//!   offer has its own TCP listener and its own name in discovery; the wire format is the same for
+//!   both. The QR is replaced every [`QR_ROTATE`] and each one is refused [`QR_LIFE`] after it was
+//!   made, so a code on screen always has a minute left. The first PAKE message on **any** offer
+//!   ends them all: one attempt per session.
 //! - **Discovery:** the joiner sends a UDP probe naming `lan_instance_name(code)` (it leaks only
 //!   the first word, ADR 0003 §9) to the broadcast address; the sponsor answers with its TCP port.
 //!   Pairing v2 (ADR 0013 §4.1) probes with `KEYLETPAIR2` and also `KEYLETPAIR1`; a sponsor answers
@@ -39,7 +46,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
-use keylet_pair::code::{WordCode, lan_instance_name};
+use keylet_pair::code::{
+    CodeError, QR_PREFIX, QrPayload, WordCode, lan_instance_name, lan_instance_name_qr,
+};
 use keylet_pair::{Handshake, HelloFields, PairError, State};
 use keylet_vault::DeviceKeys;
 use keylet_vault::keylet_sync::DeviceRecord;
@@ -64,6 +73,10 @@ const PRE_AUTH_MAX: usize = 8 * 1024;
 const BULK_MAX: usize = 257 * 1024 * 1024;
 /// How long the sponsor waits for a joiner, and the joiner for a sponsor.
 const WAIT: Duration = Duration::from_secs(5 * 60);
+/// A QR is accepted for this long after it was made (CRYPTO §8.2).
+const QR_LIFE: Duration = Duration::from_secs(120);
+/// A new QR replaces the one on screen after this long.
+const QR_ROTATE: Duration = Duration::from_secs(60);
 /// A silent peer ends the joiner's session after this.
 const IO_TIMEOUT: Duration = Duration::from_secs(10 * 60);
 /// The sponsor's reads and writes: a connection that stalls this long is dropped, and the
@@ -173,6 +186,8 @@ struct Inner {
     stream: Option<TcpStream>,
     peer: Option<String>,
     sas: Vec<String>,
+    /// Sponsor, while it waits: the text of the QR to show now.
+    qr: Option<Zeroizing<String>>,
     /// Sponsor: the verified joiner record.
     joiner_record: Option<Vec<u8>>,
     /// Joiner: the export (the Welcome is held by the handshake until the user confirms).
@@ -199,6 +214,7 @@ impl Session {
                 stream: None,
                 peer: None,
                 sas: Vec::new(),
+                qr: None,
                 joiner_record: None,
                 export: None,
                 welcome_in: false,
@@ -224,6 +240,9 @@ impl Session {
             }
             g.phase = phase;
             g.error = error;
+            if phase != PairPhase::Waiting {
+                g.qr = None;
+            }
             if phase == PairPhase::Failed {
                 g.hs.abort();
                 g.sas.clear();
@@ -355,8 +374,11 @@ impl Session {
 
 // ------------------------------------------------------------------ discovery
 
-/// Sponsor side: answers probes for this code with the TCP port, until `stop` is set.
-fn respond_to_probes(sock: UdpSocket, name: String, tcp_port: u16, stop: Arc<AtomicBool>) {
+/// The names a sponsor answers to, each with the TCP port of its offer.
+type Names = Arc<Mutex<Vec<(String, u16)>>>;
+
+/// Sponsor side: answers probes for one of `names` with its TCP port, until `stop` is set.
+fn respond_to_probes(sock: UdpSocket, names: Names, stop: Arc<AtomicBool>) {
     let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
     let mut buf = [0u8; 128];
     let mut last_answer: HashMap<(IpAddr, bool), Instant> = HashMap::new();
@@ -365,7 +387,11 @@ fn respond_to_probes(sock: UdpSocket, name: String, tcp_port: u16, stop: Arc<Ato
             continue;
         };
         // Each probe is answered in its own version's format.
-        for magic in [MAGIC_V2, MAGIC_V1] {
+        let offers = names.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        for (magic, (name, tcp_port)) in [MAGIC_V2, MAGIC_V1]
+            .into_iter()
+            .flat_map(|m| offers.iter().map(move |o| (m, o)))
+        {
             let want = [magic, name.as_bytes()].concat();
             if buf[..n] != want[..] {
                 continue;
@@ -476,42 +502,128 @@ struct SponsorConfig {
     platform: String,
     /// UDP port for discovery (`0` = any, for tests).
     discovery_port: u16,
+    /// [`QR_ROTATE`] and [`QR_LIFE`]; tests shorten them.
+    qr_rotate: Duration,
+    qr_life: Duration,
 }
 
-/// Starts the sponsor: listens and pairs with the first device that knows `code`.
+/// One secret a joiner may use, with the listener that serves only that secret.
+struct Offer {
+    prs: Zeroizing<Vec<u8>>,
+    name: String,
+    listener: TcpListener,
+    port: u16,
+    /// When a QR stops being accepted. The six words last as long as the session.
+    expires: Option<Instant>,
+}
+
+impl Offer {
+    fn new(prs: &[u8], name: String, expires: Option<Instant>) -> Option<Self> {
+        let listener = TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).ok()?;
+        listener.set_nonblocking(true).ok()?;
+        let port = listener.local_addr().ok()?.port();
+        Some(Self {
+            prs: Zeroizing::new(prs.to_vec()),
+            name,
+            listener,
+            port,
+            expires,
+        })
+    }
+
+    /// A fresh QR: the text to show, and the offer behind it.
+    fn qr(life: Duration) -> Option<(Zeroizing<String>, Self)> {
+        let qr = QrPayload::generate(true, true).ok()?;
+        let name = lan_instance_name_qr(&qr.secret);
+        let offer = Self::new(&qr.secret, name, Some(Instant::now() + life))?;
+        Some((qr.encode(), offer))
+    }
+
+    fn expired(&self) -> bool {
+        self.expires.is_some_and(|t| Instant::now() >= t)
+    }
+}
+
+/// Everything a sponsor currently accepts: the words, the QR on screen and the one before it.
+struct Offers {
+    list: Vec<Offer>,
+    names: Names,
+    rotate: Duration,
+    life: Duration,
+    next_qr: Instant,
+}
+
+impl Offers {
+    /// Drops expired QRs (closing their listeners) and puts a new one on screen when it is due.
+    fn refresh(&mut self, s: &Session) {
+        let before = self.list.len();
+        self.list.retain(|o| !o.expired());
+        let mut changed = self.list.len() != before;
+        if Instant::now() >= self.next_qr {
+            let fresh = Offer::qr(self.life);
+            // If one cannot be made, show none rather than one that is about to expire; the
+            // words still work, and the next interval tries again.
+            self.next_qr = Instant::now() + self.rotate;
+            let text = fresh.map(|(text, offer)| {
+                self.list.push(offer);
+                text
+            });
+            {
+                let mut g = s.lock();
+                // Not after a cancel that landed since the caller looked.
+                if g.phase == PairPhase::Waiting {
+                    g.qr = text;
+                }
+            }
+            changed = true;
+        }
+        if changed {
+            *self.names.lock().unwrap_or_else(|e| e.into_inner()) =
+                self.list.iter().map(|o| (o.name.clone(), o.port)).collect();
+        }
+    }
+}
+
+/// Makes a fresh displayer-side handshake for one offer's secret.
+type MakeHandshake = dyn Fn(&[u8]) -> Option<Handshake>;
+
+/// Starts the sponsor: listens and pairs with the first device that knows `code` or the QR.
 /// Returns the session and the UDP port in use.
 fn start_sponsor(cfg: SponsorConfig, code: &WordCode) -> Result<(Arc<Session>, u16), PairFailure> {
     // Every connection gets a fresh handshake, so one that fails early leaves nothing behind.
-    let prs = Zeroizing::new(code.prs().to_vec());
     let (blob, device_id, platform) = (cfg.keys.clone(), cfg.device_id, cfg.platform.clone());
-    let make_hs = move || -> Option<Handshake> {
+    let make_hs = move |prs: &[u8]| -> Option<Handshake> {
         let keys = keys_from_blob(&blob)?;
         let fields = HelloFields::from_keys(&keys, device_id, &platform);
-        Some(Handshake::displayer(&prs, true, &keys, fields))
+        Some(Handshake::displayer(prs, true, &keys, fields))
     };
-    let hs = make_hs().ok_or(PairFailure::Failed)?;
-    let listener =
-        TcpListener::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|_| PairFailure::Failed)?;
-    listener
-        .set_nonblocking(true)
-        .map_err(|_| PairFailure::Failed)?;
-    let tcp_port = listener
-        .local_addr()
-        .map_err(|_| PairFailure::Failed)?
-        .port();
+    let words = Offer::new(code.prs(), lan_instance_name(code), None).ok_or(PairFailure::Failed)?;
     let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, cfg.discovery_port))
         .map_err(|_| PairFailure::Failed)?;
     let udp_port = udp.local_addr().map_err(|_| PairFailure::Failed)?.port();
-    let session = Session::new(PairRole::Sponsor, hs);
+    let session = Session::new(
+        PairRole::Sponsor,
+        make_hs(code.prs()).ok_or(PairFailure::Failed)?,
+    );
+    let names = Names::default();
+    let mut offers = Offers {
+        list: vec![words],
+        names: Arc::clone(&names),
+        rotate: cfg.qr_rotate,
+        life: cfg.qr_life,
+        next_qr: Instant::now(),
+    };
+    // Here and not in the thread, so the QR is there as soon as this returns.
+    offers.refresh(&session);
 
     let stop = Arc::new(AtomicBool::new(false));
     {
-        let (name, stop) = (lan_instance_name(code), Arc::clone(&stop));
-        std::thread::spawn(move || respond_to_probes(udp, name, tcp_port, stop));
+        let stop = Arc::clone(&stop);
+        std::thread::spawn(move || respond_to_probes(udp, names, stop));
     }
     let s = Arc::clone(&session);
     std::thread::spawn(move || {
-        let result = sponsor_thread(&s, &listener, &make_hs);
+        let result = sponsor_thread(&s, offers, &make_hs);
         stop.store(true, Ordering::SeqCst);
         if let Err(e) = result {
             s.fail(&e);
@@ -526,7 +638,8 @@ fn start_sponsor(cfg: SponsorConfig, code: &WordCode) -> Result<(Arc<Session>, u
 fn first_contact(
     s: &Arc<Session>,
     mut stream: TcpStream,
-    make_hs: &dyn Fn() -> Option<Handshake>,
+    prs: &[u8],
+    make_hs: &MakeHandshake,
 ) -> Option<TcpStream> {
     stream.set_nonblocking(false).ok()?;
     stream.set_read_timeout(Some(SPONSOR_IO_TIMEOUT)).ok()?;
@@ -534,7 +647,7 @@ fn first_contact(
     // So Cancel can close it while we wait.
     s.lock().stream = stream.try_clone().ok();
     let frame = read_frame(&mut stream, PRE_AUTH_MAX).ok()?;
-    let mut hs = make_hs()?;
+    let mut hs = make_hs(prs)?;
     let out = hs.handle(&frame).ok()?;
     for f in out {
         write_frame(&mut stream, &f).ok()?;
@@ -545,28 +658,41 @@ fn first_contact(
 
 fn sponsor_thread(
     s: &Arc<Session>,
-    listener: &TcpListener,
-    make_hs: &dyn Fn() -> Option<Handshake>,
+    mut offers: Offers,
+    make_hs: &MakeHandshake,
 ) -> Result<(), PairFailure> {
     let deadline = Instant::now() + WAIT;
-    let mut stream = loop {
+    let mut stream = 'wait: loop {
         if s.cancelled.load(Ordering::SeqCst) {
             return Err(PairFailure::Cancelled);
         }
         if Instant::now() > deadline {
             return Err(PairFailure::Timeout);
         }
-        match listener.accept() {
-            Ok((st, _)) => {
-                if let Some(st) = first_contact(s, st, make_hs) {
-                    break st;
-                }
-                s.lock().stream = None;
-            }
+        offers.refresh(s);
+        let mut idle = true;
+        for offer in &offers.list {
             // Nothing waiting, or a connection that died before we took it: keep listening.
-            Err(_) => std::thread::sleep(Duration::from_millis(100)),
+            let Ok((st, _)) = offer.listener.accept() else {
+                continue;
+            };
+            // A slow connection on another offer may have outlasted this one.
+            if offer.expired() {
+                continue;
+            }
+            idle = false;
+            if let Some(st) = first_contact(s, st, &offer.prs, make_hs) {
+                break 'wait st;
+            }
+            s.lock().stream = None;
+        }
+        if idle {
+            std::thread::sleep(Duration::from_millis(100));
         }
     };
+    // One attempt: from here nothing else is accepted, with either code.
+    drop(offers);
+    s.lock().qr = None;
     s.run_handshake(&mut stream, None)?;
 
     // The joiner's record (sealed to us, kind 0x17), checked against the signed Hello the emoji
@@ -594,12 +720,50 @@ fn sponsor_thread(
     Ok(())
 }
 
+/// What the joiner was given: the CPace password and the name to look for.
+struct JoinCode {
+    prs: Zeroizing<Vec<u8>>,
+    name: String,
+}
+
+impl JoinCode {
+    /// A scanned QR (`KEYLET1:…`) or six typed words. The error is a sentence for a person.
+    fn parse(text: &str) -> Result<Self, String> {
+        let text = text.trim();
+        if !text.starts_with(QR_PREFIX) {
+            let code = WordCode::parse(text)
+                .map_err(|_| "Check the six words and try again.".to_owned())?;
+            return Ok(Self {
+                prs: Zeroizing::new(code.prs().to_vec()),
+                name: lan_instance_name(&code),
+            });
+        }
+        let qr = QrPayload::decode(text).map_err(|e| match e {
+            CodeError::PeerOutdated => PairFailure::PeerOutdated.to_string(),
+            CodeError::UnknownFlags => PairFailure::PeerNewer.to_string(),
+            _ => "That code didn't scan properly. Try again.".to_owned(),
+        })?;
+        // The displayer must be the device that has the vault, and reachable over the network.
+        if !qr.displayer_is_sponsor() || !qr.lan_fallback() {
+            return Err(
+                "That code isn't for adding a device. Scan the one under Add device on \
+                        your other device."
+                    .to_owned(),
+            );
+        }
+        Ok(Self {
+            prs: Zeroizing::new(qr.secret.to_vec()),
+            name: lan_instance_name_qr(&qr.secret),
+        })
+    }
+}
+
 /// Starts the joiner: finds the sponsor for `code`, runs the handshake and shows the emoji.
 fn start_joiner(
     keys: &[u8],
     record: Vec<u8>,
     platform: &str,
-    code: &WordCode,
+    code: JoinCode,
     targets: Vec<SocketAddr>,
 ) -> Result<Arc<Session>, PairFailure> {
     let dk = keys_from_blob(keys).ok_or(PairFailure::Failed)?;
@@ -608,9 +772,9 @@ fn start_joiner(
         .device_id;
     let fields = HelloFields::from_keys(&dk, device_id, platform);
     let (hs, msg1) =
-        Handshake::scanner(code.prs(), false, &dk, fields).map_err(|_| PairFailure::Failed)?;
+        Handshake::scanner(&code.prs, false, &dk, fields).map_err(|_| PairFailure::Failed)?;
     let session = Session::new(PairRole::Joiner, hs);
-    let (s, name) = (Arc::clone(&session), lan_instance_name(code));
+    let (s, name) = (Arc::clone(&session), code.name);
     std::thread::spawn(move || {
         if let Err(e) = joiner_thread(&s, &name, &targets, msg1, &record) {
             s.fail(&e);
@@ -690,6 +854,13 @@ impl PairSession {
         self.code.clone()
     }
 
+    /// Sponsor, while it waits: the text to draw as a QR now. It changes about once a minute, so
+    /// ask again with every `status()`. `None` for a joiner, once a device has made contact, and
+    /// if no QR could be made (the words still work then).
+    pub fn qr(&self) -> Option<String> {
+        self.session.lock().qr.as_ref().map(|q| q.to_string())
+    }
+
     pub fn role(&self) -> PairRole {
         self.session.role
     }
@@ -735,7 +906,7 @@ impl PairSession {
     }
 }
 
-/// Sponsor: shows a new six-word code (`code()` on the result) and waits for the new device on
+/// Sponsor: offers a QR and a six-word code (`qr()` and `code()` on the result) and waits for the new device on
 /// this network. `device_keys` are this device's keys (the 96-byte blob the vault was unlocked
 /// with); `platform` is the label the other device shows ("macOS"). The vault must be unlocked
 /// and able to edit.
@@ -780,6 +951,8 @@ fn start_sponsor_on(
         device_id,
         platform,
         discovery_port,
+        qr_rotate: QR_ROTATE,
+        qr_life: QR_LIFE,
     };
     let (session, port) = start_sponsor(cfg, &code).map_err(|_| KeyletError::InvalidInput {
         message: "Couldn't open this network for pairing. Is another pairing already open?".into(),
@@ -793,7 +966,8 @@ fn start_sponsor_on(
     ))
 }
 
-/// Joiner (a device with no vault yet): looks for the sponsor that shows `code`. `device_keys`
+/// Joiner (a device with no vault yet): looks for the sponsor that shows `code`, which is either
+/// the text of its QR (`KEYLET1:…`) or its six words. `device_keys`
 /// and `joiner_record` are the pair `joiner_record(...)` was made from; `platform` is the
 /// label the sponsor shows ("macOS").
 #[uniffi::export]
@@ -836,10 +1010,9 @@ fn start_joiner_on(
     targets: Vec<SocketAddr>,
 ) -> Result<Arc<PairSession>, KeyletError> {
     let keys = Zeroizing::new(device_keys);
-    let code = WordCode::parse(&code).map_err(|_| KeyletError::InvalidInput {
-        message: "Check the six words and try again.".into(),
-    })?;
-    let session = start_joiner(&keys, joiner_record, &platform, &code, targets).map_err(|_| {
+    let given = Zeroizing::new(code);
+    let code = JoinCode::parse(&given).map_err(|message| KeyletError::InvalidInput { message })?;
+    let session = start_joiner(&keys, joiner_record, &platform, code, targets).map_err(|_| {
         KeyletError::InvalidInput {
             message: "malformed device keys or record".into(),
         }
@@ -1070,6 +1243,139 @@ mod tests {
         assert!(sponsor.joiner_record().is_none());
     }
 
+    /// A sponsor with its own QR timing, below the vault (the pictures are as far as it goes).
+    fn quick_sponsor(rotate: Duration, life: Duration) -> (PairSession, u16) {
+        let code = WordCode::generate().unwrap();
+        let cfg = SponsorConfig {
+            keys: Zeroizing::new(generate_device_keys().unwrap()),
+            device_id: [9; 16],
+            platform: "macOS".into(),
+            discovery_port: 0,
+            qr_rotate: rotate,
+            qr_life: life,
+        };
+        let (session, port) = start_sponsor(cfg, &code).unwrap();
+        let code = Some(code.as_str().to_owned());
+        (PairSession { session, code }, port)
+    }
+
+    fn join(code: String, port: u16) -> Result<Arc<PairSession>, KeyletError> {
+        let j = joiner();
+        start_joiner_on(code, j.keys, j.record, "iOS".into(), loopback(port))
+    }
+
+    #[test]
+    fn a_scanned_qr_pairs_and_its_code_goes_away() {
+        let a = sponsor_vault();
+        let (sponsor, port) =
+            start_sponsor_on(&a.vault, a.keys.clone(), "macOS".into(), 0).unwrap();
+        let qr = sponsor.qr().expect("a QR is there from the start");
+        assert!(qr.starts_with("KEYLET1:"));
+        assert_eq!(qr.len(), 39);
+        let joining = join(qr, port).unwrap();
+        assert!(joining.qr().is_none());
+        let (s, j) = (
+            wait_for(&sponsor, PairPhase::Confirm),
+            wait_for(&joining, PairPhase::Confirm),
+        );
+        assert_eq!(s.sas.len(), 4, "{s:?} {j:?}");
+        assert_eq!(s.sas, j.sas);
+        assert!(sponsor.qr().is_none(), "used up");
+        let bundle = a
+            .vault
+            .sponsor(PASSWORD.into(), sponsor.joiner_record().unwrap())
+            .unwrap();
+        sponsor.deliver(bundle).unwrap();
+        let got = joining.take_artifacts(20_000).unwrap();
+        assert!(welcome_check_password(got.welcome, PASSWORD.into()).unwrap());
+    }
+
+    #[test]
+    fn the_qr_rotates_and_the_one_before_still_pairs() {
+        let (sponsor, port) = quick_sponsor(Duration::from_secs(2), Duration::from_secs(60));
+        let first = sponsor.qr().unwrap();
+        let end = Instant::now() + Duration::from_secs(10);
+        while sponsor.qr().as_ref() == Some(&first) {
+            assert!(Instant::now() < end, "never rotated");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        let joining = join(first, port).unwrap();
+        assert_eq!(
+            wait_for(&joining, PairPhase::Confirm).phase,
+            PairPhase::Confirm
+        );
+        assert_eq!(
+            wait_for(&sponsor, PairPhase::Confirm).phase,
+            PairPhase::Confirm
+        );
+    }
+
+    #[test]
+    fn an_expired_qr_reaches_nothing_and_costs_no_attempt() {
+        let (sponsor, port) = quick_sponsor(Duration::from_secs(3600), Duration::from_millis(300));
+        let old = sponsor.qr().unwrap();
+        std::thread::sleep(Duration::from_millis(900));
+        let late = join(old, port).unwrap();
+        std::thread::sleep(Duration::from_millis(2500));
+        assert_eq!(late.status().phase, PairPhase::Waiting);
+        assert_eq!(sponsor.status().phase, PairPhase::Waiting);
+        late.cancel();
+        // The words are untouched by the QR's end.
+        let joining = join(sponsor.code().unwrap(), port).unwrap();
+        assert_eq!(
+            wait_for(&joining, PairPhase::Confirm).phase,
+            PairPhase::Confirm
+        );
+    }
+
+    #[test]
+    fn a_failed_guess_at_the_words_also_ends_the_qr() {
+        let (sponsor, port) = quick_sponsor(QR_ROTATE, QR_LIFE);
+        let qr = sponsor.qr().unwrap();
+        let real = sponsor.code().unwrap();
+        let (head, last) = real.rsplit_once(' ').unwrap();
+        let wrong = if last == "acid" { "acorn" } else { "acid" };
+        let guess = join(format!("{head} {wrong}"), port).unwrap();
+        assert_eq!(wait_for(&guess, PairPhase::Failed).phase, PairPhase::Failed);
+        assert_eq!(
+            wait_for(&sponsor, PairPhase::Failed).phase,
+            PairPhase::Failed
+        );
+        assert!(sponsor.qr().is_none());
+        let late = join(qr, port).unwrap();
+        std::thread::sleep(Duration::from_millis(1500));
+        assert_eq!(late.status().phase, PairPhase::Waiting);
+    }
+
+    #[test]
+    fn cancel_takes_the_qr_away() {
+        let (sponsor, _) = quick_sponsor(Duration::from_millis(50), QR_LIFE);
+        assert!(sponsor.qr().is_some());
+        sponsor.cancel();
+        std::thread::sleep(Duration::from_millis(400));
+        assert!(sponsor.qr().is_none());
+    }
+
+    #[test]
+    fn qr_codes_for_something_else_are_refused_with_a_reason() {
+        let text = |sponsor, lan| QrPayload::new([3; 16], sponsor, lan).encode().to_string();
+        let message = |code: String| match join(code, 1) {
+            Err(KeyletError::InvalidInput { message }) => message,
+            other => panic!("{:?}", other.map(|_| ())),
+        };
+        for wrong in [text(false, true), text(true, false)] {
+            assert!(message(wrong).contains("Add device"));
+        }
+        let mut old = QrPayload::new([3; 16], true, true);
+        old.flags &= !keylet_pair::code::FLAG_PAIRING_V2;
+        assert!(message(old.encode().to_string()).contains("Update Keylet on the other device"));
+        let mut new = QrPayload::new([3; 16], true, true);
+        new.flags |= 0x80;
+        assert!(message(new.encode().to_string()).contains("Update Keylet on this device"));
+        assert!(message("KEYLET1:NOPE".into()).contains("didn't scan"));
+        assert!(message("https://example.com".into()).contains("six words"));
+    }
+
     #[test]
     fn cancel_ends_the_session_and_blocks_delivery() {
         let a = sponsor_vault();
@@ -1272,7 +1578,8 @@ mod tests {
             let port = sock.local_addr().unwrap().port();
             let stop = Arc::new(AtomicBool::new(false));
             let s2 = Arc::clone(&stop);
-            let h = std::thread::spawn(move || respond_to_probes(sock, "kl-test".into(), 4242, s2));
+            let names = Arc::new(Mutex::new(vec![("kl-test".to_owned(), 4242)]));
+            let h = std::thread::spawn(move || respond_to_probes(sock, names, s2));
             let found = find_sponsor(
                 "kl-test",
                 &[SocketAddr::new(addr, port)],

@@ -277,6 +277,14 @@ pub fn lan_instance_name(code: &WordCode) -> String {
     out.iter().map(|x| format!("{x:02x}")).collect()
 }
 
+/// LAN name for a scanned QR: hex of `HKDF-SHA256(ikm = secret, salt = none,
+/// info = "keylet/v1/pair/lan-qr", 8)`. The secret has 128 bits, so the name leaks nothing usable.
+pub fn lan_instance_name_qr(secret: &[u8; SECRET_LEN]) -> String {
+    let mut out = [0u8; 8];
+    let _ = Hkdf::<Sha256>::new(None, secret).expand(b"keylet/v1/pair/lan-qr", &mut out);
+    out.iter().map(|x| format!("{x:02x}")).collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -426,5 +434,22 @@ mod tests {
         assert_eq!(n.len(), 16);
         assert_eq!(n, lan_instance_name(&b));
         assert_ne!(n, lan_instance_name(&c));
+    }
+
+    #[test]
+    fn qr_lan_name_depends_on_the_whole_secret() {
+        let a = [7u8; SECRET_LEN];
+        let mut b = a;
+        b[SECRET_LEN - 1] ^= 1;
+        let n = lan_instance_name_qr(&a);
+        assert_eq!(n.len(), 16);
+        assert_eq!(n, lan_instance_name_qr(&a));
+        assert_ne!(n, lan_instance_name_qr(&b));
+        // Not the same derivation as the words' name.
+        let mut words = [0u8; 8];
+        Hkdf::<Sha256>::new(None, &a)
+            .expand(b"keylet/v1/pair/lan", &mut words)
+            .unwrap();
+        assert_ne!(n, words.map(|x| format!("{x:02x}")).concat());
     }
 }

@@ -427,6 +427,12 @@ mod tests {
         delete(d, VID).unwrap();
         assert!(load(d, VID, Slot::MlDsa).unwrap().is_none());
         assert!(load(d, VID, Slot::XWing).unwrap().is_none());
+        // Nothing left: fine, unless Linux has no Secret Service to ask (ADR 0013 3g, N7).
+        #[cfg(target_os = "linux")]
+        if !keyring::available() {
+            assert!(matches!(delete(d, VID), Err(Error::Platform(_))));
+            return;
+        }
         delete(d, VID).unwrap();
     }
 

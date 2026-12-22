@@ -106,7 +106,7 @@ func eventually(_ condition: () async -> Bool) async -> Bool {
             // An admitted peer gets an answer (unknown type: the core closes); a refused one is closed at once,
             // before anything is read. Tell them apart with a pairing request, which an admitted peer gets pair2 for.
             try ExtensionBridgeTests.writeFrame(fd, TestInitiator().pair1(name: "x"))
-            let reply = try ExtensionBridgeTests.readFrame(fd)
+            let reply = try await ExtensionBridgeTests.readFrame(fd)
             #expect((reply != nil) == admitted)
         }
         // The DEBUG fallback without a helper: admitted, marked unverified.

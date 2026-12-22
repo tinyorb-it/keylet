@@ -1175,22 +1175,22 @@ final class Client {
         let fd = try Self.connect(path)
         defer { close(fd) }
         try Self.writeFrame(fd, ini.pair1(name: "Yab"))
-        let p2 = try #require(try Self.readFrame(fd))
+        let p2 = try #require(try await Self.readFrame(fd))
         #expect((try JSONSerialization.jsonObject(with: p2) as? [String: Any])?["t"] as? String == "pair2")
-        let p3 = try #require(try Self.readFrame(fd))
+        let p3 = try #require(try await Self.readFrame(fd))
         #expect((try JSONSerialization.jsonObject(with: p3) as? [String: Any])?["ok"] as? Bool == true)
 
         // An oversize frame closes the connection.
         var header = Data([0, 1, 0, 1])  // 65 537 bytes
         header.withUnsafeBytes { _ = write(fd, $0.baseAddress, 4) }
         header.removeAll()
-        #expect(try Self.readFrame(fd) == nil)
+        #expect(try await Self.readFrame(fd) == nil)
 
         // Unknown message type closes too.
         let fd2 = try Self.connect(path)
         defer { close(fd2) }
         try Self.writeFrame(fd2, TestInitiator.json(["t": "nope"]))
-        #expect(try Self.readFrame(fd2) == nil)
+        #expect(try await Self.readFrame(fd2) == nil)
     }
 
     static func connect(_ path: String) throws -> Int32 {
@@ -1204,7 +1204,7 @@ final class Client {
             }
         }
         guard rc == 0 else { throw POSIXError(.ECONNREFUSED) }
-        var timeout = timeval(tv_sec: 5, tv_usec: 0)
+        var timeout = timeval(tv_sec: 30, tv_usec: 0)
         setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
         return fd
     }
@@ -1216,21 +1216,28 @@ final class Client {
         guard w == frame.count else { throw POSIXError(.EIO) }
     }
 
-    /// One frame, or nil when the peer closed (or timed out).
-    static func readFrame(_ fd: Int32) throws -> Data? {
-        func exact(_ n: Int) -> Data? {
+    /// One frame, or nil when the peer closed. A timeout throws, so silence never passes for a refusal. The read
+    /// blocks a Dispatch thread, not one of Swift concurrency's few: the server needs those to answer.
+    static func readFrame(_ fd: Int32) async throws -> Data? {
+        try await withCheckedThrowingContinuation { done in
+            DispatchQueue.global().async { done.resume(with: Result { try blockingReadFrame(fd) }) }
+        }
+    }
+
+    private static func blockingReadFrame(_ fd: Int32) throws -> Data? {
+        func exact(_ n: Int) throws -> Data? {
             var buf = Data(count: n)
             var off = 0
             while off < n {
                 let r = buf.withUnsafeMutableBytes { read(fd, $0.baseAddress! + off, n - off) }
+                if r < 0, errno == EAGAIN { throw POSIXError(.ETIMEDOUT) }
                 if r <= 0 { return nil }
                 off += r
             }
             return buf
         }
-        guard let h = exact(4) else { return nil }
-        let len = h.reduce(0) { $0 << 8 | Int($1) }
-        return exact(len)
+        guard let h = try exact(4) else { return nil }
+        return try exact(h.reduce(0) { $0 << 8 | Int($1) })
     }
     #endif
 }

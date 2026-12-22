@@ -6,6 +6,8 @@ import KeyletUI
 /// DEBUG-only: creates or unlocks a throwaway vault and fills it with obviously fake logins.
 enum DebugBootstrap {
     static let password = "correct horse battery staple"
+    /// The master password of the vault `--seed-previous-vault` keeps.
+    static let previousPassword = "old staple battery horse"
     /// The RFC 6238 test secret ("12345678901234567890" in base32).
     private static let rfcSecret = "GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ"
 
@@ -24,6 +26,7 @@ enum DebugBootstrap {
             await seedLogins(model: model, from: url)
         }
         await seedDevices(model: model, launch: launch)
+        await seedPreviousVault(model: model, launch: launch)
         await pair(model: model, launch: launch)
         if launch.showDevices, model.phase == .unlocked {
             model.devicesPageRequested = true
@@ -68,6 +71,29 @@ enum DebugBootstrap {
             print("DEBUG seeded demo devices")
         } catch {
             print("DEBUG --seed-demo-devices failed: \(String(reflecting: error))")
+        }
+    }
+
+    /// `--seed-previous-vault`: one kept vault beside the throwaway one (ADR 0014), holding one login.
+    /// Only with `--vault-path`, so it never touches the real vault's folder.
+    @MainActor
+    private static func seedPreviousVault(model: AppModel, launch: LaunchOptions) async {
+        guard launch.seedPreviousVault, let vault = launch.vaultURL, model.phase == .unlocked else { return }
+        guard await model.service.previousVaults().isEmpty else { return }
+        let directory = vault.deletingLastPathComponent()
+        let file = VaultLocation.previousVaultsDirectory(in: directory)
+            .appending(path: UUID().uuidString, directoryHint: .isDirectory)
+            .appending(path: "vault.keyletdb", directoryHint: .notDirectory)
+        do {
+            // The device keys go where the live vault's service looks for them after a restore.
+            let kept = try VaultService(url: file, deviceKeys: FileDeviceKeyStore(directory: directory))
+            _ = try await kept.create(password: previousPassword)
+            _ = try await kept.add(login("Old vault login", "old.example.com", user: "sam@example.com"))
+            await kept.lock()
+            await model.refreshPreviousVaults()
+            print("DEBUG seeded a previous vault")
+        } catch {
+            print("DEBUG --seed-previous-vault failed: \(String(reflecting: error))")
         }
     }
 

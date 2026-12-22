@@ -324,6 +324,64 @@ final class KeyletiOSUITests: XCTestCase {
         XCTAssertTrue(exists(app.secureTextFields["removeDevice.password"]), "remove sheet reopens")
         XCTAssertFalse(app.buttons["removeDevice.submit"].isEnabled, "typed password was cleared")
     }
+
+    // MARK: Restore a previous vault (ADR 0014)
+
+    private static let previousPassword = "old staple battery horse"
+
+    private func openRestoreSheet() {
+        let entry = app.buttons["devices.restorePrevious"]
+        // The list is lazy: the footer may not exist until it is scrolled near.
+        for _ in 0..<6 where !entry.exists || !entry.isHittable { app.swipeUp() }
+        XCTAssertTrue(exists(entry), "restore entry")
+        entry.tap()
+        XCTAssertTrue(exists(app.staticTexts["restoreVault.title"]), "restore sheet")
+    }
+
+    private func restore(with password: String) {
+        let field = app.secureTextFields["restoreVault.password"]
+        typeIntoSecure(field, password + "\n")
+    }
+
+    /// Without a kept vault there is nothing to restore, so Devices doesn't offer it.
+    func testRestoreIsHiddenWithoutAKeptVault() throws {
+        openDevices()
+        XCTAssertTrue(exists(app.buttons["devices.useOther"]), "footer")
+        XCTAssertFalse(app.buttons["devices.restorePrevious"].exists)
+    }
+
+    /// Wrong password, then the right one, then a lock and an unlock with the restored vault's password, then back.
+    func testRestorePreviousVaultAndSwitchBack() throws {
+        openDevices(extra: ["--seed-previous-vault"])
+        openRestoreSheet()
+        XCTAssertTrue(app.staticTexts["restoreVault.warning"].label.contains("can permanently erase both vaults"))
+        XCTAssertFalse(app.buttons["restoreVault.continue"].isEnabled, "needs a password")
+        restore(with: "not the password")
+        XCTAssertTrue(exists(app.staticTexts.matching(NSPredicate(format: "label CONTAINS 'unlock this vault'")).firstMatch, 30), "wrong password line")
+        XCTAssertTrue(app.staticTexts["restoreVault.title"].exists, "sheet stays open")
+
+        restore(with: Self.previousPassword)
+        let done = app.alerts["Previous vault restored"]
+        XCTAssertTrue(exists(done, 60), "done alert")
+        done.buttons.firstMatch.tap()
+        app.tabBars.buttons.element(boundBy: 0).tap()
+        let old = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Old vault login'")).firstMatch
+        XCTAssertTrue(exists(old, 30), "the restored vault's login")
+        XCTAssertFalse(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Acme Mail'")).firstMatch.exists, "nothing left from the other vault")
+
+        lockViaSettings()
+        unlock(with: Self.previousPassword)
+        XCTAssertTrue(exists(old, 60), "opens with its own password")
+
+        app.tabBars.buttons["Devices"].tap()
+        openRestoreSheet()
+        restore(with: Self.demoPassword)
+        XCTAssertTrue(exists(done, 60), "done alert, back")
+        done.buttons.firstMatch.tap()
+        app.tabBars.buttons.element(boundBy: 0).tap()
+        XCTAssertTrue(exists(app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS 'Acme Mail'")).firstMatch, 30), "the first vault's logins are back")
+        XCTAssertFalse(old.exists)
+    }
 }
 
 private extension XCUIElement {

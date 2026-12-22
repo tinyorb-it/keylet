@@ -28,7 +28,7 @@ public struct KeyletiOSRootView: View {
         .sensoryFeedback(.success, trigger: model.copyTick)
         .simultaneousGesture(DragGesture(minimumDistance: 0).onChanged { _ in model.noteActivity() })
         .alert(
-            ReplaceVaultCopy.doneTitle,
+            model.vaultMoveTitle ?? ReplaceVaultCopy.doneTitle,
             isPresented: Binding(
                 get: { model.vaultMoveMessage != nil && model.phase == .unlocked },
                 set: { if !$0 { model.vaultMoveMessage = nil } })

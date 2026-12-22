@@ -103,6 +103,7 @@ Built as amended: `device_wipe` (0x18), LockAll and `wiped` control messages in 
   - The Mac has no Keychain items yet: device keys are the `FileDeviceKeyStore` file.
   - Each quick-unlock blob holds the only handle of its Secure Enclave key (`dataRepresentation`, no Keychain item), so deleting the blob destroys the key (S1).
   - The executor also deletes `site-icons/`, `ext-paired.json` and `ext-key.bin`. Generator history and the wrap headers go with the database.
+  - **Amended 2026-12-23 (ADR 0014 §6):** it also deletes `previous-vaults/`, the vaults this device set aside when it joined another one or restored an older one, and the device keys and post-quantum seeds of each of them. A wipe order that is found while restoring one of those vaults erases only that vault.
   - There are no Agent Bridge records in the code yet (ADR 0009 is not built), so there is nothing to delete for them.
   - The executor test uses a throwaway folder. A Keychain test under a test service name was not needed.
 - **Q1/Q2 as §7.** No wipe while locked; the wipe runs at the next unlock or sync round once the executor is set. A remote lock leaves quick unlock on.

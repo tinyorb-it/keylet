@@ -1,5 +1,21 @@
 import Foundation
 
+/// A vault this device used before it joined another one (ADR 0014 §2). Still encrypted under its
+/// own password.
+public struct PreviousVault: Identifiable, Hashable, Sendable {
+    public let id: UUID
+    /// When it was set aside.
+    public let date: Date
+}
+
+/// The two points of a restore a test needs to make fail. The app never changes them.
+struct RestoreHooks: Sendable {
+    /// Swaps two files in one step; 0 on success.
+    var swap: @Sendable (String, String) -> Int32 = { renamex_np($0, $1, UInt32(RENAME_SWAP)) }
+    /// Runs after the swap, before the restored vault is opened.
+    var afterSwap: @Sendable () throws -> Void = {}
+}
+
 /// Owns the vault and exposes it to SwiftUI as async calls.
 ///
 /// This is an `actor` rather than a `@MainActor @Observable` model: every core call can block
@@ -20,6 +36,7 @@ public actor VaultService {
     /// Bumped whenever the vault is locked, unlocked, joined or created, so a sync round that
     /// awaited the network can tell the vault it started with is gone.
     private var generation = 0
+    private var restoreHooks = RestoreHooks()
 
     /// - Parameters:
     ///   - url: Vault file. Defaults to the platform's standard location.
@@ -68,7 +85,7 @@ public actor VaultService {
 
     /// The core vault handle for the Agent Bridge's broker (ADR 0009), which keeps its own records in it.
     /// Opens the vault file if needed, so the broker can answer `locked`; nil when there is no vault yet.
-    /// The handle changes only when a vault is created or joined.
+    /// The handle changes only when a vault is created, joined or restored.
     public func agentVault() -> KeyletVault? {
         guard vaultExists else { return nil }
         return try? vault ?? openVault()
@@ -233,24 +250,49 @@ public actor VaultService {
             }
             try VaultLocation.prepareDirectory(url.deletingLastPathComponent())
             let id = try welcomeVaultId(welcome: welcome).map { String(format: "%02x", $0) }.joined()
+            // This device may already hold keys for this vault: a kept copy of it from before a
+            // replace (ADR 0014 §5). Read them before anything changes, so a failed join can put
+            // them back and that copy stays editable.
+            let earlierKeys: Data?
+            let earlierSeeds: [(PqKeySlot, Data)]
+            do {
+                earlierKeys = try deviceKeys.load(vaultID: id)
+                let store = try request.pqKeys.store(vaultID: id)
+                earlierSeeds = try [PqKeySlot.mlDsaSeed, .xWingSeed].compactMap { slot in
+                    try store.load(slot: slot).map { (slot, $0) }
+                }
+            } catch {
+                throw VaultError.storage("the keys already on this device could not be read")
+            }
+            func putBackEarlierKeys() {
+                if let earlierKeys {
+                    try? deviceKeys.save(earlierKeys, vaultID: id)
+                } else {
+                    try? deviceKeys.delete(vaultID: id)
+                }
+                guard let store = try? request.pqKeys.store(vaultID: id) else { return }
+                // The store never overwrites.
+                try? store.deleteAll()
+                for (slot, seed) in earlierSeeds { try? store.store(slot: slot, secret: seed) }
+            }
             // Keys first, as in `create`: a crash never leaves a vault whose keys were not saved.
             do {
                 try deviceKeys.save(request.deviceKeys, vaultID: id)
             } catch {
+                putBackEarlierKeys()
                 throw VaultError.storage("device keys could not be saved")
             }
             // The seeds were made before the vault id was known: file them under it before the
             // join, as the keys above (ADR 0013 build note 3e-4), so a joined vault never has its
-            // seeds stranded under the pending name. No vault exists yet, so seeds already under
-            // this id are an earlier membership's leftovers.
+            // seeds stranded under the pending name. Seeds already under this id are an earlier
+            // membership's: the new ones take their place, and they come back if the join fails.
             let seeds: KeychainPqKeyStore
             do {
                 try request.pqKeys.delete(vaultID: id)
                 seeds = try request.pqKeys.adopt(request.pqStore, vaultID: id)
             } catch {
-                try? deviceKeys.delete(vaultID: id)
                 try? request.pqStore.deleteAll()
-                try? request.pqKeys.delete(vaultID: id)
+                putBackEarlierKeys()
                 throw VaultError.storage("post-quantum keys could not be saved")
             }
             do {
@@ -260,8 +302,8 @@ public actor VaultService {
                     deviceKeys: request.deviceKeys, export: export, keyStore: seeds)
                 vault = adopt(joined)
             } catch {
-                try? deviceKeys.delete(vaultID: id)
                 try? seeds.deleteAll()
+                putBackEarlierKeys()
                 throw error
             }
         } catch { throw VaultError(error) }
@@ -313,7 +355,7 @@ public actor VaultService {
     }
 
     private static func databaseFiles(_ url: URL) -> [URL] {
-        ["", "-wal", "-shm"].map { URL(filePath: url.path + $0) }
+        ["", "-wal", "-shm", "-journal"].map { URL(filePath: url.path + $0) }
     }
 
     /// Moves the vault file with its WAL and SHM files into a new folder. All of them or none.
@@ -335,6 +377,162 @@ public actor VaultService {
             throw VaultError.storage("The vault on this device could not be moved aside.")
         }
     }
+
+    // MARK: Earlier vaults (ADR 0014)
+
+    /// The vaults this device used before joining another, newest first.
+    public func previousVaults() -> [PreviousVault] {
+        let slots = (try? VaultLocation.keptVaults(in: url.deletingLastPathComponent())) ?? []
+        return slots.compactMap { slot -> PreviousVault? in
+            guard let id = UUID(uuidString: slot.folder.lastPathComponent) else { return nil }
+            let made = (try? FileManager.default.attributesOfItem(atPath: slot.folder.path))?[.creationDate] as? Date
+            return PreviousVault(id: id, date: made ?? .distantPast)
+        }
+        .sorted { $0.date > $1.date }
+    }
+
+    /// The vault id of a kept vault (by slot id), or nil if its file can't be read.
+    public func previousVaultID(_ id: UUID) -> String? {
+        guard let slot = (try? VaultLocation.keptVaults(in: url.deletingLastPathComponent()))?
+            .first(where: { UUID(uuidString: $0.folder.lastPathComponent) == id }) else { return nil }
+        return VaultLocation.vaultID(at: slot.file)
+    }
+
+    /// Puts the kept vault `id` back in use, unlocked with its own `password`, and keeps the current
+    /// one in its place. The current vault must be unlocked. Synchronous on purpose: nothing else
+    /// runs on this actor between the steps.
+    public func restorePrevious(_ id: UUID, password: String) throws {
+        guard vault?.isUnlocked() == true else { throw VaultError.locked }
+        let slot: (folder: URL, file: URL)
+        let currentID: String
+        do {
+            currentID = try vaultID()
+            guard let found = try VaultLocation.keptVaults(in: url.deletingLastPathComponent())
+                .first(where: { UUID(uuidString: $0.folder.lastPathComponent) == id })
+            else { throw VaultError.previousVaultNotFound }
+            slot = found
+        } catch { throw VaultError(error) }
+        let scoped = KeptVaultWipeExecutor(deviceKeys: deviceKeys, pqKeys: pqKeys, liveURL: url)
+
+        // 1. Prove the password and that the file opens, while nothing has moved.
+        let keptID = try checkKeptVault(slot, currentID: currentID, password: password, executor: scoped)
+
+        // 2. Both closed with their logs folded in, or nothing moves: a log left beside a path
+        // would be read into the other vault.
+        generation += 1
+        do {
+            try vault?.lock()
+            vault = nil
+            for file in [url, slot.file] { try Self.foldLog(file) }
+            for file in [url, slot.file] { Self.removeIdleSideFiles(file) }
+        } catch {
+            try? vault?.lock()
+            vault = nil
+            throw VaultError.restoreFailed
+        }
+
+        // 3. The two change places in one step: a crash leaves one vault or the other in use.
+        guard restoreHooks.swap(slot.file.path, url.path) == 0 else { throw VaultError.restoreFailed }
+        let fm = FileManager.default
+        let keptSince = (try? fm.attributesOfItem(atPath: slot.folder.path))?[.creationDate] as? Date
+        try? fm.setAttributes([.creationDate: Date()], ofItemAtPath: slot.folder.path)
+
+        // 4. Open the restored vault. The real executor only once it is open.
+        do {
+            try openRestored(keptID: keptID, password: password, executor: scoped)
+        } catch VaultError.previousVaultErased {
+            // Move the other vault back over what is left of the erased one.
+            for file in Self.databaseFiles(url) { try? fm.removeItem(at: file) }
+            // Only the database file: its side files went before the swap.
+            do {
+                try fm.moveItem(at: slot.file, to: url)
+            } catch {
+                throw VaultError.previousVaultErasedOtherKept
+            }
+            try? fm.removeItem(at: slot.folder)
+            throw VaultError.previousVaultErased
+        } catch {
+            try? Self.foldLog(url)
+            if Self.hasLog(url) { throw VaultError.restoreLeftInPlace }
+            Self.removeIdleSideFiles(url)
+            guard restoreHooks.swap(slot.file.path, url.path) == 0 else { throw VaultError.restoreLeftInPlace }
+            if let keptSince { try? fm.setAttributes([.creationDate: keptSince], ofItemAtPath: slot.folder.path) }
+            throw VaultError(error)
+        }
+    }
+
+    /// Step 1: unlocks the kept vault where it is, then locks it again. Returns its id.
+    private func checkKeptVault(
+        _ slot: (folder: URL, file: URL), currentID: String, password: String, executor: any WipeExecutor
+    ) throws -> String {
+        var opened: KeyletVault?
+        do {
+            let v = try KeyletVault.open(path: slot.file.path)
+            let id = try v.vaultId()
+            guard id != currentID else { throw VaultError.previousVaultInUse }
+            opened = v
+            try unlockKept(v, id: id, password: password, executor: executor)
+            try v.lock()
+            return id
+        } catch {
+            if opened?.isWiped() == true {
+                try? FileManager.default.removeItem(at: slot.folder)
+                throw VaultError.previousVaultErased
+            }
+            try? opened?.lock()
+            throw VaultError(error)
+        }
+    }
+
+    /// Unlocks a vault that was kept. No `try?`: without the executor a wipe order would be
+    /// ignored, so failing to attach it stops the restore.
+    private func unlockKept(_ v: KeyletVault, id: String, password: String, executor: any WipeExecutor) throws {
+        try v.setWipeExecutor(executor: executor)
+        try v.setKeyStore(keyStore: try pqKeys.store(vaultID: id))
+        try v.unlock(password: password, deviceKeys: try keys(for: v))
+        if v.isWiped() { throw VaultError.previousVaultErased }
+    }
+
+    /// Step 4. Any failure leaves the restored vault locked; a wipe is `previousVaultErased`.
+    private func openRestored(keptID: String, password: String, executor: any WipeExecutor) throws {
+        try restoreHooks.afterSwap()
+        let v = try KeyletVault.open(path: url.path)
+        do {
+            try unlockKept(v, id: keptID, password: password, executor: executor)
+            try v.setWipeExecutor(executor: wipeExecutor)
+        } catch {
+            if v.isWiped() { throw VaultError.previousVaultErased }
+            try? v.lock()
+            throw error
+        }
+        vault = v
+        generation += 1
+    }
+
+    /// Opening and closing a vault makes SQLite fold a leftover log into the file. A log that is
+    /// still there afterwards means something else holds the file open.
+    private static func foldLog(_ file: URL) throws {
+        _ = try KeyletVault.open(path: file.path)
+        if hasLog(file) { throw VaultError.restoreFailed }
+    }
+
+    private static func hasLog(_ file: URL) -> Bool {
+        ["-wal", "-journal"].contains { suffix in
+            let size = (try? FileManager.default.attributesOfItem(atPath: file.path + suffix))?[.size] as? Int
+            return (size ?? 0) > 0
+        }
+    }
+
+    /// Removes empty logs and the shared-memory file. A log with anything in it is never deleted.
+    private static func removeIdleSideFiles(_ file: URL) {
+        guard !hasLog(file) else { return }
+        for suffix in ["-wal", "-journal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: file.path + suffix)
+        }
+    }
+
+    /// For tests only.
+    func setRestoreHooks(_ hooks: RestoreHooks) { restoreHooks = hooks }
 
     // MARK: Recovery Kit
 

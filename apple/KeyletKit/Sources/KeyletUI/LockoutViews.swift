@@ -23,11 +23,22 @@ enum LockoutState: Equatable {
 /// Hands its content the live lockout state, ticking once a second only while a lockout is on record.
 /// Reads `lockedOutUntil` (observed), so a new failure redraws it at once.
 struct LockoutAware<Content: View>: View {
-    let model: AppModel
-    @ViewBuilder let content: (LockoutState) -> Content
+    private let until: @MainActor () -> Date?
+    private let content: (LockoutState) -> Content
+
+    init(model: AppModel, @ViewBuilder content: @escaping (LockoutState) -> Content) {
+        until = { model.lockedOutUntil }
+        self.content = content
+    }
+
+    /// For a counter other than the unlock screen's. `until` is read in `body`, so changes redraw.
+    init(until: @escaping @MainActor () -> Date?, @ViewBuilder content: @escaping (LockoutState) -> Content) {
+        self.until = until
+        self.content = content
+    }
 
     var body: some View {
-        if let until = model.lockedOutUntil {
+        if let until = until() {
             TimelineView(.periodic(from: .now, by: 1)) { context in
                 content(.at(context.date, until: until))
             }

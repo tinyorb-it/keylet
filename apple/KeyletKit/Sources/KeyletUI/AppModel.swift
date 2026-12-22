@@ -217,7 +217,21 @@ public final class AppModel {
     /// Joining another device's vault: this device's keys while the pairing runs (see `JoinDeviceModel`).
     @ObservationIgnored var joinRequest: JoinRequest?
     /// What moving to another device's vault did, in a sentence to show once.
-    public var vaultMoveMessage: String?
+    public var vaultMoveMessage: String? {
+        didSet { vaultMoveTitle = nil }
+    }
+    /// The title for `vaultMoveMessage` when it isn't the replace one.
+    public private(set) var vaultMoveTitle: String?
+
+    // MARK: Earlier vaults (ADR 0014)
+
+    /// The vaults this device used before, newest first.
+    public private(set) var previousVaults: [PreviousVault] = []
+    /// Slot id to the guess counter's key: the kept vault's id, or the slot id if its file can't be read.
+    private var previousVaultKeys: [UUID: String] = [:]
+    /// Wrong passwords per kept vault. In memory only; a lock or an ordinary unlock never clears them.
+    private var restoreBackoffs: [String: UnlockBackoff] = [:]
+    @ObservationIgnored private var isRestoring = false
     #if os(macOS)
     /// Website icons for lists, details and the Pocket (encrypted per-domain cache; see `SiteIconService`).
     public let siteIcons: SiteIconLoader
@@ -258,6 +272,8 @@ public final class AppModel {
     /// The one in-flight sync round, however it was started; `lock()` cancels it.
     @ObservationIgnored private var activeSync: Task<SyncReport, any Error>?
     @ObservationIgnored private var syncRun: UUID?
+    /// Every round that has not returned yet, cancelled ones too: a restore waits for all of them.
+    @ObservationIgnored private var syncRounds: [UUID: Task<SyncReport, any Error>] = [:]
     @ObservationIgnored private var syncLoopTask: Task<Void, Never>?
     @ObservationIgnored private var syncDebounceTask: Task<Void, Never>?
 
@@ -943,6 +959,15 @@ public final class AppModel {
 
     /// Locks the vault and drops every decrypted value this model holds.
     public func lock() {
+        dropSessionState()
+        if phase == .unlocked || phase == .starting || sessionHeld { phase = .locked }
+        sessionHeld = false
+        let service = service
+        pendingLock = Task { await service.lock() }
+    }
+
+    /// Everything held in memory for the open vault. `lock()` and a restore share it.
+    private func dropSessionState() {
         idleTask?.cancel()
         idleTask = nil
         syncLoopTask?.cancel()
@@ -989,15 +1014,19 @@ public final class AppModel {
         #if os(macOS)
         siteIcons.lock()
         #endif
+        previousVaults = []
+        previousVaultKeys = [:]
         canEdit = true
-        if phase == .unlocked || phase == .starting || sessionHeld { phase = .locked }
-        sessionHeld = false
-        let service = service
-        pendingLock = Task { await service.lock() }
     }
 
     private func enterUnlocked() async {
+        let session = sessionID
         canEdit = await service.canEdit
+        // A lock during the await: the locked screen, also right after a join or setup.
+        guard session == sessionID else {
+            if phase == .noVault { phase = .locked }
+            return
+        }
         remoteLockNotice = nil
         lockAllMessage = nil
         phase = .unlocked
@@ -1010,6 +1039,7 @@ public final class AppModel {
         await refresh()
         await refreshDevices()
         await refreshProtection()
+        await refreshPreviousVaults()
         startIdleWatch()
         startSyncLoop()
         #if os(macOS)
@@ -1039,9 +1069,14 @@ public final class AppModel {
     /// For a vault just made by joining another device's vault: the service is already unlocked.
     public func vaultJoined() async {
         guard phase == .noVault else { return }
+        let session = sessionID
         // A joiner seals its own recovery wrap to the vault's Recovery Kit (ADR 0003 §11), so the
         // kit the sponsor's owner saved opens this device too; ask the vault rather than assume.
         hasRecovery = await service.hasRecovery
+        guard session == sessionID else {
+            if phase == .noVault { phase = .locked }
+            return
+        }
         authenticatedAt = monotonic()
         await enterUnlocked()
     }
@@ -1059,6 +1094,143 @@ public final class AppModel {
     func lockAfterFailedReplace(_ message: String) {
         lock()
         errorMessage = message
+    }
+
+    // MARK: Restore a previous vault (ADR 0014)
+
+    /// Re-reads the kept vaults.
+    public func refreshPreviousVaults() async {
+        guard phase == .unlocked else { return }
+        let session = sessionID
+        let vaults = await service.previousVaults()
+        var keys: [UUID: String] = [:]
+        for vault in vaults { keys[vault.id] = await guessKey(vault.id) }
+        // A lock during the await already cleared the list.
+        guard session == sessionID, phase == .unlocked else { return }
+        previousVaults = vaults
+        previousVaultKeys = keys
+    }
+
+    /// Until when guesses at this kept vault's password are refused.
+    public func lockedOutUntil(forPrevious id: UUID) -> Date? {
+        restoreBackoffs[previousVaultKeys[id] ?? id.uuidString]?.lockedUntil
+    }
+
+    /// Seconds left before another guess at this kept vault's password is allowed.
+    public func remainingLockout(forPrevious id: UUID) -> TimeInterval {
+        restoreBackoffs[previousVaultKeys[id] ?? id.uuidString]?.remaining(at: now()) ?? 0
+    }
+
+    private func guessKey(_ id: UUID) async -> String {
+        await service.previousVaultID(id) ?? id.uuidString
+    }
+
+    /// Puts a kept vault back in use with its own master password; the open one is kept in its place.
+    /// True when the vaults were swapped.
+    @discardableResult
+    public func restorePrevious(_ id: UUID, password: String) async -> Bool {
+        guard phase == .unlocked, !isWorking else { return false }
+        errorMessage = nil
+        isWorking = true
+        isRestoring = true
+        defer {
+            isWorking = false
+            isRestoring = false
+        }
+        let session = sessionID
+        let key = await guessKey(id)
+        guard session == sessionID else { return false }
+        previousVaultKeys[id] = key
+        guard (restoreBackoffs[key]?.remaining(at: now()) ?? 0) == 0 else { return false }
+        let made = previousVaults.first { $0.id == id }?.date
+        endAddDevice()
+        guard await stopSyncing(), session == sessionID else { return false }
+        do {
+            try await service.restorePrevious(id, password: password)
+        } catch {
+            isRestoring = false
+            await restoreFailed(error, key: key, session: session)
+            return false
+        }
+        restoreBackoffs[key] = nil
+        let message = RestoreVaultCopy.doneMessage(made)
+        // Locked while the swap ran: the restored vault must be locked too.
+        let lockedMeanwhile = session != sessionID
+        if lockedMeanwhile {
+            await pendingLock?.value
+            await service.lock()
+        } else {
+            dropSessionState()
+            syncStatus = .idle
+            backoff.recordSuccess()
+            lockedOutUntil = nil
+            authenticatedAt = monotonic()
+            recordPasswordUnlock()
+        }
+        vaultMoveMessage = message
+        vaultMoveTitle = RestoreVaultCopy.doneTitle
+        isRestoring = false
+        if !lockedMeanwhile { await enterUnlocked() }
+        return true
+    }
+
+    /// Stops syncing and waits for every round to return: one in flight holds the vault's file open.
+    /// False if a round brought a wipe or a lock, which is then applied.
+    private func stopSyncing() async -> Bool {
+        syncLoopTask?.cancel()
+        syncLoopTask = nil
+        syncDebounceTask?.cancel()
+        syncDebounceTask = nil
+        activeSync = nil
+        syncRun = nil
+        isSyncing = false
+        if syncStatus == .syncing { syncStatus = .idle }
+        var reports: [SyncReport] = []
+        for round in Array(syncRounds.values) {
+            round.cancel()
+            if case .success(let report) = await round.result { reports.append(report) }
+        }
+        // `syncNow` skips its own handling of a round we took over, so do it here.
+        let wiped = await service.isWiped
+        if wiped || reports.contains(where: \.wipedSelf) {
+            await enterRemoved()
+            return false
+        }
+        if let notice = reports.compactMap(\.lockedFrom).first, !(await service.isUnlocked) {
+            await obeyRemoteLock(notice)
+            return false
+        }
+        if reports.contains(where: \.lockedSelf) {
+            lock()
+            return false
+        }
+        return true
+    }
+
+    /// The restore did not happen. The service says whether the current vault is still open.
+    private func restoreFailed(_ error: any Error, key: String, session: UUID) async {
+        var text = message(for: error)
+        // Only guesses at the kept vault count, never against the ordinary unlock back-off.
+        if (error as? VaultError) == .wrongPassword {
+            restoreBackoffs[key, default: UnlockBackoff()].recordFailure(at: now())
+        } else if case VaultError.tooManyAttempts(let ms)? = error as? VaultError {
+            restoreBackoffs[key, default: UnlockBackoff()].recordThrottle(retryAfter: TimeInterval(ms) / 1000, at: now())
+            text = message(for: error)
+        }
+        let open = await service.isUnlocked
+        if session != sessionID {
+            await pendingLock?.value
+            await service.lock()
+            let quiet = (error as? VaultError) == .locked || (error as? VaultError) == .wrongPassword
+            if !quiet { errorMessage = text }
+        } else if !open {
+            lockAfterFailedReplace(text)
+        } else {
+            errorMessage = text
+            startSyncLoop()
+            await refresh()
+            await refreshPreviousVaults()
+        }
     }
 
     // MARK: Quick unlock (macOS, ADR 0005)
@@ -1205,7 +1377,7 @@ public final class AppModel {
     /// One sync round. Does nothing when locked, when no server is set, or while another round runs.
     /// Failures only set `syncStatus`; they never raise an alert.
     public func syncNow() async {
-        guard phase == .unlocked, !isSyncing, let server = syncServer else { return }
+        guard phase == .unlocked, !isSyncing, !isRestoring, let server = syncServer else { return }
         isSyncing = true
         syncStatus = .syncing
         let run = UUID()
@@ -1213,7 +1385,9 @@ public final class AppModel {
         let service = service, transport = syncTransport
         let task = Task { try await service.sync(server: server, transport: transport) }
         activeSync = task
+        syncRounds[run] = task
         let result = await task.result
+        syncRounds[run] = nil
         // Locked (or locked and unlocked again) meanwhile: `lock()` already settled the status.
         guard syncRun == run else { return }
         isSyncing = false
@@ -1258,7 +1432,7 @@ public final class AppModel {
 
     /// Syncs shortly after an edit; quick successive edits share one round.
     private func scheduleSync() {
-        guard syncServer != nil, phase == .unlocked else { return }
+        guard syncServer != nil, phase == .unlocked, !isRestoring else { return }
         syncDebounceTask?.cancel()
         syncDebounceTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(1.5))

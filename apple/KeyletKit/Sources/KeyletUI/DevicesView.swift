@@ -124,6 +124,7 @@ struct DevicesView: View {
     @State private var selected: Set<Data> = []
     @State private var wiping: WipeRequest?
     @State private var movingVault = false
+    @State private var restoringVault = false
 
     private var thisDevice: DeviceSummary? { model.devices.first(where: \.isThisDevice) }
     private var others: [DeviceSummary] { model.devices.filter { !$0.isThisDevice && $0.status == .active } }
@@ -132,7 +133,10 @@ struct DevicesView: View {
 
     var body: some View {
         content
-            .task { await model.refreshDevices() }
+            .task {
+                await model.refreshDevices()
+                await model.refreshPreviousVaults()
+            }
             .onChange(of: model.sessionID) { removing = nil; confirmation = nil; wiping = nil; endSelecting() }
             .onDisappear { confirmation = nil; model.endAddDevice() }
             #if os(iOS)
@@ -147,6 +151,9 @@ struct DevicesView: View {
             }
             .sheet(isPresented: $movingVault) {
                 ReplaceVaultSheet(model: model) { movingVault = false }
+            }
+            .sheet(isPresented: $restoringVault) {
+                RestoreVaultSheet(model: model) { restoringVault = false }
             }
             #endif
     }
@@ -349,6 +356,13 @@ struct DevicesView: View {
                 .buttonStyle(KeyletButtonStyle())
                 .disabled(!model.canEdit)
                 .accessibilityIdentifier("devices.useOther")
+            if !model.previousVaults.isEmpty {
+                Button { restoringVault = true } label: {
+                    Label(RestoreVaultCopy.entry, systemImage: "clock.arrow.circlepath")
+                }
+                .buttonStyle(KeyletButtonStyle())
+                .accessibilityIdentifier("devices.restorePrevious")
+            }
             #endif
             if !model.canEdit {
                 Text(DeviceCopy.readOnlyNote)

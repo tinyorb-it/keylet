@@ -47,7 +47,7 @@ final class AccessibilityAuditTests: XCTestCase {
 
     private func audit(_ screen: String, _ types: XCUIAccessibilityAuditType) {
         // Sheets cover the tab bar, so its frame only matters on the tab screens and views pushed from them.
-        let onSheet = ["settings", "changePassword", "editor", "removeDevice", "export", "import"].contains(where: screen.hasPrefix)
+        let onSheet = ["settings", "changePassword", "editor", "removeDevice", "restoreVault", "export", "import"].contains(where: screen.hasPrefix)
         let tabBar = app.tabBars.firstMatch
         let tabBarTop = !onSheet && tabBar.exists ? tabBar.frame.minY : .infinity
         do {
@@ -71,7 +71,7 @@ final class AccessibilityAuditTests: XCTestCase {
                     || label.hasPrefix("•") || label.range(of: #"^\d{3} \d{3}$"#, options: .regularExpression) != nil { return true }
                 // Glass buttons pair an SF Symbol with text styled from text styles; the symbol alone trips this check.
                 // Their text uses Dynamic Type text styles (checked on screen at AX XXXL); the audit flags the glass or symbol part.
-                if type == .dynamicType, ["Edit", "Move to Trash", "Change Password", "Remove Device", "Export…", "Choose a File…"].contains(label) { return true }
+                if type == .dynamicType, ["Edit", "Move to Trash", "Change Password", "Remove Device", "Restore vault", "Export…", "Choose a File…"].contains(label) { return true }
                 // The monogram letter is a fixed-design glyph scaled with @ScaledMetric (capped) inside a fixed-shape tile.
                 if type == .dynamicType, kind == .staticText, label.count == 1 { return true }
                 // Unlabelled icon glyphs on Fill rows and the hero's radial gradient; ink-2 on fill is verified by check-contrast.mjs.
@@ -247,6 +247,26 @@ final class AccessibilityAuditTests: XCTestCase {
         app.buttons["Remove…"].firstMatch.tap()
         XCTAssertTrue(exists(app.secureTextFields["removeDevice.password"]), "remove sheet")
         audit("removeDevice")
+    }
+
+    private func openRestoreVault(extra: [String] = []) {
+        openDevices(extra: ["--seed-previous-vault"] + extra)
+        let entry = app.buttons["devices.restorePrevious"]
+        // The list is lazy: at large text the footer doesn't exist until it is scrolled near.
+        for _ in 0..<12 where !entry.exists || !entry.isHittable { app.swipeUp() }
+        XCTAssertTrue(exists(entry), "restore entry")
+        entry.tap()
+        XCTAssertTrue(exists(app.secureTextFields["restoreVault.password"]), "restore sheet")
+    }
+
+    func testAuditRestoreVault() throws {
+        openRestoreVault()
+        audit("restoreVault")
+    }
+
+    func testAuditRestoreVaultAXXXL() throws {
+        openRestoreVault(extra: Self.xxxl)
+        audit("restoreVault-AXXXL")
     }
 
     /// After a removal: the expanded "Removed" group.

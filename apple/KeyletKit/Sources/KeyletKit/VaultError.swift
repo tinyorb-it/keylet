@@ -71,6 +71,21 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
     case pairing(String)
     /// The core refused an upgrade step; the text is a sentence for people.
     case refused(String)
+    /// The vault being restored held a wipe order, so it was erased. This says nothing about the
+    /// vault in use: it is deliberately not `deviceRemoved`.
+    case previousVaultErased
+    /// As `previousVaultErased`, but the vault that was in use could not be moved back into place: it is
+    /// whole, in the kept slot, and no vault is in use.
+    case previousVaultErasedOtherKept
+    /// No kept vault has that id.
+    case previousVaultNotFound
+    /// The kept vault is the one this device already uses.
+    case previousVaultInUse
+    /// A restore stopped before the two vaults changed places.
+    case restoreFailed
+    /// A restore stopped after the two vaults changed places and they could not be changed back:
+    /// the restored vault is in place, locked, and the other one is kept.
+    case restoreLeftInPlace
 
     public var errorDescription: String? {
         switch self {
@@ -117,6 +132,12 @@ public enum VaultError: Error, Equatable, LocalizedError, Sendable {
         case .refused(let message): message
         case .deviceRemoved: "This device was removed from the vault, and its copy was erased."
         case .readOnly: "This device can't make changes to this vault because its device keys are missing or don't match. You can still view and copy items."
+        case .previousVaultErased: "Another device had removed this one from that earlier vault, so it has been erased. Your current vault is still here."
+        case .previousVaultErasedOtherKept: "Another device had removed this one from that earlier vault, so it has been erased. The vault you were using is still on this device, but Keylet couldn't put it back in place. Don't delete the app. To get it back, close and reopen Keylet, create a new vault, then go to Devices and choose “Restore a previous vault”."
+        case .previousVaultNotFound: "That earlier vault couldn't be found."
+        case .previousVaultInUse: "This device already uses that vault, so there's nothing to restore."
+        case .restoreFailed: "Keylet couldn't restore that vault. Both vaults are still on this device."
+        case .restoreLeftInPlace: "Restoring didn't finish. The restored vault is in place and locked, and the vault you were using is kept in the list of earlier vaults."
         }
     }
 

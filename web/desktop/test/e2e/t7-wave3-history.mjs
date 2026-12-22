@@ -162,7 +162,8 @@ await step("recovery kit", async () => {
   const key2 = (await kit2.getByLabel("Recovery Key").innerText()).trim();
   check("each attempt is a new key", key2 !== key);
   await kit2.getByRole("button", { name: "I've saved it" }).click();
-  await sleep(700);
+  // Committing the kit takes a few seconds (3.6 s measured on the test PC): wait for the dialog, not a fixed 700 ms.
+  await m.getByRole("dialog", { name: "New Recovery Kit" }).waitFor({ state: "hidden", timeout: 20000 }).catch(() => {});
   check("saving closes the dialog", (await m.getByRole("dialog", { name: "New Recovery Kit" }).count()) === 0);
   check("the vault has a recovery kit", (await invoke(m, "has_recovery")) === true);
   await m.keyboard.press("Escape");

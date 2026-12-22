@@ -81,8 +81,11 @@ export type MenuRequest =
 
 // ---- Requests from content scripts ----
 export type ContentRequest =
+  | { type: "prefs" }
   | { type: "openMenu" }
-  | { type: "saveOffer"; username: string; password: string }
+  | { type: "saveOffer"; username: string; password: string; signup?: boolean }
+  | { type: "rememberUser"; username: string }
+  | { type: "recallUser" }
   | { type: "passkeyCreate" | "passkeyGet"; rid: string; options: unknown; mediation: string }
   | { type: "passkeyAbort"; rid: string };
 
@@ -109,7 +112,7 @@ export interface PasskeyInfo {
 // ---- Requests from the save bar iframe ----
 export type SaveBarRequest =
   | { type: "saveInfo"; token: string }
-  | { type: "saveCommit"; token: string }
+  | { type: "saveCommit"; token: string; /** The name as the user left it in the bar. */ username?: string }
   | { type: "saveDismiss"; token: string };
 
 export type AnyRequest = PageRequest | MenuRequest | ContentRequest | SaveBarRequest | PasskeyPromptRequest;
@@ -132,6 +135,8 @@ export type ToContent =
 
 export interface SaveInfo {
   state: "new" | "changed";
+  /** A new account: the bar says "Save new login". */
+  signup?: boolean;
   username: string;
   host: string;
 }

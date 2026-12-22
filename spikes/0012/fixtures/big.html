@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><title>big</title><body><script>
+const n = +(new URLSearchParams(location.search).get('n') || 10000);
+const rows = Math.ceil(n / 5); const frag = document.createDocumentFragment();
+for (let i = 0; i < rows; i++) {
+  const r = document.createElement('div'); r.className = 'row'; r.innerHTML = `<a href="/x/${i}">Item ${i} title</a><span>desc ${i}</span><button>Buy ${i}</button><input placeholder="qty ${i}">`; frag.appendChild(r);
+}
+document.body.appendChild(frag);
+const pw = document.createElement('input'); pw.type = 'password'; pw.id = 'pw'; document.body.appendChild(pw);
+window.__nodes = document.querySelectorAll('*').length;
+</script>

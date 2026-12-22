@@ -1,0 +1,1 @@
+{ "name": "keylet-spikes-0012", "private": true, "type": "module", "dependencies": { "playwright-core": "1.63.0" } }

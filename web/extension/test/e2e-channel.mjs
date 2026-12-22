@@ -15,7 +15,7 @@ import { b64u, unb64u, beginHandshake, loadStaticKey, sealFrame, openFrame } fro
 
 const subtle = webcrypto.subtle;
 const PKCS8_X25519 = Buffer.from("302e020100300506032b656e04220420", "hex");
-const APP_SUPPORT = join(homedir(), "Library/Containers/app.tuck.Tuck/Data/Library/Application Support");
+const APP_SUPPORT = join(homedir(), "Library/Containers/app.keylet.Keylet/Data/Library/Application Support");
 const DEMO_ORIGIN = "https://mail.acme.example.com";
 
 // A fixed test identity, so the pub can be pre-seeded in ext-paired.json (skipping the pairing dialog).
@@ -115,7 +115,8 @@ const staticKey = await loadStaticKey(await memoryStore(testSeed("keylet-e2e-pai
 {
   const w = new Host();
   if (!existsSync(keyFile)) {
-    w.send({ t: "open", v: 1, ext_pk: b64u(staticKey.publicRaw), eph: b64u(x25519Pub(testSeed("warmup"))), n: b64u(new Uint8Array(16)) });
+    // A v2 open (ADR 0013 section 4.2); A_s is not known yet, so the reply is not checked.
+    w.send((await beginHandshake(staticKey, new Uint8Array(32))).message);
     await w.next(1500);
   }
   w.close();

@@ -1,6 +1,6 @@
 name: Desktop
 
-# Never run yet: the repository has no remote. Keep in step with web/desktop/README.md.
+# Keep in step with web/desktop/README.md.
 on:
   push:
     branches: [main]
@@ -30,6 +30,8 @@ jobs:
         shell: bash
         run: rustup show active-toolchain || rustup toolchain install
       - uses: pnpm/action-setup@v4
+        with:
+          package_json_file: web/package.json
       - uses: actions/setup-node@v4
         with:
           node-version: 22

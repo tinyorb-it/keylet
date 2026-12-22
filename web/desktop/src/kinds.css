@@ -1,0 +1,118 @@
+/* ================================================================ Win wave 4 (ADR 0011)
+   The scopes column, the other kinds of item, collections, menus. The Mac's twins: SidebarView,
+   KindTile, CollectionGlyph, the "New" menu and the item detail views. */
+
+/* ---- the sidebar is two columns now: the scopes (All Items, the kinds, Collections, Trash) and the list. */
+.sidebar { flex-direction: row; }
+.sb-main { position: relative; flex: 1; min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+.scopes { flex: none; width: 208px; min-height: 0; display: flex; flex-direction: column; border-right: 1px solid var(--keylet-hairline); }
+.sc-tb { height: 50px; padding: 0; }
+.sc-scroll { flex: 1; min-height: 0; overflow-y: auto; padding: 0 8px 12px; }
+.sc-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 1px; }
+.sc-trash { margin-top: 10px; }
+.sc-li { position: relative; }
+.sc-row { width: 100%; display: flex; align-items: center; gap: 9px; height: 32px; padding: 0 8px; border-radius: 8px; text-align: left; color: var(--keylet-ink); font-size: 14px; font-weight: 500; }
+.sc-row:hover { background: var(--keylet-fill); }
+.sc-row.sel { background: var(--keylet-fill-2-contrast); }
+.sc-row.drop { background: var(--keylet-fill-2); box-shadow: inset 0 0 0 2px var(--keylet-lining); }
+.sc-ic { flex: none; width: 20px; display: inline-grid; place-items: center; color: var(--keylet-ink-2); }
+.sc-row.sel .sc-ic { color: var(--keylet-ink); }
+.sc-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sc-n { flex: none; font-size: 12.5px; font-weight: 500; color: var(--keylet-ink-2); font-variant-numeric: tabular-nums; }
+.sc-head { display: flex; align-items: center; justify-content: space-between; margin: 16px 0 3px; padding: 0 2px 0 8px; }
+.sc-title { margin: 0; font: var(--keylet-type-label-weight) 11px / 1.2 var(--keylet-font-ui); letter-spacing: var(--keylet-type-label-tracking); text-transform: uppercase; color: var(--keylet-ink-2); }
+.sc-empty { padding: 6px 8px; font-size: 12.5px; list-style: none; }
+.sc-more { position: absolute; right: 2px; top: 50%; margin-top: -14px; opacity: 0; background: transparent; }
+.sc-li:hover .sc-more, .sc-li:focus-within .sc-more { opacity: 1; }
+.sc-li:hover .sc-n, .sc-li:focus-within .sc-n { opacity: 0; }
+.sb-scope { margin: 12px 14px 6px; font: 700 20px / 1.15 var(--keylet-font-display); letter-spacing: -0.01em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ---- tiles: a kind's drawing on a monogram hue; a collection's tile (in the Trash) is neutral */
+.kind-tile[data-kind="note"] { --hue: var(--keylet-mono-amber); }
+.kind-tile[data-kind="card"] { --hue: var(--keylet-mono-indigo); }
+.kind-tile[data-kind="identity"] { --hue: var(--keylet-mono-teal); }
+.kind-tile[data-kind="sshKey"] { --hue: var(--keylet-mono-purple); }
+.kind-tile { color: var(--keylet-mono-text); }
+.mono.kind-tile.coll-tile { background: var(--keylet-fill-2); color: var(--keylet-ink-2); box-shadow: inset 0 0 0 1px var(--keylet-hairline); }
+.d-head .mono.kind-tile { border-radius: 16.8px; }
+
+/* ---- a collection's own colour: the one coloured symbol of the sidebar, because the person chose it */
+.coll-glyph { display: inline-grid; place-items: center; color: var(--keylet-ink-2); }
+.coll-glyph[data-color="red"] { color: var(--keylet-mono-rose); }
+.coll-glyph[data-color="orange"] { color: var(--keylet-mono-orange); }
+.coll-glyph[data-color="yellow"] { color: var(--keylet-mono-amber); }
+.coll-glyph[data-color="green"] { color: var(--keylet-mono-green); }
+.coll-glyph[data-color="teal"] { color: var(--keylet-mono-teal); }
+.coll-glyph[data-color="blue"] { color: var(--keylet-mono-blue); }
+.coll-glyph[data-color="indigo"] { color: var(--keylet-mono-indigo); }
+.coll-glyph[data-color="purple"] { color: var(--keylet-mono-purple); }
+.sc-row.sel .coll-glyph[data-color="graphite"] { color: var(--keylet-ink); }
+
+/* ---- the collection dialog */
+.coll-form { gap: 8px; }
+.coll-preview { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: var(--keylet-radius-card); background: var(--keylet-fill); font-weight: 600; min-width: 0; }
+.legend { margin: 6px 0 0; font: var(--keylet-type-label-weight) 10.5px / 1.2 var(--keylet-font-ui); letter-spacing: var(--keylet-type-label-tracking); text-transform: uppercase; color: var(--keylet-ink-2); }
+.swatches { display: flex; flex-wrap: wrap; gap: 6px; }
+.sw { width: 34px; height: 34px; display: grid; place-items: center; border-radius: 10px; background: var(--keylet-fill); color: var(--keylet-ink-2); }
+.sw:hover { background: var(--keylet-fill-2); color: var(--keylet-ink); }
+.sw[aria-checked="true"] { background: var(--keylet-fill-2-contrast); color: var(--keylet-ink); box-shadow: inset 0 0 0 2px var(--keylet-lining); }
+.sw.hue { border-radius: 50%; width: 28px; height: 28px; color: var(--keylet-mono-text); background: var(--keylet-ink-2); }
+.sw.hue[data-color="graphite"] { background: var(--keylet-ink-2); color: var(--keylet-paper); }
+.sw.hue[data-color="red"] { background: var(--keylet-mono-rose); }
+.sw.hue[data-color="orange"] { background: var(--keylet-mono-orange); }
+.sw.hue[data-color="yellow"] { background: var(--keylet-mono-amber); }
+.sw.hue[data-color="green"] { background: var(--keylet-mono-green); }
+.sw.hue[data-color="teal"] { background: var(--keylet-mono-teal); }
+.sw.hue[data-color="blue"] { background: var(--keylet-mono-blue); }
+.sw.hue[data-color="indigo"] { background: var(--keylet-mono-indigo); }
+.sw.hue[data-color="purple"] { background: var(--keylet-mono-purple); }
+.sw.hue[aria-checked="true"] { box-shadow: 0 0 0 2px var(--keylet-paper), 0 0 0 4px var(--keylet-lining); }
+
+/* ---- menus ("+", Add to…, a collection's options) */
+.menu { position: fixed; z-index: 40; min-width: 200px; max-width: 320px; max-height: min(420px, calc(100vh - 16px)); overflow-y: auto; padding: 5px; border-radius: 12px; background: var(--keylet-paper); box-shadow: var(--keylet-shadow-panel), inset 0 0 0 1px var(--keylet-hairline); outline: none; }
+.menu-item { width: 100%; display: flex; align-items: center; gap: 8px; min-height: 30px; padding: 0 10px 0 6px; border-radius: 7px; text-align: left; font-size: 14px; color: var(--keylet-ink); }
+.menu-item:hover:not([aria-disabled="true"]), .menu-item:focus-visible { background: var(--keylet-fill-2); outline: none; }
+.menu-item[aria-disabled="true"] { color: var(--keylet-ink-2); opacity: .55; cursor: default; }
+.menu-item.danger { color: var(--keylet-danger); }
+.menu-lead { flex: none; width: 18px; display: inline-grid; place-items: center; color: var(--keylet-ink-2); }
+.menu-item:hover .menu-lead { color: inherit; }
+.menu-label { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.menu-sep { height: 1px; margin: 5px 6px; background: var(--keylet-hairline); }
+.menu-note { margin: 0; padding: 6px 10px; font-size: 12.5px; color: var(--keylet-ink-2); }
+
+/* ---- collections in an item's detail */
+.coll-chips { margin: 16px 0 0; }
+.d-sub { margin: 0 0 6px; font: var(--keylet-type-label-weight) 12px / 1.2 var(--keylet-font-ui); letter-spacing: 0.06em; text-transform: uppercase; color: var(--keylet-ink-2); }
+.coll-row { display: flex; flex-wrap: wrap; gap: 6px; }
+.coll-chip { display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 28px; padding: 0 8px 0 9px; border-radius: 14px; background: var(--keylet-fill); box-shadow: inset 0 0 0 1px var(--keylet-hairline); font-size: 13px; font-weight: 500; color: var(--keylet-ink); }
+.coll-x { display: grid; place-items: center; width: 18px; height: 18px; margin-right: -2px; border-radius: 50%; color: var(--keylet-ink-2); }
+.coll-x:hover { background: var(--keylet-fill-2); color: var(--keylet-ink); }
+button.coll-add { color: var(--keylet-ink-2); }
+button.coll-add:hover { background: var(--keylet-fill-2); color: var(--keylet-ink); }
+
+/* ---- details of the other kinds */
+.d-fields .chip.expired { margin-left: 6px; vertical-align: 1px; }
+.ssh-note { font-size: 13px; }
+.ssh-copy { flex: none; align-self: center; width: auto; height: 32px; }
+.ssh-copy.done { color: var(--keylet-ok); }
+.d-fields .f-row > .ssh-copy { margin-top: 0; }
+.d-fields dd.sel-text { overflow-wrap: anywhere; }
+
+/* ---- editors of the other kinds */
+.note-area { min-height: 220px; line-height: 1.45; }
+.mono-area { font: 12.5px / 1.4 var(--keylet-font-secret); }
+.e-expiry .field-in:first-child { flex: 0 0 120px; }
+.e-expiry .field-in:last-child { flex: 0 0 110px; }
+.e-warn { font-size: 12.5px; }
+.e-names { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px; }
+.e-names .wide { grid-column: 1 / -1; }
+.e-span { padding: 0 2px; }
+.e-how { margin-bottom: 4px; }
+.seg button[aria-checked="true"] { background: var(--keylet-segment-on); color: var(--keylet-ink); box-shadow: 0 1px 2px rgba(15,16,20,.12); }
+.file-pick { cursor: pointer; }
+.file-pick:focus-within { outline: 2px solid var(--keylet-lining); outline-offset: 2px; border-radius: 4px; }
+
+/* ---- drag and drop */
+.row[draggable="true"] { cursor: default; }
+@media (forced-colors: active) { .scopes { border-right-color: CanvasText; } .sc-row.sel { outline: 1px solid CanvasText; } .menu { outline: 1px solid CanvasText; } }
+@media (prefers-reduced-motion: reduce) { .sc-more { transition: none; } }

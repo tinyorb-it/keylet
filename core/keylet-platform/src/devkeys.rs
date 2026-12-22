@@ -2,10 +2,10 @@
 //! from `generate_device_keys`, kept in the platform's secure store, never in a plain file when a
 //! store exists.
 //!
-//! - **Windows:** `<dir>/.tuck-device-keys-<vault_id>.bin` = `0x01 || u16be len || DPAPI(keys)`
+//! - **Windows:** `<dir>/.keylet-device-keys-<vault_id>.bin` = `0x01 || u16be len || DPAPI(keys)`
 //!   (user scope, no UI), the same layout as the quick-unlock `session` blob. A raw 96-byte file
 //!   is never accepted on Windows.
-//! - **Linux:** a Secret Service item `{app: "app.tuck.Tuck", vault, kind: "device-keys"}` (the
+//! - **Linux:** a Secret Service item `{app: "app.keylet.Keylet", vault, kind: "device-keys"}` (the
 //!   Secret portal in a Flatpak). With no Secret Service the keys fall back to a 0600 file at the
 //!   same path holding the raw keys; [`plain_file_in_use`] says so, and Settings warns.
 //! - **Other systems (development only):** the same 0600 raw file.
@@ -18,10 +18,10 @@ use zeroize::Zeroizing;
 /// Size of the device-key secret blob.
 pub const KEYS_LEN: usize = 96;
 
-/// `<dir>/.tuck-device-keys-<vault_id>.bin` (checks the vault id first, so no path tricks).
+/// `<dir>/.keylet-device-keys-<vault_id>.bin` (checks the vault id first, so no path tricks).
 pub fn file_path(dir: &Path, vault_id: &str) -> Result<PathBuf> {
     validate_vault_id(vault_id)?;
-    Ok(dir.join(format!(".tuck-device-keys-{vault_id}.bin")))
+    Ok(dir.join(format!(".keylet-device-keys-{vault_id}.bin")))
 }
 
 fn check_len(keys: &[u8]) -> Result<()> {
@@ -229,7 +229,7 @@ mod tests {
         let p = file_path(Path::new("d"), VID).unwrap();
         assert_eq!(
             p,
-            Path::new("d").join(format!(".tuck-device-keys-{VID}.bin"))
+            Path::new("d").join(format!(".keylet-device-keys-{VID}.bin"))
         );
     }
 

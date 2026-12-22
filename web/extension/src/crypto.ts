@@ -1,5 +1,15 @@
-// ADR 0006 sections 2-3 on WebCrypto. Runs in a MV3 service worker and in Node 24 (tests).
+// ADR 0006 sections 2-3 on WebCrypto, with the hybrid session v2 of ADR 0013 section 4.2
+// (X25519 + ML-KEM-768). Runs in a MV3 service worker and in Node 24 (tests).
 // No secret is logged. Session keys live only in this module's objects (memory).
+//
+// ML-KEM-768 is @noble/post-quantum, pinned exactly at 0.7.1 (pure JS; self-audited, no
+// independent audit). WebCrypto has no ML-KEM yet. X25519 stays underneath, so a flaw in it
+// costs nothing against today's attackers. It is checked against the FIPS 203 ACVP vectors in
+// core/vectors/mlkem768-acvp.json (test/mlkem.test.mjs).
+//
+// The extension speaks only session v2. It never falls back to v1 (ADR 0013 P5-3): an open2
+// without a valid kem_ct is a failed handshake.
+import { ml_kem768 } from "@noble/post-quantum/ml-kem.js";
 
 export type Bytes = Uint8Array<ArrayBuffer>;
 const subtle = globalThis.crypto.subtle;
@@ -136,7 +146,7 @@ export async function loadStaticKey(store: KeyStore = idbKeyStore): Promise<Stat
 }
 
 // ---- pairing (section 2) ----
-/** sas = u32be(HKDF(salt "tuck/v1/ext/pair", ss||E_s||A_s||n_e||n_a, "tuck/v1/ext/sas", 4)) mod 1e6 */
+/** sas = u32be(HKDF(salt "keylet/v1/ext/pair", ss||E_s||A_s||n_e||n_a, "keylet/v1/ext/sas", 4)) mod 1e6 */
 export async function pairSas(
   extPrivate: CryptoKey,
   extPub: Uint8Array,
@@ -145,7 +155,7 @@ export async function pairSas(
   nA: Uint8Array,
 ): Promise<number> {
   const ss = await dh(extPrivate, appPub);
-  const out = await hkdf(utf8("tuck/v1/ext/pair"), concat(ss, extPub, appPub, nE, nA), "tuck/v1/ext/sas", 4);
+  const out = await hkdf(utf8("keylet/v1/ext/pair"), concat(ss, extPub, appPub, nE, nA), "keylet/v1/ext/sas", 4);
   ss.fill(0);
   return new DataView(out.buffer).getUint32(0, false) % 1_000_000;
 }
@@ -155,9 +165,17 @@ export function formatSas(sas: number): string {
   return `${s.slice(0, 3)} ${s.slice(3)}`;
 }
 
-// ---- session (section 3) ----
+// ---- session (section 3, v2 per ADR 0013 section 4.2) ----
 export const DIR_E2A = 1;
 export const DIR_A2E = 2;
+/** The session protocol version this extension speaks. */
+export const SESSION_VERSION = 2;
+/** ML-KEM-768 encapsulation key and ciphertext lengths (FIPS 203). */
+export const KEM_PK_LEN = 1184;
+export const KEM_CT_LEN = 1088;
+const LABEL_SESSION = "keylet/v2/ext/session";
+const LABEL_KEYS = "keylet/v2/ext/keys";
+const LABEL_AAD = "keylet/v2/ext/m";
 
 function nonce(counter: number): Bytes {
   const n = new Uint8Array(12);
@@ -165,7 +183,7 @@ function nonce(counter: number): Bytes {
   return n;
 }
 function aad(dir: number): Bytes {
-  return concat(utf8("tuck/v1/ext/m"), Uint8Array.of(dir));
+  return concat(utf8(LABEL_AAD), Uint8Array.of(dir));
 }
 
 export class SessionError extends Error {}
@@ -251,7 +269,20 @@ export async function generateEphemeral(): Promise<Ephemeral> {
   return { privateKey: pair.privateKey, publicRaw: await exportPublic(pair.publicKey) };
 }
 
-/** Test hook and internal: derives okm (64 bytes) and th from the extension side. */
+/** The extension's ephemeral ML-KEM-768 key pair for one handshake. Memory only. */
+export interface KemKeyPair {
+  publicKey: Bytes; // kem_pk, 1184 B
+  secretKey: Bytes; // 2400 B, wiped when the handshake finishes
+}
+/** A fresh pair, or (tests) the pair for a 64-byte FIPS 203 seed d || z. */
+export function generateKem(seed?: Uint8Array): KemKeyPair {
+  const s = seed ?? randomBytes(64);
+  const { publicKey, secretKey } = ml_kem768.keygen(s);
+  if (!seed) s.fill(0);
+  return { publicKey: publicKey as Bytes, secretKey: secretKey as Bytes };
+}
+
+/** Test hook and internal: derives okm (64 bytes) and th from the extension side (v2). */
 export async function deriveSessionSecrets(p: {
   staticPrivate: CryptoKey;
   eStatic: Uint8Array; // E_s
@@ -260,16 +291,22 @@ export async function deriveSessionSecrets(p: {
   eEph: Uint8Array; // E_e
   aEph: Uint8Array; // A_e
   n: Uint8Array;
+  kemPk: Uint8Array; // kem_pk
+  kemCt: Uint8Array; // kem_ct
+  ssKem: Uint8Array; // ML-KEM-768 shared secret
 }): Promise<{ th: Bytes; okm: Bytes }> {
+  if (p.kemPk.length !== KEM_PK_LEN || p.kemCt.length !== KEM_CT_LEN || p.ssKem.length !== 32) {
+    throw new Error("bad kem lengths");
+  }
   const d1 = await dh(p.ephPrivate, p.aEph); // X25519(e_e, A_e)
   const d2 = await dh(p.ephPrivate, p.aStatic); // X25519(e_e, A_s)
   const d3 = await dh(p.staticPrivate, p.aEph); // X25519(e_s, A_e)
-  const ikm = concat(d1, d2, d3);
+  const ikm = concat(d1, d2, d3, p.ssKem);
   d1.fill(0);
   d2.fill(0);
   d3.fill(0);
-  const th = await sha256(concat(utf8("tuck/v1/ext/session"), p.eStatic, p.aStatic, p.eEph, p.aEph, p.n));
-  const okm = await hkdf(th, ikm, "tuck/v1/ext/keys", 64);
+  const th = await sha256(concat(utf8(LABEL_SESSION), p.eStatic, p.aStatic, p.eEph, p.aEph, p.n, p.kemPk, p.kemCt));
+  const okm = await hkdf(th, ikm, LABEL_KEYS, 64);
   ikm.fill(0);
   return { th, okm };
 }
@@ -280,14 +317,16 @@ async function aesKey(raw: Uint8Array, usage: "encrypt" | "decrypt"): Promise<Cr
 
 export interface OpenMessage {
   t: "open";
-  v: 1;
+  v: 2;
   ext_pk: string;
   eph: string;
   n: string;
+  kem_pk: string;
 }
 export interface Open2Message {
   t: "open2";
   eph: string;
+  kem_ct: string;
   conf: string;
 }
 
@@ -299,22 +338,52 @@ export class Handshake {
     aStatic: Uint8Array;
     eph: Ephemeral;
     n: Bytes;
+    kem: KemKeyPair;
   };
-  constructor(staticKey: StaticKey, aStatic: Uint8Array, eph: Ephemeral, n: Bytes) {
-    this.#p = { staticKey, aStatic, eph, n };
-    this.message = { t: "open", v: 1, ext_pk: b64u(staticKey.publicRaw), eph: b64u(eph.publicRaw), n: b64u(n) };
+  #used = false;
+  constructor(staticKey: StaticKey, aStatic: Uint8Array, eph: Ephemeral, n: Bytes, kem: KemKeyPair) {
+    if (kem.publicKey.length !== KEM_PK_LEN) throw new Error("bad kem key");
+    this.#p = { staticKey, aStatic, eph, n, kem };
+    this.message = {
+      t: "open",
+      v: SESSION_VERSION,
+      ext_pk: b64u(staticKey.publicRaw),
+      eph: b64u(eph.publicRaw),
+      n: b64u(n),
+      kem_pk: b64u(kem.publicKey),
+    };
   }
 
+  /**
+   * Verifies the app's open2 and returns the session. One attempt per handshake: the ML-KEM
+   * secret key is wiped whatever the outcome. An open2 without kem_ct (a v1 answer) fails.
+   */
   async finish(open2: Open2Message): Promise<Session> {
-    if (open2.t !== "open2" || typeof open2.eph !== "string" || typeof open2.conf !== "string") {
+    if (this.#used) throw new SessionError("handshake used");
+    this.#used = true;
+    const { staticKey, aStatic, eph, n, kem } = this.#p;
+    let aEph: Bytes, kemCt: Bytes, conf: Bytes;
+    try {
+      if (
+        open2?.t !== "open2" ||
+        typeof open2.eph !== "string" ||
+        typeof open2.kem_ct !== "string" ||
+        typeof open2.conf !== "string"
+      ) {
+        throw new Error();
+      }
+      aEph = unb64u(open2.eph);
+      kemCt = unb64u(open2.kem_ct);
+      conf = unb64u(open2.conf);
+      if (aEph.length !== 32 || kemCt.length !== KEM_CT_LEN) throw new Error();
+    } catch {
+      kem.secretKey.fill(0);
       throw new SessionError("bad open2");
     }
-    const aEph = unb64u(open2.eph);
-    if (aEph.length !== 32) throw new SessionError("bad open2");
-    const conf = unb64u(open2.conf);
-    const { staticKey, aStatic, eph, n } = this.#p;
     let okm: Bytes;
+    let ssKem: Bytes | undefined;
     try {
+      ssKem = ml_kem768.decapsulate(kemCt, kem.secretKey) as Bytes;
       ({ okm } = await deriveSessionSecrets({
         staticPrivate: staticKey.privateKey,
         eStatic: staticKey.publicRaw,
@@ -323,9 +392,15 @@ export class Handshake {
         eEph: eph.publicRaw,
         aEph,
         n,
+        kemPk: kem.publicKey,
+        kemCt,
+        ssKem,
       }));
     } catch {
       throw new SessionError("handshake failed");
+    } finally {
+      ssKem?.fill(0);
+      kem.secretKey.fill(0);
     }
     const kE2a = okm.slice(0, 32);
     const kA2e = okm.slice(32, 64);
@@ -353,9 +428,15 @@ export class Handshake {
 export async function beginHandshake(
   staticKey: StaticKey,
   aStatic: Uint8Array,
-  opts?: { eph?: Ephemeral; n?: Bytes },
+  opts?: { eph?: Ephemeral; n?: Bytes; kem?: KemKeyPair },
 ): Promise<Handshake> {
-  return new Handshake(staticKey, aStatic, opts?.eph ?? (await generateEphemeral()), opts?.n ?? randomBytes(16));
+  return new Handshake(
+    staticKey,
+    aStatic,
+    opts?.eph ?? (await generateEphemeral()),
+    opts?.n ?? randomBytes(16),
+    opts?.kem ?? generateKem(),
+  );
 }
 
 /** A frame on the wire: {"t":"m","d":b64u(ct||tag)} */

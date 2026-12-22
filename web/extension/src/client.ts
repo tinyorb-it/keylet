@@ -91,13 +91,13 @@ export const passkey = {
 export const savebar = {
   token: () => new URLSearchParams(location.search).get("t") ?? "",
   info: (token: string) => call<SaveInfo>({ type: "saveInfo", token }),
-  commit: (token: string) => call<{ id: string }>({ type: "saveCommit", token }),
+  commit: (token: string, username?: string) => call<{ id: string }>({ type: "saveCommit", token, username }),
   dismiss: (token: string) => call<Record<string, never>>({ type: "saveDismiss", token }),
 };
 
 /** Used by content scripts. */
 export const content = {
   openMenu: () => call<{ token: string }>({ type: "openMenu" }),
-  saveOffer: (username: string, password: string) =>
-    call<Record<string, never>>({ type: "saveOffer", username, password }),
+  saveOffer: (username: string, password: string, signup?: boolean) =>
+    call<Record<string, never>>({ type: "saveOffer", username, password, signup }),
 };

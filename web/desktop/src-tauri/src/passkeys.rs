@@ -1,5 +1,5 @@
 //! The Windows passkey plugin's vault side (ADR 0007 section 7): [`PasskeyBackend`] over the app's
-//! `TuckVault`, plus the Windows-only start-up (`set_backend`, the COM class object).
+//! `KeyletVault`, plus the Windows-only start-up (`set_backend`, the COM class object).
 //!
 //! The backend itself compiles and is tested everywhere. Requests come from Windows already
 //! checked against the calling origin, so the caller is `PasskeyCaller::OsVerified`. The user
@@ -9,13 +9,13 @@
 //! matches several passkeys asks the owner to choose in the Pocket.
 
 use crate::state::AppState;
+use keylet_ffi::{KeyletError, PasskeyCaller, PasskeyCreateInput};
 use keylet_platform::win_passkey::ctap::{
     CredentialMeta, CtapError, GetAssertionRequest, GetAssertionResponse, Hwnd,
     MakeCredentialRequest, MakeCredentialResponse, PasskeyBackend,
 };
 use std::sync::Arc;
 use std::time::Duration;
-use tuck_ffi::{PasskeyCaller, PasskeyCreateInput, TuckError};
 
 /// How long a request waits for the user to unlock.
 pub const UNLOCK_WAIT: Duration = Duration::from_secs(60);
@@ -86,14 +86,14 @@ impl VaultBackend {
     }
 }
 
-fn ctap(e: &TuckError) -> CtapError {
+fn ctap(e: &KeyletError) -> CtapError {
     match e {
-        TuckError::Locked => CtapError::Locked,
-        TuckError::PasskeyExcluded => CtapError::CredentialExcluded,
-        TuckError::PasskeyUnsupported => CtapError::UnsupportedAlgorithm,
-        TuckError::PasskeyNotAllowed | TuckError::NotFound => CtapError::NoCredentials,
-        TuckError::PasskeyUserVerificationRequired => CtapError::OperationDenied,
-        TuckError::InvalidInput { .. } => CtapError::InvalidParameter,
+        KeyletError::Locked => CtapError::Locked,
+        KeyletError::PasskeyExcluded => CtapError::CredentialExcluded,
+        KeyletError::PasskeyUnsupported => CtapError::UnsupportedAlgorithm,
+        KeyletError::PasskeyNotAllowed | KeyletError::NotFound => CtapError::NoCredentials,
+        KeyletError::PasskeyUserVerificationRequired => CtapError::OperationDenied,
+        KeyletError::InvalidInput { .. } => CtapError::InvalidParameter,
         _ => CtapError::Other,
     }
 }
@@ -191,7 +191,7 @@ impl PasskeyBackend for VaultBackend {
 }
 
 /// Metadata of every stored passkey (never a key), for `register::sync_credentials`.
-pub fn credential_meta(v: &tuck_ffi::TuckVault) -> Vec<CredentialMeta> {
+pub fn credential_meta(v: &keylet_ffi::KeyletVault) -> Vec<CredentialMeta> {
     v.passkey_directory()
         .unwrap_or_default()
         .into_iter()

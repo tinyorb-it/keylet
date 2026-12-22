@@ -1,0 +1,75 @@
+# Roadmap: what gets built next
+
+The working queue for feature development, started 2026-12-22. `PLAN.md` §3 is the full scope and §10 the original phases; this file sets the **order**. The scheduled development run takes the first item that is unticked and not blocked.
+
+**Aim:** the best password manager for people switching from another one. In order: never lose data, fill everywhere, move in easily, sync without an account, then the extras.
+
+## Rules for every item
+
+1. **One item per run**, in order. If an item is too big for one run, split it here into sub-items first and do the first one.
+2. **Check the code before building.** An item may be partly there already.
+3. **Items marked 🔒** touch keys, sync, secrets or deletion. They need a short ADR or an ADR update with a security review before code, and an independent `checker` run before the tick.
+4. **Tick only when the done-check passed.** Add the date and one line on what was checked and what was not.
+5. **If a done-check needs hardware or approval that isn't there**, build and test what is possible, leave the item unticked, and write what is missing under it.
+6. **Stop for the owner** on anything that costs money, publishes, merges to `main`, needs an account, or changes a promise in `docs/THREAT_MODEL.md`. Add it to "Waiting for the owner" and take the next item.
+
+## 1. A base that can be trusted
+
+- [x] **1.1 GitHub checks green** on `phase-3`: Rust, Swift, web, tokens and both desktop bundles. · Done: every check on PR #1 passes. · 2026-12-22: all 7 checks passed on `818cb19`. GitHub does not run the Mac UI tests; those run on the Mac (1.2).
+- [x] **1.2 Mac UI tests** match the current sidebar and all pass. · Done: `KeyletMacUITests` is green. The owner approves the macOS automation prompt.
+- [ ] **1.3 🔒 Restore a replaced vault.** The app keeps old vaults in `previous-vaults/` but offers no way back. Add a list with dates, and restore with that vault's master password. · Done: replace, restore and unlock tested on a throwaway vault; a failed restore leaves the current vault untouched.
+- [ ] **1.4 🔒 QR pairing on Windows and Linux**, showing the code. · Done: a join through the QR payload passes in tests on the PC.
+- [ ] **1.5 iPhone finds a Windows PC.** Both ends use the same discovery on the home network. · Done: each finds the other without typing an address.
+- [ ] **1.6 🔒 QR pairing on Android**, scanning and showing. · Done: Android ↔ Mac join passes with an emulator.
+
+## 2. Sync with no server
+
+- [ ] **2.1 🔒 Home-network sync** between paired devices (PLAN 3.3). Today pairing copies the vault once. · Done: an edit reaches the other device on the same Wi-Fi in under 1 s with no server; a device that isn't paired gets nothing.
+- [ ] **2.2 🔒 Sync over the internet with iroh** (PLAN 3.3). · Done: two devices on different networks sync; relays see only ciphertext.
+- [ ] **2.3 🔒 Encrypted backup** sealed to the Recovery Key, off by default. · Done: a vault is rebuilt from backup plus Recovery Kit on a clean device.
+
+## 3. Easy to move in, safe to stay
+
+- [ ] **3.1 Vault Health:** weak, reused and old passwords, worked out on the device. · Done: results are correct on a fixture vault, on Mac, iPhone and Windows; 10 000 items stay inside the §8 budgets.
+- [ ] **3.2 🔒 Breach check**, opt-in, sending only a 5-character hash prefix. · Done: a test proves nothing else leaves the device, and that nothing is sent while it is off.
+- [ ] **3.3 Import from 1Password (1PUX) and LastPass.** · Done: fixtures import with no lost fields; anything skipped is listed for the user.
+- [ ] **3.4 Import from KeePass (KDBX), Dashlane, Proton Pass and NordPass**, and export to KDBX. · Done: as 3.3, plus fuzzing with no crashes.
+- [ ] **3.5 Import codes** from Google Authenticator, Aegis and 2FAS, and support Steam codes. · Done: imported codes match known vectors.
+
+## 4. Fill everywhere
+
+- [ ] **4.1 🔒 Cards and identities** in the browser extension. · Done: fills common checkout forms; never fills a card without a click or into another site's frame.
+- [ ] **4.2 🔒 Look-alike site warning** before filling. · Done: known look-alike domains are caught and the 50-site list shows no false alarms.
+- [ ] **4.3 Username generator:** random words, plus-address, catch-all. · Done: available wherever the password generator is.
+- [ ] **4.4 🔒 Android passwords and passkeys** through Credential Manager and AutofillService. · Done: sign-in works in Chrome and one native app on an emulator.
+- [ ] **4.5 50-site fill test** (PLAN 5.2). · Done: results are recorded and failures fixed or listed.
+
+## 5. Power features
+
+- [ ] **5.1 🔒 SSH agent** on Mac, Linux and Windows, asking before each use. · Done: `git` over SSH signs with a vault key, and a refused prompt fails cleanly.
+- [ ] **5.2 🔒 Attachments**, encrypted and synced between devices. · Done: size limits hold and a removed file leaves no readable copy.
+- [ ] **5.3 🔒 Several vaults** on one device. · Done: locking or wiping one never touches another.
+- [ ] **5.4 `keylet` command line:** `get` and `run`, through the running app. · Done: secrets never appear in the process list or logs.
+
+## 6. Together
+
+- [ ] **6.1 🔒 Recovery Circle:** split the Recovery Key between trusted people. · Done: any k of n shares restore it, and k−1 reveal nothing.
+- [ ] **6.2 🔒 Sharing and People:** shared vaults. · Done: a removed member can't read later changes.
+- [ ] **6.3 🔒 Keylet Send**, one-time links. Built and tested locally; hosting it is the owner's call. · Done: the key stays in the link fragment and never reaches the server.
+
+## 7. For everyone
+
+- [ ] **7.1 Text ready for translation** on every platform, with right-to-left layout. · Done: Arabic has no clipped or mirrored-wrong screens. A person reviews translations before release.
+- [ ] **7.2 Accessibility pass** on Mac, Windows and Android. · Done: no open serious findings.
+- [ ] **7.3 Speed pass** against every budget in PLAN §8. · Done: measured numbers are recorded and pass.
+- [ ] **7.4 Extras:** Spotlight, widgets, travel mode, Raycast. Split before starting.
+
+## Waiting for the owner
+
+- [ ] **Paid Apple Developer account.** Probably needed for password and passkey AutoFill on Mac and iPhone, moving passkeys from Apple Passwords, TestFlight and a notarised Mac build. **AutoFill is the biggest gap against every rival**, so it goes to the top of the queue once this is settled.
+- [ ] **Keylet Sync server:** on this Mac, or hosted? Nothing is started until this is answered.
+- [ ] **Merge PR #1** to `main`, which is far behind `phase-3`.
+- [ ] **Name and trademark** (ADR 0001).
+- [ ] **ADR 0013 phase 3**, not approved.
+- [ ] **By hand:** QR scan with the real iPhone camera, Windows Hello, a Windows 11 PC for passkeys, pairing with a second PC.
+- [ ] **External security audit** before 1.0, then store listings and launch (PLAN phase 9).

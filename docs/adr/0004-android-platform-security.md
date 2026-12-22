@@ -4,13 +4,13 @@
 
 ## 1. Biometric unlock wraps the Local Unlock Key (LUK), not VK ‖ epoch
 **Decision.** A Keystore AES-256-GCM key wraps this device's LUK (CRYPTO §5.1). Biometric unlock then unwraps `wrap_pw` with it, which is the password path without Argon2.
-- **Key** `tuck.bio.v1`: `PURPOSE_ENCRYPT | PURPOSE_DECRYPT`, GCM, no padding, randomized IVs.
+- **Key** `keylet.bio.v1`: `PURPOSE_ENCRYPT | PURPOSE_DECRYPT`, GCM, no padding, randomized IVs.
   - `setUserAuthenticationRequired(true)` with `setUserAuthenticationParameters(0, AUTH_BIOMETRIC_STRONG)`. Each use needs a Class 3 biometric, with no device-PIN fallback.
   - `setInvalidatedByBiometricEnrollment(true)` and `setUnlockedDeviceRequired(true)`.
   - StrongBox when `FEATURE_STRONGBOX_KEYSTORE` is present, falling back to the TEE on `StrongBoxUnavailableException`.
   - The key is used only through `BiometricPrompt.CryptoObject(cipher)`.
-- **Blob** `noBackupFilesDir/vault/bio-v1.bin` = `0x01 ‖ iv[12] ‖ GCM(LUK)[48]`, with AAD `"tuck/v1/android-bio" ‖ vault_id`.
-- **Core API** (tuck-ffi): `TuckVault.unlockSecret()` (unlocked only) and `TuckVault.unlockWithSecret(secret, deviceKeys)`. A stale secret gives `WrongPassword`. A vault that still needs migration gives `PasswordRequired`, because migration needs MKey.
+- **Blob** `noBackupFilesDir/vault/bio-v1.bin` = `0x01 ‖ iv[12] ‖ GCM(LUK)[48]`, with AAD `"keylet/v1/android-bio" ‖ vault_id`.
+- **Core API** (keylet-ffi): `KeyletVault.unlockSecret()` (unlocked only) and `KeyletVault.unlockWithSecret(secret, deviceKeys)`. A stale secret gives `WrongPassword`. A vault that still needs migration gives `PasswordRequired`, because migration needs MKey.
 - **Turning it on:** Settings → the master password is re-checked (`verifyPassword`) → a prompt to encrypt → the blob is written. The LUK `ByteArray` is zero-filled right after use, on both wrap and unwrap.
 - **Falls back to the password once,** and deletes the key and blob, when:
   - `KeyPermanentlyInvalidatedException` (a new fingerprint was enrolled)
@@ -33,8 +33,8 @@
   - Anyone holding the unlocked phone and the owner's finger can unlock. That is the same as any biometric.
 
 ## 2. Device keys at rest (CRYPTO §5.4)
-- **Key** `tuck.dk.v1`: Keystore AES-256-GCM with no user authentication, because sync and pairing need it while the vault is locked. StrongBox when available.
-- **Blob** `noBackupFilesDir/vault/device-keys-v1.bin` = `0x01 ‖ iv ‖ GCM(generate_device_keys())`, with AAD `"tuck/v1/android-dk"`.
+- **Key** `keylet.dk.v1`: Keystore AES-256-GCM with no user authentication, because sync and pairing need it while the vault is locked. StrongBox when available.
+- **Blob** `noBackupFilesDir/vault/device-keys-v1.bin` = `0x01 ‖ iv ‖ GCM(generate_device_keys())`, with AAD `"keylet/v1/android-dk"`.
 - **Availability:** the blob lives in credential-encrypted storage, so it can only be read after first unlock. The Keystore key never leaves the device, which gives "after first unlock, this device only".
 - **With no blob,** the app makes keys and saves them.
 - **With a blob it can't open** (a transient Keystore error, or the key was lost), the blob is never overwritten. The session gets throwaway keys, the core opens the vault read-only, and the next unlock tries again.
@@ -89,12 +89,12 @@
     - web origins against `http(s)` URLs only
     - apps against `androidapp://` URLs only
   - Residual: an impostor app installed under the package name of a real app that isn't installed. Pinning the signing certificate is future work.
-- **Locked vault:** only an "Unlock Tuck" entry is returned (Credential Manager `AuthenticationAction`, Autofill authentication `IntentSender`), and no titles or usernames leak.
+- **Locked vault:** only an "Unlock Keylet" entry is returned (Credential Manager `AuthenticationAction`, Autofill authentication `IntentSender`), and no titles or usernames leak.
   - Unlocking happens in a non-exported, `FLAG_SECURE` activity on the same `AppModel`. Biometrics are allowed.
 - **Unlocked vault:**
   - Entries show title and username only.
   - A password reaches the system only in the response for the entry the user picked (Credential Manager), or inside datasets the system holds until the user picks one (Autofill).
-- **Tuck's own screens** set `importantForAutofill = noExcludeDescendants` on the window. No autofill service (Google's included) sees or offers to save the master password or vault fields.
+- **Keylet's own screens** set `importantForAutofill = noExcludeDescendants` on the window. No autofill service (Google's included) sees or offers to save the master password or vault fields.
 - **Deferred:**
   - autofill save prompts
-  - passkeys, which wait for PLAN 1.4 (`tuck-passkey` plus a passkey item type in the shared vault schema) so Apple and Android share one format
+  - passkeys, which wait for PLAN 1.4 (`keylet-passkey` plus a passkey item type in the shared vault schema) so Apple and Android share one format

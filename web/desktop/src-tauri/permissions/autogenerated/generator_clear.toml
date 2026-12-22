@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-generator-clear"
+description = "Enables the generator_clear command without any pre-configured scope."
+commands.allow = ["generator_clear"]
+
+[[permission]]
+identifier = "deny-generator-clear"
+description = "Denies the generator_clear command without any pre-configured scope."
+commands.deny = ["generator_clear"]

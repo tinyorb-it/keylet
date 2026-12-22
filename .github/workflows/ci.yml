@@ -32,7 +32,7 @@ jobs:
       - run: cargo test --workspace
 
   swift:
-    name: swift (TuckKit)
+    name: swift (KeyletKit)
     runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
@@ -44,7 +44,7 @@ jobs:
       - name: Build the core XCFramework and Swift bindings
         run: apple/scripts/build-core.sh
       - run: swift test
-        working-directory: apple/TuckKit
+        working-directory: apple/KeyletKit
 
   tokens:
     name: tokens

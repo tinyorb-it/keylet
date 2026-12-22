@@ -1,7 +1,7 @@
 //! Quick unlock (ADR 0007 §5, format per ADR 0005). It wraps the 32-byte unlock secret (LUK),
 //! never the password.
 //!
-//! Blob file `<vault dir>/.tuck-quick-<method>-<vault_id>.bin`, 0600:
+//! Blob file `<vault dir>/.keylet-quick-<method>-<vault_id>.bin`, 0600:
 //! - `hello`: `0x01 ‖ u16be 32 ‖ chal (32) ‖ nonce (12) ‖ ct (32) ‖ tag (16)`, then the whole
 //!   blob wrapped with DPAPI (user scope). The slot ADR 0005 calls `se_key_data` holds `chal`;
 //!   there is no ephemeral public key and no salt.
@@ -38,8 +38,8 @@ pub fn verify_user(_message: &str, _hwnd: Option<isize>) -> Result<bool> {
 }
 
 pub const VERSION: u8 = 1;
-pub const POLKIT_ACTION: &str = "app.tuck.Tuck.unlock";
-pub const KEYRING_APP: &str = "app.tuck.Tuck";
+pub const POLKIT_ACTION: &str = "app.keylet.Keylet.unlock";
+pub const KEYRING_APP: &str = "app.keylet.Keylet";
 pub const KEYRING_LABEL: &str = "Keylet quick unlock";
 
 /// A quick-unlock method on Windows and Linux.
@@ -90,22 +90,26 @@ pub fn validate_vault_id(id: &str) -> Result<()> {
 
 pub fn blob_path(dir: &Path, method: Method, vault_id: &str) -> Result<PathBuf> {
     validate_vault_id(vault_id)?;
-    Ok(dir.join(format!(".tuck-quick-{}-{}.bin", method.as_str(), vault_id)))
+    Ok(dir.join(format!(
+        ".keylet-quick-{}-{}.bin",
+        method.as_str(),
+        vault_id
+    )))
 }
 
-/// AAD of the AES-GCM wrap: `"tuck/v1/win-quick" ‖ method ‖ vault_id`.
+/// AAD of the AES-GCM wrap: `"keylet/v1/win-quick" ‖ method ‖ vault_id`.
 pub fn aad(method: Method, vault_id: &str) -> Vec<u8> {
     [
-        b"tuck/v1/win-quick".as_slice(),
+        b"keylet/v1/win-quick".as_slice(),
         method.as_str().as_bytes(),
         vault_id.as_bytes(),
     ]
     .concat()
 }
 
-/// `HKDF-SHA256(ikm = sig, salt = chal, info = "tuck/v1/win-hello/" ‖ vault_id, 32)`.
+/// `HKDF-SHA256(ikm = sig, salt = chal, info = "keylet/v1/win-hello/" ‖ vault_id, 32)`.
 pub fn hello_key(sig: &[u8], chal: &[u8; 32], vault_id: &str) -> Zeroizing<[u8; 32]> {
-    let info = [b"tuck/v1/win-hello/".as_slice(), vault_id.as_bytes()].concat();
+    let info = [b"keylet/v1/win-hello/".as_slice(), vault_id.as_bytes()].concat();
     let mut k = Zeroizing::new([0u8; 32]);
     Hkdf::<Sha256>::new(Some(chal), sig)
         .expand(&info, &mut *k)
@@ -271,11 +275,11 @@ mod tests {
     fn labels() {
         assert_eq!(
             aad(Method::Hello, VID),
-            format!("tuck/v1/win-quickhello{VID}").into_bytes()
+            format!("keylet/v1/win-quickhello{VID}").into_bytes()
         );
         assert_eq!(
             aad(Method::Session, VID),
-            format!("tuck/v1/win-quicksession{VID}").into_bytes()
+            format!("keylet/v1/win-quicksession{VID}").into_bytes()
         );
         // Different vault id or method gives a different key/AAD.
         assert_ne!(
@@ -297,7 +301,7 @@ mod tests {
         // RFC 5869-style check of our wiring against the hkdf crate with the same inputs.
         let mut want = [0u8; 32];
         Hkdf::<Sha256>::new(Some(&[7u8; 32]), &[9u8; 256])
-            .expand(format!("tuck/v1/win-hello/{VID}").as_bytes(), &mut want)
+            .expand(format!("keylet/v1/win-hello/{VID}").as_bytes(), &mut want)
             .unwrap();
         assert_eq!(hello_key(&[9u8; 256], &[7; 32], VID).as_slice(), &want);
     }
@@ -358,15 +362,15 @@ mod tests {
         assert!(validate_vault_id(&VID.to_uppercase()).is_err());
         assert_eq!(
             blob_path(Path::new("/v"), Method::Hello, VID).unwrap(),
-            PathBuf::from(format!("/v/.tuck-quick-hello-{VID}.bin"))
+            PathBuf::from(format!("/v/.keylet-quick-hello-{VID}.bin"))
         );
         assert!(blob_path(Path::new("/v"), Method::Hello, "x").is_err());
         assert_eq!(
             pkcheck_args(7)[..4],
-            ["--action-id", "app.tuck.Tuck.unlock", "--process", "7"]
+            ["--action-id", "app.keylet.Keylet.unlock", "--process", "7"]
         );
         let a = keyring_attributes(VID);
-        assert_eq!(a[0], ("app", "app.tuck.Tuck".to_string()));
+        assert_eq!(a[0], ("app", "app.keylet.Keylet".to_string()));
         assert_eq!(a[2], ("kind", "luk".to_string()));
     }
 

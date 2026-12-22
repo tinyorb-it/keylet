@@ -1,0 +1,10 @@
+<!doctype html><meta charset=utf-8><title>s2 frame</title><style>body{margin:0;background:#fff}</style>
+<body><div id=top style="height:var(--pad,0px)"></div><div id=slot></div><div style="height:900px"></div>
+<script src="http://127.0.0.1:4101/s2-block.js"></script>
+<script>
+const q = new URLSearchParams(location.search);
+document.getElementById('top').style.height = (q.get('pad') || 0) + 'px';
+makeBlock(document.getElementById('slot'), 'frame');
+if (q.get('nested')) { const i = document.createElement('iframe'); i.src = q.get('nested'); i.style.cssText = 'width:420px;height:320px;border:2px solid #090;margin:12px 0 0 18px'; document.getElementById('slot').appendChild(i); }
+if (q.get('scroll')) addEventListener('load', () => scrollTo(0, +q.get('scroll')));
+</script>

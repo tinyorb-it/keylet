@@ -1,0 +1,108 @@
+# ADR 0008 — Lock all devices and remote wipe (round 8 #39, #40)
+
+Status: **Proposed** (2026-12-05). Security review 2026-12-05: approved with required changes (see the end). Needs an Opus security review before code. Builds on ADR 0003 §5 (admin-signed device ops) and §12 (VK rotation).
+
+## 1. Goals
+- **#39 Lock everywhere.** From any unlocked device (menu bar, tray, Android), lock every other device of the vault within seconds when they are online, over LAN, iroh or Keylet Sync.
+- **#40 Wipe a device.** Remove one or more devices and make them erase their local vault, device keys and quick-unlock blobs. The current device keeps everything. Removed devices can never read anything written after the removal, even if the wipe never runs (thief keeps it offline).
+
+Non-goal: erasing data a thief already copied off a device. The guarantee is cryptographic for the future (rotation) and best-effort for the past (wipe on next contact). The UI says so in one sentence.
+
+## 2. Lock everywhere (#39)
+- New **control message** (not an op-log op, so it never grows the log and never replays after compaction):
+  `LockAll := { 0: vault_id, 1: sender device_id, 2: hlc, 3: nonce[16], 4: sig_DSK }`, signed with the sender's device signing key, label `keylet/v1/ctl/lock-all`.
+- Signature (amended by the 2026-12-05 review): `sig = Ed25519(DSK, "keylet/v1/ctl/lock-all" ‖ SHA-256(canonical CBOR of keys 0–3))`, `verify_strict`; key 2 is the sender's HLC (`hlc`, ADR 0003 §3), not a bare wall-clock value.
+- Delivery (amended by the review): **Keylet Sync only in v1** — LAN and iroh transports are not built yet (ADR 0003 status: "Next: transports (3.3)"); they adopt the same message when they land. On the mailbox a control message travels in **its own segment** with segment version `v = 2` and a new key `7: [control messages]` and an empty record list, addressed only to readers whose published protocol version understands v2. *Why:* today's `open_segment` decodes an exact 7-key map, so an old reader drops the whole segment, and any op records mixed into it would wait for a later segment. The segment is sealed under the mailbox's OLK like every segment (there is no per-device encryption on the mailbox). There is no server TTL: the server keeps segments until acked or 90 days, so staleness is the receiver's check below.
+- Receiver checks (amended by the review): sender is an **active** device in this device's registry; `verify_strict` with its DPK; `hlc` strictly above the **persisted** per-sender high-water mark (`sync_state`, written before locking) — this alone defeats replay, across restarts; the sender's wall time `hlc >> 16` is ≥ this device's last unlock time − 10 min and ≤ now + 24 h (the ADR 0003 §3 bound). No nonce cache and no "clock is off" fallback. A message that fails any check is dropped silently. Receivers also enforce the rate limit per sender (one per 30 s). Then it locks: drops LUK/VK/KWK and DSK/DKSK copies from memory, clears the clipboard if it holds a Keylet secret, closes the Pocket, **closes every extension and Agent Bridge session (ADR 0009 grants end)**, and records "Locked from <device name>". A locked device can't open the segment and needs nothing.
+- **Authority:** any active device may send it, no master password needed. Worst case for a thief holding an unlocked device: they can lock the owner's other devices — a nuisance, not a breach, and it protects the owner. Rate limit: one per device per 30 s.
+- "Lock this device too" is a checkbox, default on.
+
+## 3. Remote wipe (#40)
+- **Amended by the review: the wipe is its own op, not a body key of `device_remove`.** Today's decoder takes `device_remove` only as an exact 2- or 3-key map; a 4-key body "doesn't decode" and has no effect, so every not-yet-updated device would keep the removed device active and its key maintenance would `vk_grant` the new epoch to it. The removal stays the unchanged ADR 0003 §5 `device_remove` (master password, admin key, VK rotation in the same transaction, a device can't remove itself), so security holds even if the wipe never executes. Next to it, in the same transaction, the remover authors **`device_wipe` (kind 0x18; 0x17 is ADR 0010's `history_purge`)**: `{0: device_id, 1: [remove_author, remove_seq], 2: admin_sig}` with the ADR 0003 §5 admin signature. Old devices verify, keep and forward it as `OpKind::Other`.
+- **A wipe counts only** if its admin signature verifies, the remove it names exists, targets the same device and is an **in-remove** in the receiver's registry (author trusted, seq ≤ `cut_all(author)`), and the receiver is the target. *Why:* ADR 0003 §5 accepts that a removed device holding the master password can still sign removes (they are late and only deactivate). Without the in-remove rule that same attacker could destroy the owner's local copies on every device; with it, late removes never wipe, and concurrent mutual "wipe every other device" wipes nobody.
+- **Delivery to the removed device (amended).** Today's mailbox planner writes only to active peers, so a removed device would never receive anything. Until the target's `wiped` ack arrives (or 90 days pass), every active device that holds a key the target is confirmed to hold (§14 `T(P)`, never a key above the removal's rotation) also lists the target as a reader there, with **only** the device ops and the `device_wipe` — never item records or key ops. The remover authors `device_remove`, then `device_wipe`, then `vk_rotate`, so the first two are sealed under a key the target holds (every device op is also forwarded as the original record bytes). Direct transports do the same once built.
+- **On receipt** by the removed device, which happens only when it is next **unlocked with network** (a locked device can't open records; see the owner question in the review): verify as above, then:
+  1. drop keys from memory, close all UI to a "This device was removed from the vault" screen;
+  2. delete the vault database, WAL/SHM, the device-key item (Keychain / DPAPI file / Android Keystore alias and wrapped blob / Secret Service item, and on Mac today the `FileDeviceKeyStore` file), the **keys that open quick-unlock wraps** (the Secure Enclave key, the Windows Hello key credential, the Android Keystore alias; deleting only the wrapped blob is not enough), favicon cache, generator history, extension pairing (`ext-paired.json`), Agent Bridge records, `wrap_pw` / `recovery_wrap` / `admin_wrap` headers with the database;
+  3. overwrite-before-delete is not relied on (SSDs). **Corrected by the review:** device keys do *not* wrap the vault at rest; `wrap_pw` (master password, Argon2id) and `recovery_wrap` (Recovery Kit) do (CRYPTO §5.1, §7.1). A forensically recovered vault file is therefore exactly as strong as the master password, the same as a copy taken before the wipe. Deleting the device keys stops the device authoring or opening deliveries; deleting the quick-unlock keys stops a biometric unlock;
+  4. send a signed `wiped` acknowledgement: a control message (§2) `{0: vault_id, 1: device_id, 2: hlc, 3: [remove_author, remove_seq]}`, label `keylet/v1/ctl/wiped`, accepted from the removed target only, once, and only while it is "wipe pending". The UI says **"Device reported wiped on <date>"**: a thief who extracted DSK can forge the report without wiping.
+- A device that is **offline forever** never wipes, but it can't decrypt anything after the rotation and is shown as "Removed — wipe pending" until acknowledged.
+- **Wipe every other device:** a multi-select of devices in Devices, one master-password prompt, one transaction with N removes + one rotation.
+- The UI requires typing the device name or "wipe" to confirm, shows what will happen, and cannot target the current device.
+
+## 4. Threats
+| Threat | Result |
+|---|---|
+| Thief with an unlocked device, no password | Can send LockAll (nuisance), at most one per 30 s per receiver. Cannot remove/wipe (no admin key). Can lock-loop the owner while they try to remove it: see review S3. |
+| Replay of an old LockAll | Rejected by the persisted per-sender HLC high-water mark and the unlock-time window. |
+| Malicious Keylet Sync server | Sees ciphertext only; can drop or delay LockAll and wipe orders, and replay them (rejected as above), not forge them. A dropped wipe order is re-planned like any record. |
+| Removed device kept offline, or never unlocked | Keeps the data it already had, protected by the master password (stated limit); can't read new data. |
+| Removed device that knows the master password | Can sign removes and wipes, but they are late: they deactivate (ADR 0003 §5 accepted limit) and never wipe. |
+| Thief who extracted DSK | Can forge the `wiped` report; the UI only says "reported". |
+| Device on an older version | Ignores LockAll (never sees the v2 segment) and `device_wipe`; the removal itself still applies. Devices list shows "can't receive Lock all yet". |
+
+## 5. Work
+Core: control-message type + verify (segment v2), `device_wipe` op, planner addressing of wipe-pending devices, wipe executor trait implemented per platform. Apps: "Lock all devices" in menu bar/tray/Pocket; Devices panel multi-select + wipe flow. Tests: property tests for verify/replay; per-platform wipe tests on throwaway vaults.
+
+## 6. Owner decisions (2026-12-05)
+- §2 Authority confirmed: Lock all needs nothing extra on an unlocked device (no biometric, no password).
+- §3 Offline limit accepted: no self-destruct timer; a device never seen again shows "Removed — wipe pending", and the app states the limit in one sentence.
+- Still required before code: the Opus security review of §2–§4.
+
+## Security review (2026-12-05)
+
+Independent review against CRYPTO.md, ADR 0003 (§2 op decoding, §5 registry, §12 rotation, §14 mailbox), ADR 0005, ADR 0006/0007, ADR 0010 and the code on `phase-3` (`keylet-sync` `op.rs`, `mailbox.rs`, `engine.rs` `mailbox_plan`; `keylet-ext-host` `server.rs`). Blockers and unambiguous should-fixes are already edited into §2–§5 above; this section records why.
+
+**Blockers (fixed in the text above)**
+- **B1. `wipe` as body key 3 of `device_remove` silently cancels the removal on every older device.** `OpBody::decode` takes `DeviceRemove` only via `exact_map(&v, 2 | 3)`; a 4-key body is `Malformed`, and ADR 0003 §2 makes a signed op that doesn't decode "received but no effect". An older device would keep the removed device active, and §12 key maintenance (step 2) would then `vk_grant` the post-removal epoch to it: the removed device reads everything written after the removal — the exact guarantee §1 promises. *Change made:* a separate op kind `device_wipe` (0x18, since ADR 0010 takes 0x17), old devices keep it as `OpKind::Other`; the removal op is unchanged.
+- **B2. The wipe order can never reach the removed device.** `Engine::mailbox_plan` iterates `registry.active()` only, and a removed device can't author, so nobody ever lists it as a mailbox reader; the "it can still read ops up to the cutoff" premise holds for decryption but not for delivery. *Change made:* wipe-pending targets stay addressed, at a key they hold, with device ops and the wipe order only; authoring order remove → wipe → rotate.
+- **B3. A wipe would escalate ADR 0003 §5's accepted limit from denial of service to data destruction.** Anyone who knows the master password and kept any old device (the ex-partner case) can sign removes forever; today those are late and only deactivate. If a valid admin signature were enough to wipe, they could erase the owner's local vault on every device. *Change made:* a wipe counts only if its remove is an in-remove in the receiver's registry. Also covers concurrent mutual "wipe every other device" (both late → nobody wiped).
+
+**Should-fix**
+- **S1. §3 step 3 was false** (fixed): device keys do not wrap at-rest secrets; `wrap_pw` (password) and `recovery_wrap` (Recovery Kit) do. Wipe residue on SSD is protected by the master password only. Quick-unlock material must be destroyed at the *key* (Mac: the files holding the Secure Enclave keys' `dataRepresentation`, ADR 0005 §2; Windows Hello `KeyCredentialManager.DeleteAsync`, since its key is deterministic and the wrap re-opens while the credential exists; Android Keystore alias), not just the wrapped blob. Per-platform tests must assert the key is gone, not only the file.
+- **S2. Replay/clock rules were unsound** (fixed): an in-memory 1 000-nonce cache is empty after a restart, so a server or removed device could replay a captured LockAll within the 10-minute window after every relaunch; "newer than the last unlock if the clock is off" has no defined trigger and would accept far-future messages forever. Replaced by a persisted per-sender HLC high-water mark plus a window anchored on the receiver's last unlock and the ADR 0003 §3 `now + 24 h` bound. LockAll must carry an HLC, and the signature input is now specified.
+- **S3. Lock-loop against the owner.** A thief holding an unlocked active device may send LockAll every 30 s. Each one issued after the owner's unlock locks again, which can interrupt the owner exactly while they unlock, type the master password and remove the thief's device. *Required:* a receiver never locks while its own master-password sheet for an admin action (remove, wipe, password change) is open; it defers the lock until that sheet closes, and the "Locked from <device>" screen offers **"Not you? Remove <device>"** straight into that flow. Not edited above because the exact UX is the owner's (question Q2).
+- **S4. Transports.** No LAN or iroh transport exists in the code (only the mailbox; `iroh` appears nowhere outside `keylet-pair`). The "within seconds over LAN/iroh" goal of §1 is therefore Keylet Sync polling latency in v1; push is not built either. §2 now says so. The UI must not claim "locked" for a device until a later sync shows it — there is no lock acknowledgement; consider one (control message, same rules) or say "Lock sent".
+- **S5. Mixed versions.** Old devices never see the v2 control segment, so LockAll silently skips them. Needs the published per-device protocol version (ADR 0010 §4) — which has **no update path today**: device metadata is sealed once by the sponsor in `device_add`. That mechanism must be designed (also needed by ADR 0011 §7); until it exists, address v2 segments only to devices confirmed by a v2 message from them.
+- **S6. A remote lock is a lock for every consumer** (fixed in §2): extension ops already answer `locked` while locked (ADR 0006 §4), but ADR 0009 grants and bridge sessions must end on a remote lock exactly as on a local one, and the iOS/Android AutoFill extensions must drop any VK they hold.
+
+**Notes**
+- Signatures need distinct labels per message (`keylet/v1/ctl/lock-all`, `keylet/v1/ctl/wiped`); both now specified. `vault_id` in the signed body prevents cross-vault reuse of the same device's messages (device keys are per vault anyway).
+- A LockAll burst is visible to the server as N small segments at once (timing metadata, CRYPTO rule 4 unaffected). Accepted.
+- Wiping on a removed device needs the next unlock **with network**; a thief who never unlocks never triggers it, which is fine (the data stays behind the password), and a thief who knows the password may unlock offline. That is the stated §1 limit; the one-sentence UI text should say "the next time it is unlocked online".
+- Tests to add: an old-version replica (today's decoder) receiving `device_remove` + `device_wipe` + `vk_rotate` still removes and never grants; a late remove with `device_wipe` wipes nothing; replay of a LockAll after a restart is rejected; planner addresses a wipe-pending device with device ops only.
+
+**Owner questions**
+- **Q1.** Wipe while locked: a removed device could also act on a wipe order sealed to its DKPK (usable after first unlock, no master password), verified with the plaintext APK. That wipes stolen devices whose thief never unlocks Keylet, but a locked device can't check in/late (it can't open the log), so it would reintroduce B3 for the "ex-partner knows the password" case. Proposed: **no** in v1.
+- **Q2.** S3: should a remote lock also disable biometric unlock until the next master-password unlock on the receiving devices? Stronger against a stolen *unlocked* session where the OS user is logged in; costs the owner a password entry on every device after each Lock all. Proposed: no, but defer lock during admin sheets as in S3.
+
+**Verdict (on the text as amended above): Approved with required changes (listed)** — S3 and S5 must be designed and the listed tests written before code merges.
+
+## 7. Review questions answered (2026-12-06, orchestrator default per the reviewer's proposals; owner may override)
+- Q1: a removed device does **not** wipe while locked (it can't check the removal is valid); it wipes at its next unlock.
+- Q2: a remote lock does **not** disable biometric unlock until the next master-password unlock.
+
+## Build notes (2026-12-06, branch `t3/remote-lock-and-wipe`)
+
+Built as amended: `device_wipe` (0x18), LockAll and `wiped` control messages in v2 mailbox segments, the in-remove rule, wipe-pending delivery, the platform executor hook, and the Mac app. Where the build had to choose, or differs from the text above:
+
+- **Delivery across the gap (B2).** A wipe target gets device ops only, so it usually holds them behind a seq gap (the item records in between never reach it) and can't verify them in order. The target therefore reads its own order from the pending records: it verifies each one against the DPK in a registry it grows from those same records, then applies the full in-remove rule to that view. Nothing pending is applied to the log; the view is only used to decide "wipe or not".
+- **Remove and wipe are sealed under the genesis key**, like every key op (ADR 0003 §12), so a target that missed rotations can still open them. Any removed device that holds the genesis key can see that a removal or wipe happened (metadata, no secrets).
+- **Stricter than §3: the wipe's author must also be "in".** If only the remove had to be in, a removed device that knows the master password could pair a `device_wipe` with the owner's plain removal of another device and erase it. The test `a_wipe_by_a_removed_author_does_not_turn_a_removal_into_a_wipe` covers it.
+- **S5 (mixed versions), as built.** No per-device protocol version exists yet, so each device sends one empty v2 control segment (a "hello") to every peer. A peer counts as v2 once a verified v2 segment arrives from it while it is active. LockAll goes to confirmed peers and to peers getting their hello in the same round. The Devices list shows "Can't receive Lock all yet" for the rest (only when sync is on). Old devices skip v2 segments without error, and a simulated legacy device stores and forwards 0x18 unchanged and still applies the removal.
+- **Receiver rate limit** (one per sender per 30 s) is HLC spacing against the persisted per-sender high-water mark, so it survives restarts like the replay rule.
+- **No resend loop.** A removed target never announces its version vector, so the sender records what it sent to each wipe target and doesn't resend it. If the server drops such a segment before the target downloads it, the order is not sent again, and the device stays "wipe pending". Accepted.
+- **The `wiped` report** is signed before anything is deleted. It goes to the genesis mailbox, addressed to the devices that are active in the target's own view. The platform posts it after the wipe (`take_wiped_report`). It is accepted once, only from the target, and only for its own remove.
+- **"Lock all" is "lock sent" (S4).** There is no lock acknowledgement. The UI says the lock was sent and that devices lock when they next sync. The sender locks itself after the round that carries the request, not before.
+- **S3 built:** a remote lock waits while a remove, wipe or change-password sheet is open, and applies when the sheet closes. "Not you? Remove <device>" is **not** built (optional UX). The lock screen shows "Locked from <device> at <time>".
+- **Device-op epoch filter.** Device ops sent to a wipe target are filtered by epoch against the newest key the target is confirmed to hold. The filter is approximate, which is harmless: the target can't open newer key ops and doesn't need them.
+- **Residual risks (documented, not fixed).**
+  - "In" is not stable over time. A concurrent removal of the remover that arrives later can make the remove "late" after the target already wiped.
+  - A removed device that knows the password can wipe a device that hasn't yet heard of the remover's own removal, for example if a malicious server withholds the remover's removal segment. This is the ADR 0003 §5 limit, now with data loss instead of deactivation. The device still has to know the master password, and the other devices keep the vault.
+- **Mac executor.**
+  - The Mac has no Keychain items yet: device keys are the `FileDeviceKeyStore` file.
+  - Each quick-unlock blob holds the only handle of its Secure Enclave key (`dataRepresentation`, no Keychain item), so deleting the blob destroys the key (S1).
+  - The executor also deletes `site-icons/`, `ext-paired.json` and `ext-key.bin`. Generator history and the wrap headers go with the database.
+  - There are no Agent Bridge records in the code yet (ADR 0009 is not built), so there is nothing to delete for them.
+  - The executor test uses a throwaway folder. A Keychain test under a test service name was not needed.
+- **Q1/Q2 as §7.** No wipe while locked; the wipe runs at the next unlock or sync round once the executor is set. A remote lock leaves quick unlock on.

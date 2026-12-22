@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Writes the native-messaging host manifest (app.tuck.nm.json) for the Keylet browser extension into
+# Writes the native-messaging host manifest (app.keylet.nm.json) for the Keylet browser extension into
 # every Chromium-family browser whose data folder exists on this Mac (ADR 0006).
 # Usage: apple/scripts/install-native-host.sh [path to Keylet.app]   (default: /Applications/Keylet.app)
 set -euo pipefail
@@ -22,7 +22,7 @@ BROWSERS=(
 
 MANIFEST="$(cat <<JSON
 {
-  "name": "app.tuck.nm",
+  "name": "app.keylet.nm",
   "description": "Keylet",
   "path": "$APP/Contents/Helpers/keylet-nm",
   "type": "stdio",
@@ -36,9 +36,9 @@ for b in "${BROWSERS[@]}"; do
   [ -d "$SUPPORT/$b" ] || continue
   dir="$SUPPORT/$b/NativeMessagingHosts"
   mkdir -p "$dir"
-  printf '%s\n' "$MANIFEST" > "$dir/app.tuck.nm.json"
-  chmod 644 "$dir/app.tuck.nm.json"
-  echo "Wrote $dir/app.tuck.nm.json"
+  printf '%s\n' "$MANIFEST" > "$dir/app.keylet.nm.json"
+  chmod 644 "$dir/app.keylet.nm.json"
+  echo "Wrote $dir/app.keylet.nm.json"
   wrote=$((wrote + 1))
 done
 [ "$wrote" -gt 0 ] || echo "No supported browser folders found; nothing written."

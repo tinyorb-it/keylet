@@ -4,10 +4,10 @@ use cbc::cipher::{BlockModeEncrypt, KeyIvInit, block_padding::Pkcs7};
 use data_encoding::BASE64;
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
+use keylet_import::ImportError;
 use libfuzzer_sys::fuzz_target;
 use sha2::Sha256;
 use std::sync::OnceLock;
-use tuck_import::ImportError;
 
 const PW: &str = "fuzz password 1";
 const SALT: &str = "fuzz-salt-string";
@@ -51,7 +51,7 @@ fuzz_target!(|data: &[u8]| {
         return;
     };
     if mode % 2 == 0 {
-        let _ = tuck_import::import_with_password(rest, PW);
+        let _ = keylet_import::import_with_password(rest, PW);
         return;
     }
     let doc = serde_json::json!({
@@ -66,7 +66,7 @@ fuzz_target!(|data: &[u8]| {
         "data": enc_string(rest),
     })
     .to_string();
-    match tuck_import::import_with_password(doc.as_bytes(), PW) {
+    match keylet_import::import_with_password(doc.as_bytes(), PW) {
         Err(ImportError::WrongPassword) => {
             panic!(
                 "sealed bitwarden export rejected as WrongPassword: harness key derivation is wrong"

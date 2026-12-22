@@ -4,7 +4,7 @@ plugins {
 }
 
 android {
-    namespace = "app.tuck.ui"
+    namespace = "app.keylet.ui"
     compileSdk = 37
 
     defaultConfig {

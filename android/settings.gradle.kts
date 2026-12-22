@@ -14,6 +14,6 @@ dependencyResolutionManagement {
     }
 }
 
-rootProject.name = "tuck-android"
+rootProject.name = "keylet-android"
 
-include(":tuck-core", ":core-ui", ":app", ":devclient")
+include(":keylet-core", ":core-ui", ":app", ":devclient")

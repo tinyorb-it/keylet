@@ -1,8 +1,10 @@
 <script lang="ts">
   import { onMount } from "svelte";
-  import { addItem, estimateStrength, generatePassword, revealField, updateItem, type ItemDetail, type ItemDraft, type Strength } from "./api.ts";
+  import { addItem, estimateStrength, generatePassword, revealField, updateItem, type ItemDetail, type ItemDraft, type Strength as StrengthInfo } from "./api.ts";
   import { friendly } from "./store.ts";
   import Icon from "./Icon.svelte";
+  import Morph from "./Morph.svelte";
+  import Strength from "./Strength.svelte";
 
   let { item, onsaved, oncancel, ongenerator }: {
     item: ItemDetail | null; onsaved: (d: ItemDetail) => void; oncancel: () => void; ongenerator: () => void;
@@ -20,7 +22,7 @@
   let pwShown = $state(false);
   let totp = $state("");
   let totpClear = $state(false);
-  let strength = $state<Strength | null>(null);
+  let strength = $state<StrengthInfo | null>(null);
   let busy = $state(false);
   let error = $state("");
   let titleEl = $state<HTMLInputElement>();
@@ -111,12 +113,12 @@
       <div class="e-pw-row">
         <input id="e-pw" class="field-in" type={pwShown ? "text" : "password"} value={password} oninput={(e) => touch(e.currentTarget.value)}
           placeholder={keepsPassword ? "Unchanged" : ""} autocomplete="off" spellcheck="false" />
-        <button class="icon-btn" type="button" aria-label={pwShown ? "Hide password" : "Show password"} aria-pressed={pwShown} onclick={() => (pwShown = !pwShown)}><Icon name="eye" /></button>
+        <button class="icon-btn" type="button" aria-label={pwShown ? "Hide password" : "Show password"} aria-pressed={pwShown} onclick={() => (pwShown = !pwShown)}><Morph a="eye" b="eye-off" on={pwShown} /></button>
         <button class="secondary" type="button" onclick={generate}><Icon name="refresh" />Generate</button>
         <button class="ghost" type="button" onclick={ongenerator}>Options…</button>
       </div>
       <div class="e-pw-meta">
-        {#if strength}<div class="meter" role="img" aria-label="Strength: {strength.label}"><span style="width:{(strength.score + 1) * 20}%"></span></div><span class="muted">{strength.label}</span>{/if}
+        {#if strength}<Strength {strength} />{/if}
         {#if keepsPassword && !password}<button class="link" type="button" onclick={showCurrent}>Show current password</button>{/if}
       </div>
     </div>

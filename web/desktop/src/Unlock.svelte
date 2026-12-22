@@ -3,6 +3,7 @@
   import { recover, unlock, unlockQuick, type QuickMethodId } from "./api.ts";
   import { friendly, refreshStatus, status } from "./store.ts";
   import Icon from "./Icon.svelte";
+  import { remoteLockText } from "./devices.ts";
 
   const QUICK: Record<QuickMethodId, string> = {
     hello: "Unlock with Windows Hello",
@@ -20,6 +21,8 @@
   let input = $state<HTMLInputElement>();
 
   const quick = $derived($status?.quick ?? []);
+  // "Locked from Office Mac at 2:02 PM.": another device used Lock all (ADR 0008 section 2).
+  const remote = $derived(remoteLockText($status?.remoteLock));
 
   async function submit() {
     if (!pw || busy) return;
@@ -75,10 +78,16 @@
   <section class="center">
     <div class="hero-icon"><Icon name="lock" /></div>
     <h1>Keylet is locked</h1>
+    {#if remote}<p class="muted restart-note" role="status">{remote}</p>{/if}
+    {#if $status?.quickNeedsPassword}
+      <!-- "Password after restart" (ADR 0005 section 8): quick unlock is on but waits for the password once. -->
+      <p class="muted restart-note">The PC restarted. Type your master password once, then quick unlock works again.</p>
+    {/if}
     <form class="form" onsubmit={(e) => (e.preventDefault(), submit())}>
       <label for="mp">Master password</label>
       <input id="mp" class="field-in" type="password" bind:this={input} bind:value={pw} autocomplete="current-password" aria-invalid={!!error} />
-      {#if error}<p class="notice" role="alert">{error}</p>{/if}
+      <!-- A slot for the error, always there: it appears without pushing the buttons down. -->
+      <div class="err-slot">{#if error}<p class="notice" role="alert">{error}</p>{/if}</div>
       <button class="primary" type="submit" disabled={busy || !pw}>{busy ? "Unlocking…" : "Unlock"}</button>
       {#each quick as m (m)}
         <button class="secondary" type="button" disabled={busy} onclick={() => viaQuick(m)}><Icon name="shield" />{QUICK[m]}</button>

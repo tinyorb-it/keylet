@@ -1,0 +1,18 @@
+[package]
+name = "keylet-passkey"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+license.workspace = true
+description = "A WebAuthn/FIDO2 authenticator"
+
+[dependencies]
+keylet-cbor = { path = "../keylet-cbor" }
+p256 = { version = "=0.14.0", default-features = false, features = ["alloc", "arithmetic", "ecdsa", "pkcs8", "sha256"] }
+ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["alloc", "pkcs8", "zeroize", "fast"] }
+sha2 = "=0.11.1"
+getrandom = "=0.4.3"
+zeroize = "=1.9.1"
+thiserror = "=2.0.21"
+psl = "=2.1.258"

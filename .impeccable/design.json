@@ -1,7 +1,7 @@
 {
   "schemaVersion": 2,
   "generatedAt": "2026-11-16T06:14:06.745Z",
-  "title": "Design System: Tuck",
+  "title": "Design System: Keylet",
   "extensions": {
     "colorMeta": {
       "lining": {
@@ -453,7 +453,7 @@
       {
         "name": "spring",
         "value": "linear(0,.1 3.2%,.36 8.6%,.68 15%,.93 22%,1.04 28.5%,1.07 33%,1.06 38%,1.02 46%,.995 56%,.99 66%,1 80%,1)",
-        "purpose": "The tuck (360ms)."
+        "purpose": "The keylet (360ms)."
       },
       {
         "name": "spring-soft",
@@ -573,7 +573,7 @@
   ],
   "narrative": {
     "northStar": "The Pocket",
-    "overview": "\n**Creative North Star: \"The Pocket\"**\n\nOne small pocket-sized sheet of glass answers one question first: *which secret for the site I'm on?* The same structure appears in the Mac menu bar, the browser popup, on phones and in the Windows/Linux tray. It is friendly and rounded, close to Blip in feel without copying its brand, artwork or trade dress (PRODUCT.md), and it sits on the platform's own material rather than painting a card of its own.\n\nThe panel is one regular Liquid Glass surface (radius 24). Content sits directly on it: monochrome ink labels, groups held by vibrant fills and 1px hairlines, never a second blurred layer. Colour is rationed. The only hues are the site's monogram, a faint wash of that monogram colour behind the hero, and one lining-violet prominent button. Rounded type carries the site name and the code digits; monospace carries secrets. Motion is quick and physical (the tuck, sheets that grow out of their footer icon) and disappears entirely when the user opens or types by keyboard.",
+    "overview": "\n**Creative North Star: \"The Pocket\"**\n\nOne small pocket-sized sheet of glass answers one question first: *which secret for the site I'm on?* The same structure appears in the Mac menu bar, the browser popup, on phones and in the Windows/Linux tray. It is friendly and rounded, close to Blip in feel without copying its brand, artwork or trade dress (PRODUCT.md), and it sits on the platform's own material rather than painting a card of its own.\n\nThe panel is one regular Liquid Glass surface (radius 24). Content sits directly on it: monochrome ink labels, groups held by vibrant fills and 1px hairlines, never a second blurred layer. Colour is rationed. The only hues are the site's monogram, a faint wash of that monogram colour behind the hero, and one lining-violet prominent button. Rounded type carries the site name and the code digits; monospace carries secrets. Motion is quick and physical (the keylet, sheets that grow out of their footer icon) and disappears entirely when the user opens or types by keyboard.",
     "keyCharacteristics": [
       "One glass surface, no glass-on-glass; groups are fills and hairlines.",
       "Ink is monochrome; colour comes only from the monogram, its wash, and the single lining-violet action.",
@@ -635,7 +635,7 @@
       "**Do** give every icon-only control an accessible name and a 44px coarse-pointer hit area.",
       "**Do** provide the three fallbacks: Reduce Transparency (opaque paper), Increase Contrast (solid hairlines, stronger fills), Reduce Motion (crossfades and stepped ring).",
       "**Do** use the system material on Apple, Material 3 tonal surfaces on Android, and Reduce Transparency rendering in the Chrome popup.",
-      "**Do** keep the voice warm and plain (\"Copied. Clears in 30 seconds.\", \"Saved and tucked away.\")."
+      "**Do** keep the voice warm and plain (\"Copied. Clears in 30 seconds.\", \"Saved and locked away.\")."
     ],
     "donts": [
       "**Don't** stack glass on glass or give inner groups their own backdrop blur.",

@@ -1,0 +1,79 @@
+{
+ "refs": {
+  "popup": "e5",
+  "file": "e6",
+  "fs": "e7",
+  "clip": "e9",
+  "user": "e2",
+  "sel": "e13"
+ },
+ "tabsAfterPopup": 2,
+ "afterTabFocusId": "tabsrc",
+ "submitAfterRuntimeEnter": 1,
+ "submitAfterBareUntrustedEnter": 1,
+ "cssHoverMenuDisplayAfterSyntheticHover": "none",
+ "textboxRefs": [
+  "e2",
+  "e3",
+  "e10",
+  "e11",
+  "e12"
+ ],
+ "editorType": {
+  "ok": true,
+  "strategyOk": true,
+  "value": "hello editor"
+ },
+ "res": {
+  "editorInput": {
+   "text": "hello editor",
+   "trusted": true,
+   "type": "insertText"
+  },
+  "events": [],
+  "fileClickThrew": false,
+  "fileInputClickEvent": true,
+  "fullscreen": "rejected: TypeError",
+  "hasBeenActive": false,
+  "keydowns": [
+   {
+    "k": "Tab",
+    "trusted": false
+   },
+   {
+    "k": "d",
+    "trusted": false
+   },
+   {
+    "k": "u",
+    "trusted": false
+   },
+   {
+    "k": "m",
+    "trusted": false
+   },
+   {
+    "k": "m",
+    "trusted": false
+   },
+   {
+    "k": "y",
+    "trusted": false
+   },
+   {
+    "k": "Enter",
+    "trusted": false
+   },
+   {
+    "k": "Enter",
+    "trusted": false
+   }
+  ],
+  "lastClickTrusted": false,
+  "popupResult": "blocked(null)",
+  "selectChange": "b",
+  "submitted": 1,
+  "tabKeydownSeen": true,
+  "userActivationActive": false
+ }
+}

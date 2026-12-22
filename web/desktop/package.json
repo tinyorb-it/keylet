@@ -1,15 +1,16 @@
 {
-  "name": "@tuck/desktop",
+  "name": "@keylet/desktop",
   "version": "0.0.0",
   "private": true,
   "license": "GPL-3.0-only",
   "type": "module",
   "scripts": {
     "build": "node build.mjs",
-    "typecheck": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json"
+    "typecheck": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json",
+    "test:unit": "node --test src/sidebar.test.ts src/bulk.test.ts src/kinds.test.ts src/devices.test.ts src/history.test.ts src/protection.test.ts src/extension.test.ts"
   },
   "dependencies": {
-    "@tauri-apps/api": "2.9.1",
+    "@tauri-apps/api": "2.12.5",
     "@tauri-apps/plugin-dialog": "2.8.4"
   },
   "devDependencies": {

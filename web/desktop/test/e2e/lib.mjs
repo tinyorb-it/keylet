@@ -29,7 +29,7 @@ export async function launch(vaultDir, { fresh = false, hidden = false } = {}) {
   if (!vaultDir.startsWith(SCRATCH)) throw new Error(`refusing a vault outside ${SCRATCH}`);
   if (fresh && existsSync(vaultDir)) rmSync(vaultDir, { recursive: true, force: true });
   mkdirSync(vaultDir, { recursive: true });
-  const args = ["--vault-path", join(vaultDir, "vault.tuckdb")];
+  const args = ["--vault-path", join(vaultDir, "vault.keyletdb")];
   if (hidden) args.unshift("--hidden");
   const proc = spawn(EXE, args, {
     env: { ...process.env, RUST_BACKTRACE: "1", WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${PORT}` },
@@ -47,7 +47,7 @@ export async function launch(vaultDir, { fresh = false, hidden = false } = {}) {
 
 /** Second process: the single-instance plugin hands it to the running app (shows main). */
 export function relaunch(vaultDir) {
-  spawn(EXE, ["--vault-path", join(vaultDir, "vault.tuckdb")], { stdio: "ignore", detached: true });
+  spawn(EXE, ["--vault-path", join(vaultDir, "vault.keyletdb")], { stdio: "ignore", detached: true });
 }
 
 async function connect() {

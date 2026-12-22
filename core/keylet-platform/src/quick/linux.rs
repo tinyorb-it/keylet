@@ -9,7 +9,7 @@ use std::future::Future;
 use std::path::Path;
 use zeroize::Zeroizing;
 
-const POLICY_FILE: &str = "/usr/share/polkit-1/actions/app.tuck.Tuck.policy";
+const POLICY_FILE: &str = "/usr/share/polkit-1/actions/app.keylet.Keylet.policy";
 
 /// The `session` method on Linux. `gate` makes `unlock` run `pkcheck` first.
 #[derive(Debug, Clone, Copy, Default)]

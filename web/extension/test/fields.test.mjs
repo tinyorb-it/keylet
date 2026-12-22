@@ -255,7 +255,7 @@ test("readCredentials: login, signup (confirm equal / differs), change password"
   $(su, "#su-email").value = "new@example.com";
   $(su, "#su-pw").value = "abc";
   $(su, "#su-pw2").value = "abc";
-  assert.deepEqual(readCredentials(f), { username: "new@example.com", password: "abc" });
+  assert.deepEqual(readCredentials(f), { username: "new@example.com", password: "abc", signup: true });
   $(su, "#su-pw2").value = "abd";
   assert.equal(readCredentials(f), null);
 

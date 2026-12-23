@@ -148,7 +148,7 @@ final class ImportExportUITests: XCTestCase {
         master.typeText("\n")
         let result = app.staticTexts["export.result"]
         XCTAssertTrue(exists(result, 60), "export result")
-        XCTAssertTrue(result.label.contains("1 passkey"), result.label)
+        XCTAssertTrue(result.label.contains("(1 with a passkey)"), result.label)
         XCTAssertEqual(try permissions(out), 0o600, "file permissions")
         app.terminate()
 
@@ -172,7 +172,7 @@ final class ImportExportUITests: XCTestCase {
         retry.typeText(Self.archivePassword + "\n")
         let summary = app.staticTexts["import.summary"]
         XCTAssertTrue(exists(summary, 60), "summary")
-        XCTAssertTrue(summary.label.contains("including 1 passkey"), summary.label)
+        XCTAssertTrue(summary.label.contains("(1 with a passkey)"), summary.label)
         app.buttons["import.confirm"].tap()
         XCTAssertTrue(exists(app.staticTexts["import.result"], 60), "import result")
         XCTAssertTrue(exists(text(containing: "already in your vault"), 10), "passkey already present note")

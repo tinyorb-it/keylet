@@ -191,28 +191,43 @@ struct DevicesView: View {
 
     private var selectedDevices: [DeviceSummary] { others.filter { selected.contains($0.id) } }
 
-    /// "Select" over the other devices, then "Remove and Wipe… (n)".
+    /// "Select" over the other devices, then "Remove and Wipe… (n)". The two buttons stack when they don't fit side by
+    /// side (large text).
     @ViewBuilder private var selectionBar: some View {
         if model.canEdit, !others.isEmpty {
-            HStack(spacing: KeyletTokens.Spacing.sm) {
-                if selecting {
-                    Button("Cancel") { endSelecting() }
-                        .buttonStyle(KeyletButtonStyle()).fixedSize()
-                        .accessibilityIdentifier("devices.select.cancel")
-                    Button(role: .destructive) { startWiping(selectedDevices) } label: {
-                        Text(selected.isEmpty ? "Remove and Wipe\u{2026}" : "Remove and Wipe (\(selected.count))\u{2026}")
+            if selecting {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: KeyletTokens.Spacing.sm) {
+                        cancelSelecting.fixedSize()
+                        wipeSelected.fixedSize()
                     }
-                    .buttonStyle(KeyletButtonStyle()).fixedSize()
-                    .disabled(selected.isEmpty)
-                    .accessibilityIdentifier("devices.wipe")
-                } else {
-                    Button("Select\u{2026}") { confirmation = nil; selecting = true }
-                        .buttonStyle(KeyletButtonStyle()).fixedSize()
-                        .accessibilityHint("Choose devices to remove and wipe")
-                        .accessibilityIdentifier("devices.select")
+                    VStack(spacing: KeyletTokens.Spacing.sm) {
+                        cancelSelecting
+                        wipeSelected
+                    }
                 }
+            } else {
+                Button("Select\u{2026}") { confirmation = nil; selecting = true }
+                    .buttonStyle(KeyletButtonStyle()).fixedSize()
+                    .accessibilityHint("Choose devices to remove and wipe")
+                    .accessibilityIdentifier("devices.select")
             }
         }
+    }
+
+    private var cancelSelecting: some View {
+        Button("Cancel") { endSelecting() }
+            .buttonStyle(KeyletButtonStyle())
+            .accessibilityIdentifier("devices.select.cancel")
+    }
+
+    private var wipeSelected: some View {
+        Button(role: .destructive) { startWiping(selectedDevices) } label: {
+            Text(selected.isEmpty ? "Remove and Wipe\u{2026}" : "Remove and Wipe (\(selected.count))\u{2026}")
+        }
+        .buttonStyle(KeyletButtonStyle())
+        .disabled(selected.isEmpty)
+        .accessibilityIdentifier("devices.wipe")
     }
 
     private func canRemove(_ d: DeviceSummary) -> Bool {

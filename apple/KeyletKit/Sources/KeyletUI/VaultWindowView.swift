@@ -313,7 +313,9 @@ private struct VaultBrowser: View {
     // MARK: Columns
 
     private var listColumn: some View {
-        Group {
+        // A real container, not a Group: with a Group, going between a list and "No matches" rebuilt the search bar
+        // attached below, and the search field lost the keyboard while typing.
+        ZStack {
             if showingTrash { trashList }
             else if listed.isEmpty { emptyList }
             else if scope == .codes { codesList }

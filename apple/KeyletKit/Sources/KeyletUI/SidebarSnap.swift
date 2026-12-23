@@ -24,7 +24,8 @@ import AppKit
 import SwiftUI
 
 extension View {
-    /// Adds the double-click reset to the sidebar divider of the window this view is in.
+    /// Adds the double-click reset to the sidebar divider of the window this view is in, and makes the sidebar open in
+    /// one smooth move.
     func sidebarSnapping() -> some View {
         background(SidebarSnapHost().frame(width: 0, height: 0).accessibilityHidden(true))
     }
@@ -35,8 +36,8 @@ private struct SidebarSnapHost: NSViewRepresentable {
     func updateNSView(_ view: SidebarSnapView, context: Context) {}
 }
 
-/// Finds the window's sidebar split view (SwiftUI builds it around this view) and watches for a double-click on its
-/// divider. It never moves the divider while a resize is in progress.
+/// Finds the window's sidebar split view (SwiftUI builds it around this view), sets how it opens, and watches for a
+/// double-click on its divider. It never moves the divider while a resize is in progress.
 private final class SidebarSnapView: NSView {
     private weak var split: NSSplitView?
     private var mouseMonitor: Any?
@@ -58,6 +59,9 @@ private final class SidebarSnapView: NSView {
             return
         }
         self.split = split
+        // By default AppKit wants to widen the window for an opening sidebar. Below about 1150 points it then slid the
+        // sidebar to half its width and jumped the rest. This makes it take the room from the other columns.
+        (split.delegate as? NSSplitViewController)?.splitViewItems.first?.collapseBehavior = .useConstraints
         mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: .leftMouseDown) { [weak self] event in
             MainActor.assumeIsolated { self?.handleMouseDown(event) }
             return event

@@ -93,6 +93,7 @@ private struct VaultBrowser: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     /// The window's height, so sheets are never taller than the window that presents them.
     @State private var windowHeight: CGFloat = 580
+    @State private var columns = NavigationSplitViewVisibility.all
 
     /// Leading edge of the content toolbar on the Mac (next to the sidebar toggle, as before).
     private static let actionPlacement = ToolbarItemPlacement.navigation
@@ -109,8 +110,9 @@ private struct VaultBrowser: View {
 
     var body: some View {
         @Bindable var model = model
-        NavigationSplitView {
+        NavigationSplitView(columnVisibility: $columns) {
             VaultSidebar(model: model, scope: $scope)
+                .toolbar(removing: .sidebarToggle)
                 .navigationSplitViewColumnWidth(
                     min: SidebarSnap.minWidth, ideal: SidebarSnap.defaultWidth, max: SidebarSnap.maxWidth)
         } content: {
@@ -136,6 +138,7 @@ private struct VaultBrowser: View {
         // carried as a subtitle is at the foot of the sidebar now). The window keeps its title for the Window menu.
         .toolbar(removing: .title)
         .sidebarSnapping()
+        .fixedSidebarToggle($columns)
         // Esc with an item open closes it (back to "Select an item"). A sheet (the editor) takes Esc first, and the
         // search field uses it to clear itself before it gets here.
         .onExitCommand {
@@ -329,9 +332,9 @@ private struct VaultBrowser: View {
             .padding(.horizontal, KeyletTokens.Spacing.md)
             .padding(.top, KeyletTokens.Spacing.sm)
             .padding(.bottom, KeyletTokens.Spacing.sm)
-            // Rows scroll under a solid band up to the window's top edge, never behind the buttons and the search text.
-            .background { Rectangle().fill(.background).ignoresSafeArea(edges: .top) }
         }
+        // Rows blur and fade as they scroll under the search field and the window's buttons.
+        .scrollEdgeEffectStyle(.soft, for: .top)
         .safeAreaBar(edge: .bottom, spacing: 0) {
             if bulk.isActive && scope.allowsBulk {
                 BulkActionBar(

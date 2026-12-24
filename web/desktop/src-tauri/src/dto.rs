@@ -257,13 +257,14 @@ pub struct HistoryRow {
 }
 
 impl HistoryRow {
-    /// `field:at_ms:device` is unique per write, and it survives a reload or a sync round (an
-    /// index would shift when a new value arrives).
+    /// `field:write_hlc:device` is unique per write (`at_ms` is not: two edits can share a
+    /// millisecond), and it survives a reload or a sync round (an index would shift when a new
+    /// value arrives).
     pub fn key_of(e: &core::HistoryEntryRecord) -> String {
         format!(
             "{}:{}:{}",
             HistoryField::from_core(e.field).name(),
-            e.at_ms,
+            e.write_hlc,
             e.device_id
         )
     }
@@ -794,6 +795,22 @@ mod tests {
             trashed_ms: None,
             passkey: None,
         }
+    }
+
+    /// Two edits can land in the same millisecond; reveal, restore and remove go by the key.
+    #[test]
+    fn history_keys_tell_writes_in_the_same_millisecond_apart() {
+        let entry = |write_hlc| core::HistoryEntryRecord {
+            field: core::HistoryFieldRecord::Password,
+            value: "x".into(),
+            at_ms: 1_700_000_000_000,
+            write_hlc,
+            device_id: "ab".repeat(16),
+            device_name: None,
+            this_device: true,
+        };
+        assert_ne!(HistoryRow::key_of(&entry(7)), HistoryRow::key_of(&entry(8)));
+        assert_eq!(HistoryRow::key_of(&entry(7)), HistoryRow::key_of(&entry(7)));
     }
 
     #[test]

@@ -1,0 +1,11 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "pair-qr",
+  "description": "Only the main window may ask for the QR that adds a device: its squares are a pairing secret (ADR 0003 section 9).",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "allow-pair-qr"
+  ]
+}

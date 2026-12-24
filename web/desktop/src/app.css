@@ -171,6 +171,13 @@
   .meter { height: 4px; border-radius: 2px; background: var(--keylet-fill-2); overflow: hidden; }
   .meter span { display: block; height: 100%; background: var(--keylet-lining); transition: width var(--keylet-dur-color); }
   .kit { font: var(--keylet-type-secret-weight) 15px / 1.6 var(--keylet-font-secret); letter-spacing: var(--keylet-type-secret-tracking); padding: 14px; border-radius: var(--keylet-radius-card); background: var(--keylet-fill); box-shadow: inset 0 0 0 1px var(--keylet-hairline); overflow-wrap: anywhere; user-select: all; text-align: center; }
+  /* Always dark on white, in both themes: that is what scanners read. */
+  .pair-qr { display: block; width: 232px; height: 232px; margin: 0 auto; border-radius: var(--keylet-radius-card); background: #fff; }
+  .pair-qr .qr-ink { fill: #3d2bb5; }
+  .pair-qr .qr-eye { fill: none; stroke: #5b45e0; stroke-width: 1; }
+  .pair-qr .qr-tile { fill: #5b45e0; }
+  .pair-qr .qr-key { fill: #fff; }
+  @media (forced-colors: active) { .pair-qr { forced-color-adjust: none; } }
   .check { display: flex; gap: 8px; align-items: flex-start; font-weight: 500; }
   .check input { margin-top: 3px; accent-color: var(--keylet-lining); }
   .row-main { cursor: pointer; }

@@ -203,6 +203,8 @@ export interface PairProgress {
   /** The four emoji, once both devices have them (phase "confirm"). */
   sas: string[] | null; peer: string | null; error: string | null;
 }
+/** The pairing QR as `size` rows of `size` characters, `1` = dark. It carries a secret: show it, never keep it. */
+export interface PairQr { size: number; squares: string }
 /** How long one unlock lasts: while the PC is in use, or a fixed time after the unlock. */
 export type StayUnlocked = "session" | "1h" | "4h" | "8h";
 export interface Settings {
@@ -436,6 +438,8 @@ export const adminSheet = (open: boolean) => call<void>("admin_sheet", { open })
 export const removalAck = () => call<void>("removal_ack");
 /** Sponsor: returns the 6-word code to show. Progress arrives as `pair-progress` events. */
 export const pairStart = () => call<string>("pair_start");
+/** Sponsor: the QR to show above the words, or null when there is none. It changes; ask again on each `waiting` event. */
+export const pairQr = () => call<PairQr | null>("pair_qr");
 /** Joiner (no vault yet): looks for the sponsor showing `code`. */
 export const pairJoin = (code: string) => call<void>("pair_join", { code });
 /** "They match" (accept) with the master password, or "They don't match". `wrong_password` leaves the pairing open. */

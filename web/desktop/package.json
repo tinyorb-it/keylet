@@ -7,7 +7,7 @@
   "scripts": {
     "build": "node build.mjs",
     "typecheck": "tsc --noEmit && svelte-check --tsconfig ./tsconfig.json",
-    "test:unit": "node --test src/sidebar.test.ts src/bulk.test.ts src/kinds.test.ts src/devices.test.ts src/history.test.ts src/protection.test.ts src/extension.test.ts"
+    "test:unit": "node --test src/sidebar.test.ts src/bulk.test.ts src/kinds.test.ts src/devices.test.ts src/history.test.ts src/protection.test.ts src/extension.test.ts src/pairqr.test.ts"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.5",

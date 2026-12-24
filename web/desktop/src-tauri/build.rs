@@ -1,5 +1,5 @@
 // Every app command is listed here, so Tauri generates an `allow-<command>` permission for each and
-// `capabilities/default.json` grants exactly these (ADR 0007 section 2: least privilege).
+// the files in `capabilities/` grant exactly these (ADR 0007 section 2: least privilege).
 const COMMANDS: &[&str] = &[
     "vault_status",
     "create_vault",
@@ -103,6 +103,7 @@ const COMMANDS: &[&str] = &[
     "admin_sheet",
     "removal_ack",
     "pair_start",
+    "pair_qr",
     "pair_join",
     "pair_confirm",
     "pair_cancel",

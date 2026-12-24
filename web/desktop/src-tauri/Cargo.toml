@@ -44,6 +44,8 @@ keylet-agent-host = { path = "../../../core/keylet-agent-host" }
 keylet-platform = { path = "../../../core/keylet-platform" }
 keylet-pair = { path = "../../../core/keylet-pair" }
 keylet-crypto = { path = "../../../core/keylet-crypto" }
+# The pairing QR (ADR 0003 section 9). No dependencies, no I/O.
+qrcodegen = "=1.8.0"
 url = "=2.5.9"
 sha2 = "=0.11.1"
 hkdf = "=0.13.0"
@@ -74,6 +76,8 @@ keylet-ext = { path = "../../../core/keylet-ext", features = ["test-util"] }
 # Plays a pairing-v1 joiner in the old-peer test.
 keylet-pair = { path = "../../../core/keylet-pair", features = ["test-util"] }
 getrandom = "=0.4.3"
+# Reads the pairing QR the way a phone does.
+rqrr = { version = "=0.11.0", default-features = false }
 
 # Argon2 is unusably slow at opt-level 0 (same as the core workspace).
 [profile.dev.package.argon2]

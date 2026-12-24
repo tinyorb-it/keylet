@@ -351,6 +351,7 @@ pub fn run() {
             commands::admin_sheet,
             commands::removal_ack,
             commands::pair_start,
+            commands::pair_qr,
             commands::pair_join,
             commands::pair_confirm,
             commands::pair_cancel,

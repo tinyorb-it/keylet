@@ -506,6 +506,9 @@ impl AppState {
         self.chain_kit_cancel();
         if let Some(v) = self.0.slot.handle() {
             v.lock()?;
+            // Again: a pairing that was just starting has its session in place by now, or sees the
+            // lock itself (`pair_start_net`).
+            self.cancel_pair();
             // Whatever sheet was open is gone with the lock; a lock that waited for it is now
             // done, and the unlock screen says who asked for it.
             if let Ok(Some(rec)) = v.set_admin_sheet_open(false) {
@@ -2095,10 +2098,35 @@ impl AppState {
     }
 
     fn set_pair(&self, s: Arc<pair::Session>) {
-        *self.0.pair.lock().unwrap_or_else(|e| e.into_inner()) = Some(s);
+        let old = self
+            .0
+            .pair
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .replace(s);
+        if let Some(old) = old {
+            old.cancel();
+        }
     }
 
-    /// Sponsor: shows a new 6-word code and waits for the new device on this network.
+    /// The QR to show above the six words, or nothing: only while this device is unlocked and
+    /// waits as the sponsor. The page asks on its own, so this is not activity for the idle lock.
+    pub fn pair_qr(&self) -> ApiResult<Option<pair::QrSquares>> {
+        if !self.handle()?.is_some_and(|v| v.is_unlocked()) {
+            return Ok(None);
+        }
+        let session = self
+            .0
+            .pair
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        Ok(session
+            .and_then(|s| s.qr())
+            .and_then(|text| pair::qr_squares(&text)))
+    }
+
+    /// Sponsor: shows a new 6-word code (and a QR, see [`Self::pair_qr`]) and waits for the new device on this network.
     pub fn pair_start(&self) -> ApiResult<String> {
         self.pair_start_net(pair::DISCOVERY_PORT)
             .map(|(code, _)| code)
@@ -2121,10 +2149,17 @@ impl AppState {
             device_id,
             platform: platform_label().to_owned(),
             discovery_port,
+            qr_rotate: pair::QR_ROTATE,
+            qr_life: pair::QR_LIFE,
         };
         let (session, port) = pair::start_sponsor(cfg, &code, self.pair_host())
             .map_err(|e| ApiError::new("pair_failed", e.to_string()))?;
         self.set_pair(session);
+        // A lock that came while this was starting found no session to cancel.
+        if !v.is_unlocked() {
+            self.cancel_pair();
+            return Err(ApiError::locked());
+        }
         Ok((code.as_str().to_owned(), port))
     }
 
@@ -3831,6 +3866,110 @@ mod tests {
             call.join().unwrap().unwrap_err(),
             CtapError::OperationDenied
         );
+    }
+
+    /// Plays a phone: reads the squares the page draws and joins with what they say.
+    fn join_with_qr(b: &AppState, qr: &pair::QrSquares, port: u16) {
+        let text = pair::tests::scan(qr);
+        let payload = keylet_pair::code::QrPayload::decode(&text).unwrap();
+        let keys = Zeroizing::new(core::generate_device_keys().unwrap());
+        let record = b.joiner_record(&keys).unwrap();
+        let session = pair::start_joiner_with(
+            keys,
+            record,
+            platform_label(),
+            &payload.secret,
+            keylet_pair::code::lan_instance_name_qr(&payload.secret),
+            vec![([127, 0, 0, 1], port).into()],
+            b.pair_host(),
+        )
+        .unwrap();
+        b.set_pair(session);
+    }
+
+    /// Roadmap 1.4: a join through the QR payload, from the squares on screen to the vault.
+    #[test]
+    fn a_device_joins_with_the_qr() {
+        let sa = Arc::new(Collect::default());
+        let sb = Arc::new(Collect::default());
+        let (_da, a) = state_with(sa.clone());
+        let (_db, b) = state_with(sb.clone());
+        a.create_vault("shared pass".into()).unwrap();
+        a.add_item(draft("From A", "pw-a")).unwrap();
+        assert!(
+            a.pair_qr().unwrap().is_none(),
+            "nothing before Add a device"
+        );
+
+        let (code, port) = a.pair_start_net(0).unwrap();
+        let qr = a.pair_qr().unwrap().expect("the QR is ready at once");
+        join_with_qr(&b, &qr, port);
+        wait_for("both emoji screens", || {
+            sa.pair_phase().is_some_and(|(p, _)| p == "confirm")
+                && sb.pair_phase().is_some_and(|(p, _)| p == "confirm")
+        });
+        assert_eq!(
+            sa.pair_phase().unwrap().1["sas"],
+            sb.pair_phase().unwrap().1["sas"],
+            "both screens show the same four emoji"
+        );
+        assert!(a.pair_qr().unwrap().is_none(), "used up");
+        assert!(b.pair_qr().unwrap().is_none(), "a joiner shows no QR");
+
+        let b2 = b.clone();
+        let joiner = std::thread::spawn(move || b2.pair_confirm(true, "shared pass".into()));
+        a.pair_confirm(true, "shared pass".into()).unwrap();
+        joiner.join().unwrap().unwrap();
+        assert_eq!(b.status().unwrap().state, VaultState::Unlocked);
+        assert_eq!(b.list(false, None, None).unwrap().items[0].title, "From A");
+        assert_eq!(a.devices().unwrap().len(), 2);
+        assert!(a.pair_qr().unwrap().is_none());
+
+        // Nothing the pages were sent holds the code, in either form.
+        let secret = pair::tests::scan(&qr);
+        for shell in [&sa, &sb] {
+            for (_, p) in shell.0.lock().unwrap().iter() {
+                let p = p.to_string();
+                assert!(!p.contains(&secret) && !p.contains(&qr.squares) && !p.contains(&code));
+            }
+        }
+    }
+
+    #[test]
+    fn cancel_lock_and_a_new_start_take_the_qr_away() {
+        let sa = Arc::new(Collect::default());
+        let (_da, a) = state_with(sa.clone());
+        a.create_vault("shared pass".into()).unwrap();
+
+        a.pair_start_net(0).unwrap();
+        let first = a.pair_qr().unwrap().unwrap();
+        a.pair_cancel();
+        assert!(a.pair_qr().unwrap().is_none());
+
+        a.pair_start_net(0).unwrap();
+        let second = a.pair_qr().unwrap().unwrap();
+        assert_ne!(first.squares, second.squares);
+        a.lock().unwrap();
+        assert!(a.pair_qr().unwrap().is_none());
+        assert_eq!(a.pair_start_net(0).unwrap_err().code, "locked");
+        a.unlock("shared pass".into()).unwrap();
+        assert!(
+            a.pair_qr().unwrap().is_none(),
+            "unlocking brings nothing back"
+        );
+
+        // Starting twice: only the newest QR counts, and the older session is over.
+        let (_, old_port) = a.pair_start_net(0).unwrap();
+        let old = a.pair_qr().unwrap().unwrap();
+        a.pair_start_net(0).unwrap();
+        assert_ne!(a.pair_qr().unwrap().unwrap().squares, old.squares);
+        let sb = Arc::new(Collect::default());
+        let (_db, b) = state_with(sb.clone());
+        join_with_qr(&b, &old, old_port);
+        std::thread::sleep(std::time::Duration::from_secs(3));
+        assert_eq!(sb.pair_phase().unwrap().0, "waiting", "no one answers");
+        b.pair_cancel();
+        assert!(a.pair_qr().unwrap().is_some());
     }
 
     #[test]

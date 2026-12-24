@@ -847,6 +847,12 @@ pub async fn pair_start(state: State<'_, AppState>) -> ApiResult<String> {
     run(&state, |s| s.pair_start()).await
 }
 
+/// Main window only (`capabilities/pair-qr.json`).
+#[tauri::command]
+pub async fn pair_qr(state: State<'_, AppState>) -> ApiResult<Option<crate::pair::QrSquares>> {
+    run(&state, |s| s.pair_qr()).await
+}
+
 #[tauri::command]
 pub async fn pair_join(state: State<'_, AppState>, code: String) -> ApiResult<()> {
     run(&state, move |s| s.pair_join(&code)).await

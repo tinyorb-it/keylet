@@ -90,6 +90,11 @@ Extension pairing (Step 3, ADR 0006)
 - [ ] Round 8 #34: block a website in Settings > Autofill & browsers. In the paired browser the key icon, the list and the save offers stop on that site and its subdomains; allow it again and they come back. With "Open the list on focus" off, a click on a login field shows only the key icon.
 - [ ] Check the pipe: `\\.\pipe\keylet-kx-<SID>` exists, and a second Windows user cannot open it.
 
+Add a device (ADR 0003 §9)
+- [ ] Devices > Add a device shows six words and a QR. The QR changes about once a minute; the words stay.
+- [ ] Scan the QR with Keylet on an iPhone on the same network: both screens show the same four pictures, and the vault arrives after both master passwords. The QR goes away as soon as the iPhone connects. (Needs roadmap 1.5 first: today an iPhone may not find a Windows or Linux PC.)
+- [ ] Cancel, and lock during pairing: the QR and the words go away.
+
 Quick unlock (Step 4)
 - [ ] Windows Hello: enable, lock, unlock with PIN, face or fingerprint. The prompt opens in front of the app, not behind it.
 - [ ] "Unlock when I sign in to Windows" (DPAPI): off by default, wording explains the trust, works once enabled.

@@ -79,11 +79,16 @@ const QR_LIFE: Duration = Duration::from_secs(120);
 const QR_ROTATE: Duration = Duration::from_secs(60);
 /// A silent peer ends the joiner's session after this.
 const IO_TIMEOUT: Duration = Duration::from_secs(10 * 60);
-/// The sponsor's reads and writes: a connection that stalls this long is dropped, and the
-/// sponsor goes back to accepting others.
+/// How long the sponsor gives a peer for each whole frame, however slowly its bytes drip in. A
+/// connection whose first frame takes longer is dropped, and the sponsor goes back to accepting.
 const SPONSOR_IO_TIMEOUT: Duration = Duration::from_secs(10);
 /// The UDP responder answers each source address at most once per this.
 const PROBE_INTERVAL: Duration = Duration::from_secs(1);
+/// How many unfinished first messages a sponsor reads at once for each secret. One more pushes out
+/// the oldest: a real device sends its message at once, a stalling one does not.
+const MAX_UNREAD: usize = 16;
+/// How often a waiting sponsor looks at its connections.
+const POLL: Duration = Duration::from_millis(50);
 
 /// Which side of the pairing this device is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
@@ -178,6 +183,46 @@ fn read_frame(s: &mut impl Read, max: usize) -> std::io::Result<Vec<u8>> {
     }
 }
 
+/// Reads from a socket until a fixed moment. A socket's own timeout starts again with every byte,
+/// so a peer that drips could hold us for hours.
+struct Until<'a> {
+    stream: &'a mut TcpStream,
+    deadline: Instant,
+}
+
+impl Read for Until<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let left = self.deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(std::io::ErrorKind::TimedOut.into());
+        }
+        // Apple systems refuse a new timeout on a socket the peer has reset, but still return the
+        // bytes that had arrived.
+        let _ = self.stream.set_read_timeout(Some(left));
+        self.stream.read(buf)
+    }
+}
+
+/// One whole frame before `deadline`. Puts the socket's own read timeout back.
+fn read_frame_by(
+    stream: &mut TcpStream,
+    max: usize,
+    deadline: Instant,
+) -> std::io::Result<Vec<u8>> {
+    let before = stream.read_timeout();
+    let frame = read_frame(
+        &mut Until {
+            stream: &mut *stream,
+            deadline,
+        },
+        max,
+    )?;
+    if let Ok(before) = before {
+        let _ = stream.set_read_timeout(before);
+    }
+    Ok(frame)
+}
+
 // ------------------------------------------------------------------ session
 
 struct Inner {
@@ -186,8 +231,8 @@ struct Inner {
     stream: Option<TcpStream>,
     peer: Option<String>,
     sas: Vec<String>,
-    /// Sponsor, while it waits: the text of the QR to show now.
-    qr: Option<Zeroizing<String>>,
+    /// Sponsor: the QR on screen and when it stops being accepted. Contains its secret.
+    qr: Option<(Zeroizing<String>, Instant)>,
     /// Sponsor: the verified joiner record.
     joiner_record: Option<Vec<u8>>,
     /// Joiner: the export (the Welcome is held by the handshake until the user confirms).
@@ -276,11 +321,29 @@ impl Session {
         self.fail(&PairFailure::Cancelled);
     }
 
-    /// Shared by both threads: runs the handshake frames until the emoji are ready.
+    /// The text of the QR to show: only for a sponsor that still waits, and only while that QR is
+    /// accepted.
+    fn qr(&self) -> Option<Zeroizing<String>> {
+        if self.role != PairRole::Sponsor || self.cancelled.load(Ordering::SeqCst) {
+            return None;
+        }
+        let g = self.lock();
+        if g.phase != PairPhase::Waiting {
+            return None;
+        }
+        g.qr.as_ref()
+            .filter(|(_, expires)| Instant::now() < *expires)
+            .map(|(text, _)| text.clone())
+    }
+
+    /// Shared by both threads: runs the handshake frames until the emoji are ready. With a `limit`
+    /// (the sponsor), each frame must arrive whole within it; without one (the joiner), the
+    /// socket's own timeout applies.
     fn run_handshake(
         &self,
         stream: &mut TcpStream,
         first: Option<Vec<u8>>,
+        limit: Option<Duration>,
     ) -> Result<(), PairFailure> {
         if let Some(f) = first {
             write_frame(stream, &f).map_err(|_| PairFailure::Failed)?;
@@ -292,7 +355,11 @@ impl Session {
             if self.lock().hs.state() == State::SasReady {
                 return Ok(());
             }
-            let frame = read_frame(stream, PRE_AUTH_MAX).map_err(|_| PairFailure::Failed)?;
+            let frame = match limit {
+                Some(limit) => read_frame_by(stream, PRE_AUTH_MAX, Instant::now() + limit),
+                None => read_frame(stream, PRE_AUTH_MAX),
+            }
+            .map_err(|_| PairFailure::Failed)?;
             let out = self.lock().hs.handle(&frame).map_err(failure)?;
             for f in out {
                 write_frame(stream, &f).map_err(|_| PairFailure::Failed)?;
@@ -303,6 +370,10 @@ impl Session {
     fn show_sas(&self) {
         {
             let mut g = self.lock();
+            // Both roles are still waiting here unless the session ended meanwhile.
+            if g.phase != PairPhase::Waiting {
+                return;
+            }
             g.sas =
                 g.hs.sas()
                     .map(|s| s.iter().map(|e| e.emoji.to_owned()).collect())
@@ -377,8 +448,13 @@ impl Session {
 /// The names a sponsor answers to, each with the TCP port of its offer.
 type Names = Arc<Mutex<Vec<(String, u16)>>>;
 
-/// Sponsor side: answers probes for one of `names` with its TCP port, until `stop` is set.
-fn respond_to_probes(sock: UdpSocket, names: Names, stop: Arc<AtomicBool>) {
+fn set_names(names: &Names, list: Vec<(String, u16)>) {
+    *names.lock().unwrap_or_else(|e| e.into_inner()) = list;
+}
+
+/// Sponsor side: answers probes for the current names with their TCP port, until `stop` is set or
+/// the session is cancelled.
+fn respond_to_probes(sock: UdpSocket, names: Names, stop: Arc<AtomicBool>, s: Arc<Session>) {
     let _ = sock.set_read_timeout(Some(Duration::from_millis(250)));
     let mut buf = [0u8; 128];
     let mut last_answer: HashMap<(IpAddr, bool), Instant> = HashMap::new();
@@ -387,31 +463,38 @@ fn respond_to_probes(sock: UdpSocket, names: Names, stop: Arc<AtomicBool>) {
             continue;
         };
         // Each probe is answered in its own version's format.
-        let offers = names.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        for (magic, (name, tcp_port)) in [MAGIC_V2, MAGIC_V1]
-            .into_iter()
-            .flat_map(|m| offers.iter().map(move |o| (m, o)))
-        {
-            let want = [magic, name.as_bytes()].concat();
-            if buf[..n] != want[..] {
-                continue;
-            }
-            let now = Instant::now();
-            if last_answer.len() > 1024 {
-                last_answer.retain(|_, t| now.duration_since(*t) < PROBE_INTERVAL);
-            }
-            let key = (from.ip(), magic == MAGIC_V2);
-            if last_answer
-                .get(&key)
-                .is_some_and(|t| now.duration_since(*t) < PROBE_INTERVAL)
-            {
-                continue;
-            }
-            last_answer.insert(key, now);
-            let mut reply = want;
-            reply.extend_from_slice(&tcp_port.to_be_bytes());
-            let _ = sock.send_to(&reply, from);
+        let answer = {
+            let names = names.lock().unwrap_or_else(|e| e.into_inner());
+            [MAGIC_V2, MAGIC_V1].iter().find_map(|magic| {
+                names.iter().find_map(|(name, port)| {
+                    let want = [magic, name.as_bytes()].concat();
+                    (buf[..n] == want[..]).then(|| (*magic == MAGIC_V2, want, *port))
+                })
+            })
+        };
+        let Some((v2, mut reply, port)) = answer else {
+            continue;
+        };
+        let now = Instant::now();
+        if last_answer.len() > 1024 {
+            last_answer.retain(|_, t| now.duration_since(*t) < PROBE_INTERVAL);
         }
+        let key = (from.ip(), v2);
+        if last_answer
+            .get(&key)
+            .is_some_and(|t| now.duration_since(*t) < PROBE_INTERVAL)
+        {
+            continue;
+        }
+        last_answer.insert(key, now);
+        reply.extend_from_slice(&port.to_be_bytes());
+        // Cancel counts from the moment it returns, not from the sponsor thread's next turn. It
+        // takes this lock after it sets the flag, so no answer can leave once it is done.
+        let _open = s.lock();
+        if s.cancelled.load(Ordering::SeqCst) {
+            return;
+        }
+        let _ = sock.send_to(&reply, from);
     }
 }
 
@@ -507,6 +590,52 @@ struct SponsorConfig {
     qr_life: Duration,
 }
 
+/// A new connection whose first frame is still arriving. Read without blocking, so it holds up
+/// neither the others nor the next QR.
+struct Unread {
+    stream: TcpStream,
+    /// The frame so far, with its length.
+    got: Vec<u8>,
+    deadline: Instant,
+}
+
+impl Unread {
+    /// Takes what has arrived. `Some(true)` once the frame is whole, `None` if the connection
+    /// must be dropped: it ended, broke the framing, or ran out of time.
+    fn poll(&mut self) -> Option<bool> {
+        let mut buf = [0u8; 4096];
+        loop {
+            // Checked after each read too: it may have ended just as the time did.
+            if Instant::now() >= self.deadline {
+                return None;
+            }
+            let want = match self.got.first_chunk::<4>() {
+                None => 4,
+                Some(len) => {
+                    let len = u32::from_be_bytes(*len) as usize;
+                    if len > PRE_AUTH_MAX {
+                        return None;
+                    }
+                    4 + len
+                }
+            };
+            // Never past this frame: what follows belongs to the handshake.
+            let left = want - self.got.len();
+            if left == 0 {
+                return Some(true);
+            }
+            let max = left.min(buf.len());
+            match self.stream.read(&mut buf[..max]) {
+                Ok(0) => return None,
+                Ok(n) => self.got.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return Some(false),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => {}
+                Err(_) => return None,
+            }
+        }
+    }
+}
+
 /// One secret a joiner may use, with the listener that serves only that secret.
 struct Offer {
     prs: Zeroizing<Vec<u8>>,
@@ -515,6 +644,8 @@ struct Offer {
     port: u16,
     /// When a QR stops being accepted. The six words last as long as the session.
     expires: Option<Instant>,
+    /// Its connections that have not sent a whole first message, oldest first.
+    unread: Vec<Unread>,
 }
 
 impl Offer {
@@ -528,19 +659,60 @@ impl Offer {
             listener,
             port,
             expires,
+            unread: Vec::new(),
         })
     }
 
-    /// A fresh QR: the text to show, and the offer behind it.
-    fn qr(life: Duration) -> Option<(Zeroizing<String>, Self)> {
+    /// A fresh QR: its text, and the offer behind it.
+    fn qr(expires: Instant) -> Option<(Zeroizing<String>, Self)> {
         let qr = QrPayload::generate(true, true).ok()?;
         let name = lan_instance_name_qr(&qr.secret);
-        let offer = Self::new(&qr.secret, name, Some(Instant::now() + life))?;
+        let offer = Self::new(&qr.secret, name, Some(expires))?;
         Some((qr.encode(), offer))
     }
 
     fn expired(&self) -> bool {
         self.expires.is_some_and(|t| Instant::now() >= t)
+    }
+
+    /// Takes one new connection, if there is one. Its first frame must arrive whole within
+    /// [`SPONSOR_IO_TIMEOUT`], and before the offer expires or the session times out.
+    fn accept(&mut self, session_deadline: Instant) -> bool {
+        // An error is nothing waiting, or a connection that died before we took it.
+        let Ok((stream, _)) = self.listener.accept() else {
+            return false;
+        };
+        if stream.set_nonblocking(true).is_ok() {
+            let limit = (Instant::now() + SPONSOR_IO_TIMEOUT).min(session_deadline);
+            if self.unread.len() >= MAX_UNREAD {
+                self.unread.remove(0);
+            }
+            self.unread.push(Unread {
+                stream,
+                got: Vec::new(),
+                deadline: self.expires.map_or(limit, |t| t.min(limit)),
+            });
+        }
+        true
+    }
+
+    /// The next connection whose first message is whole, with that message. Drops the ones that
+    /// broke the rules.
+    fn next_ready(&mut self) -> Option<(TcpStream, Vec<u8>)> {
+        let mut i = 0;
+        while let Some(u) = self.unread.get_mut(i) {
+            match u.poll() {
+                Some(false) => i += 1,
+                Some(true) => {
+                    let u = self.unread.remove(i);
+                    return Some((u.stream, u.got[4..].to_vec()));
+                }
+                None => {
+                    self.unread.remove(i);
+                }
+            }
+        }
+        None
     }
 }
 
@@ -551,6 +723,8 @@ struct Offers {
     rotate: Duration,
     life: Duration,
     next_qr: Instant,
+    /// Ends the thread that answers probes.
+    stop: Arc<AtomicBool>,
 }
 
 impl Offers {
@@ -559,33 +733,58 @@ impl Offers {
         let before = self.list.len();
         self.list.retain(|o| !o.expired());
         let mut changed = self.list.len() != before;
-        if Instant::now() >= self.next_qr {
-            let fresh = Offer::qr(self.life);
+        let now = Instant::now();
+        if now >= self.next_qr {
             // If one cannot be made, show none rather than one that is about to expire; the
             // words still work, and the next interval tries again.
-            self.next_qr = Instant::now() + self.rotate;
-            let text = fresh.map(|(text, offer)| {
+            self.next_qr = now + self.rotate;
+            let expires = now + self.life;
+            let fresh = Offer::qr(expires).map(|(text, offer)| {
                 self.list.push(offer);
-                text
+                (text, expires)
             });
             {
                 let mut g = s.lock();
                 // Not after a cancel that landed since the caller looked.
                 if g.phase == PairPhase::Waiting {
-                    g.qr = text;
+                    g.qr = fresh;
                 }
             }
             changed = true;
         }
         if changed {
-            *self.names.lock().unwrap_or_else(|e| e.into_inner()) =
-                self.list.iter().map(|o| (o.name.clone(), o.port)).collect();
+            set_names(
+                &self.names,
+                self.list.iter().map(|o| (o.name.clone(), o.port)).collect(),
+            );
         }
+    }
+}
+
+impl Drop for Offers {
+    /// Whatever ended the wait, no name is answered after it, and the discovery port is let go.
+    fn drop(&mut self) {
+        set_names(&self.names, Vec::new());
+        self.stop.store(true, Ordering::SeqCst);
     }
 }
 
 /// Makes a fresh displayer-side handshake for one offer's secret.
 type MakeHandshake = dyn Fn(&[u8]) -> Option<Handshake>;
+
+/// The discovery socket. A session cancelled just before this one may hold the port for a moment.
+fn bind_discovery(port: u16) -> Result<UdpSocket, PairFailure> {
+    let end = Instant::now() + Duration::from_secs(1);
+    loop {
+        match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
+            Ok(sock) => return Ok(sock),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < end => {
+                std::thread::sleep(POLL);
+            }
+            Err(_) => return Err(PairFailure::Failed),
+        }
+    }
+}
 
 /// Starts the sponsor: listens and pairs with the first device that knows `code` or the QR.
 /// Returns the session and the UDP port in use.
@@ -598,71 +797,85 @@ fn start_sponsor(cfg: SponsorConfig, code: &WordCode) -> Result<(Arc<Session>, u
         Some(Handshake::displayer(prs, true, &keys, fields))
     };
     let words = Offer::new(code.prs(), lan_instance_name(code), None).ok_or(PairFailure::Failed)?;
-    let udp = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, cfg.discovery_port))
-        .map_err(|_| PairFailure::Failed)?;
+    let udp = bind_discovery(cfg.discovery_port)?;
     let udp_port = udp.local_addr().map_err(|_| PairFailure::Failed)?.port();
     let session = Session::new(
         PairRole::Sponsor,
         make_hs(code.prs()).ok_or(PairFailure::Failed)?,
     );
     let names = Names::default();
+    let stop = Arc::new(AtomicBool::new(false));
     let mut offers = Offers {
         list: vec![words],
         names: Arc::clone(&names),
         rotate: cfg.qr_rotate,
         life: cfg.qr_life,
         next_qr: Instant::now(),
+        stop: Arc::clone(&stop),
     };
     // Here and not in the thread, so the QR is there as soon as this returns.
     offers.refresh(&session);
 
-    let stop = Arc::new(AtomicBool::new(false));
-    {
-        let stop = Arc::clone(&stop);
-        std::thread::spawn(move || respond_to_probes(udp, names, stop));
-    }
     let s = Arc::clone(&session);
-    std::thread::spawn(move || {
-        let result = sponsor_thread(&s, offers, &make_hs);
-        stop.store(true, Ordering::SeqCst);
-        if let Err(e) = result {
-            s.fail(&e);
-        }
-    });
+    std::thread::spawn(move || respond_to_probes(udp, names, stop, s));
+    let s = Arc::clone(&session);
+    std::thread::spawn(move || sponsor_thread(&s, offers, &make_hs));
     Ok((session, udp_port))
 }
 
-/// A new connection: reads the first (PAKE) frame within [`SPONSOR_IO_TIMEOUT`] and feeds it to a
-/// fresh handshake. `None` (bad framing, timeout, a first frame that is not a PAKE message) drops
-/// the connection and leaves the session as it was.
+/// The connection that spent the session's one attempt, and the frames to answer it with.
+type Contact = (TcpStream, Vec<Vec<u8>>);
+
+/// A whole first (PAKE) message: feeds it to a fresh handshake for this offer's secret.
+///
+/// `Ok(None)` (not a PAKE message) drops the connection and leaves the session as it was. Once the
+/// message is valid the session's one attempt is spent: the QR is gone, the caller closes every
+/// offer, and any later failure ends the session. Returns the connection and our reply.
 fn first_contact(
-    s: &Arc<Session>,
-    mut stream: TcpStream,
+    s: &Session,
+    stream: TcpStream,
+    frame: &[u8],
     prs: &[u8],
     make_hs: &MakeHandshake,
-) -> Option<TcpStream> {
-    stream.set_nonblocking(false).ok()?;
-    stream.set_read_timeout(Some(SPONSOR_IO_TIMEOUT)).ok()?;
-    stream.set_write_timeout(Some(SPONSOR_IO_TIMEOUT)).ok()?;
-    // So Cancel can close it while we wait.
-    s.lock().stream = stream.try_clone().ok();
-    let frame = read_frame(&mut stream, PRE_AUTH_MAX).ok()?;
-    let mut hs = make_hs(prs)?;
-    let out = hs.handle(&frame).ok()?;
-    for f in out {
-        write_frame(&mut stream, &f).ok()?;
+) -> Result<Option<Contact>, PairFailure> {
+    // macOS refuses these once the peer has hung up. The message still counts as the one
+    // attempt, and reads and writes on such a connection return at once anyway.
+    let _ = stream.set_read_timeout(Some(SPONSOR_IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(SPONSOR_IO_TIMEOUT));
+    let ready = stream
+        .set_nonblocking(false)
+        .and_then(|()| stream.try_clone());
+    let Ok(for_cancel) = ready else {
+        return Ok(None);
+    };
+    let Some(mut hs) = make_hs(prs) else {
+        return Ok(None);
+    };
+    let Ok(out) = hs.handle(frame) else {
+        return Ok(None);
+    };
+    {
+        let mut g = s.lock();
+        if g.phase != PairPhase::Waiting {
+            return Err(PairFailure::Cancelled);
+        }
+        g.hs = hs;
+        g.qr = None;
+        // So Cancel can close it from here on.
+        g.stream = Some(for_cancel);
     }
-    s.lock().hs = hs;
-    Some(stream)
+    Ok(Some((stream, out)))
 }
 
-fn sponsor_thread(
-    s: &Arc<Session>,
-    mut offers: Offers,
+/// Waits for the first valid first message on any offer.
+fn wait_for_contact(
+    s: &Session,
+    offers: &mut Offers,
     make_hs: &MakeHandshake,
-) -> Result<(), PairFailure> {
+) -> Result<Contact, PairFailure> {
     let deadline = Instant::now() + WAIT;
-    let mut stream = 'wait: loop {
+    // Nothing in this loop blocks, so Cancel, expiry and the next QR are never late.
+    loop {
         if s.cancelled.load(Ordering::SeqCst) {
             return Err(PairFailure::Cancelled);
         }
@@ -671,35 +884,40 @@ fn sponsor_thread(
         }
         offers.refresh(s);
         let mut idle = true;
-        for offer in &offers.list {
-            // Nothing waiting, or a connection that died before we took it: keep listening.
-            let Ok((st, _)) = offer.listener.accept() else {
-                continue;
-            };
-            // A slow connection on another offer may have outlasted this one.
-            if offer.expired() {
-                continue;
+        for offer in &mut offers.list {
+            idle &= !offer.accept(deadline);
+            while let Some((st, frame)) = offer.next_ready() {
+                if let Some(found) = first_contact(s, st, &frame, &offer.prs, make_hs)? {
+                    return Ok(found);
+                }
             }
-            idle = false;
-            if let Some(st) = first_contact(s, st, &offer.prs, make_hs) {
-                break 'wait st;
-            }
-            s.lock().stream = None;
         }
         if idle {
-            std::thread::sleep(Duration::from_millis(100));
+            std::thread::sleep(POLL);
         }
-    };
-    // One attempt: from here nothing else is accepted, with either code.
+    }
+}
+
+/// Everything after the one attempt is spent: our reply, the rest of the handshake and the
+/// joiner's record.
+fn serve_contact(s: &Session, offers: Offers, contact: Contact) -> Result<(), PairFailure> {
+    let (mut stream, reply) = contact;
+    // One attempt for the words and every QR: nothing else is accepted from here on.
     drop(offers);
-    s.lock().qr = None;
-    s.run_handshake(&mut stream, None)?;
+    for f in reply {
+        write_frame(&mut stream, &f).map_err(|_| PairFailure::Failed)?;
+    }
+    s.run_handshake(&mut stream, None, Some(SPONSOR_IO_TIMEOUT))?;
 
     // The joiner's record (sealed to us, kind 0x17), checked against the signed Hello the emoji
     // were derived from.
-    let frame = read_frame(&mut stream, PRE_AUTH_MAX).map_err(|_| PairFailure::Failed)?;
+    let by = Instant::now() + SPONSOR_IO_TIMEOUT;
+    let frame = read_frame_by(&mut stream, PRE_AUTH_MAX, by).map_err(|_| PairFailure::Failed)?;
     {
         let mut g = s.lock();
+        if g.phase != PairPhase::Waiting {
+            return Err(PairFailure::Cancelled);
+        }
         g.hs.handle(&frame).map_err(failure)?;
         let record =
             g.hs.joiner_record()
@@ -718,6 +936,20 @@ fn sponsor_thread(
     }
     s.show_sas();
     Ok(())
+}
+
+fn sponsor_thread(s: &Session, mut offers: Offers, make_hs: &MakeHandshake) {
+    let result = match wait_for_contact(s, &mut offers, make_hs) {
+        Ok(contact) => serve_contact(s, offers, contact),
+        Err(e) => {
+            // Ports closed before the session says it is over.
+            drop(offers);
+            Err(e)
+        }
+    };
+    if let Err(e) = result {
+        s.fail(&e);
+    }
 }
 
 /// What the joiner was given: the CPace password and the name to look for.
@@ -797,7 +1029,7 @@ fn joiner_thread(
         .set_read_timeout(Some(IO_TIMEOUT))
         .map_err(|_| PairFailure::Failed)?;
     s.lock().stream = stream.try_clone().ok();
-    s.run_handshake(&mut stream, Some(msg1))?;
+    s.run_handshake(&mut stream, Some(msg1), None)?;
     let frame = s.lock().hs.send_record(record).map_err(failure)?;
     write_frame(&mut stream, &frame).map_err(|_| PairFailure::Failed)?;
     s.show_sas();
@@ -858,7 +1090,7 @@ impl PairSession {
     /// ask again with every `status()`. `None` for a joiner, once a device has made contact, and
     /// if no QR could be made (the words still work then).
     pub fn qr(&self) -> Option<String> {
-        self.session.lock().qr.as_ref().map(|q| q.to_string())
+        self.session.qr().map(|q| q.to_string())
     }
 
     pub fn role(&self) -> PairRole {
@@ -1579,7 +1811,8 @@ mod tests {
             let stop = Arc::new(AtomicBool::new(false));
             let s2 = Arc::clone(&stop);
             let names = Arc::new(Mutex::new(vec![("kl-test".to_owned(), 4242)]));
-            let h = std::thread::spawn(move || respond_to_probes(sock, names, s2));
+            let session = idle_session();
+            let h = std::thread::spawn(move || respond_to_probes(sock, names, s2, session));
             let found = find_sponsor(
                 "kl-test",
                 &[SocketAddr::new(addr, port)],
@@ -1590,6 +1823,421 @@ mod tests {
             stop.store(true, Ordering::SeqCst);
             h.join().unwrap();
         }
+    }
+
+    // ---------------------------------------------------- the sponsor's connection limits
+
+    const LONG: Duration = Duration::from_secs(600);
+
+    /// A sponsor session with no sockets or threads behind it.
+    fn idle_session() -> Arc<Session> {
+        let keys = DeviceKeys::generate().unwrap();
+        let fields = HelloFields::from_keys(&keys, [1; 16], "macOS");
+        Session::new(
+            PairRole::Sponsor,
+            Handshake::displayer(&[7; 16], true, &keys, fields),
+        )
+    }
+
+    fn qr_of(s: &PairSession) -> QrPayload {
+        QrPayload::decode(&s.qr().expect("a QR is on screen")).unwrap()
+    }
+
+    fn words_of(s: &PairSession) -> WordCode {
+        WordCode::parse(&s.code().unwrap()).unwrap()
+    }
+
+    /// The TCP port the sponsor gives for a name; `None` if it stays silent for longer than its
+    /// own answer limit.
+    fn port_of(udp: u16, name: &str) -> Option<u16> {
+        let sock = UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        sock.set_read_timeout(Some(Duration::from_millis(200)))
+            .unwrap();
+        let probe = [MAGIC_V2, name.as_bytes()].concat();
+        let mut buf = [0u8; 128];
+        let end = Instant::now() + 2 * PROBE_INTERVAL + Duration::from_millis(500);
+        while Instant::now() < end {
+            sock.send_to(&probe, (Ipv4Addr::LOCALHOST, udp)).unwrap();
+            if let Ok((n, _)) = sock.recv_from(&mut buf) {
+                return Some(u16::from_be_bytes([buf[n - 2], buf[n - 1]]));
+            }
+        }
+        None
+    }
+
+    fn port_of_words(udp: u16, s: &PairSession) -> Option<u16> {
+        port_of(udp, &lan_instance_name(&words_of(s)))
+    }
+
+    fn port_of_qr(udp: u16, qr: &QrPayload) -> Option<u16> {
+        port_of(udp, &lan_instance_name_qr(&qr.secret))
+    }
+
+    fn wait_until(what: &str, f: impl Fn() -> bool) {
+        let end = Instant::now() + Duration::from_secs(20);
+        while !f() {
+            assert!(Instant::now() < end, "timed out waiting for {what}");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn wait_for_next_qr(s: &PairSession, first: &QrPayload) {
+        wait_until("the next QR", || {
+            s.qr()
+                .is_some_and(|t| QrPayload::decode(&t).unwrap().secret != first.secret)
+        });
+    }
+
+    fn assert_closed(ports: &[u16]) {
+        for port in ports {
+            assert!(
+                TcpStream::connect((Ipv4Addr::LOCALHOST, *port)).is_err(),
+                "port {port} is closed"
+            );
+        }
+    }
+
+    /// A joiner's first message for a secret, as a whole frame.
+    fn first_message(prs: &[u8]) -> Vec<u8> {
+        let keys = DeviceKeys::generate().unwrap();
+        let fields = HelloFields::from_keys(&keys, [2; 16], "Android");
+        let (_, msg) = Handshake::scanner(prs, false, &keys, fields).unwrap();
+        let mut frame = Vec::new();
+        write_frame(&mut frame, &msg).unwrap();
+        frame
+    }
+
+    fn connect(port: u16) -> TcpStream {
+        let s = TcpStream::connect((Ipv4Addr::LOCALHOST, port)).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s
+    }
+
+    fn tcp_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let c = connect(listener.local_addr().unwrap().port());
+        (c, listener.accept().unwrap().0)
+    }
+
+    /// Sends a first message; returns the open connection if the sponsor answered it.
+    fn knock(port: u16, prs: &[u8]) -> Option<TcpStream> {
+        let mut s = connect(port);
+        s.write_all(&first_message(prs)).unwrap();
+        read_frame(&mut s, PRE_AUTH_MAX).ok().map(|_| s)
+    }
+
+    /// Whether the other side ends this connection, without a byte, in this time.
+    fn closed_within(c: &mut TcpStream, time: Duration) -> bool {
+        // Refused on macOS once the reset has arrived; the read then returns at once.
+        let _ = c.set_read_timeout(Some(time));
+        match c.read(&mut [0u8; 1]) {
+            Ok(n) => n == 0,
+            Err(e) => !matches!(
+                e.kind(),
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+            ),
+        }
+    }
+
+    /// Connections stuck inside their first message.
+    fn stall(ports: &[u16], each: usize) -> Vec<TcpStream> {
+        (0..each)
+            .flat_map(|_| ports.iter().copied())
+            .map(|port| {
+                let mut c = connect(port);
+                c.write_all(&[0, 0]).unwrap();
+                c
+            })
+            .collect()
+    }
+
+    #[test]
+    fn stalled_connections_hold_up_neither_the_next_qr_nor_a_real_device() {
+        let (sponsor, udp) = quick_sponsor(Duration::from_secs(3), Duration::from_secs(6));
+        let first = qr_of(&sponsor);
+        let words = port_of_words(udp, &sponsor).unwrap();
+        let scan = port_of_qr(udp, &first).expect("the first QR answers");
+        // More than are read at once, on both ports.
+        let mut stuck = stall(&[words, scan], 2 * MAX_UNREAD);
+        assert!(
+            closed_within(&mut stuck[0], Duration::from_secs(2)),
+            "the oldest made room"
+        );
+        wait_for_next_qr(&sponsor, &first);
+        std::thread::sleep(Duration::from_secs(4));
+        assert_closed(&[scan]);
+        let joining = join(sponsor.code().unwrap(), udp).unwrap();
+        let (s, j) = (
+            wait_for(&sponsor, PairPhase::Confirm),
+            wait_for(&joining, PairPhase::Confirm),
+        );
+        assert_eq!(
+            (s.phase, j.phase),
+            (PairPhase::Confirm, PairPhase::Confirm),
+            "{s:?} {j:?}"
+        );
+        assert_eq!(s.sas.len(), 4);
+        assert_eq!(s.sas, j.sas);
+    }
+
+    #[test]
+    fn the_seventeenth_unfinished_connection_drops_the_oldest_only() {
+        let (sponsor, udp) = quick_sponsor(LONG, LONG);
+        let words = port_of_words(udp, &sponsor).unwrap();
+        let mut stuck = stall(&[words], MAX_UNREAD + 1);
+        assert!(closed_within(&mut stuck[0], Duration::from_secs(2)));
+        assert!(!closed_within(&mut stuck[1], Duration::from_millis(300)));
+        assert_eq!(sponsor.status().phase, PairPhase::Waiting);
+        assert!(knock(words, words_of(&sponsor).prs()).is_some());
+    }
+
+    #[test]
+    fn a_slow_connection_cannot_outlive_its_qr() {
+        let (sponsor, udp) = quick_sponsor(LONG, Duration::from_secs(4));
+        let qr = qr_of(&sponsor);
+        let mut c = connect(port_of_qr(udp, &qr).unwrap());
+        // The right secret, but the last byte comes only after the QR ended.
+        let msg = first_message(&qr.secret);
+        let (last, start) = msg.split_last().unwrap();
+        for b in start.chunks(start.len().div_ceil(20)) {
+            let _ = c.write_all(b);
+            std::thread::sleep(Duration::from_millis(250));
+        }
+        let _ = c.write_all(&[*last]);
+        assert!(read_frame(&mut c, PRE_AUTH_MAX).is_err(), "no answer");
+        assert!(sponsor.qr().is_none(), "an ended QR is not shown");
+        assert_eq!(sponsor.status().phase, PairPhase::Waiting);
+        let words = port_of_words(udp, &sponsor).unwrap();
+        assert!(
+            knock(words, words_of(&sponsor).prs()).is_some(),
+            "the words still work"
+        );
+    }
+
+    /// Drips a frame into an offer, a byte every 100 ms, and returns how long it was kept.
+    fn drip(expires: Option<Instant>, session_deadline: Instant) -> Duration {
+        let mut offer = Offer::new(&[7; 16], "x".into(), expires).unwrap();
+        let mut c = connect(offer.port);
+        let start = Instant::now();
+        while !offer.accept(session_deadline) {
+            assert!(start.elapsed() < Duration::from_secs(5), "accepted");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // A length that is allowed, then a body that never gets there.
+        c.write_all(&1000u32.to_be_bytes()).unwrap();
+        while !offer.unread.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(30), "dropped");
+            assert!(offer.next_ready().is_none());
+            let _ = c.write_all(&[0]);
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        start.elapsed()
+    }
+
+    #[test]
+    fn a_first_message_has_one_time_limit_however_it_drips() {
+        let slack = Duration::from_secs(5);
+        let far = Instant::now() + LONG;
+        let soon = Duration::from_secs(1);
+        std::thread::scope(|t| {
+            let whole = t.spawn(|| drip(None, far));
+            let session = t.spawn(|| drip(Some(far), Instant::now() + soon));
+            let qr = t.spawn(|| drip(Some(Instant::now() + soon), far));
+            let kept = whole.join().unwrap();
+            // The limit starts at accept, a moment after `drip` starts its clock.
+            assert!(kept >= SPONSOR_IO_TIMEOUT && kept < SPONSOR_IO_TIMEOUT + slack);
+            assert!(session.join().unwrap() < soon + slack);
+            assert!(qr.join().unwrap() < soon + slack);
+        });
+    }
+
+    #[test]
+    fn a_later_frame_has_one_time_limit_however_it_drips() {
+        let (mut c, mut stream) = tcp_pair();
+        let done = AtomicBool::new(false);
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                let _ = c.write_all(&1000u32.to_be_bytes());
+                // Long enough to fail the check below, not to hang it.
+                for _ in 0..100 {
+                    if done.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let _ = c.write_all(&[0]);
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            });
+            let start = Instant::now();
+            let limit = Duration::from_secs(1);
+            let got = read_frame_by(&mut stream, PRE_AUTH_MAX, start + limit);
+            let took = start.elapsed();
+            done.store(true, Ordering::SeqCst);
+            assert!(got.is_err());
+            assert!(took < limit + Duration::from_secs(5), "{took:?}");
+        });
+    }
+
+    #[test]
+    fn a_frame_followed_by_a_reset_is_still_read() {
+        let (mut c, mut stream) = tcp_pair();
+        // Closing with something unread makes the peer send a reset instead of a plain end.
+        stream.write_all(b"unread").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        write_frame(&mut c, b"hello").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(c);
+        std::thread::sleep(Duration::from_millis(200));
+        let by = Instant::now() + Duration::from_secs(5);
+        assert_eq!(
+            read_frame_by(&mut stream, PRE_AUTH_MAX, by).unwrap(),
+            b"hello"
+        );
+    }
+
+    #[test]
+    fn one_use_takes_the_qr_the_words_and_their_ports_away() {
+        let (sponsor, udp) = quick_sponsor(LONG, LONG);
+        let qr = qr_of(&sponsor);
+        let words = port_of_words(udp, &sponsor).unwrap();
+        let scan = port_of_qr(udp, &qr).unwrap();
+        // Unfinished on the other offer: closed too.
+        let mut other = stall(&[scan], 1).remove(0);
+        let open = knock(words, words_of(&sponsor).prs()).expect("the words are accepted");
+        assert!(sponsor.qr().is_none());
+        // Still inside the handshake: nothing answers, and no second guess gets in.
+        assert_closed(&[words, scan]);
+        assert!(closed_within(&mut other, Duration::from_secs(2)));
+        assert_eq!(port_of_words(udp, &sponsor), None);
+        assert_eq!(port_of_qr(udp, &qr), None);
+        assert_eq!(sponsor.status().phase, PairPhase::Waiting);
+        drop(open);
+        wait_for(&sponsor, PairPhase::Failed);
+        assert!(sponsor.qr().is_none());
+    }
+
+    #[test]
+    fn a_message_that_is_not_ours_spends_nothing() {
+        let (sponsor, udp) = quick_sponsor(LONG, LONG);
+        let words = port_of_words(udp, &sponsor).unwrap();
+        for bad in [
+            &[0, 0, 0, 0][..],
+            &[0, 0, 0, 3, 1, 2, 3],
+            &[0xff, 0xff, 0xff, 0xff, 1],
+        ] {
+            let mut c = connect(words);
+            c.write_all(bad).unwrap();
+            assert!(closed_within(&mut c, Duration::from_secs(2)));
+        }
+        assert_eq!(sponsor.status().phase, PairPhase::Waiting);
+        assert!(sponsor.qr().is_some());
+        assert!(knock(words, words_of(&sponsor).prs()).is_some());
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_sent_fails_the_session_and_closes_the_ports() {
+        let s = idle_session();
+        let offer = Offer::new(&[7; 16], "x".into(), None).unwrap();
+        let port = offer.port;
+        let names = Names::default();
+        set_names(&names, vec![("x".into(), port)]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let offers = Offers {
+            list: vec![offer],
+            names: Arc::clone(&names),
+            rotate: LONG,
+            life: LONG,
+            next_qr: Instant::now() + LONG,
+            stop: Arc::clone(&stop),
+        };
+        let (_c, stream) = tcp_pair();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let got = serve_contact(&s, offers, (stream, vec![vec![1; 32]]));
+        assert!(matches!(got, Err(PairFailure::Failed)));
+        assert_closed(&[port]);
+        assert!(names.lock().unwrap().is_empty());
+        assert!(stop.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_first_message_followed_by_a_reset_still_spends_the_attempt() {
+        let s = idle_session();
+        let (c, mut stream) = tcp_pair();
+        // Closing with something unread makes the peer send a reset instead of a plain end.
+        stream.write_all(b"unread").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(c);
+        std::thread::sleep(Duration::from_millis(200));
+        let make_hs = |prs: &[u8]| {
+            let keys = DeviceKeys::generate().ok()?;
+            let fields = HelloFields::from_keys(&keys, [1; 16], "macOS");
+            Some(Handshake::displayer(prs, true, &keys, fields))
+        };
+        let msg = first_message(&[7; 16]);
+        let got = first_contact(&s, stream, &msg[4..], &[7; 16], &make_hs);
+        // A contact ends the listening, whatever happens to the connection next.
+        assert!(matches!(got, Ok(Some(_))));
+    }
+
+    #[test]
+    fn an_ended_qr_is_not_shown_even_before_the_next_one() {
+        let s = idle_session();
+        let expires = Instant::now() + Duration::from_secs(2);
+        s.lock().qr = Some((Zeroizing::new("KEYLET1:X".into()), expires));
+        assert!(s.qr().is_some());
+        std::thread::sleep(expires.saturating_duration_since(Instant::now()));
+        assert!(s.qr().is_none());
+    }
+
+    #[test]
+    fn cancel_during_a_read_ends_everything() {
+        let (sponsor, udp) = quick_sponsor(LONG, LONG);
+        let qr = qr_of(&sponsor);
+        let port = port_of_qr(udp, &qr).unwrap();
+        let mut c = stall(&[port], 1).remove(0);
+        std::thread::sleep(Duration::from_millis(400));
+        sponsor.cancel();
+        assert!(sponsor.qr().is_none());
+        assert!(closed_within(&mut c, Duration::from_secs(2)));
+        assert_eq!(port_of_qr(udp, &qr), None);
+        assert_closed(&[port]);
+        assert_eq!(sponsor.status().phase, PairPhase::Failed);
+    }
+
+    /// Cancel silences the names itself: a probe right after it must not be sent to a port that is
+    /// about to close.
+    #[test]
+    fn no_name_is_answered_once_cancel_returns() {
+        for _ in 0..5 {
+            let (sponsor, udp) = quick_sponsor(LONG, LONG);
+            let qr = qr_of(&sponsor);
+            std::thread::sleep(Duration::from_millis(5));
+            sponsor.cancel();
+            assert_eq!(port_of_qr(udp, &qr), None);
+        }
+    }
+
+    #[test]
+    fn a_new_session_can_follow_a_cancelled_one_at_once() {
+        let a = sponsor_vault();
+        let (first, port) = start_sponsor_on(&a.vault, a.keys.clone(), "macOS".into(), 0).unwrap();
+        first.cancel();
+        let (second, again) =
+            start_sponsor_on(&a.vault, a.keys.clone(), "macOS".into(), port).unwrap();
+        assert_eq!(again, port);
+        assert!(port_of_words(port, &second).is_some());
+    }
+
+    #[test]
+    fn a_discovery_port_held_for_a_moment_is_waited_for() {
+        let first = bind_discovery(0).unwrap();
+        let port = first.local_addr().unwrap().port();
+        std::thread::scope(|t| {
+            t.spawn(|| {
+                std::thread::sleep(Duration::from_millis(350));
+                drop(first);
+            });
+            assert!(bind_discovery(port).is_ok());
+        });
     }
 
     #[test]

@@ -100,7 +100,7 @@ class AutofillPickActivity : ComponentActivity() {
             },
         ) { padding ->
             Column(Modifier.padding(padding)) {
-                VaultTab(model, onOpen = { chosen = it }, onNew = null)
+                VaultTab(model, onOpen = { chosen = it }, onNew = null, loginsOnly = true)
             }
         }
         chosen?.let { id ->

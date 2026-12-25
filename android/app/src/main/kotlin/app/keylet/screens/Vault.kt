@@ -39,15 +39,23 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.keylet.AppModel
 import app.keylet.R
 import app.keylet.core.ffi.ItemSummary
+import app.keylet.policy.isLogin
 import app.keylet.ui.Monogram
 import app.keylet.ui.KeyletTokens
 import kotlinx.coroutines.delay
 
 /** The Vault tab: search plus the item list, with empty and empty-search states. */
 @Composable
-/** [onNew] null hides the add-a-login buttons (the autofill picker). */
-fun VaultTab(model: AppModel, onOpen: (String) -> Unit, onNew: (() -> Unit)?, modifier: Modifier = Modifier) {
-    val items by model.items.collectAsStateWithLifecycle()
+/** [onNew] null hides the add-a-login buttons; [loginsOnly] leaves out other kinds (the autofill picker). */
+fun VaultTab(
+    model: AppModel,
+    onOpen: (String) -> Unit,
+    onNew: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    loginsOnly: Boolean = false,
+) {
+    val all by model.items.collectAsStateWithLifecycle()
+    val items = if (loginsOnly) all.filter { it.isLogin } else all
     val canEdit by model.canEdit.collectAsStateWithLifecycle()
     var query by remember { mutableStateOf("") }
     // Null until the first search result arrives, so the list does not flash "no match" while it is pending.
@@ -59,7 +67,8 @@ fun VaultTab(model: AppModel, onOpen: (String) -> Unit, onNew: (() -> Unit)?, mo
         delay(120)
         results = model.search(query)
     }
-    val shown = if (searching) results ?: items else items
+    val found = results?.filter { !loginsOnly || it.isLogin }
+    val shown = if (searching) found ?: items else items
 
     Column(modifier.fillMaxWidth()) {
         if (items.isNotEmpty() || searching) {
@@ -116,7 +125,7 @@ private fun EmptyState(title: String, body: String, actionLabel: String?, onActi
 
 @Composable
 private fun ItemRow(item: ItemSummary, onClick: () -> Unit) {
-    val subtitle = item.username.ifEmpty { item.primaryHost.orEmpty() }
+    val subtitle = item.subtitle.ifEmpty { item.primaryHost.orEmpty() }
     Row(
         Modifier
             .fillMaxWidth()

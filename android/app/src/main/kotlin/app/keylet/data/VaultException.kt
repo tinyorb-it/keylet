@@ -5,4 +5,5 @@ sealed class VaultException(message: String) : Exception(message) {
     class NoVault : VaultException("no vault")
     class AlreadyExists : VaultException("vault already exists")
     class Storage(detail: String) : VaultException(detail)
+    class PairingStopped : VaultException("pairing stopped")
 }

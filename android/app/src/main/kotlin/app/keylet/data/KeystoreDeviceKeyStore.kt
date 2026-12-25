@@ -8,10 +8,8 @@ import android.security.keystore.StrongBoxUnavailableException
 import java.io.File
 import java.security.GeneralSecurityException
 import java.security.KeyStore
-import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
 
 /**
  * Device keys sealed with a Keystore AES-256-GCM key, no user authentication (ADR 0004 section 2).
@@ -20,26 +18,20 @@ import javax.crypto.spec.GCMParameterSpec
  */
 class KeystoreDeviceKeyStore(
     private val directory: File,
-    private val keyProvider: () -> SecretKey,
+    private val durable: DurableFiles = FileDurableFiles,
+    keyProvider: () -> SecretKey,
 ) : DeviceKeyStore {
     constructor(context: Context, directory: File) :
-        this(directory, { KeystoreKeys.deviceKey(context) })
+        this(directory, keyProvider = { KeystoreKeys.deviceKey(context) })
 
+    private val sealed = SealedBlob(keyProvider)
     private val blob get() = File(directory, BLOB_NAME)
 
     override fun load(): ByteArray? {
         val file = blob
         if (!file.isFile) return null
         return try {
-            val bytes = file.readBytes()
-            if (bytes.size <= 1 + IV_SIZE || bytes[0] != VERSION) return null
-            val cipher = Cipher.getInstance(TRANSFORM)
-            cipher.init(
-                Cipher.DECRYPT_MODE, keyProvider(),
-                GCMParameterSpec(TAG_BITS, bytes, 1, IV_SIZE),
-            )
-            cipher.updateAAD(AAD)
-            cipher.doFinal(bytes, 1 + IV_SIZE, bytes.size - 1 - IV_SIZE)
+            sealed.open(file.readBytes(), AAD)
         } catch (_: GeneralSecurityException) {
             null  // missing key or failed authentication: the caller makes new keys
         } catch (_: java.io.IOException) {
@@ -47,40 +39,14 @@ class KeystoreDeviceKeyStore(
         }
     }
 
-    override fun save(keys: ByteArray) {
-        directory.mkdirs()
-        val cipher = Cipher.getInstance(TRANSFORM)
-        cipher.init(Cipher.ENCRYPT_MODE, keyProvider())
-        cipher.updateAAD(AAD)
-        val ct = cipher.doFinal(keys)
-        val iv = cipher.iv
-        check(iv.size == IV_SIZE) { "unexpected IV size" }
-        val out = ByteArray(1 + IV_SIZE + ct.size)
-        out[0] = VERSION
-        iv.copyInto(out, 1)
-        ct.copyInto(out, 1 + IV_SIZE)
-        ct.fill(0)
-        val tmp = File(directory, "$BLOB_NAME.tmp")
-        tmp.writeBytes(out)
-        out.fill(0)
-        if (!tmp.renameTo(blob)) {
-            tmp.delete()
-            throw java.io.IOException("could not store device keys")
-        }
-    }
+    override fun save(keys: ByteArray) = durable.write(blob, sealed.seal(keys, AAD))
 
-    override fun delete() {
-        blob.delete()
-    }
+    override fun delete() = durable.delete(blob)
 
-    override fun exists(): Boolean = blob.isFile
+    override fun exists(): Boolean = !durable.isAbsent(blob)
 
     companion object {
         const val BLOB_NAME = "device-keys-v1.bin"
-        private const val VERSION: Byte = 1
-        private const val IV_SIZE = 12
-        private const val TAG_BITS = 128
-        private const val TRANSFORM = "AES/GCM/NoPadding"
         private val AAD = "keylet/v1/android-dk".toByteArray(Charsets.UTF_8)
     }
 }

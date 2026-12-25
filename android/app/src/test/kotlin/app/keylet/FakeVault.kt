@@ -1,5 +1,6 @@
 package app.keylet
 
+import app.keylet.core.ffi.ItemKind
 import app.keylet.core.ffi.ItemSummary
 import app.keylet.core.ffi.LoginInput
 import app.keylet.core.ffi.LoginRecord
@@ -7,7 +8,33 @@ import app.keylet.core.ffi.PasswordChangeReport
 import app.keylet.core.ffi.RecoveryKitCheck
 import app.keylet.core.ffi.TotpCode
 import app.keylet.core.ffi.KeyletException
+import app.keylet.data.VaultException
 import app.keylet.data.VaultGateway
+import app.keylet.pairing.PairingArtifacts
+import app.keylet.pairing.PairingPhase
+import app.keylet.pairing.PairingSession
+import app.keylet.pairing.PairingState
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.withContext
+
+/** A pairing the test drives: set [current], complete [artifacts]. */
+class FakePairingSession : PairingSession {
+    var current = PairingState(PairingPhase.WAITING)
+    val artifacts = CompletableDeferred<PairingArtifacts>()
+    var cancelCalls = 0
+    var finishCalls = 0
+    var closeCalls = 0
+    override fun state() = current
+    override suspend fun takeArtifacts(waitSeconds: Int) = artifacts.await()
+    override fun finish() { finishCalls++; current = current.copy(phase = PairingPhase.DONE) }
+    override fun cancel() {
+        cancelCalls++
+        current = PairingState(PairingPhase.FAILED, error = "Pairing was cancelled.")
+        artifacts.completeExceptionally(KeyletException.InvalidInput("Pairing was cancelled."))
+    }
+    override fun close() { closeCalls++; cancel() }
+}
 
 /** In-memory vault for model tests; no native library. */
 class FakeVault(var exists: Boolean = true, val password: String = "pw") : VaultGateway {
@@ -24,8 +51,37 @@ class FakeVault(var exists: Boolean = true, val password: String = "pw") : Vault
     val items = mutableListOf<ItemSummary>()
     val logins = mutableMapOf<String, LoginRecord>()
 
-    fun summary(id: String, title: String, fav: Boolean = false, trashed: Boolean = false) =
-        ItemSummary(id, title, "u", null, false, fav, 1, trashed)
+    var pairing = FakePairingSession()
+    var pairingError: Exception? = null
+    var pairingCode: String? = null
+    var pairingHosts: List<String>? = null
+    var joinPending = false
+    var joinError: Exception? = null
+    /** When set, [join] waits on it, as if the vault were being written. */
+    var joinGate: CompletableDeferred<Unit>? = null
+    var joinCalls = 0
+    var cancelJoinCalls = 0
+
+    override suspend fun startJoinerPairing(code: String, hosts: List<String>): PairingSession {
+        pairingCode = code; pairingHosts = hosts
+        pairingError?.let { throw it }
+        if (exists) throw VaultException.AlreadyExists()
+        joinPending = true
+        return pairing
+    }
+    override suspend fun join(welcome: ByteArray, export: ByteArray, password: String) {
+        joinCalls++
+        if (!joinPending) throw VaultException.PairingStopped()
+        if (password != this.password) throw KeyletException.WrongPassword()
+        withContext(NonCancellable) { joinGate?.await() }
+        joinPending = false
+        joinError?.let { throw it }
+        exists = true; unlocked = true
+    }
+    override suspend fun cancelJoin() { cancelJoinCalls++; joinPending = false }
+
+    fun summary(id: String, title: String, fav: Boolean = false, trashed: Boolean = false, kind: ItemKind = ItemKind.LOGIN) =
+        ItemSummary(id, kind, title, "u", "u", null, false, fav, 1, trashed, emptyList())
 
     override suspend fun vaultExists() = exists
     override suspend fun create(password: String): String { exists = true; unlocked = true; return "KIT" }
@@ -65,7 +121,13 @@ class FakeVault(var exists: Boolean = true, val password: String = "pw") : Vault
         val i = items.indexOfFirst { it.id == id }
         items[i] = items[i].copy(trashed = false)
     }
-    override suspend fun deleteForever(id: String) { items.removeAll { it.id == id } }
+    var deleteCalls = 0
+    override suspend fun deleteForever(id: String, password: String) {
+        deleteCalls++
+        throttleMs?.let { throw KeyletException.TooManyAttempts(it.toULong()) }
+        if (password != this.password) throw KeyletException.WrongPassword()
+        items.removeAll { it.id == id }
+    }
     override suspend fun totp(id: String, unixSecs: Long): TotpCode? = TotpCode("123456", 30u, 30u)
     override suspend fun changePassword(old: String, new: String): PasswordChangeReport {
         if (old != password) throw KeyletException.WrongPassword()

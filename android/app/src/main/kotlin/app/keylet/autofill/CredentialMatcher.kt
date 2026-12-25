@@ -2,6 +2,7 @@ package app.keylet.autofill
 
 import app.keylet.core.ffi.ItemSummary
 import app.keylet.core.ffi.LoginRecord
+import app.keylet.policy.isLogin
 
 /** What a fill request is for. Web only ever comes from a verified browser (ADR 0004 section 8). */
 sealed interface Target {
@@ -84,7 +85,7 @@ class CredentialMatcher(private val source: CredentialSource) {
     suspend fun match(target: Target): List<LoginRecord> {
         val out = ArrayList<LoginRecord>()
         for (candidate in source.candidates(target.queryHost)) {
-            if (candidate.trashed) continue
+            if (candidate.trashed || !candidate.isLogin) continue
             val record = source.login(candidate.id) ?: continue
             if (record.urls.any { UrlRules.matches(it, target) }) out.add(record)
         }

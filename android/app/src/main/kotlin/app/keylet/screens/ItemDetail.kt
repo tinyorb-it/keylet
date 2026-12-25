@@ -44,6 +44,7 @@ import app.keylet.CopyKind
 import app.keylet.R
 import app.keylet.core.ffi.LoginRecord
 import app.keylet.core.ffi.TotpCode
+import app.keylet.policy.isLogin
 import app.keylet.ui.CopyButton
 import app.keylet.ui.FieldRow
 import app.keylet.ui.Monogram
@@ -62,6 +63,7 @@ fun ItemDetailScreen(model: AppModel, id: String, onBack: () -> Unit, onEdit: ()
     val canEdit by model.canEdit.collectAsStateWithLifecycle()
     val lastCopy by model.lastCopy.collectAsStateWithLifecycle()
     val item = items.firstOrNull { it.id == id }
+    val otherKind = item?.isLogin == false
     var record by remember(id, item?.modifiedMs) { mutableStateOf<LoginRecord?>(null) }
     var revealed by remember(id) { mutableStateOf(false) }
     var confirmTrash by remember { mutableStateOf(false) }
@@ -70,11 +72,11 @@ fun ItemDetailScreen(model: AppModel, id: String, onBack: () -> Unit, onEdit: ()
     val scope = rememberUiScope()
     val lifecycleOwner = LocalLifecycleOwner.current
 
-    LaunchedEffect(id, item?.modifiedMs) { if (item != null) record = model.login(id) }
+    LaunchedEffect(id, item?.modifiedMs) { if (item?.isLogin == true) record = model.login(id) }
     // The password never stays on screen once the app is no longer in front.
     LifecycleEventEffect(Lifecycle.Event.ON_STOP) { revealed = false }
     // Poll the code once a second, and only while this screen is on screen.
-    val hasTotp = item?.hasTotp == true
+    val hasTotp = item?.isLogin == true && item.hasTotp
     LaunchedEffect(id, hasTotp) {
         if (!hasTotp) return@LaunchedEffect
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
@@ -89,7 +91,7 @@ fun ItemDetailScreen(model: AppModel, id: String, onBack: () -> Unit, onEdit: ()
     if (confirmTrash) {
         AlertDialog(
             onDismissRequest = { confirmTrash = false },
-            title = { Text(stringResource(R.string.detail_trash_title)) },
+            title = { Text(stringResource(if (otherKind) R.string.detail_trash_title_item else R.string.detail_trash_title)) },
             text = { Text(stringResource(R.string.detail_trash_message)) },
             confirmButton = {
                 TextButton(onClick = {
@@ -111,8 +113,10 @@ fun ItemDetailScreen(model: AppModel, id: String, onBack: () -> Unit, onEdit: ()
                     }
                 },
                 actions = {
-                    IconButton(onClick = onEdit, enabled = canEdit) {
-                        Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.detail_edit))
+                    if (!otherKind) {
+                        IconButton(onClick = onEdit, enabled = canEdit) {
+                            Icon(Icons.Filled.Edit, contentDescription = stringResource(R.string.detail_edit))
+                        }
                     }
                     IconButton(onClick = { confirmTrash = true }, enabled = canEdit) {
                         Icon(Icons.Filled.Delete, contentDescription = stringResource(R.string.detail_trash))
@@ -138,11 +142,12 @@ fun ItemDetailScreen(model: AppModel, id: String, onBack: () -> Unit, onEdit: ()
                     Monogram(item.title, size = 56.dp)
                     Column {
                         Heading(item.title)
-                        item.primaryHost?.let { BodyText(it) }
+                        if (!otherKind) item.primaryHost?.let { BodyText(it) }
                     }
                 }
             }
-            val r = record
+            if (otherKind) BodyText(stringResource(R.string.detail_other_kind))
+            val r = record.takeIf { !otherKind }
             if (r != null) {
                 if (r.username.isNotEmpty()) {
                     FieldRow(

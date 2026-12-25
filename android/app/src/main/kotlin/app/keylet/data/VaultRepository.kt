@@ -1,23 +1,35 @@
 package app.keylet.data
 
 import android.content.Context
+import app.keylet.core.ffi.DeviceMetaRecord
 import app.keylet.core.ffi.ItemSummary
 import app.keylet.core.ffi.KdfClass
 import app.keylet.core.ffi.LoginInput
 import app.keylet.core.ffi.LoginRecord
 import app.keylet.core.ffi.PasswordChangeReport
+import app.keylet.core.ffi.PqKeySlot
 import app.keylet.core.ffi.RecoveryKitCheck
 import app.keylet.core.ffi.TotpCode
 import app.keylet.core.ffi.KeyletException
 import app.keylet.core.ffi.KeyletVault
 import app.keylet.core.ffi.checkRecoveryKit
 import app.keylet.core.ffi.generateDeviceKeys
+import app.keylet.core.ffi.joinerRecordPq
 import app.keylet.core.ffi.newVaultId
+import app.keylet.core.ffi.pairStartJoinerAt
 import app.keylet.core.ffi.vaultExists as coreVaultExists
+import app.keylet.core.ffi.welcomeCheckPassword
+import app.keylet.core.ffi.welcomeVaultId
+import app.keylet.pairing.FfiPairingSession
+import app.keylet.pairing.PairingSession
 import java.io.File
 import java.io.IOException
+import java.security.SecureRandom
+import javax.crypto.SecretKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -29,23 +41,93 @@ import kotlinx.coroutines.withContext
 class VaultRepository(
     private val vaultFile: File,
     private val deviceKeys: DeviceKeyStore,
+    /** The device-key Keystore key, which also seals the post-quantum seeds. */
+    private val seedKey: () -> SecretKey,
     private val kdfClass: KdfClass = KdfClass.PHONE,
     private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val durable: DurableFiles = FileDurableFiles,
+    private val deviceName: String = "Android phone",
+    private val deviceModel: String = "Android",
 ) : VaultGateway {
     private val mutex = Mutex()
     private var vault: KeyletVault? = null
+    private var pendingKeys: ByteArray? = null
+    private var recovered = false
+    private var cleanupOwed = false
+
+    private val directory = vaultFile.absoluteFile.parentFile!!
+    private val marker = File(directory, JOIN_MARKER)
+    private val vaultFiles = listOf("", "-wal", "-shm", "-journal").map { File(vaultFile.absolutePath + it) }
 
     private suspend fun <T> guarded(body: () -> T): T = withContext(io) { mutex.withLock { body() } }
 
     private fun needVault(): KeyletVault = vault ?: throw KeyletException.Locked()
 
-    override suspend fun vaultExists(): Boolean = guarded { coreVaultExists(vaultFile.path) }
+    private fun seedStore(vaultId: String) = KeystorePqKeyStore(directory, seedKey, durable, vaultId)
+
+    /**
+     * Runs before the first operation: an unfinished join (its marker) is cleaned up, and pending seeds and
+     * temporary files are dropped. Throws while the clean-up can't be done, so a half-joined vault is never opened.
+     */
+    private fun recoverAtStart() {
+        if (recovered) return
+        val names = durable.list(directory) ?: throw VaultException.Storage("cannot read the vault directory")
+        if (cleanupOwed || marker.name in names) cleanup()
+        cleanupOwed = false
+        durable.list(directory)?.filter { it.endsWith(".tmp") || (it.startsWith("pq-") && it.endsWith("-pending.bin")) }
+            ?.forEach { runCatching { durable.delete(File(directory, it)) } }
+        recovered = true
+    }
+
+    /**
+     * Removes a vault that was never finished. The vault files go first, and the keys only once those are
+     * confirmed absent; the marker goes last.
+     */
+    private fun cleanup() {
+        try {
+            var failed = false
+            vaultFiles.forEach { file -> runCatching { durable.delete(file) }.onFailure { failed = true } }
+            if (failed || !vaultFiles.all(durable::isAbsent)) throw VaultException.Storage("the vault could not be removed")
+            deviceKeys.delete()
+            deleteSeeds { true }
+            durable.delete(marker)
+        } catch (e: IOException) {
+            throw VaultException.Storage("unfinished vault could not be removed")
+        }
+    }
+
+    private fun deleteSeeds(which: (String) -> Boolean) {
+        val names = durable.list(directory) ?: throw IOException("cannot read the vault directory")
+        names.filter { it.startsWith("pq-") && it.endsWith(".bin") && which(it) }
+            .forEach { durable.delete(File(directory, it)) }
+    }
+
+    private fun dropPending() {
+        pendingKeys?.fill(0)
+        pendingKeys = null
+        val pending = seedStore(KeystorePqKeyStore.PENDING)
+        PqKeySlot.entries.forEach { runCatching { durable.delete(pending.file(it)) } }
+    }
+
+    private fun confirmNoVault() {
+        if (vault != null || coreVaultExists(vaultFile.path)) throw VaultException.AlreadyExists()
+        if (!durable.isAbsent(vaultFile)) throw VaultException.Storage("cannot tell whether a vault exists")
+    }
+
+    private fun makeDirectory() {
+        if (!directory.isDirectory && !directory.mkdirs()) throw VaultException.Storage("cannot create directory")
+    }
+
+    override suspend fun vaultExists(): Boolean = guarded {
+        recoverAtStart()
+        coreVaultExists(vaultFile.path)
+    }
 
     /** Creates a new vault, leaves it unlocked and returns its Recovery Kit text (shown once, never stored). */
     override suspend fun create(password: String): String = guarded {
-        if (coreVaultExists(vaultFile.path)) throw VaultException.AlreadyExists()
-        val dir = vaultFile.parentFile ?: throw VaultException.Storage("no directory")
-        if (!dir.isDirectory && !dir.mkdirs()) throw VaultException.Storage("cannot create directory")
+        recoverAtStart()
+        confirmNoVault()
+        makeDirectory()
         // Keys are stored before the vault exists, so a crash never leaves a vault whose keys were not saved.
         val id = newVaultId()
         val keys = generateDeviceKeys()
@@ -58,21 +140,149 @@ class VaultRepository(
             val created = try {
                 KeyletVault.create(vaultFile.path, password, kdfClass, keys, id)
             } catch (e: Throwable) {
-                runCatching { deviceKeys.delete() }
+                runCatching { cleanup() }  // keeps the keys if the vault files can't be confirmed gone
                 throw e
             }
-            vault?.destroy()
             vault = created
+            // The vault exists now: a seed store problem must not cost the user the Recovery Kit.
+            runCatching { created.setKeyStore(seedStore(id)) }
             created.takeRecoveryKit() ?: throw KeyletException.Internal("missing recovery kit")
         } finally {
             keys.fill(0)
         }
     }
 
+    /** A new join: pending device keys (memory only) and seeds, and the public record to send. */
+    internal suspend fun beginJoin(): ByteArray = guarded { beginJoinLocked() }
+
+    private fun beginJoinLocked(): ByteArray {
+        recoverAtStart()
+        confirmNoVault()
+        makeDirectory()
+        checkKeystore()
+        dropPending()
+        val pending = seedStore(KeystorePqKeyStore.PENDING)
+        if (!PqKeySlot.entries.all { durable.isAbsent(pending.file(it)) }) {
+            throw VaultException.Storage("old pending keys could not be removed")
+        }
+        val keys = generateDeviceKeys()
+        return try {
+            joinerRecordPq(keys, kdfClass, DeviceMetaRecord(deviceName, "Android", deviceModel), pending)
+                .also { pendingKeys = keys }
+        } catch (e: Throwable) {
+            keys.fill(0)
+            dropPending()
+            throw e
+        }
+    }
+
+    /** A seal and open with the Keystore key, so pairing doesn't start on a phone that can't keep the keys. */
+    private fun checkKeystore() {
+        val probe = ByteArray(32).also { SecureRandom().nextBytes(it) }
+        val aad = "keylet/v1/android-selftest".toByteArray(Charsets.UTF_8)
+        val ok = runCatching {
+            val sealed = SealedBlob(seedKey)
+            sealed.open(sealed.seal(probe, aad), aad).contentEquals(probe)
+        }.getOrDefault(false)
+        if (!ok) throw VaultException.Storage("the keystore does not work")
+    }
+
+    override suspend fun startJoinerPairing(code: String, hosts: List<String>): PairingSession {
+        var session: PairingSession? = null
+        try {
+            guarded {
+                val record = beginJoinLocked()
+                try {
+                    session = FfiPairingSession(pairStartJoinerAt(code, pendingKeys!!, record, "Android", hosts), io)
+                } catch (e: Throwable) {
+                    dropPending()
+                    throw e
+                }
+            }
+        } catch (e: CancellationException) {
+            session?.close()  // nobody will get it, and it holds a port open
+            throw e
+        }
+        return session!!
+    }
+
+    override suspend fun join(welcome: ByteArray, export: ByteArray, password: String) = withContext(io) {
+        mutex.withLock { withContext(NonCancellable) { joinLocked(welcome, export, password) } }
+    }
+
+    private fun joinLocked(welcome: ByteArray, export: ByteArray, password: String) {
+        recoverAtStart()
+        val keys = pendingKeys ?: throw VaultException.PairingStopped()
+        var joined: KeyletVault? = null
+        var writing = false
+        try {
+            if (!welcomeCheckPassword(welcome, password)) throw KeyletException.WrongPassword()
+            val id = welcomeVaultId(welcome).joinToString("") { "%02x".format(it) }
+            confirmNoVault()  // nothing is written or removed unless this holds
+            makeDirectory()
+            writing = true
+            durable.write(marker, "joining\n".toByteArray(Charsets.UTF_8))
+            deviceKeys.delete()  // orphans of an earlier vault
+            deleteSeeds { !it.endsWith("-${KeystorePqKeyStore.PENDING}.bin") }
+            deviceKeys.save(keys)
+            val store = seedStore(id)
+            moveSeeds(seedStore(KeystorePqKeyStore.PENDING), store)
+            joined = KeyletVault.joinWithKeyStore(vaultFile.path, welcome, password, kdfClass, keys, export, store)
+            durable.delete(marker)
+        } catch (e: KeyletException.WrongPassword) {
+            if (!writing) throw e  // the pending keys stay for another try
+            abandonJoin(joined)
+            throw e
+        } catch (e: Throwable) {
+            if (writing) abandonJoin(joined) else dropPending()
+            throw if (e is IOException) VaultException.Storage("the vault could not be saved") else e
+        }
+        vault = joined
+        dropPending()
+    }
+
+    /** Re-seals the pending seeds under the vault id and reads them back. */
+    private fun moveSeeds(from: KeystorePqKeyStore, to: KeystorePqKeyStore) {
+        for (slot in PqKeySlot.entries) {
+            val seed = from.load(slot) ?: throw VaultException.PairingStopped()
+            var back: ByteArray? = null
+            try {
+                to.store(slot, seed.copyOf())
+                back = to.load(slot)
+                if (!seed.contentEquals(back)) throw VaultException.Storage("seed did not read back")
+            } finally {
+                seed.fill(0)
+                back?.fill(0)
+            }
+        }
+    }
+
+    private fun abandonJoin(joined: KeyletVault?) {
+        runCatching { joined?.lock() }
+        joined?.destroy()
+        // The marker may already be gone (its removal is what failed): put it back before removing anything.
+        runCatching { durable.write(marker, "joining\n".toByteArray(Charsets.UTF_8)) }
+        runCatching { cleanup() }.onFailure {
+            cleanupOwed = true
+            recovered = false
+        }
+        dropPending()
+    }
+
+    override suspend fun cancelJoin() = guarded { dropPending() }
+
     private fun openVault(): KeyletVault {
+        recoverAtStart()
         vault?.let { return it }
         if (!coreVaultExists(vaultFile.path)) throw VaultException.NoVault()
-        return KeyletVault.open(vaultFile.path).also { vault = it }
+        val opened = KeyletVault.open(vaultFile.path)
+        try {
+            opened.setKeyStore(seedStore(opened.vaultId()))
+        } catch (e: Throwable) {
+            opened.destroy()
+            throw e
+        }
+        return opened.also { vault = it }
     }
 
     /** This device's keys for [v]; if there are none, fresh ones are made and saved (the vault then opens read-only). */
@@ -125,7 +335,8 @@ class VaultRepository(
     override suspend fun update(id: String, input: LoginInput) = guarded { needVault().update(id, input) }
     override suspend fun trash(id: String) = guarded { needVault().trash(id) }
     override suspend fun restore(id: String) = guarded { needVault().restore(id) }
-    override suspend fun deleteForever(id: String) = guarded { needVault().deleteForever(id) }
+    override suspend fun deleteForever(id: String, password: String) =
+        guarded { needVault().deleteForever(id, password) }
 
     override suspend fun totp(id: String, unixSecs: Long): TotpCode? =
         guarded { needVault().totp(id, maxOf(0L, unixSecs).toULong()) }
@@ -156,10 +367,12 @@ class VaultRepository(
         runCatching { vault?.lock() }
         vault?.destroy()
         vault = null
+        dropPending()
     }
 
     companion object {
         const val VAULT_DIR = "vault"
+        const val JOIN_MARKER = "joining"
         const val VAULT_FILE = "vault.keyletdb"  // Apple's file name
 
         /** `noBackupFilesDir/vault/vault.keyletdb` (ADR 0004 section 3: never backed up). */

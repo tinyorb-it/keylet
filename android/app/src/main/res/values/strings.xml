@@ -120,6 +120,8 @@
     <string name="detail_edit">Edit</string>
     <string name="detail_trash">Move to Trash</string>
     <string name="detail_trash_title">Move this login to the Trash?</string>
+    <string name="detail_trash_title_item">Move this item to the Trash?</string>
+    <string name="detail_other_kind">This kind of item can\'t be shown on Android yet. Open it on another device.</string>
     <string name="detail_trash_message">You can restore it from the Trash later.</string>
     <string name="detail_trash_confirm">Move to Trash</string>
     <string name="detail_show_password">Show password</string>
@@ -239,8 +241,8 @@
     <string name="trash_restore_item">Restore %1$s</string>
     <string name="trash_delete">Delete forever</string>
     <string name="trash_delete_item">Delete %1$s forever</string>
-    <string name="trash_delete_title">Delete this login forever?</string>
-    <string name="trash_delete_message">This can\'t be undone. The login is removed from this device.</string>
+    <string name="trash_delete_title">Delete forever?</string>
+    <string name="trash_delete_message">This deletes it and its history for good, on every device that syncs. It can\'t be undone. Copies on devices that haven\'t updated Keylet, in Recovery Kit backups and in Keylet Sync data the server hasn\'t expired remain until they update or expire.</string>
 
     <string name="chpw_title">Change password</string>
     <string name="chpw_old">Current password</string>

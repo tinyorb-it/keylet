@@ -486,7 +486,29 @@ class AppModel(
 
     suspend fun trash(id: String) = mutate { vault.trash(id) }
     suspend fun restore(id: String) = mutate { vault.restore(id) }
-    suspend fun deleteForever(id: String) = mutate { vault.deleteForever(id) }
+
+    /** Permanently deletes an item; needs the master password, with the same message and back-off as unlock. */
+    suspend fun deleteForever(id: String, password: String): Boolean {
+        if (_isWorking.value || password.isEmpty()) return false
+        _errorMessage.value = null
+        if (remainingLockoutMs() > 0) return false
+        _isWorking.value = true
+        try {
+            vault.deleteForever(id, password)
+            backoff.recordSuccess()
+            _lockedOutUntil.value = null
+            recentAuth.start()
+            refresh()
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handle(e)
+        } finally {
+            _isWorking.value = false
+        }
+        return false
+    }
 
     private suspend fun mutate(body: suspend () -> Unit) {
         try {

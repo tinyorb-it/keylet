@@ -4,6 +4,7 @@ import app.keylet.core.ffi.LoginInput
 import app.keylet.core.ffi.KeyletException
 import java.io.File
 import java.nio.file.Files
+import javax.crypto.KeyGenerator
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.runBlocking
 import org.junit.After
@@ -29,13 +30,14 @@ class VaultRepositoryTest {
 
     private lateinit var dir: File
     private val keys = MemKeys()
+    private val seedKey = KeyGenerator.getInstance("AES").apply { init(256) }.generateKey()
     private val pw = "correct horse battery staple"
     private val input = LoginInput("Mail", "me", "pw1", listOf("https://m.example.com"), "", null, false)
 
     @Before fun setUp() { dir = Files.createTempDirectory(File("/private/tmp").toPath(), "keyletrepo").toFile() }
     @After fun tearDown() { dir.deleteRecursively() }
 
-    private fun repo() = VaultRepository(File(dir, "vault/vault.keyletdb"), keys, io = Dispatchers.Unconfined)
+    private fun repo() = VaultRepository(File(dir, "vault/vault.keyletdb"), keys, { seedKey }, io = Dispatchers.Unconfined)
 
     @Test fun createUnlockUseAndLock() = runBlocking {
         val r = repo()
@@ -62,6 +64,18 @@ class VaultRepositoryTest {
         again.close()
     }
 
+    @Test fun deleteForeverNeedsTheMasterPassword() = runBlocking {
+        val r = repo()
+        r.create(pw)
+        val id = r.add(input)
+        r.trash(id)
+        try { r.deleteForever(id, "wrong password"); fail() } catch (_: KeyletException.WrongPassword) {}
+        assertEquals(1, r.items().size)
+        r.deleteForever(id, pw)
+        assertTrue(r.items().isEmpty())
+        r.close()
+    }
+
     @Test fun createFailsWhenAVaultExistsAndCleansKeysOnKeySaveFailure() = runBlocking {
         val r = repo()
         r.create(pw)
@@ -69,14 +83,14 @@ class VaultRepositoryTest {
         r.close()
 
         val dir2 = File(dir, "other"); val bad = MemKeys().apply { failSave = true }
-        val r2 = VaultRepository(File(dir2, "v.keyletdb"), bad, io = Dispatchers.Unconfined)
+        val r2 = VaultRepository(File(dir2, "v.keyletdb"), bad, { seedKey }, io = Dispatchers.Unconfined)
         try { r2.create(pw); fail() } catch (_: VaultException.Storage) {}
         assertFalse(File(dir2, "v.keyletdb").exists())
     }
 
     @Test fun createFailureDeletesTheSavedKeys() = runBlocking {
         val k = MemKeys()
-        val r = VaultRepository(File(dir, "x/v.keyletdb"), k, io = Dispatchers.Unconfined)
+        val r = VaultRepository(File(dir, "x/v.keyletdb"), k, { seedKey }, io = Dispatchers.Unconfined)
         try { r.create(""); } catch (_: Exception) {}
         if (!File(dir, "x/v.keyletdb").exists()) assertNull(k.keys)
     }

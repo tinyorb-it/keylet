@@ -2,12 +2,14 @@ package app.keylet
 
 import android.app.Application
 import android.content.ClipboardManager
+import android.os.Build
 import android.os.SystemClock
 import app.keylet.autofill.BrowserVerifier
 import app.keylet.core.ffi.estimateStrength
 import app.keylet.data.BiometricKeys
 import app.keylet.data.FileBiometricBlobStore
 import app.keylet.data.KeystoreDeviceKeyStore
+import app.keylet.data.KeystoreKeys
 import app.keylet.platform.AndroidBiometricAuthenticator
 import app.keylet.policy.BiometricPolicy
 import app.keylet.data.SharedPrefsBackoffStore
@@ -53,7 +55,10 @@ class KeyletApp : Application() {
         val store = SharedPrefsStore(prefs)
         val settings = KeyletSettings(store)
         val vaultFile = options.vaultFile ?: VaultRepository.defaultVaultFile(this)
-        val repo = VaultRepository(vaultFile, KeystoreDeviceKeyStore(this, vaultFile.parentFile!!))
+        val repo = VaultRepository(
+            vaultFile, KeystoreDeviceKeyStore(this, vaultFile.parentFile!!), { KeystoreKeys.deviceKey(this) },
+            deviceName = Build.MODEL, deviceModel = Build.MODEL,
+        )
         val clipboard = SensitiveClipboard(
             AndroidClipboardPort(getSystemService(ClipboardManager::class.java)), appScope,
         )

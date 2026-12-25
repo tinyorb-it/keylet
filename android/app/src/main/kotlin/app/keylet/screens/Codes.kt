@@ -47,6 +47,7 @@ import app.keylet.R
 import app.keylet.core.ffi.ItemSummary
 import app.keylet.core.ffi.TotpCode
 import app.keylet.policy.CodeFormat
+import app.keylet.policy.isLogin
 import app.keylet.ui.Monogram
 import app.keylet.ui.SecretText
 import app.keylet.ui.KeyletTheme
@@ -59,7 +60,7 @@ import kotlinx.coroutines.launch
 fun CodesTab(model: AppModel) {
     val items by model.items.collectAsStateWithLifecycle()
     val lastCopy by model.lastCopy.collectAsStateWithLifecycle()
-    val withCodes = remember(items) { items.filter { it.hasTotp } }
+    val withCodes = remember(items) { items.filter { it.isLogin && it.hasTotp } }
     var codes by remember { mutableStateOf<Map<String, TotpCode>>(emptyMap()) }
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberUiScope()

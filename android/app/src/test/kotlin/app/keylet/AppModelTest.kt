@@ -1,9 +1,12 @@
 package app.keylet
 
+import app.keylet.core.ffi.ItemKind
 import app.keylet.core.ffi.LoginInput
 import app.keylet.core.ffi.KeyletException
 import app.keylet.data.InMemoryPrefStore
 import app.keylet.data.KeyletSettings
+import app.keylet.data.VaultMessages
+import app.keylet.policy.isLogin
 import app.keylet.platform.SecretClipboard
 import app.keylet.policy.InMemoryBackoffStore
 import app.keylet.policy.UnlockBackoff
@@ -215,10 +218,54 @@ class AppModelTest {
         assertEquals(listOf("zed", "Apple"), e.model.items.value.map { it.title })
         e.model.restore("1")
         assertEquals(3, e.model.items.value.size)
-        e.model.deleteForever("4")
+        assertTrue(e.model.deleteForever("4", "pw"))
         assertTrue(e.model.trashedItems.value.isEmpty())
         assertEquals(listOf("Apple"), e.model.search("  appl ").map { it.title })
         assertTrue(e.model.search("   ").isEmpty())
+    }
+
+    @Test fun deleteForeverWrongThenRightPassword() = runTest {
+        val e = env(); e.model.start()
+        e.vault.items += e.vault.summary("1", "old", trashed = true)
+        e.model.unlock("pw")
+        assertFalse(e.model.deleteForever("1", ""))
+        assertEquals(0, e.vault.deleteCalls)
+        assertFalse(e.model.deleteForever("1", "bad"))
+        assertEquals(VaultMessages.WRONG_PASSWORD, e.model.errorMessage.value)
+        assertEquals(1, e.backoff.failures)
+        assertEquals(1, e.model.trashedItems.value.size)
+        assertFalse(e.model.isWorking.value)
+        e.now += 60_000
+        assertTrue(e.model.deleteForever("1", "pw"))
+        assertNull(e.model.errorMessage.value)
+        assertEquals(0, e.backoff.failures)
+        assertTrue(e.model.trashedItems.value.isEmpty())
+    }
+
+    @Test fun deleteForeverRespectsTheLockoutBeforeAskingTheCore() = runTest {
+        val e = env(); e.model.start()
+        e.vault.items += e.vault.summary("1", "old", trashed = true)
+        e.model.unlock("pw")
+        e.backoff.recordThrottle(30_000, e.now)
+        assertFalse(e.model.deleteForever("1", "pw"))
+        assertEquals(0, e.vault.deleteCalls)
+        e.now += 30_000
+        e.vault.throttleMs = 5_000
+        assertFalse(e.model.deleteForever("1", "pw"))
+        assertTrue(e.model.remainingLockoutMs() > 0)
+        assertEquals(1, e.model.trashedItems.value.size)
+    }
+
+    @Test fun nonLoginItemsAreListedAndCanBeTrashedAndRestored() = runTest {
+        val e = env(); e.model.start()
+        e.vault.items += e.vault.summary("1", "Visa", kind = ItemKind.CARD)
+        e.model.unlock("pw")
+        assertEquals(listOf("Visa"), e.model.items.value.map { it.title })
+        assertFalse(e.model.items.value.single().isLogin)
+        e.model.trash("1")
+        assertEquals(listOf("Visa"), e.model.trashedItems.value.map { it.title })
+        e.model.restore("1")
+        assertEquals(1, e.model.items.value.size)
     }
 
     @Test fun readOnlyErrorClearsCanEdit() = runTest {

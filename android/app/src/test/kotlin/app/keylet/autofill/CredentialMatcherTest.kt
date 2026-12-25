@@ -1,5 +1,6 @@
 package app.keylet.autofill
 
+import app.keylet.core.ffi.ItemKind
 import app.keylet.core.ffi.ItemSummary
 import app.keylet.core.ffi.LoginRecord
 import kotlinx.coroutines.runBlocking
@@ -7,6 +8,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
+
+private fun summary(id: String, title: String, user: String, trashed: Boolean = false, kind: ItemKind = ItemKind.LOGIN) =
+    ItemSummary(id, kind, title, user, user, null, false, false, 1, trashed, emptyList())
 
 class CredentialMatcherTest {
     /** Mimics the core prefilter: it strips schemes, so it returns anything whose host (or package) equals the query, ignoring www. */
@@ -19,7 +23,7 @@ class CredentialMatcherTest {
                     val h = u.substringAfter("://").substringBefore('/').lowercase()
                     h.removePrefix("www.") == host.lowercase().removePrefix("www.")
                 }
-            }.map { ItemSummary(it.id, it.title, it.username, null, false, false, 1, false) }
+            }.map { summary(it.id, it.title, it.username) }
         }
         override suspend fun login(id: String) = records.firstOrNull { it.id == id }
     }
@@ -91,10 +95,19 @@ class CredentialMatcherTest {
     @Test fun trashedCandidatesAreSkipped() = runBlocking {
         val r = rec("1", "https://example.com")
         val source = object : CredentialSource {
-            override suspend fun candidates(host: String) = listOf(ItemSummary("1", "T", "u", null, false, false, 1, true))
+            override suspend fun candidates(host: String) = listOf(summary("1", "T", "u", trashed = true))
             override suspend fun login(id: String) = r
         }
         assertEquals(emptyList<LoginRecord>(), CredentialMatcher(source).match(Target.Web("example.com")))
+    }
+
+    @Test fun nonLoginsAreNeverLoadedOrOffered() {
+        val source = object : CredentialSource {
+            override suspend fun candidates(host: String) =
+                ItemKind.entries.filter { it != ItemKind.LOGIN }.map { summary(it.name, "T", "u", kind = it) }
+            override suspend fun login(id: String): LoginRecord = error("asked for a non-login: $id")
+        }
+        assertEquals(emptyList<LoginRecord>(), runBlocking { CredentialMatcher(source).match(Target.Web("example.com")) })
     }
 
     @Test fun theCoreIsAskedWithTheHostOrPackage() {

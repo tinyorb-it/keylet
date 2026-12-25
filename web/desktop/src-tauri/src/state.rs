@@ -3539,6 +3539,11 @@ mod tests {
 
     #[test]
     fn a_device_pairs_onto_an_upgraded_vault() {
+        // Two devices here means two keystores. On Linux both would use this session's one keyring,
+        // under the same vault id, which two real devices never do.
+        if cfg!(target_os = "linux") {
+            return;
+        }
         let sa = Arc::new(Collect::default());
         let sb = Arc::new(Collect::default());
         let (_da, a) = state_with(sa.clone());
@@ -3608,20 +3613,23 @@ mod tests {
 
     #[test]
     fn a_cancelled_join_leaves_no_seeds() {
+        use keylet_ffi::PqKeyStore as _;
         let (_da, a) = state_with(Arc::new(NullShell));
         let (_db, b) = state_with(Arc::new(NullShell));
         a.create_vault("cancel pass".into()).unwrap();
         let (code, port) = a.pair_start_net(0, None).unwrap();
         b.pair_join_net(&code, vec![([127, 0, 0, 1], port).into()])
             .unwrap();
+        // Asked of the store itself: the seeds are files or, on Linux, keyring items.
+        let store = b.pair_pq().clone().expect("a join has a pending store");
         let seeds = || {
-            std::fs::read_dir(&b.0.paths.dir)
-                .map(|rd| {
-                    rd.flatten()
-                        .filter(|e| e.file_name().to_string_lossy().starts_with(".keylet-pq-"))
-                        .count()
-                })
-                .unwrap_or(0)
+            [
+                keylet_ffi::PqKeySlot::MlDsaSeed,
+                keylet_ffi::PqKeySlot::XWingSeed,
+            ]
+            .into_iter()
+            .filter(|s| store.load(*s).unwrap().is_some())
+            .count()
         };
         if crate::pqkeys::real() {
             assert_eq!(seeds(), 2, "the joiner made its seeds for the record");

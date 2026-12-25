@@ -111,10 +111,10 @@ impl PqKeyStore for DesktopPqKeyStore {
 mod tests {
     use super::*;
 
-    const VID: &str = "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf";
-
+    // One id per test: on Linux every test shares the keyring of the session.
     #[test]
     fn round_trip_and_no_overwrite() {
+        const VID: &str = "b0b1b2b3b4b5b6b7b8b9babbbcbdbebf";
         let dir = tempfile::tempdir().unwrap();
         let s = DesktopPqKeyStore::for_vault(dir.path().to_path_buf(), VID);
         assert_eq!(s.load(PqKeySlot::MlDsaSeed).unwrap(), None);
@@ -130,10 +130,12 @@ mod tests {
         let again = DesktopPqKeyStore::for_vault(dir.path().to_path_buf(), VID);
         assert_eq!(again.load(PqKeySlot::MlDsaSeed).unwrap(), Some(vec![7; 32]));
         assert_eq!(s.is_real_keystore(), real());
+        s.discard();
     }
 
     #[test]
     fn a_pending_store_moves_under_the_vault_id_or_is_discarded() {
+        const VID: &str = "c0c1c2c3c4c5c6c7c8c9cacbcccdcecf";
         let dir = tempfile::tempdir().unwrap();
         let p = DesktopPqKeyStore::pending(dir.path().to_path_buf()).unwrap();
         p.store(PqKeySlot::XWingSeed, vec![1; 32]).unwrap();
@@ -146,5 +148,6 @@ mod tests {
         q.store(PqKeySlot::MlDsaSeed, vec![2; 32]).unwrap();
         q.discard();
         assert_eq!(q.load(PqKeySlot::MlDsaSeed).unwrap(), None);
+        v.discard();
     }
 }

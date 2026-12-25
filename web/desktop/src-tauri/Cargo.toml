@@ -99,6 +99,44 @@ opt-level = 3
 opt-level = 3
 [profile.test.package.ed25519-dalek]
 opt-level = 3
+# The same list as core/Cargo.toml: post-quantum code (ADR 0013) is unusably slow unoptimised, about
+# 5 s for one SLH-DSA signature, and every sync round signs. Keep the two lists in step.
+[profile.dev.package.keylet-crypto]
+opt-level = 3
+[profile.test.package.keylet-crypto]
+opt-level = 3
+[profile.dev.package.frodo-kem]
+opt-level = 3
+[profile.test.package.frodo-kem]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.test.package.sha2]
+opt-level = 3
+[profile.dev.package.sha3]
+opt-level = 3
+[profile.test.package.sha3]
+opt-level = 3
+[profile.dev.package.ml-dsa]
+opt-level = 3
+[profile.test.package.ml-dsa]
+opt-level = 3
+[profile.dev.package.slh-dsa]
+opt-level = 3
+[profile.test.package.slh-dsa]
+opt-level = 3
+[profile.dev.package.module-lattice]
+opt-level = 3
+[profile.test.package.module-lattice]
+opt-level = 3
+[profile.dev.package.shake]
+opt-level = 3
+[profile.test.package.shake]
+opt-level = 3
+[profile.dev.package.keccak]
+opt-level = 3
+[profile.test.package.keccak]
+opt-level = 3
 
 [profile.release]
 opt-level = "s"

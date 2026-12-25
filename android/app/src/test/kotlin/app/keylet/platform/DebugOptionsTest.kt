@@ -47,4 +47,13 @@ class DebugOptionsTest {
         assertTrue(o.allowScreenshots)
         assertFalse(parse().seedDemo)
     }
+
+    @Test fun pairHostsAreFilteredAndOnlyInDebug() {
+        fun hosts(debug: Boolean, value: String?) =
+            DebugOptions.parse(debug, cache, null, null, false, false, pairHosts = value).pairHosts
+
+        assertEquals(listOf("10.0.2.2", "192.168.1.5"), hosts(true, "10.0.2.2, 192.168.1.5,8.8.8.8,mac.local,"))
+        assertEquals(emptyList<String>(), hosts(true, null))
+        assertEquals(emptyList<String>(), hosts(false, "10.0.2.2"))
+    }
 }

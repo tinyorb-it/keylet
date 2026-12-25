@@ -10,6 +10,7 @@ import app.keylet.data.BiometricKeys
 import app.keylet.data.FileBiometricBlobStore
 import app.keylet.data.KeystoreDeviceKeyStore
 import app.keylet.data.KeystoreKeys
+import app.keylet.pairing.AndroidJoinNetwork
 import app.keylet.platform.AndroidBiometricAuthenticator
 import app.keylet.policy.BiometricPolicy
 import app.keylet.data.SharedPrefsBackoffStore
@@ -66,6 +67,7 @@ class KeyletApp : Application() {
             vault = repo, settings = settings, clipboard = clipboard,
             backoff = UnlockBackoff(SharedPrefsBackoffStore(store)), scope = appScope,
             monotonicMs = { SystemClock.elapsedRealtime() },
+            joinNetwork = AndroidJoinNetwork(this, options.pairHosts),
         )
         biometric = BiometricController(
             model = m, settings = settings, keys = BiometricKeys(this),

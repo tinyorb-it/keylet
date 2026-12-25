@@ -2,11 +2,13 @@ package app.keylet.platform
 
 import android.content.Intent
 import app.keylet.BuildConfig
+import app.keylet.pairing.filterHosts
 import java.io.File
 
 /**
  * Debug launch options from intent extras, honoured only in debug builds (ADR 0004 section 4):
- * `vaultPath` (must be inside the cache directory), `settingsName`, `seedDemo`, `allowScreenshots`, `fontScale` (test-only text scaling, 0.5 to 3).
+ * `vaultPath` (must be inside the cache directory), `settingsName`, `seedDemo`, `allowScreenshots`, `fontScale` (test-only text scaling, 0.5 to 3),
+ * `pairHosts` (comma separated addresses to try when joining, for the emulator).
  */
 data class DebugOptions(
     val vaultFile: File? = null,
@@ -14,6 +16,7 @@ data class DebugOptions(
     val seedDemo: Boolean = false,
     val allowScreenshots: Boolean = false,
     val fontScale: Float = 1f,
+    val pairHosts: List<String> = emptyList(),
 ) {
     companion object {
         val NONE = DebugOptions()
@@ -27,6 +30,7 @@ data class DebugOptions(
                 seedDemo = intent.getBooleanExtra("seedDemo", false),
                 allowScreenshots = intent.getBooleanExtra("allowScreenshots", false),
                 fontScale = intent.getFloatExtra("fontScale", 1f),
+                pairHosts = intent.getStringExtra("pairHosts"),
             )
         }
 
@@ -39,6 +43,7 @@ data class DebugOptions(
             seedDemo: Boolean,
             allowScreenshots: Boolean,
             fontScale: Float = 1f,
+            pairHosts: String? = null,
         ): DebugOptions {
             if (!debug) return NONE
             return DebugOptions(
@@ -47,6 +52,7 @@ data class DebugOptions(
                 seedDemo = seedDemo,
                 allowScreenshots = allowScreenshots,
                 fontScale = if (fontScale.isFinite()) fontScale.coerceIn(0.5f, 3f) else 1f,
+                pairHosts = filterHosts(pairHosts?.split(',')?.map { it.trim() }.orEmpty()),
             )
         }
 

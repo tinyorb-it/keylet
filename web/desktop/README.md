@@ -11,12 +11,18 @@ The Tauri 2 shell: a tray icon with Pocket, the main window, the vault commands 
 - `scripts/stage-sidecar.mjs`: builds `keylet-nm` and stages it as the Tauri sidecar.
 
 ## The keylet-nm sidecar
-`keylet-nm` (the native messaging host) is bundled with `bundle.externalBin = ["binaries/keylet-nm"]`. Tauri installs it **next to `keylet`** without the target triple (`keylet-nm.exe` or `keylet-nm`), which is exactly where `state.rs::install_manifests` looks. `tauri-build` requires the staged file to exist, so run the stage script once before any `cargo check` or `cargo tauri build` in `src-tauri`:
+`keylet-nm` (the native messaging host) is bundled with `bundle.externalBin = ["binaries/keylet-nm"]`. Tauri installs it **next to `keylet`** without the target triple (`keylet-nm.exe` or `keylet-nm`), which is exactly where `state.rs::install_manifests` looks. Run the stage script before `cargo tauri build`, which fails without the staged files:
 
 ```sh
 node scripts/stage-sidecar.mjs            # host target, release
 node scripts/stage-sidecar.mjs --target x86_64-pc-windows-msvc
 ```
+
+## Tests
+```sh
+cd src-tauri && cargo fmt --check && cargo clippy --locked --all-targets -- -D warnings && cargo test --locked
+```
+These need no frontend and no staged helpers: a debug build leaves out what isn't there and says so in a warning (`build.rs`).
 
 ## Build
 
@@ -53,7 +59,7 @@ flatpak-builder --user --install --force-clean build-dir flatpak/app.keylet.Keyl
 The manifest builds with network access for now. TODO: offline cargo and node sources. A browser outside the sandbox cannot start the native host inside it, so the Flatpak build cannot pair the extension; Settings says so and points to the `.deb` or AppImage.
 
 ### CI
-`.github/workflows/desktop.yml` runs the same steps on `windows-latest` and `ubuntu-24.04` and uploads the installers. It has never run (no remote).
+`.github/workflows/desktop.yml` runs the tests above and the same build steps on `windows-latest` and `ubuntu-24.04`, and uploads the installers.
 
 ## Automated UI tests (Windows)
 `test/e2e` drives the real debug build through WebView2's DevTools port (Playwright `connectOverCDP`, no browser download). It uses a throwaway vault under `%TEMP%\keylet-e2e` and saves screenshots there. It covers onboarding and the Recovery Kit, unlock, add/edit/search, copying (clipboard history exclusion included), favorites, Codes, Trash, the generator, Settings, Devices, the Recovery Kit and password change, "Windows sign-in" quick unlock, export/import (duplicates skipped), Pocket through the global shortcut, recovery, the dark theme, and the Windows title bar the app draws (drag, double-click to maximize, minimize/maximize/close, close to tray).

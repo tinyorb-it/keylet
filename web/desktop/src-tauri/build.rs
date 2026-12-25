@@ -120,7 +120,63 @@ const COMMANDS: &[&str] = &[
     "agent_prompt_respond",
 ];
 
+/// The helpers `bundle.externalBin` names, staged by `scripts/stage-sidecar.mjs`.
+const HELPERS: &[&str] = &["keylet-nm", "keylet-agent"];
+
+/// Lets a fresh checkout run `cargo test` and `cargo clippy` before the frontend and the helpers
+/// are built: a debug build leaves out of the config what isn't there yet. A release build, or one
+/// that serves the embedded frontend, still fails, so nothing incomplete can ship.
+fn skip_what_is_not_built_yet() {
+    println!("cargo:rerun-if-env-changed=TAURI_CONFIG");
+    if var("PROFILE") != "debug"
+        || std::env::var_os("CARGO_FEATURE_CUSTOM_PROTOCOL").is_some()
+        || std::env::var_os("TAURI_CONFIG").is_some()
+    {
+        return;
+    }
+    let target = var("TARGET");
+    let exe = if target.contains("windows") {
+        ".exe"
+    } else {
+        ""
+    };
+    // Cargo runs this script again for as long as a file named here is missing.
+    let missing = |path: &str| {
+        let gone = !std::path::Path::new(path).exists();
+        if gone {
+            println!("cargo:rerun-if-changed={path}");
+        }
+        gone
+    };
+    let mut skip = Vec::new();
+    // `null` removes the key (JSON merge patch).
+    if missing("../dist") {
+        println!("cargo:warning=no ../dist: this build has no frontend (run `pnpm run build`)");
+        skip.push(r#""build":{"frontendDist":null}"#);
+    }
+    if HELPERS
+        .iter()
+        .any(|h| missing(&format!("binaries/{h}-{target}{exe}")))
+    {
+        println!("cargo:warning=no helpers in binaries/ (run `node scripts/stage-sidecar.mjs`)");
+        skip.push(r#""bundle":{"externalBin":null}"#);
+    }
+    if skip.is_empty() {
+        return;
+    }
+    let config = format!("{{{}}}", skip.join(","));
+    // For `tauri::generate_context!`, then for `tauri_build` below.
+    println!("cargo:rustc-env=TAURI_CONFIG={config}");
+    // SAFETY: the build script has only this thread.
+    unsafe { std::env::set_var("TAURI_CONFIG", config) };
+}
+
+fn var(name: &str) -> String {
+    std::env::var(name).unwrap_or_default()
+}
+
 fn main() {
+    skip_what_is_not_built_yet();
     tauri_build::try_build(
         tauri_build::Attributes::new()
             .app_manifest(tauri_build::AppManifest::new().commands(COMMANDS)),

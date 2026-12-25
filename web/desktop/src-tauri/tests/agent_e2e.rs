@@ -21,7 +21,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 const MASTER: &str = "throwaway master";
@@ -34,27 +34,23 @@ const GITHUB: &str = "https://github.com";
 
 // ---------------------------------------------------------------- the agent's binary
 
-/// `core/target/debug/keylet-agent.exe`, built if it isn't there (only a debug build takes
-/// `--socket`).
-fn agent_exe() -> std::path::PathBuf {
-    let core = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../core");
-    let exe = std::env::var_os("CARGO_TARGET_DIR")
-        .map_or_else(|| core.join("target"), std::path::PathBuf::from)
-        .join("debug")
-        .join("keylet-agent.exe");
-    if !exe.exists() {
-        let ok = Command::new("cargo")
-            .args(["build", "-p", "keylet-agent"])
-            .current_dir(&core)
+/// A debug `keylet-agent.exe` (only a debug build takes `--socket`), built from this checkout once
+/// per run. It has its own target directory: `tauri-build` copies the staged release helper over
+/// the one in `target/debug`.
+fn agent_exe() -> &'static std::path::Path {
+    static EXE: OnceLock<std::path::PathBuf> = OnceLock::new();
+    EXE.get_or_init(|| {
+        let target = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("agent-e2e");
+        let built = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()))
+            .args(["build", "--locked", "-p", "keylet-agent", "--target-dir"])
+            .arg(&target)
+            .current_dir(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../core"))
+            .env_remove("CARGO_BUILD_TARGET")
             .status()
             .is_ok_and(|s| s.success());
-        assert!(
-            ok && exe.exists(),
-            "build keylet-agent first: {}",
-            exe.display()
-        );
-    }
-    exe
+        assert!(built, "building keylet-agent failed");
+        target.join("debug").join("keylet-agent.exe")
+    })
 }
 
 // ---------------------------------------------------------------- frames over a pipe

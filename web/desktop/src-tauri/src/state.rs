@@ -13,6 +13,7 @@ use crate::dto::{
 use crate::error::{ApiError, ApiResult};
 use crate::files;
 use crate::kinds::{CollectionInfo, Counts, NewTypesNotice, OtherDraft, Scopes};
+use crate::mdns::Net;
 use crate::pair::{self, PairHost};
 use crate::plugin::{PluginRegistry, SystemRegistry};
 use crate::quick;
@@ -2195,11 +2196,11 @@ impl AppState {
 
     /// Sponsor: shows a new 6-word code (and a QR, see [`Self::pair_qr`]) and waits for the new device on this network.
     pub fn pair_start(&self) -> ApiResult<String> {
-        self.pair_start_net(pair::DISCOVERY_PORT)
+        self.pair_start_net(pair::DISCOVERY_PORT, Some(Net::Lan))
             .map(|(code, _)| code)
     }
 
-    fn pair_start_net(&self, discovery_port: u16) -> ApiResult<(String, u16)> {
+    fn pair_start_net(&self, discovery_port: u16, mdns: Option<Net>) -> ApiResult<(String, u16)> {
         let v = self.open_vault()?;
         let id = v.vault_id()?;
         let keys = self.device_keys(&id)?;
@@ -2217,6 +2218,7 @@ impl AppState {
             device_id,
             platform: platform_label().to_owned(),
             discovery_port,
+            mdns,
             qr_rotate: pair::QR_ROTATE,
             qr_life: pair::QR_LIFE,
         };
@@ -2233,10 +2235,10 @@ impl AppState {
 
     /// Joiner (a device with no vault yet): looks for the sponsor that shows `code`.
     pub fn pair_join(&self, code: &str) -> ApiResult<()> {
-        self.pair_join_net(code, pair::default_targets())
+        self.pair_join_net(code, pair::Targets::default())
     }
 
-    fn pair_join_net(&self, code: &str, targets: Vec<std::net::SocketAddr>) -> ApiResult<()> {
+    fn pair_join_net(&self, code: &str, targets: impl Into<pair::Targets>) -> ApiResult<()> {
         if self.handle()?.is_some() || self.0.paths.vault_file.exists() {
             return Err(ApiError::new("vault_exists", "A vault already exists."));
         }
@@ -2250,7 +2252,7 @@ impl AppState {
             record,
             platform_label(),
             &code,
-            targets,
+            targets.into(),
             self.pair_host(),
         )
         .map_err(|e| ApiError::new("pair_failed", e.to_string()))?;
@@ -3461,7 +3463,7 @@ mod tests {
         a.create_vault("shared pass".into()).unwrap();
         a.add_item(draft("From A", "pw-a")).unwrap();
 
-        let (code, port) = a.pair_start_net(0).unwrap();
+        let (code, port) = a.pair_start_net(0, None).unwrap();
         assert_eq!(code.split(' ').count(), 6);
         // A wrong word count never starts anything.
         assert_eq!(b.pair_join("one two").unwrap_err().code, "bad_request");
@@ -3554,7 +3556,7 @@ mod tests {
             keylet_platform::pqkeys::store(&b.0.paths.dir, &a_id, slot, &[9; 32]).unwrap();
         }
 
-        let (code, port) = a.pair_start_net(0).unwrap();
+        let (code, port) = a.pair_start_net(0, None).unwrap();
         b.pair_join_net(&code, vec![([127, 0, 0, 1], port).into()])
             .unwrap();
         wait_for("both emoji screens", || {
@@ -3609,7 +3611,7 @@ mod tests {
         let (_da, a) = state_with(Arc::new(NullShell));
         let (_db, b) = state_with(Arc::new(NullShell));
         a.create_vault("cancel pass".into()).unwrap();
-        let (code, port) = a.pair_start_net(0).unwrap();
+        let (code, port) = a.pair_start_net(0, None).unwrap();
         b.pair_join_net(&code, vec![([127, 0, 0, 1], port).into()])
             .unwrap();
         let seeds = || {
@@ -3636,7 +3638,7 @@ mod tests {
         let (_da, a) = state_with(sa.clone());
         let (_db, b) = state_with(sb.clone());
         a.create_vault("pass".into()).unwrap();
-        let (_code, port) = a.pair_start_net(0).unwrap();
+        let (_code, port) = a.pair_start_net(0, None).unwrap();
         // Another code: the instance name differs, so the sponsor never answers; the joiner keeps
         // looking until it is cancelled.
         let other = WordCode::generate().unwrap();
@@ -3949,7 +3951,7 @@ mod tests {
             platform_label(),
             &payload.secret,
             keylet_pair::code::lan_instance_name_qr(&payload.secret),
-            vec![([127, 0, 0, 1], port).into()],
+            vec![([127, 0, 0, 1], port).into()].into(),
             b.pair_host(),
         )
         .unwrap();
@@ -3970,7 +3972,7 @@ mod tests {
             "nothing before Add a device"
         );
 
-        let (code, port) = a.pair_start_net(0).unwrap();
+        let (code, port) = a.pair_start_net(0, None).unwrap();
         let qr = a.pair_qr().unwrap().expect("the QR is ready at once");
         join_with_qr(&b, &qr, port);
         wait_for("both emoji screens", || {
@@ -4010,17 +4012,17 @@ mod tests {
         let (_da, a) = state_with(sa.clone());
         a.create_vault("shared pass".into()).unwrap();
 
-        a.pair_start_net(0).unwrap();
+        a.pair_start_net(0, None).unwrap();
         let first = a.pair_qr().unwrap().unwrap();
         a.pair_cancel();
         assert!(a.pair_qr().unwrap().is_none());
 
-        a.pair_start_net(0).unwrap();
+        a.pair_start_net(0, None).unwrap();
         let second = a.pair_qr().unwrap().unwrap();
         assert_ne!(first.squares, second.squares);
         a.lock().unwrap();
         assert!(a.pair_qr().unwrap().is_none());
-        assert_eq!(a.pair_start_net(0).unwrap_err().code, "locked");
+        assert_eq!(a.pair_start_net(0, None).unwrap_err().code, "locked");
         a.unlock("shared pass".into()).unwrap();
         assert!(
             a.pair_qr().unwrap().is_none(),
@@ -4028,9 +4030,9 @@ mod tests {
         );
 
         // Starting twice: only the newest QR counts, and the older session is over.
-        let (_, old_port) = a.pair_start_net(0).unwrap();
+        let (_, old_port) = a.pair_start_net(0, None).unwrap();
         let old = a.pair_qr().unwrap().unwrap();
-        a.pair_start_net(0).unwrap();
+        a.pair_start_net(0, None).unwrap();
         assert_ne!(a.pair_qr().unwrap().unwrap().squares, old.squares);
         let sb = Arc::new(Collect::default());
         let (_db, b) = state_with(sb.clone());
@@ -4050,7 +4052,7 @@ mod tests {
         let (_da, a) = state_with(sa.clone());
         let (_db, b) = state_with(sb.clone());
         a.create_vault("shared pass".into()).unwrap();
-        let (code, port) = a.pair_start_net(0).unwrap();
+        let (code, port) = a.pair_start_net(0, None).unwrap();
 
         // Ask the sponsor's UDP responder for its TCP port, like a joiner would.
         let probe = {
@@ -4109,7 +4111,7 @@ mod tests {
         let sa = Arc::new(Collect::default());
         let (_da, a) = state_with(sa.clone());
         a.create_vault("shared pass".into()).unwrap();
-        let (code, port) = a.pair_start_net(0).unwrap();
+        let (code, port) = a.pair_start_net(0, None).unwrap();
         let code = WordCode::parse(&code).unwrap();
         let probe = [
             b"KEYLETPAIR1".as_slice(),

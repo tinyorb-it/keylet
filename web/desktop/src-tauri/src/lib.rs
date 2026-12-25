@@ -25,6 +25,7 @@ pub mod files;
 pub mod icons;
 pub mod idle;
 pub mod kinds;
+pub mod mdns;
 pub mod pair;
 pub mod passkeys;
 pub mod placement;

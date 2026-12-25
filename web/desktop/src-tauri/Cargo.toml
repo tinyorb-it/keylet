@@ -46,6 +46,9 @@ keylet-pair = { path = "../../../core/keylet-pair" }
 keylet-crypto = { path = "../../../core/keylet-crypto" }
 # The pairing QR (ADR 0003 section 9). No dependencies, no I/O.
 qrcodegen = "=1.8.0"
+# Bonjour for pairing, so an iPhone and this app find each other (ADR 0003 section 9). No system
+# service needed; no async runtime, no logging.
+mdns-sd = { version = "=0.22.1", default-features = false }
 url = "=2.5.9"
 sha2 = "=0.11.1"
 hkdf = "=0.13.0"

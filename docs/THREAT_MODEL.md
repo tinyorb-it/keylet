@@ -101,7 +101,7 @@ Web pages the user visits (autofill + passkeys)                               bo
 | Server forges or modifies updates | AEAD under OLK + per-op Ed25519 signature inside the ciphertext + device-list root of trust (CRYPTO §6.3–6.4) | None |
 | Server replays, reorders or drops updates | Per-device seq with gap detection, version vectors, peers fill gaps directly | A server can delay delivery to a device that never meets its siblings directly (availability, not integrity) |
 | Server or relay tracks users | No accounts; mailbox ID and token rotate per epoch; device cursors are HMACs; blobs padded; no IP logs (policy + open-source server); push pings carry no content | IPs are visible to whoever runs the server and to Apple/Google push. Self-hosting or a VPN reduces this |
-| LAN observers fingerprint devices | Rotating HMAC discovery tags, no names broadcast (CRYPTO §9.1) | Traffic timing on the LAN |
+| LAN observers fingerprint devices | Rotating HMAC discovery tags, no names broadcast (CRYPTO §9.1) | Traffic timing on the LAN. While a pairing code is on screen, the LAN can see that a Keylet pairing is open and at which address; while a code is being used on another device, it can see that this device is looking for one (ADR 0003 §9) |
 | Rogue peer connects | Mutual vault-membership proof bound to the TLS exporter (CRYPTO §9.2) | None |
 | Mailbox flooding / DoS by a token holder | Rate limits, size caps, proof-of-work at creation | A removed device can't flood; a current device can (it's yours) |
 

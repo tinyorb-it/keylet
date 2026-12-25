@@ -14,6 +14,8 @@
 //!   sponsor answers each in kind. A joiner that hears only v1 answers for a few rounds stops with
 //!   "Update Keylet on the other device first". That answer is a shortcut, never a switch: a v2
 //!   answer relaxes nothing, and the version is enforced again inside the authenticated Hello.
+//!   An iPhone may not use broadcasts, so the sponsor also advertises over Bonjour and the joiner
+//!   sends the same probe to the addresses it finds there ([`crate::mdns`]).
 //! - **Channel:** TCP, frames are `u32 BE length || bytes`. Before the emoji check a frame is at
 //!   most [`PRE_AUTH_MAX`] bytes.
 //! - **Joiner record:** `KeyletVault::sponsor` needs the joiner's `DeviceRecord` (KDF class, name),
@@ -30,6 +32,7 @@
 //! One wrong code ends the handshake for good (CPace gives one guess), so a failed attempt ends the
 //! session and the user starts again with a new code.
 
+use crate::mdns::{Advert, Browse, Net};
 use keylet_crypto::DeviceKeys;
 use keylet_pair::code::{QrPayload, WordCode, lan_instance_name, lan_instance_name_qr};
 use keylet_pair::{Handshake, HelloFields, PairError as HsError, State};
@@ -557,7 +560,7 @@ fn respond_to_probes(sock: UdpSocket, names: Names, stop: Arc<AtomicBool>, s: Ar
 /// answers for [`OUTDATED_ROUNDS`] rounds means the sponsor needs an update.
 fn find_sponsor(
     name: &str,
-    targets: &[SocketAddr],
+    targets: &Targets,
     cancelled: &AtomicBool,
 ) -> Result<SocketAddr, PairError> {
     let sock = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).map_err(|_| PairError::NotFound)?;
@@ -565,6 +568,7 @@ fn find_sponsor(
     let _ = sock.set_read_timeout(Some(Duration::from_millis(500)));
     let probe = [MAGIC_V2, name.as_bytes()].concat();
     let probe_v1 = [MAGIC_V1, name.as_bytes()].concat();
+    let mut browse = targets.mdns.and_then(Browse::start);
     let deadline = Instant::now() + WAIT;
     let mut buf = [0u8; 128];
     let mut v1_rounds = 0;
@@ -572,7 +576,11 @@ fn find_sponsor(
         if cancelled.load(Ordering::SeqCst) {
             return Err(PairError::Cancelled);
         }
-        for t in targets {
+        let found = browse.as_mut().map(Browse::hosts).unwrap_or_default();
+        let found = found
+            .iter()
+            .map(|ip| SocketAddr::from((*ip, targets.probe_port)));
+        for t in targets.fixed.iter().copied().chain(found) {
             let _ = sock.send_to(&probe, t);
             let _ = sock.send_to(&probe_v1, t);
         }
@@ -610,6 +618,8 @@ pub struct SponsorConfig {
     pub platform: String,
     /// UDP port for discovery (`0` = any, for tests).
     pub discovery_port: u16,
+    /// Where to advertise over Bonjour; `None` = not at all, for tests.
+    pub mdns: Option<Net>,
     /// [`QR_ROTATE`] and [`QR_LIFE`]; tests shorten them.
     pub qr_rotate: Duration,
     pub qr_life: Duration,
@@ -750,6 +760,8 @@ struct Offers {
     next_qr: Instant,
     /// Ends the thread that answers probes.
     stop: Arc<AtomicBool>,
+    /// The Bonjour advertisement ends with the offers.
+    _advert: Option<Advert>,
 }
 
 impl Offers {
@@ -846,6 +858,7 @@ pub fn start_sponsor(
         life: cfg.qr_life,
         next_qr: Instant::now(),
         stop: Arc::clone(&stop),
+        _advert: cfg.mdns.and_then(|net| Advert::start(net, udp_port)),
     };
     // The first QR, so it is there as soon as the caller asks. Also sends the first event.
     offers.refresh(&session);
@@ -983,7 +996,7 @@ pub fn start_joiner(
     record: Vec<u8>,
     platform: &str,
     code: &WordCode,
-    targets: Vec<SocketAddr>,
+    targets: Targets,
     host: Arc<dyn PairHost>,
 ) -> Result<Arc<Session>, PairError> {
     let name = lan_instance_name(code);
@@ -998,7 +1011,7 @@ pub(crate) fn start_joiner_with(
     platform: &str,
     prs: &[u8],
     name: String,
-    targets: Vec<SocketAddr>,
+    targets: Targets,
     host: Arc<dyn PairHost>,
 ) -> Result<Arc<Session>, PairError> {
     let dk = keys_from_blob(&keys).ok_or(PairError::Failed)?;
@@ -1025,7 +1038,7 @@ pub(crate) fn start_joiner_with(
 fn joiner_thread(
     s: &Arc<Session>,
     name: &str,
-    targets: &[SocketAddr],
+    targets: &Targets,
     msg1: Vec<u8>,
     record: &[u8],
 ) -> Result<(), PairError> {
@@ -1051,12 +1064,39 @@ fn joiner_thread(
     Ok(())
 }
 
-/// The addresses the joiner probes: the local broadcast address, and this machine.
-pub fn default_targets() -> Vec<SocketAddr> {
-    vec![
-        SocketAddr::from((Ipv4Addr::BROADCAST, DISCOVERY_PORT)),
-        SocketAddr::from((Ipv4Addr::LOCALHOST, DISCOVERY_PORT)),
-    ]
+/// Where the joiner sends its probes.
+pub struct Targets {
+    pub fixed: Vec<SocketAddr>,
+    /// Where to look for more over Bonjour; `None` = not at all, for tests.
+    pub mdns: Option<Net>,
+    /// The port probed on those. Never the advertised one: a false advertisement must not choose
+    /// what we send packets to.
+    pub probe_port: u16,
+}
+
+impl Default for Targets {
+    /// The local broadcast address, this machine, and what Bonjour finds.
+    fn default() -> Self {
+        Self {
+            fixed: vec![
+                SocketAddr::from((Ipv4Addr::BROADCAST, DISCOVERY_PORT)),
+                SocketAddr::from((Ipv4Addr::LOCALHOST, DISCOVERY_PORT)),
+            ],
+            mdns: Some(Net::Lan),
+            probe_port: DISCOVERY_PORT,
+        }
+    }
+}
+
+/// Only these addresses.
+impl From<Vec<SocketAddr>> for Targets {
+    fn from(fixed: Vec<SocketAddr>) -> Self {
+        Self {
+            fixed,
+            mdns: None,
+            probe_port: DISCOVERY_PORT,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1130,12 +1170,17 @@ pub(crate) mod tests {
 
         /// `port`: the discovery port, 0 for any free one.
         fn on(port: u16, rotate: Duration, life: Duration) -> Self {
+            Self::with(port, None, rotate, life)
+        }
+
+        fn with(port: u16, mdns: Option<Net>, rotate: Duration, life: Duration) -> Self {
             let keys = DeviceKeys::generate().unwrap();
             let cfg = SponsorConfig {
                 keys: Zeroizing::new(keys.secret_bytes().to_vec()),
                 device_id: [1; 16],
                 platform: "Windows".into(),
                 discovery_port: port,
+                mdns,
                 qr_rotate: rotate,
                 qr_life: life,
             };
@@ -1524,6 +1569,7 @@ pub(crate) mod tests {
             life: LONG,
             next_qr: Instant::now() + LONG,
             stop: Arc::clone(&stop),
+            _advert: None,
         };
         let (_c, stream) = tcp_pair();
         stream.shutdown(std::net::Shutdown::Write).unwrap();
@@ -1590,6 +1636,63 @@ pub(crate) mod tests {
         assert_eq!(s.port_of_qr(&qr), None);
         s.assert_closed(&[port]);
         assert_eq!(s.session.phase(), Phase::Failed);
+    }
+
+    /// Roadmap 1.5: no broadcast at all, like an iPhone.
+    #[test]
+    fn bonjour_alone_finds_the_sponsor() {
+        let net = crate::mdns::tests::test_net();
+        let s = Sponsor::with(0, Some(net), LONG, LONG);
+        let targets = Targets {
+            fixed: Vec::new(),
+            mdns: Some(net),
+            probe_port: s.udp,
+        };
+        let name = lan_instance_name(&s.code);
+        let addr = find_sponsor(&name, &targets, &AtomicBool::new(false)).unwrap();
+        assert!(addr.ip().is_loopback());
+        assert!(TcpStream::connect(addr).is_ok());
+        s.session.cancel();
+    }
+
+    /// What the app itself uses. The other tests bring their own.
+    #[test]
+    fn the_app_looks_on_the_home_network() {
+        let t = Targets::default();
+        assert_eq!(t.mdns, Some(Net::Lan));
+        assert_eq!(t.probe_port, DISCOVERY_PORT);
+        assert_eq!(t.fixed.len(), 2);
+    }
+
+    /// Anyone can advertise. The port it names is not where the probe goes, and the pairing next
+    /// to it is still found.
+    #[test]
+    fn a_false_advert_changes_nothing() {
+        let net = crate::mdns::tests::test_net();
+        let trap = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)).unwrap();
+        trap.set_read_timeout(Some(Duration::from_millis(300)))
+            .unwrap();
+        let _lie = Advert::start(net, trap.local_addr().unwrap().port()).unwrap();
+        let s = Sponsor::new(LONG, LONG);
+        let targets = Targets {
+            fixed: Vec::new(),
+            mdns: Some(net),
+            probe_port: s.udp,
+        };
+        let name = lan_instance_name(&s.code);
+        assert!(find_sponsor(&name, &targets, &AtomicBool::new(false)).is_ok());
+        assert!(trap.recv_from(&mut [0; 128]).is_err(), "nothing sent there");
+        s.session.cancel();
+    }
+
+    #[test]
+    fn the_advert_ends_with_the_wait() {
+        let net = crate::mdns::tests::test_net();
+        let watcher = crate::mdns::tests::Watcher::new(net);
+        let s = Sponsor::with(0, Some(net), LONG, LONG);
+        assert_eq!(watcher.wait_found().get_port(), s.udp);
+        s.session.cancel();
+        watcher.wait_gone();
     }
 
     /// Cancel silences the names itself: a probe right after it must not be sent to a port that is

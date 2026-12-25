@@ -45,7 +45,7 @@ winreg = "=0.56.0"
 [target.'cfg(target_os = "linux")'.dependencies]
 oo7 = "=0.7.3"
 zbus = { version = "=6.5.0", default-features = false, features = ["tokio"] }
-tokio = { version = "=1.54.1", default-features = false, features = ["rt", "sync", "macros"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["rt", "sync", "macros", "time"] }
 futures-util = { version = "=0.3.34", default-features = false }
 
 [dev-dependencies]

@@ -168,6 +168,8 @@ fn setup(app: &mut tauri::App, args: &[String]) -> Result<(), Box<dyn std::error
         std::thread::spawn(move || {
             s.nm_install();
         });
+        let s = state.clone();
+        std::thread::spawn(move || s.resume_wipes());
     }
 
     tray(&handle)?;

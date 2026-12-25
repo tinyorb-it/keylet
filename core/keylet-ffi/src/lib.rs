@@ -30,7 +30,7 @@ pub use cutover::{
     CutoverStatusRecord, DeviceChainRecord, MemoryPqKeyStore, PendingInviteeRecord, PqKeySlot,
     PqKeyStore, UpgradeBlockRecord, UpgradePreviewRecord, joiner_record_pq,
 };
-pub use remote::{DeviceWipeRecord, LockAllReport, RemoteLockRecord, WipeExecutor};
+pub use remote::{DeviceWipeRecord, LockAllReport, RemoteLockRecord, WipeExecutor, wipe_marker};
 
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard};

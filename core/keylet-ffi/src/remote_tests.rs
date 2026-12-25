@@ -230,7 +230,10 @@ impl WipeExecutor for Recorder {
     fn wipe(&self, vault_id: String, vault_path: String) -> Result<(), KeyletError> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         // The core deleted the database before calling.
-        assert!(!std::path::Path::new(&vault_path).exists());
+        let path = std::path::Path::new(&vault_path);
+        assert!(!path.exists());
+        // ... and left the note that this wipe hasn't finished.
+        assert!(wipe_marker(path.parent().unwrap(), &vault_id).exists());
         self.seen.lock().unwrap().push((vault_id, vault_path));
         if self.fail_first && n == 0 {
             return Err(KeyletError::Io {
@@ -294,6 +297,8 @@ fn a_wiped_device_erases_itself_in_a_round_and_reports_back() {
     for f in keylet_vault::vault_files(std::path::Path::new(&p.b_path)) {
         assert!(!f.exists());
     }
+    let marker = wipe_marker(std::path::Path::new(&p.b_path).parent().unwrap(), &vault_id);
+    assert!(!marker.exists(), "a finished wipe leaves no note");
     // Nothing opens again, and the vault id is still known for the platform's cleanup.
     assert!(matches!(
         p.b.unlock(PW.into(), p.b_keys.clone()),
@@ -330,7 +335,13 @@ fn without_an_executor_the_order_waits_for_the_next_unlock() {
         Err(KeyletError::Io { .. })
     ));
     assert!(p.b.is_wiped());
+    let marker = wipe_marker(
+        std::path::Path::new(&p.b_path).parent().unwrap(),
+        &p.b.vault_id().unwrap(),
+    );
+    assert!(marker.exists(), "an unfinished wipe leaves a note");
     p.b.wipe_this_device().unwrap();
+    assert!(!marker.exists());
     assert_eq!(exec.calls.load(Ordering::SeqCst), 2);
     assert!(!std::path::Path::new(&p.b_path).exists());
 }

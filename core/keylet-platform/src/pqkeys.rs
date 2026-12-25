@@ -219,6 +219,21 @@ pub fn adopt(dir: &Path, from: &str, to: &str) -> Result<()> {
     Ok(())
 }
 
+/// Deletes the seed files of `ns` only. For the wipe, which deletes the Linux keyring items
+/// itself, with a time limit ([`crate::keyring_wipe`]). Tries both; missing files are fine.
+pub fn delete_files(dir: &Path, ns: &str) -> Result<()> {
+    validate_ns(ns)?;
+    let mut first = Ok(());
+    for slot in Slot::ALL {
+        match std::fs::remove_file(file_path(dir, ns, slot)?) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => first = first.and(Err(e.into())),
+        }
+    }
+    first
+}
+
 /// Deletes both seeds of `ns` (a removed device, a join that failed). Missing files are fine.
 ///
 /// Linux (ADR 0013 3g, N7): the Secret Service items go too. When no Secret Service answers and
@@ -237,13 +252,7 @@ pub fn delete(dir: &Path, ns: &str) -> Result<()> {
         }
         !answered && !had_files
     };
-    for slot in Slot::ALL {
-        match std::fs::remove_file(file_path(dir, ns, slot)?) {
-            Ok(()) => {}
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(e.into()),
-        }
-    }
+    delete_files(dir, ns)?;
     #[cfg(target_os = "linux")]
     if unanswered {
         return Err(Error::Platform(

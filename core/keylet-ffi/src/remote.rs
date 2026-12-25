@@ -19,6 +19,7 @@ use crate::{
 };
 use keylet_vault::keylet_sync::{PlannedUpload, WipeStatus};
 use keylet_vault::{HttpMethod, UnlockedVault, delete_vault_files, wiped_report_requests};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 /// What `lock_all_devices` queued.
@@ -179,10 +180,29 @@ impl KeyletVault {
             vault_id,
             path: path.clone(),
         };
+        // The database goes first and "wiped" is only in memory, so a note on disk says whose
+        // keys are still to be deleted if the rest fails or the app stops here (ADR 0013, 1.4e).
+        // Failing to write it must not stop the wipe.
+        let id = hex_id(&vault_id);
+        let marker = path.parent().map(|dir| wipe_marker(dir, &id));
+        if let Some(m) = &marker {
+            let _ = std::fs::File::create(m).and_then(|f| f.sync_all());
+        }
         // Step 2: the database, then the platform's part.
         delete_vault_files(&path)?;
-        exec.wipe(hex_id(&vault_id), path.to_string_lossy().into_owned())
+        exec.wipe(id, path.to_string_lossy().into_owned())?;
+        if let Some(m) = &marker {
+            let _ = std::fs::remove_file(m);
+        }
+        Ok(())
     }
+}
+
+/// The empty file, next to the vault, that says the wipe of `vault_id` (32 hex digits) has not
+/// finished. Written before anything is deleted and removed when the platform's executor
+/// reports success. A platform that finds one at launch finishes the wipe (the desktop does).
+pub fn wipe_marker(dir: &Path, vault_id: &str) -> PathBuf {
+    dir.join(format!(".keylet-wipe-{vault_id}"))
 }
 
 /// Removes the unlocked vault's devices `ids` and orders them wiped; shared by the export.

@@ -30,7 +30,7 @@ use keylet_pair::code::WordCode;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use zeroize::Zeroizing;
 
@@ -172,6 +172,9 @@ struct Inner {
     chain_kit_pw: Mutex<Option<Zeroizing<String>>>,
     /// A joiner's post-quantum seeds, under a pending name until the vault id is known.
     pair_pq: Mutex<Option<Arc<crate::pqkeys::DesktopPqKeyStore>>>,
+    /// Held while an unfinished wipe is finished, and while a vault is made or joined: the two
+    /// share a folder, and the first must not delete the second's files.
+    wipe_retry: Mutex<()>,
 }
 
 #[derive(Clone)]
@@ -222,6 +225,7 @@ impl AppState {
             remote_lock: Mutex::new(None),
             chain_kit_pw: Mutex::new(None),
             pair_pq: Mutex::new(None),
+            wipe_retry: Mutex::new(()),
         }));
         // The agent bridge reaches the vault the way the commands do: the file is opened on first use.
         let weak = Arc::downgrade(&state.0);
@@ -283,20 +287,25 @@ impl AppState {
             return Ok(None);
         }
         let v = KeyletVault::open(self.0.paths.vault_file.to_string_lossy().into_owned())?;
-        self.install(Arc::clone(&v));
-        Ok(Some(v))
+        self.prepare(&v);
+        Ok(Some(self.0.slot.set_if_empty(v)))
     }
 
-    /// Puts a vault handle in the shared slot, with the wipe executor set: a device that was
-    /// removed erases itself at its next unlock or sync round (ADR 0008 section 3).
+    /// Puts a new vault's handle in the shared slot.
     fn install(&self, v: Arc<KeyletVault>) {
+        self.prepare(&v);
+        self.0.slot.set(v);
+    }
+
+    /// Sets the wipe executor: a device that was removed erases itself at its next unlock or sync
+    /// round (ADR 0008 section 3).
+    fn prepare(&self, v: &KeyletVault) {
         let eraser: Arc<dyn core::WipeExecutor> = self.0.eraser.clone();
         let _ = v.set_wipe_executor(eraser);
         // This device's post-quantum seeds (ADR 0013 C10), before any unlock.
         if let Ok(id) = v.vault_id() {
             let _ = v.set_key_store(self.key_store_for(&id));
         }
-        self.0.slot.set(v);
     }
 
     fn handle_or_no_vault(&self) -> ApiResult<Arc<KeyletVault>> {
@@ -391,8 +400,58 @@ impl AppState {
         })
     }
 
+    fn wipe_retry(&self) -> MutexGuard<'_, ()> {
+        self.0.wipe_retry.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Finishes wipes that could not finish before the app closed (ADR 0013, roadmap 1.4e). Runs
+    /// at every start, in the background: the Linux keyring step may take seconds.
+    pub fn resume_wipes(&self) {
+        let _retry = self.wipe_retry();
+        let dir = &self.0.paths.dir;
+        for id in crate::wipe::unfinished(dir) {
+            // Asked for each marker, as late as possible.
+            let vault = match self.handle() {
+                Ok(v) => v,
+                // There is a vault file that can't be read now: it may be any vault, so delete
+                // nothing. The marker stays for the next start.
+                Err(_) => return,
+            };
+            let left = match vault {
+                Some(v) => match v.vault_id() {
+                    // This device joined the same vault again: the old order must not run on it.
+                    Ok(now) if now == id => {
+                        if !v.is_wiped() {
+                            let _ = std::fs::remove_file(core::wipe_marker(dir, &id));
+                        }
+                        continue;
+                    }
+                    Ok(_) => self.0.eraser.resume(&id, None),
+                    Err(_) => return,
+                },
+                // "No vault" must be certain: a folder that can't be read is not an empty one.
+                None if !matches!(self.0.paths.vault_file.try_exists(), Ok(false)) => return,
+                None => self.0.eraser.resume(&id, Some(&self.0.paths.vault_file)),
+            };
+            if !left.is_empty() {
+                eprintln!("keylet: a wipe is not finished: {}", left.join(", "));
+            }
+        }
+    }
+
+    /// Call after saving keys of vault `id`. A sync round can wipe this device at any moment, also
+    /// between two steps of an unlock; what was saved after the wipe is then deleted again.
+    fn undo_if_wiped(&self, v: &KeyletVault, id: &str) -> ApiResult<()> {
+        if !v.is_wiped() {
+            return Ok(());
+        }
+        self.0.eraser.finish(id);
+        Err(self.unlock_failed(v, KeyletError::DeviceRemoved))
+    }
+
     pub fn create_vault(&self, password: String) -> ApiResult<RecoveryKit> {
         let password = Zeroizing::new(password);
+        let _retry = self.wipe_retry();
         if self.handle()?.is_some() || self.0.paths.vault_file.exists() {
             return Err(ApiError::new("vault_exists", "A vault already exists."));
         }
@@ -428,7 +487,9 @@ impl AppState {
         let password = Zeroizing::new(password);
         self.refuse_when_wiped()?;
         let v = self.handle_or_no_vault()?;
-        let keys = self.device_keys(&v.vault_id()?)?;
+        let id = v.vault_id()?;
+        let keys = self.device_keys(&id)?;
+        self.undo_if_wiped(&v, &id)?;
         let was = v.is_unlocked();
         v.unlock((*password).clone(), keys.to_vec())
             .map_err(|e| self.unlock_failed(&v, e))?;
@@ -483,6 +544,7 @@ impl AppState {
             Err(e) => return Err(e.into()),
         };
         let keys = self.device_keys(&id)?;
+        self.undo_if_wiped(&v, &id)?;
         let was = v.is_unlocked();
         match v.unlock_with_secret(luk.to_vec(), keys.to_vec()) {
             Ok(()) => {}
@@ -553,6 +615,7 @@ impl AppState {
         let v = self.handle_or_no_vault()?;
         let id = v.vault_id()?;
         let keys = self.device_keys(&id)?;
+        self.undo_if_wiped(&v, &id)?;
         v.recover((*key).clone(), (*new).clone(), keys.to_vec())
             .map_err(|e| self.unlock_failed(&v, e))?;
         // A new password makes every old wrap stale.
@@ -1614,7 +1677,9 @@ impl AppState {
                 .map_err(|_| ApiError::internal("Unexpected unlock secret size."))?,
         );
         let dir = &self.0.paths.dir;
-        quick::enable(method, dir, &id, &luk)?;
+        let enabled = quick::enable(method, dir, &id, &luk);
+        self.undo_if_wiped(&v, &id)?;
+        enabled?;
         let mut on = files::enabled_quick(dir, &id);
         if let Some(other) = quick::excludes(method) {
             on.retain(|m| *m != other);
@@ -1622,7 +1687,9 @@ impl AppState {
         if !on.contains(&method) {
             on.push(method);
         }
-        files::set_enabled_quick(dir, &id, &on)?;
+        let saved = files::set_enabled_quick(dir, &id, &on);
+        self.undo_if_wiped(&v, &id)?;
+        saved?;
         self.quick_methods()
     }
 
@@ -2136,6 +2203,7 @@ impl AppState {
         let v = self.open_vault()?;
         let id = v.vault_id()?;
         let keys = self.device_keys(&id)?;
+        self.undo_if_wiped(&v, &id)?;
         let device_id: [u8; 16] = v
             .devices()?
             .into_iter()
@@ -2239,6 +2307,7 @@ impl AppState {
         let keys = session
             .take_joiner_keys()
             .ok_or_else(|| ApiError::new("pair_failed", "The pairing was already used."))?;
+        let _retry = self.wipe_retry();
         // The keys first, as in `create_vault`: a crash never leaves a vault whose keys were lost.
         std::fs::create_dir_all(&self.0.paths.dir)?;
         keylet_platform::devkeys::save(&self.0.paths.dir, &id, &keys)

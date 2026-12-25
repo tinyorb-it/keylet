@@ -59,6 +59,13 @@ impl VaultSlot {
         *self.vault.write().unwrap_or_else(|e| e.into_inner()) = Some(v);
     }
 
+    /// Fills the slot only if it is empty, and returns what is in it then: two threads may open the
+    /// vault at once, and the later one must not replace a handle that was unlocked meanwhile.
+    pub fn set_if_empty(&self, v: Arc<KeyletVault>) -> Arc<KeyletVault> {
+        let mut slot = self.vault.write().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(slot.get_or_insert(v))
+    }
+
     /// Forgets the vault handle (this device was removed and erased; a new vault comes next).
     pub fn clear(&self) {
         *self.vault.write().unwrap_or_else(|e| e.into_inner()) = None;

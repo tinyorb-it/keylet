@@ -339,17 +339,31 @@ fn plant(d: &Device) -> Vec<PathBuf> {
         d.app
             .quick_enable(QuickMethodId::Session, PW.into())
             .unwrap();
-        files.push(
+        let blob =
             keylet_platform::quick::blob_path(&dir, keylet_platform::quick::Method::Session, id)
-                .unwrap(),
-        );
+                .unwrap();
+        // Linux keeps it in the login keyring.
+        if blob.exists() {
+            files.push(blob);
+        }
     }
-    files.push(keylet_platform::devkeys::file_path(&dir, id).unwrap());
-    // Written only where the OS reports a boot time (see `boot.rs`).
-    if cfg!(any(windows, target_os = "linux")) {
-        files.push(dir.join(format!(".keylet-pw-boot-{id}.json")));
+    // Linux with a login keyring keeps the device keys there, and has no file.
+    assert!(has_device_keys(d));
+    let keys = keylet_platform::devkeys::file_path(&dir, id).unwrap();
+    if keys.exists() {
+        files.push(keys);
     }
+    // An unlock writes this one only when the OS reports a boot time (see `boot.rs`).
+    files::set_password_boot(&dir, id, 1).unwrap();
+    files.push(dir.join(format!(".keylet-pw-boot-{id}.json")));
     files
+}
+
+/// Wherever this system keeps them (a file, or the login keyring on Linux).
+fn has_device_keys(d: &Device) -> bool {
+    keylet_platform::devkeys::load(&d.files(), &d.vault_id)
+        .unwrap()
+        .is_some()
 }
 
 struct Windows(StdMutex<Vec<usize>>);
@@ -487,6 +501,7 @@ fn removing_and_wiping_a_device_erases_everything_on_it() {
         !keys.exists(),
         "a failed unlock did not make new device keys"
     );
+    assert!(!has_device_keys(&b), "nor in the login keyring");
 
     // A shows "wipe pending" until B's signed report arrives, then "reported".
     wait_for("B's report", || {
@@ -538,6 +553,134 @@ fn a_wipe_that_could_not_finish_runs_again() {
         2,
         "the retry asked again"
     );
+    let marker = core::wipe_marker(&b.files(), &b.vault_id);
+    assert!(marker.exists(), "the wipe is still marked as unfinished");
+
+    // The app starts again, and Hello answers now.
+    let (again, hello) = restart(&b);
+    again.resume_wipes();
+    assert_eq!(
+        *hello.asked.lock().unwrap(),
+        vec![format!("Keylet-{}", b.vault_id)]
+    );
+    assert!(!marker.exists(), "finished: nothing is left to do");
+    // The start after that has nothing to do.
+    again.resume_wipes();
+    assert_eq!(hello.asked.lock().unwrap().len(), 1);
+}
+
+/// Keylet starting again on the same folders.
+fn restart(d: &Device) -> (AppState, Arc<FakeHello>) {
+    let hello = Arc::new(FakeHello::default());
+    let app = AppState::with_hello(d.app.0.paths.clone(), Arc::new(NullShell), hello.clone());
+    (app, hello)
+}
+
+/// A vault that is not in the folder any more.
+const GONE: &str = "ffeeddccbbaa99887766554433221100";
+
+/// What an unfinished wipe of `GONE` left: its marker and one file.
+fn leftovers(d: &Device) -> (PathBuf, PathBuf) {
+    let marker = core::wipe_marker(&d.files(), GONE);
+    let blob = d.files().join(format!(".keylet-quick-hello-{GONE}.bin"));
+    std::fs::write(&marker, b"").unwrap();
+    std::fs::write(&blob, b"secret").unwrap();
+    (marker, blob)
+}
+
+#[test]
+fn finishing_an_old_wipe_leaves_the_vault_that_is_there_now_alone() {
+    let (a, _b, _mail) = pair();
+    let planted = plant(&a);
+    let (marker, blob) = leftovers(&a);
+    let (again, hello) = restart(&a);
+    again.resume_wipes();
+    assert!(!blob.exists() && !marker.exists(), "the old wipe finished");
+    assert_eq!(*hello.asked.lock().unwrap(), vec![format!("Keylet-{GONE}")]);
+    for p in &planted {
+        assert!(p.exists(), "{} belongs to this vault", p.display());
+    }
+    assert!(has_device_keys(&a));
+    again.unlock(PW.into()).unwrap();
+}
+
+#[test]
+fn an_old_wipe_order_does_not_run_on_the_same_vault_joined_again() {
+    let (a, _b, _mail) = pair();
+    let planted = plant(&a);
+    let marker = core::wipe_marker(&a.files(), &a.vault_id);
+    std::fs::write(&marker, b"").unwrap();
+    let (again, hello) = restart(&a);
+    again.resume_wipes();
+    assert!(!marker.exists(), "the order is dropped");
+    assert!(hello.asked.lock().unwrap().is_empty());
+    for p in &planted {
+        assert!(p.exists(), "{} was deleted", p.display());
+    }
+    assert!(has_device_keys(&a));
+    again.unlock(PW.into()).unwrap();
+}
+
+#[test]
+fn an_old_wipe_waits_while_the_vault_file_cannot_be_read() {
+    let (a, _b, _mail) = pair();
+    let (marker, blob) = leftovers(&a);
+    let mut paths = a.app.0.paths.clone();
+    paths.vault_file = a.files().join("damaged.keyletdb");
+    std::fs::write(&paths.vault_file, [7u8; 4096]).unwrap();
+    let hello = Arc::new(FakeHello::default());
+    let again = AppState::with_hello(paths, Arc::new(NullShell), hello.clone());
+    again.resume_wipes();
+    assert!(marker.exists() && blob.exists(), "nothing was decided");
+    assert!(hello.asked.lock().unwrap().is_empty());
+}
+
+#[test]
+fn keys_saved_while_a_wipe_ran_are_deleted_again() {
+    let (a, b, _mail) = pair();
+    settle(&a, &b);
+    let b_id = row(&a, "Old laptop").id;
+    a.app.device_wipe(vec![b_id], PW.into()).unwrap();
+    round(&a);
+    let v = b.app.0.slot.handle().unwrap();
+    round(&b);
+    assert!(v.is_wiped());
+    // What an unlock that was under way saves after the eraser has been.
+    keylet_platform::devkeys::save(&b.files(), &b.vault_id, &[7u8; 96]).unwrap();
+    let err = b.app.undo_if_wiped(&v, &b.vault_id).unwrap_err();
+    assert_eq!(err.code, "device_removed");
+    assert!(!has_device_keys(&b));
+    assert!(!core::wipe_marker(&b.files(), &b.vault_id).exists());
+}
+
+#[test]
+fn a_new_vault_waits_until_an_old_wipe_is_finished() {
+    let dir = tempfile::tempdir().unwrap();
+    let paths = Paths::new(dir.path().join("v.keyletdb"), &dir.path().join("cfg"));
+    let app = AppState::with_hello(paths, Arc::new(NullShell), Arc::new(FakeHello::default()));
+    let retry = app.wipe_retry();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let other = app.clone();
+    let made = std::thread::spawn(move || {
+        tx.send(()).unwrap();
+        other.create_vault(PW.into()).map(|_| ())
+    });
+    rx.recv().unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!made.is_finished());
+    assert!(!app.0.paths.vault_file.exists());
+    drop(retry);
+    made.join().unwrap().unwrap();
+}
+
+#[test]
+fn a_vault_opened_twice_at_once_keeps_the_first_handle() {
+    let (a, _b, _mail) = pair();
+    let first = a.app.0.slot.handle().unwrap();
+    let second =
+        KeyletVault::open(a.app.0.paths.vault_file.to_string_lossy().into_owned()).unwrap();
+    assert!(Arc::ptr_eq(&a.app.0.slot.set_if_empty(second), &first));
+    assert!(a.app.is_unlocked());
 }
 
 #[test]

@@ -11,7 +11,8 @@
 //! - the DPAPI device-key file;
 //! - the favicon cache;
 //! - the extension pairing (`ext-paired.json`), its key (`ext-key.bin`) and usage counters;
-//! - the "password typed since boot" file, and anything else Keylet named after this vault.
+//! - the "password typed since boot" file, and anything else Keylet named after this vault;
+//! - on Linux, last, everything of this vault in the login keyring (ADR 0013, roadmap 1.4e).
 //!
 //! The wrap headers (`wrap_pw`, `recovery_wrap`, `admin_wrap`), the generator history and the
 //! Agent Bridge's records live inside the database, so they go with it. The Agent Bridge (ADR 0009,
@@ -22,9 +23,11 @@
 //! starts with no agents.
 //!
 //! Every step is idempotent and a missing file is fine: the core runs the whole eraser again
-//! from `wipe_this_device` if one step failed. A failure never stops the other steps.
+//! from `wipe_this_device` if one step failed. A failure never stops the other steps. If the app
+//! closes before that, the marker the core wrote (`.keylet-wipe-<id>`) is still in the folder, and
+//! `AppState::resume_wipes` finishes the job at the next start ([`Eraser::resume`]).
 
-use keylet_ffi::{KeyletError, WipeExecutor};
+use keylet_ffi::{KeyletError, WipeExecutor, wipe_marker};
 use keylet_platform::quick::{Method, blob_path, validate_vault_id};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -107,19 +110,73 @@ impl Eraser {
 
     /// Runs every step; returns the names of the steps that failed (empty = all gone).
     pub fn erase(&self, vault_id: &str, vault_path: &Path) -> Vec<String> {
-        let mut failed: Vec<String> = Vec::new();
+        self.run(vault_id, Some(vault_path))
+    }
 
+    /// Finishes a wipe that an earlier run of the app started (its marker is still there).
+    /// `vault_path`: only when no vault is there now. With another vault in the folder it is
+    /// `None`, and only things named after `vault_id` go. The marker goes when all else is gone.
+    pub fn resume(&self, vault_id: &str, vault_path: Option<&Path>) -> Vec<String> {
+        if validate_vault_id(vault_id).is_err() {
+            return vec!["bad vault id".to_owned()];
+        }
+        let mut failed = self.run(vault_id, vault_path);
+        if failed.is_empty() {
+            remove(
+                &wipe_marker(&self.dir, vault_id),
+                "wipe marker",
+                &mut failed,
+            );
+        }
+        failed
+    }
+
+    /// A wipe ran while keys of `vault_id` were being saved, so they may be new: deletes the
+    /// things named after it again. What is left is marked for the next start.
+    pub fn finish(&self, vault_id: &str) -> Vec<String> {
+        if validate_vault_id(vault_id).is_err() {
+            return vec!["bad vault id".to_owned()];
+        }
+        let marker = wipe_marker(&self.dir, vault_id);
+        // A marker that is there belongs to the wipe that wrote it, which may have more to do.
+        let ours = !marker.exists();
+        if ours {
+            let _ = std::fs::write(&marker, b"");
+        }
+        let mut failed = self.run(vault_id, None);
+        if ours && failed.is_empty() {
+            remove(&marker, "wipe marker", &mut failed);
+        }
+        failed
+    }
+
+    fn run(&self, vault_id: &str, vault_path: Option<&Path>) -> Vec<String> {
+        let mut failed: Vec<String> = Vec::new();
+        self.named(vault_id, &mut failed);
+        if let Some(p) = vault_path {
+            self.shared(p, &mut failed);
+        }
+        // Last: it can take seconds, and an app that is killed meanwhile has deleted the rest.
+        if keylet_platform::keyring_wipe::delete_vault(vault_id).is_err() {
+            failed.push("login keyring".to_owned());
+        }
+        failed.sort();
+        failed.dedup();
+        failed
+    }
+
+    /// Everything outside the login keyring that carries this vault's id.
+    fn named(&self, vault_id: &str, failed: &mut Vec<String>) {
         // The key first: with it gone, no copy of a Hello blob can be opened again.
         if self.hello.delete(&hello_credential_name(vault_id)).is_err() {
             failed.push("Windows Hello key".to_owned());
         }
-
         for (method, what) in [
             (Method::Hello, "Windows Hello unlock"),
             (Method::Session, "Windows sign-in unlock"),
         ] {
             match blob_path(&self.dir, method, vault_id) {
-                Ok(p) => remove(&p, what, &mut failed),
+                Ok(p) => remove(&p, what, failed),
                 Err(_) => failed.push(what.to_owned()),
             }
         }
@@ -128,49 +185,67 @@ impl Eraser {
                 .dir
                 .join(format!(".keylet-quick-state-{vault_id}.json")),
             "quick unlock settings",
-            &mut failed,
+            failed,
         );
         remove(
             &self.dir.join(format!(".keylet-pw-boot-{vault_id}.json")),
             "password record",
-            &mut failed,
+            failed,
         );
         match keylet_platform::devkeys::file_path(&self.dir, vault_id) {
-            Ok(p) => remove(&p, "device keys", &mut failed),
+            Ok(p) => remove(&p, "device keys", failed),
             Err(_) => failed.push("device keys".to_owned()),
         }
-        // Both post-quantum seeds (ADR 0013 C10): the files and, on Linux, the Secret Service
-        // items (3g: a Secret Service that doesn't answer is a failed step, N7).
-        if keylet_platform::pqkeys::delete(&self.dir, vault_id).is_err() {
+        // Both post-quantum seeds (ADR 0013 C10); on Linux they are in the login keyring.
+        if keylet_platform::pqkeys::delete_files(&self.dir, vault_id).is_err() {
             failed.push("post-quantum keys".to_owned());
         }
+        // Anything else Keylet named after this vault in its folder, but not the marker that says
+        // this wipe isn't finished.
+        let marker = wipe_marker(&self.dir, vault_id);
+        if let Ok(rd) = std::fs::read_dir(&self.dir) {
+            for e in rd.flatten() {
+                let n = e.file_name().to_string_lossy().into_owned();
+                if n.starts_with(".keylet-") && n.contains(vault_id) && e.path() != marker {
+                    remove(&e.path(), "device files", failed);
+                }
+            }
+        }
+    }
+
+    /// What belongs to whichever vault is in the folder: only when that is the wiped one.
+    fn shared(&self, vault_path: &Path, failed: &mut Vec<String>) {
         // The database again: the core did it, but a retry after a failed first run starts here.
         for suffix in ["", "-wal", "-shm", "-journal"] {
             let mut p = vault_path.as_os_str().to_owned();
             p.push(suffix);
-            remove(Path::new(&p), "vault file", &mut failed);
+            remove(Path::new(&p), "vault file", failed);
         }
         for name in EXTENSION_FILES {
-            remove(&self.dir.join(name), "extension pairing", &mut failed);
-        }
-        // Anything else Keylet named after this vault in its folder.
-        if let Ok(rd) = std::fs::read_dir(&self.dir) {
-            for e in rd.flatten() {
-                let n = e.file_name().to_string_lossy().into_owned();
-                if n.starts_with(".keylet-") && n.contains(vault_id) {
-                    remove(&e.path(), "device files", &mut failed);
-                }
-            }
+            remove(&self.dir.join(name), "extension pairing", failed);
         }
         match std::fs::remove_dir_all(&self.icons_dir) {
             Ok(()) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
             Err(_) => failed.push("website icons".to_owned()),
         }
-        failed.sort();
-        failed.dedup();
-        failed
     }
+}
+
+/// The vault ids of the wipes that did not finish, from the markers in the vault's folder.
+pub fn unfinished(dir: &Path) -> Vec<String> {
+    let mut ids: Vec<String> = std::fs::read_dir(dir)
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            Some(n.strip_prefix(".keylet-wipe-")?.to_owned())
+        })
+        .filter(|id| validate_vault_id(id).is_ok())
+        .collect();
+    ids.sort();
+    ids
 }
 
 /// Deletes one file; a missing file is fine, anything else is a failure of step `what`.
@@ -315,6 +390,62 @@ mod tests {
         let e = Eraser::new(d.path().to_path_buf(), d.path().join("i"), hello.clone());
         assert!(e.wipe("../evil".into(), "x".into()).is_err());
         assert!(hello.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn resume_next_to_another_vault_touches_only_named_things_and_drops_the_marker() {
+        let d = tempfile::tempdir().unwrap();
+        let icons = d.path().join("site-icons");
+        let made = litter(d.path(), &icons);
+        let marker = wipe_marker(d.path(), ID);
+        std::fs::write(&marker, b"").unwrap();
+        let e = Eraser::new(
+            d.path().to_path_buf(),
+            icons,
+            Arc::new(FakeHello::default()),
+        );
+        assert_eq!(e.resume(ID, None), Vec::<String>::new());
+        for p in &made {
+            let named = p.to_string_lossy().contains(ID);
+            assert_eq!(p.exists(), !named, "{}", p.display());
+        }
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_resume_that_fails_keeps_the_marker_and_finish_keeps_one_it_did_not_write() {
+        let d = tempfile::tempdir().unwrap();
+        let eraser = |fail| {
+            Eraser::new(
+                d.path().to_path_buf(),
+                d.path().join("i"),
+                Arc::new(FakeHello {
+                    fail,
+                    ..FakeHello::default()
+                }),
+            )
+        };
+        let marker = wipe_marker(d.path(), ID);
+        // `finish` writes the marker itself when keys may be left, and clears only its own.
+        assert!(!eraser(true).finish(ID).is_empty());
+        assert_eq!(unfinished(d.path()), vec![ID.to_owned()]);
+        assert!(eraser(false).finish(ID).is_empty());
+        assert!(marker.exists(), "the earlier wipe may have more to do");
+        assert!(!eraser(true).resume(ID, None).is_empty());
+        assert!(marker.exists());
+        assert!(eraser(false).resume(ID, None).is_empty());
+        assert!(eraser(false).finish(ID).is_empty());
+        assert!(!marker.exists());
+    }
+
+    #[test]
+    fn a_marker_with_a_bad_name_is_never_acted_on() {
+        let d = tempfile::tempdir().unwrap();
+        for n in [".keylet-wipe-", ".keylet-wipe-..", ".keylet-wipe-a b", "x"] {
+            std::fs::write(d.path().join(n), b"").unwrap();
+        }
+        assert!(unfinished(d.path()).is_empty());
+        assert!(unfinished(&d.path().join("missing")).is_empty());
     }
 
     /// On a PC with no Windows Hello (or with it), deleting a credential that was never made is

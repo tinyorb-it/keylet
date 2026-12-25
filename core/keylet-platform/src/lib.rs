@@ -16,6 +16,7 @@
 
 pub mod clipboard;
 pub mod devkeys;
+pub mod keyring_wipe;
 pub mod nmhost;
 pub mod paths;
 pub mod pqkeys;

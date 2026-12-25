@@ -38,6 +38,7 @@ class AutoLock(
     }
 
     fun onBackground() {
+        model.onBackground()
         timer?.cancel()
         val minutes = settings.autoLockMinutes
         if (BackgroundLockPolicy.locksImmediately(minutes)) {

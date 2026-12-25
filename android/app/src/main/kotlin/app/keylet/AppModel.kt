@@ -7,8 +7,11 @@ import app.keylet.core.ffi.PasswordChangeReport
 import app.keylet.core.ffi.TotpCode
 import app.keylet.core.ffi.KeyletException
 import app.keylet.data.KeyletSettings
+import app.keylet.data.VaultException
 import app.keylet.data.VaultGateway
 import app.keylet.data.VaultMessages
+import app.keylet.pairing.JoinModel
+import app.keylet.pairing.JoinNetwork
 import app.keylet.platform.SecretClipboard
 import app.keylet.policy.ItemOrder
 import app.keylet.policy.RecentAuth
@@ -36,6 +39,7 @@ class AppModel(
     private val scope: CoroutineScope,
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val monotonicMs: () -> Long,
+    joinNetwork: JoinNetwork = JoinNetwork.None,
 ) {
     sealed interface Phase {
         data object Loading : Phase
@@ -92,6 +96,14 @@ class AppModel(
 
     val syncServer: StateFlow<String?> get() = settings.syncServerFlow
 
+    private val _setupError = MutableStateFlow<String?>(null)
+    /** Set when an unfinished setup couldn't be removed at start; creating and joining fail until it can be. */
+    val setupError: StateFlow<String?> = _setupError.asStateFlow()
+
+    private val join = JoinModel(scope, vault, joinNetwork, monotonicMs, ::joined)
+    /** Joining another device's vault; only while there is no vault. */
+    val joinModel: JoinModel? get() = if (_phase.value == Phase.NoVault) join else null
+
     private val recentAuth = RecentAuth(monotonicMs)
     private var lastActivityMs = monotonicMs()
     private var started = false
@@ -108,7 +120,12 @@ class AppModel(
     suspend fun start() {
         if (started) return
         started = true
-        _phase.value = if (vault.vaultExists()) Phase.Locked else Phase.NoVault
+        _phase.value = try {
+            if (vault.vaultExists()) Phase.Locked else Phase.NoVault
+        } catch (e: VaultException.Storage) {
+            _setupError.value = UNFINISHED_SETUP_MESSAGE
+            Phase.NoVault
+        }
     }
 
     fun clearError() { _errorMessage.value = null }
@@ -120,6 +137,7 @@ class AppModel(
         _errorMessage.value = null
         try {
             val kit = vault.create(password)
+            _setupError.value = null
             settings.lastPasswordUnlockAtMs = nowMs()
             sessionHeld = true
             _hasRecovery.value = true
@@ -174,8 +192,26 @@ class AppModel(
         enterUnlocked()
     }
 
-    private suspend fun enterUnlocked() {
-        _canEdit.value = vault.canEdit()
+    /** A join wrote the vault and left it open. */
+    private suspend fun joined(mustLock: () -> Boolean) {
+        settings.lastPasswordUnlockAtMs = nowMs()
+        backoff.recordSuccess()
+        _lockedOutUntil.value = null
+        _setupError.value = null
+        recentAuth.start()
+        enterUnlocked(mustLock)
+    }
+
+    private suspend fun enterUnlocked(mustLock: () -> Boolean = { false }) {
+        val session = _sessionId.value
+        val editable = vault.canEdit()
+        // A lock that arrived meanwhile wins.
+        if (mustLock() || _sessionId.value != session) {
+            sessionHeld = true
+            lock()
+            return
+        }
+        _canEdit.value = editable
         _phase.value = Phase.Unlocked
         lastActivityMs = monotonicMs()
         // Flipping the phase removes the screen whose scope launched us (Unlock, Recovery), which cancels this
@@ -388,6 +424,7 @@ class AppModel(
 
     /** Locks the vault and drops every decrypted value this model holds. Clipboard clearing is not touched. */
     fun lock() {
+        join.interrupt()
         _items.value = emptyList()
         _trashed.value = emptyList()
         _lastCopy.value = null
@@ -400,6 +437,9 @@ class AppModel(
         sessionHeld = false
         pendingLock = scope.launch { vault.lock() }
     }
+
+    /** The whole app left the screen (ON_STOP), whatever the auto-lock setting: no pairing stays open behind it. */
+    fun onBackground() = join.interrupt()
 
     /** Call on user interaction; resets the idle timer. */
     fun noteActivity() { lastActivityMs = monotonicMs() }
@@ -568,6 +608,9 @@ class AppModel(
 
     companion object {
         const val COPY_FLASH_MS = 1_600L
+
+        const val UNFINISHED_SETUP_MESSAGE =
+            "An unfinished setup couldn't be removed. Restart your phone and open Keylet again."
 
         /** Added under the wrong-password message on the unlock screen when sync is on. */
         const val SYNCED_UNLOCK_HINT =

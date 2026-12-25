@@ -57,6 +57,9 @@ class FakeVault(var exists: Boolean = true, val password: String = "pw") : Vault
     var pairingHosts: List<String>? = null
     var joinPending = false
     var joinError: Exception? = null
+    /** When set, [startJoinerPairing] waits on it. */
+    var startGate: CompletableDeferred<Unit>? = null
+    var existsError: Exception? = null
     /** When set, [join] waits on it, as if the vault were being written. */
     var joinGate: CompletableDeferred<Unit>? = null
     var joinCalls = 0
@@ -65,6 +68,7 @@ class FakeVault(var exists: Boolean = true, val password: String = "pw") : Vault
     override suspend fun startJoinerPairing(code: String, hosts: List<String>): PairingSession {
         pairingCode = code; pairingHosts = hosts
         pairingError?.let { throw it }
+        startGate?.await()
         if (exists) throw VaultException.AlreadyExists()
         joinPending = true
         return pairing
@@ -83,8 +87,8 @@ class FakeVault(var exists: Boolean = true, val password: String = "pw") : Vault
     fun summary(id: String, title: String, fav: Boolean = false, trashed: Boolean = false, kind: ItemKind = ItemKind.LOGIN) =
         ItemSummary(id, kind, title, "u", "u", null, false, fav, 1, trashed, emptyList())
 
-    override suspend fun vaultExists() = exists
-    override suspend fun create(password: String): String { exists = true; unlocked = true; return "KIT" }
+    override suspend fun vaultExists(): Boolean { existsError?.let { throw it }; return exists }
+    override suspend fun create(password: String): String { existsError?.let { throw it }; exists = true; unlocked = true; return "KIT" }
     override suspend fun unlock(password: String) {
         unlockAttempts++
         throttleMs?.let { throw KeyletException.TooManyAttempts(it.toULong()) }

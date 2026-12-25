@@ -177,7 +177,9 @@ impl Read for Until<'_> {
         if left.is_zero() {
             return Err(std::io::ErrorKind::TimedOut.into());
         }
-        self.stream.set_read_timeout(Some(left))?;
+        // Apple systems refuse a new timeout on a socket the peer has reset, but still return the
+        // bytes that had arrived.
+        let _ = self.stream.set_read_timeout(Some(left));
         self.stream.read(buf)
     }
 }
@@ -188,7 +190,7 @@ fn read_frame_by(
     max: usize,
     deadline: Instant,
 ) -> std::io::Result<Vec<u8>> {
-    let before = stream.read_timeout()?;
+    let before = stream.read_timeout();
     let frame = read_frame(
         &mut Until {
             stream: &mut *stream,
@@ -196,7 +198,9 @@ fn read_frame_by(
         },
         max,
     )?;
-    stream.set_read_timeout(before)?;
+    if let Ok(before) = before {
+        let _ = stream.set_read_timeout(before);
+    }
     Ok(frame)
 }
 
@@ -513,11 +517,6 @@ fn respond_to_probes(sock: UdpSocket, names: Names, stop: Arc<AtomicBool>, s: Ar
         let Ok((n, from)) = sock.recv_from(&mut buf) else {
             continue;
         };
-        // Cancel counts from the moment it returns, not from the sponsor thread's next turn: that
-        // probe would be sent to a port about to close.
-        if s.cancelled.load(Ordering::SeqCst) {
-            return;
-        }
         // Each probe is answered in its own version's format.
         let answer = {
             let names = names.lock().unwrap_or_else(|e| e.into_inner());
@@ -544,6 +543,12 @@ fn respond_to_probes(sock: UdpSocket, names: Names, stop: Arc<AtomicBool>, s: Ar
         }
         last_answer.insert(key, now);
         reply.extend_from_slice(&port.to_be_bytes());
+        // Cancel counts from the moment it returns, not from the sponsor thread's next turn. It
+        // takes this lock after it sets the flag, so no answer can leave once it is done.
+        let _open = s.lock();
+        if s.cancelled.load(Ordering::SeqCst) {
+            return;
+        }
         let _ = sock.send_to(&reply, from);
     }
 }
@@ -805,7 +810,9 @@ fn bind_discovery(port: u16) -> Result<UdpSocket, PairError> {
     loop {
         match UdpSocket::bind((Ipv4Addr::UNSPECIFIED, port)) {
             Ok(sock) => return Ok(sock),
-            Err(_) if Instant::now() < end => std::thread::sleep(POLL),
+            Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && Instant::now() < end => {
+                std::thread::sleep(POLL);
+            }
             Err(_) => return Err(PairError::Failed),
         }
     }
@@ -869,10 +876,12 @@ fn first_contact(
     prs: &[u8],
     make_hs: &MakeHandshake,
 ) -> Result<Option<Contact>, PairError> {
+    // A system can refuse these once the peer has hung up (macOS does). The message still counts
+    // as the one attempt, and reads and writes on such a connection return at once anyway.
+    let _ = stream.set_read_timeout(Some(SPONSOR_IO_TIMEOUT));
+    let _ = stream.set_write_timeout(Some(SPONSOR_IO_TIMEOUT));
     let ready = stream
         .set_nonblocking(false)
-        .and_then(|()| stream.set_read_timeout(Some(SPONSOR_IO_TIMEOUT)))
-        .and_then(|()| stream.set_write_timeout(Some(SPONSOR_IO_TIMEOUT)))
         .and_then(|()| stream.try_clone());
     let Ok(for_cancel) = ready else {
         return Ok(None);
@@ -903,7 +912,7 @@ fn sponsor_thread(
 ) -> Result<(), PairError> {
     let deadline = Instant::now() + WAIT;
     // Nothing in this loop blocks, so Cancel, expiry and the next QR are never late.
-    let (mut stream, reply) = 'wait: loop {
+    let contact = 'wait: loop {
         if s.cancelled.load(Ordering::SeqCst) {
             return Err(PairError::Cancelled);
         }
@@ -924,6 +933,13 @@ fn sponsor_thread(
             std::thread::sleep(POLL);
         }
     };
+    serve_contact(s, offers, contact)
+}
+
+/// Everything after the one attempt is spent: our reply, the rest of the handshake and the
+/// joiner's record.
+fn serve_contact(s: &Session, offers: Offers, contact: Contact) -> Result<(), PairError> {
+    let (mut stream, reply) = contact;
     // One attempt for the words and every QR: nothing else is accepted from here on.
     drop(offers);
     s.publish_waiting();
@@ -1109,12 +1125,17 @@ pub(crate) mod tests {
 
     impl Sponsor {
         fn new(rotate: Duration, life: Duration) -> Self {
+            Self::on(0, rotate, life)
+        }
+
+        /// `port`: the discovery port, 0 for any free one.
+        fn on(port: u16, rotate: Duration, life: Duration) -> Self {
             let keys = DeviceKeys::generate().unwrap();
             let cfg = SponsorConfig {
                 keys: Zeroizing::new(keys.secret_bytes().to_vec()),
                 device_id: [1; 16],
                 platform: "Windows".into(),
-                discovery_port: 0,
+                discovery_port: port,
                 qr_rotate: rotate,
                 qr_life: life,
             };
@@ -1169,13 +1190,25 @@ pub(crate) mod tests {
         }
 
         fn assert_closed(&self, ports: &[u16]) {
-            for port in ports {
-                assert!(
-                    TcpStream::connect((Ipv4Addr::LOCALHOST, *port)).is_err(),
-                    "port {port} is closed"
-                );
-            }
+            assert_closed(ports);
         }
+    }
+
+    fn assert_closed(ports: &[u16]) {
+        for port in ports {
+            assert!(
+                TcpStream::connect((Ipv4Addr::LOCALHOST, *port)).is_err(),
+                "port {port} is closed"
+            );
+        }
+    }
+
+    /// A sponsor session with no sockets or threads behind it.
+    fn idle_session() -> Arc<Session> {
+        let keys = DeviceKeys::generate().unwrap();
+        let fields = HelloFields::from_keys(&keys, [1; 16], "Windows");
+        let hs = Handshake::displayer(&[7; 16], true, &keys, fields);
+        Session::new(Role::Sponsor, hs, Arc::new(Log::default()))
     }
 
     impl Drop for Sponsor {
@@ -1200,6 +1233,12 @@ pub(crate) mod tests {
         s
     }
 
+    fn tcp_pair() -> (TcpStream, TcpStream) {
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let c = connect(listener.local_addr().unwrap().port());
+        (c, listener.accept().unwrap().0)
+    }
+
     /// Sends a first message; returns the open connection if the sponsor answered it.
     fn knock(port: u16, prs: &[u8]) -> Option<TcpStream> {
         let mut s = connect(port);
@@ -1209,7 +1248,8 @@ pub(crate) mod tests {
 
     /// Whether the other side ends this connection, without a byte, in this time.
     fn closed_within(c: &mut TcpStream, time: Duration) -> bool {
-        c.set_read_timeout(Some(time)).unwrap();
+        // Refused on macOS once the reset has arrived; the read then returns at once.
+        let _ = c.set_read_timeout(Some(time));
         match c.read(&mut [0u8; 1]) {
             Ok(n) => n == 0,
             Err(e) => !matches!(
@@ -1450,8 +1490,81 @@ pub(crate) mod tests {
         assert!(knock(words, s.code.prs()).is_some());
     }
 
+    // Windows may drop what had arrived when the reset comes, so there is nothing to read there.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_frame_followed_by_a_reset_is_still_read() {
+        let (mut c, mut stream) = tcp_pair();
+        // Closing with something unread makes the peer send a reset instead of a plain end.
+        stream.write_all(b"unread").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        write_frame(&mut c, b"hello").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(c);
+        std::thread::sleep(Duration::from_millis(200));
+        let by = Instant::now() + Duration::from_secs(5);
+        assert_eq!(
+            read_frame_by(&mut stream, PRE_AUTH_MAX, by).unwrap(),
+            b"hello"
+        );
+    }
+
+    #[test]
+    fn a_reply_that_cannot_be_sent_fails_the_session_and_closes_the_ports() {
+        let s = idle_session();
+        let offer = Offer::new(&[7; 16], "x".into(), None).unwrap();
+        let port = offer.port;
+        let names = Names::default();
+        set_names(&names, vec![("x".into(), port)]);
+        let stop = Arc::new(AtomicBool::new(false));
+        let offers = Offers {
+            list: vec![offer],
+            names: Arc::clone(&names),
+            rotate: LONG,
+            life: LONG,
+            next_qr: Instant::now() + LONG,
+            stop: Arc::clone(&stop),
+        };
+        let (_c, stream) = tcp_pair();
+        stream.shutdown(std::net::Shutdown::Write).unwrap();
+        let got = serve_contact(&s, offers, (stream, vec![vec![1; 32]]));
+        assert!(matches!(got, Err(PairError::Failed)));
+        assert_closed(&[port]);
+        assert!(names.lock().unwrap().is_empty());
+        assert!(stop.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn a_first_message_followed_by_a_reset_still_spends_the_attempt() {
+        let s = idle_session();
+        let (c, mut stream) = tcp_pair();
+        // Closing with something unread makes the peer send a reset instead of a plain end.
+        stream.write_all(b"unread").unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        drop(c);
+        std::thread::sleep(Duration::from_millis(200));
+        let make_hs = |prs: &[u8]| {
+            let keys = DeviceKeys::generate().ok()?;
+            let fields = HelloFields::from_keys(&keys, [1; 16], "Windows");
+            Some(Handshake::displayer(prs, true, &keys, fields))
+        };
+        let msg = first_message(&[7; 16]);
+        let got = first_contact(&s, stream, &msg[4..], &[7; 16], &make_hs);
+        // A contact ends the listening, whatever happens to the connection next.
+        assert!(matches!(got, Ok(Some(_))));
+    }
+
     #[test]
     fn a_new_session_can_follow_a_cancelled_one_at_once() {
+        let first = Sponsor::new(LONG, LONG);
+        first.session.cancel();
+        let second = Sponsor::on(first.udp, LONG, LONG);
+        assert_eq!(second.udp, first.udp);
+        assert!(second.port_of_words().is_some());
+    }
+
+    #[test]
+    fn a_discovery_port_held_for_a_moment_is_waited_for() {
         let first = bind_discovery(0).unwrap();
         let port = first.local_addr().unwrap().port();
         std::thread::scope(|t| {

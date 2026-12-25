@@ -24,6 +24,36 @@
     <string name="onboarding_create">Create vault</string>
     <string name="onboarding_creating">Setting up your vault…</string>
 
+    <string name="onboarding_join">Join your vault</string>
+    <string name="join_title">Join your vault</string>
+    <string name="join_intro">On your other device, open Keylet and choose Add a device.</string>
+    <string name="join_scan_intro">Point your camera at the code under Add a device on your other device.</string>
+    <string name="join_scan">Scan the Code</string>
+    <string name="join_use_words">Type Six Words Instead</string>
+    <string name="join_words_label">Type the six words shown on your other device</string>
+    <string name="join_camera">Camera preview</string>
+    <string name="join_camera_refused">Allow the camera in Settings to scan the code, or type the six words instead.</string>
+    <string name="join_wrong_qr">That isn\'t a Keylet pairing code. Scan the one under Add a device on your other device.</string>
+    <string name="join_network_refused">Allow Nearby devices for Keylet in Settings, so it can find your other device.</string>
+    <string name="join_same_network">Keep both devices on the same network.</string>
+    <string name="join_searching">Looking for your other device…</string>
+    <string name="join_peer">Your other device</string>
+    <string name="join_peer_named">Your %1$s device</string>
+    <string name="join_confirm_intro">Check that your other device shows these four pictures, then enter the master password you use there.</string>
+    <string name="join_confirm_note">If the pictures are different, someone else may have your code. Don\'t continue.</string>
+    <string name="join_picture">Picture %1$d: %2$s</string>
+    <string name="join_match">They Match, Join</string>
+    <string name="join_no_match">They Don\'t Match</string>
+    <string name="join_waiting">Waiting for your other device…</string>
+    <string name="join_waiting_note">Finish there: enter your master password to send the vault.</string>
+    <string name="join_password_title">Enter your master password</string>
+    <string name="join_password_intro">Enter the master password you use on your other device.</string>
+    <string name="join_submit">Join</string>
+    <string name="join_joining">Opening your vault…</string>
+    <string name="join_failed_title">Couldn\'t join</string>
+    <string name="join_retry">Try Again</string>
+    <string name="join_no_sync">Changes don\'t sync to this phone yet.</string>
+
     <string name="kit_title">Your Recovery Kit</string>
     <string name="kit_title_new">Your new Recovery Kit</string>
     <string name="kit_body">If you forget your master password, this kit is the only way back in. Keylet can\'t reset it for you, so keep it somewhere safe and offline.</string>

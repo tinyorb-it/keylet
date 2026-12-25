@@ -29,21 +29,37 @@ import app.keylet.AppModel
 import app.keylet.R
 import app.keylet.core.ffi.PassphraseOptions
 import app.keylet.core.ffi.generatePassphrase
+import app.keylet.pairing.JoinStep
 import app.keylet.policy.MasterPasswordCheck
 import app.keylet.ui.PasswordField
 import app.keylet.ui.StrengthMeter
 import app.keylet.ui.KeyletTokens
 import kotlinx.coroutines.launch
 
-/** First run: welcome, then choose a master password. The kit step is [OnboardingKit]. */
+/** First run: welcome, then choose a master password or join another device's vault. The kit step is [OnboardingKit]. */
 @Composable
 fun OnboardingScreen(model: AppModel, strengthScore: (String) -> Int) {
     var creating by remember { mutableStateOf(false) }
-    if (!creating) Welcome(onStart = { creating = true }) else CreatePassword(model, strengthScore, onBack = { creating = false })
+    // A pairing outlives the screen (the model keeps it), so a recreated activity goes back to it.
+    var joining by remember {
+        val step = model.joinModel?.step?.value
+        mutableStateOf(step != null && step !is JoinStep.EnterCode && step != JoinStep.Cancelled)
+    }
+    val setupError by model.setupError.collectAsStateWithLifecycle()
+    val join = model.joinModel
+    when {
+        joining && join != null -> JoinVaultScreen(join, onClose = { joining = false })
+        creating -> CreatePassword(model, strengthScore, onBack = { creating = false })
+        else -> Welcome(
+            setupError = setupError,
+            onStart = { creating = true },
+            onJoin = { model.joinModel?.let { it.restart(); joining = true } },
+        )
+    }
 }
 
 @Composable
-private fun Welcome(onStart: () -> Unit) {
+private fun Welcome(setupError: String?, onStart: () -> Unit, onJoin: () -> Unit) {
     AuthScaffold(centered = true) {
         Icon(
             Icons.Filled.Lock, contentDescription = null,
@@ -54,6 +70,8 @@ private fun Welcome(onStart: () -> Unit) {
         BodyText(stringResource(R.string.onboarding_welcome_body), center = true)
         BodyText(stringResource(R.string.onboarding_welcome_honest), center = true)
         Button(onClick = onStart, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.onboarding_get_started)) }
+        OutlinedButton(onClick = onJoin, modifier = Modifier.fillMaxWidth()) { Text(stringResource(R.string.onboarding_join)) }
+        setupError?.let { ErrorText(it) }
     }
 }
 

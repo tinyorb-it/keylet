@@ -186,6 +186,8 @@ If anything fails, the transaction rolls back and the vault stays as it was; the
 
 ## 9. Pairing core (CRYPTO §8, refined)
 
+Android's side (permissions, camera, where the keys wait) is ADR 0004 §9.
+
 - **CPace:** CPACE-RISTR255-SHA512 per draft-irtf-cfrg-cpace-21, initiator-responder mode, implemented in `keylet-pair` on `curve25519-dalek` (ristretto255) + `sha2`; it must reproduce the draft's ristretto255 test vectors, including the invalid-point cases. `PRS`, `sid`, `ADa = ADb = empty` as §8.4. `CI = lv_cat("keylet/v1/pair/scanner", "keylet/v1/pair/displayer")` with the draft's `lv_cat`. Scalars: 64 random bytes reduced mod ℓ, zero rejected.
 - **Messages:** `msg1 = 0x01 ‖ sid[16] ‖ Ya[32]` (A→B) · `msg2 = 0x02 ‖ Yb[32] ‖ tagB[32]` · `msg3 = 0x03 ‖ tagA[32]`.
   - `K = HKDF(ISK, salt = sid, info = "keylet/v1/pair/k", 32)`; `T = SHA-256("keylet/v1/pair/T" ‖ msg1 ‖ 0x02 ‖ Yb)`.

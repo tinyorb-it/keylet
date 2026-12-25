@@ -38,11 +38,12 @@
 - **Availability:** the blob lives in credential-encrypted storage, so it can only be read after first unlock. The Keystore key never leaves the device, which gives "after first unlock, this device only".
 - **With no blob,** the app makes keys and saves them.
 - **With a blob it can't open** (a transient Keystore error, or the key was lost), the blob is never overwritten. The session gets throwaway keys, the core opens the vault read-only, and the next unlock tries again.
+- **Post-quantum seeds** (ADR 0013 C10): one blob per seed and vault, `noBackupFilesDir/vault/pq-<slot>-<vault id>.bin` = `0x01 ‖ iv ‖ GCM(seed[32])`, sealed by the same Keystore key, AAD `"keylet/v1/android-pq/<slot>/<vault id>"`, so a blob moved to another slot or vault doesn't open. A full slot is never overwritten; a blob that doesn't open is an error, never "empty". Every open hands this store to the core before unlock or recovery, and wiping the vault deletes both seeds. The store counts as a real keystore: the wrapping key is made in and never leaves Android Keystore (StrongBox or TEE; on a device with neither, the Keystore process).
 
 ## 3. No backups, no device transfer
 `android:allowBackup="false"`, `android:fullBackupContent="false"`, and `dataExtractionRules` that exclude every domain for both `cloud-backup` and `device-transfer`. The vault, salts and `wrap_pw` live in `noBackupFilesDir`.
 - **Why:** a backed-up vault file would put a password-derived wrap on Google's servers, and that wrap can be brute-forced offline. CRYPTO §1 rule 1 forbids that.
-- **New devices:** they join by pairing (6.3) or the Recovery Kit.
+- **New devices:** they join by pairing (§9) or the Recovery Kit.
 
 ## 4. Exported components
 - The launcher activity is the only exported activity.
@@ -51,7 +52,7 @@
   - The library-added `ProfileInstallReceiver` is removed in the manifest.
   - `androidx.startup`'s `InitializationProvider` stays, because it is not exported and it starts ProcessLifecycle for auto-lock.
 - Debug launch options (vault path, demo seed, allow screenshots) are read from intent extras **only when `BuildConfig.DEBUG`**.
-- No `INTERNET` permission until sync lands (6.3).
+- `INTERNET` came with pairing (§9), and is used only for local pairing. The app makes no other connection until sync lands (roadmap 2.1).
 
 ## 5. Clipboard
 - Copies are `ClipData` with `ClipDescription.EXTRA_IS_SENSITIVE = true` (the same key name is set below API 33). That hides the preview and keeps the copy out of keyboard clipboard history.
@@ -98,3 +99,47 @@
 - **Deferred:**
   - autofill save prompts
   - passkeys, which wait for PLAN 1.4 (`keylet-passkey` plus a passkey item type in the shared vault schema) so Apple and Android share one format
+
+## 9. Pairing (roadmap 1.6; protocol in CRYPTO §8 and ADR 0003 §9)
+The core does the protocol. The app only shows and scans the code, shows the pictures, and passes the password. Both roles work on Android.
+
+**Join (this phone has no vault)**
+- Joining is offered only when there is no vault. The existence check, orphan deletion, key save and core join happen under one hold of the repository mutex, after the password check.
+- **Before pairing starts**, a seal/open round trip checks the Keystore; if it fails, pairing doesn't start. The pending post-quantum seeds are sealed by the Keystore key into `pq-<slot>-pending.bin` (AAD with `pending` as the vault id). Once the vault id is known they are re-sealed under it, read back and compared, before the join. Pending blobs are deleted on cancel and at start. The pending device keys stay in memory.
+- **Every blob** is written to a temporary file, synced, renamed, the directory synced, then read back.
+- **Unfinished joins:** a synced `joining` marker is written before the blobs, and removed (directory synced) after the core returns and before the vault is shown. If it can't be removed, the join fails. At start, a marker means an unfinished join: the vault files (`-wal`, `-shm` and `-journal` too), then the blobs, then the marker are deleted. An atomic join in the core would be better, and is the long-term fix.
+- **Cleanup never costs a live vault its keys:** it deletes the vault files first, and the blobs only once those are confirmed absent. "Absent" means the directory was listed and the file isn't in it; an I/O error is not absence. If absence can't be confirmed, nothing is deleted. Creating a vault follows the same rule.
+- The master password is checked against the welcome before anything is written. A wrong one asks again without pairing again, with no back-off: whoever holds the welcome could guess offline anyway (CRYPTO §8.6).
+- The pending keys and welcome are dropped on success, cancel, lock or background. Our own byte arrays are zero-filled; strings and FFI copies are only released. The session is always cancelled and destroyed.
+- If a lock or `ON_STOP` arrived during the write, the join ends locked, whatever the auto-lock setting.
+- A failed join after the other device added this one says to remove the leftover entry there.
+
+**Add a device (this phone has the vault)**
+- Needs the unlocked vault, both people's "they match" and the master password. A wrong password counts in the same back-off as unlock (§7), the lockout is checked before the core is called, and a wrong password doesn't use up the code.
+- Uses only the stored device-key blob. If it doesn't open, pairing doesn't start; throwaway keys are never used here.
+- Locking, by any route, cancels the pairing.
+- **Cancel** calls the session directly, never behind the repository mutex. If the device was already added, nothing more is sent, and the device list refreshes and offers removal.
+
+**Both**
+- **Background:** `ON_STOP` cancels the pairing, so a port isn't left open behind another app for long (`ON_STOP` can come late, and doesn't come while another Keylet activity is in front). Permission dialogs only pause the activity and don't cancel. Once the join is being written to disk it runs to its end.
+- **One attempt per code** and both-sided picture confirmation are the core's. The app accepts only a list of exactly four pictures, and treats anything else as a failure.
+- **State** lives in the process-wide model, so recreating the activity doesn't end a pairing. After process death, pairing starts again.
+- **QR text and the six words** are live secrets for up to 120 s: never logged, saved (`rememberSaveable`) or put on the clipboard. The words field turns off keyboard learning. `FLAG_SECURE` covers the screens that show them, except with the debug screenshot option.
+- **Camera:** asked for when the person taps "Scan the Code", never at start. Frames are decoded in memory by ZXing (no Play services, no network), and never stored. The camera is bound only while the scanner is on screen and stops at the first Keylet code. Any other QR code is refused with a sentence; its text is neither shown nor opened. Without the permission, the six words still work.
+- **No deep link** for `KEYLET1:`; a code is only read by the scanner or typed.
+
+**Permissions added**
+- `INTERNET`: TCP and UDP sockets.
+- `ACCESS_LOCAL_NETWORK`: needed at run time from API 37. Asked just before pairing. Refused: pairing stops with a sentence that names the setting.
+- `CHANGE_WIFI_MULTICAST_STATE`: a `MulticastLock` held only while pairing, for Bonjour and broadcast replies.
+- `CAMERA`, with `uses-feature` `required="false"`.
+
+**Discovery:** `NsdManager`, service `_keylet-pair._udp`, instance name "Keylet", no TXT record (no device or user name leaves the phone). What it finds are only addresses to try; the code authenticates the peer. The core doesn't filter these, so the app passes at most 16 IPv4 addresses, and only private or link-local ones.
+
+**Debug builds only:** the extra `pairHosts` passes fixed addresses to the joiner, because an emulator sits behind NAT. They go through the same address filter. It is read by the same parser that ignores every extra in release builds.
+
+**Until sync lands on Android (roadmap 2.1)** a joined phone keeps the copy it got. The app says so at the end of the join: "Changes don't sync to this phone yet."
+
+**Accepted residuals**
+- The core listens on all interfaces while pairing, VPN and mobile data included. The code (CPace, one attempt) is what keeps strangers out.
+- On a phone with neither StrongBox nor TEE, the wrapping key is held by the software Keystore.

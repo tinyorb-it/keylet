@@ -283,7 +283,6 @@ fn fill(s: &mut Sealed, b: &Browser, ev: &Value) {
         (true, String::new())
     } else {
         let e = r["err"].as_str().unwrap_or("").to_owned();
-        b.refused.lock().unwrap().push(e.clone());
         // A refused release carries no secret.
         assert!(
             r.get("password").is_none() && r.get("username").is_none(),
@@ -296,6 +295,20 @@ fn fill(s: &mut Sealed, b: &Browser, ev: &Value) {
         json!({"call_id": call_id, "filled": filled, "reason": reason}),
     );
     assert_eq!(ack["ok"], true, "{ack}");
+    // Noted last, once this fill is over: `wait_refused` relies on it.
+    if !filled {
+        b.refused.lock().unwrap().push(reason);
+    }
+}
+
+/// Waits until the browser is done with its `n`th refusal. The app answers the agent as soon as
+/// it refuses, while the browser is still reporting back, and a fill sent then would be missed.
+fn wait_refused(b: &Browser, n: usize) {
+    let end = Instant::now() + Duration::from_secs(20);
+    while b.refused.lock().unwrap().len() < n {
+        assert!(Instant::now() < end, "the browser noted refusal {n}");
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 // ---------------------------------------------------------------- the owner
@@ -786,12 +799,15 @@ fn keylet_agent_signs_in_through_the_app_and_never_sees_a_secret() {
     // The form decides, by the public suffix list (ADR 0012 S5): a form that posts to another
     // site, to plain http, or to a look-alike registrable domain gets nothing.
     // (The extension reports origins, never paths: a URL with a path is refused too.)
-    for action in [
+    for (i, action) in [
         "https://evil.example",
         "http://github.com",
         "https://github.com.evil.example",
         "https://github.com/session",
-    ] {
+    ]
+    .into_iter()
+    .enumerate()
+    {
         *rig.browser.actions.lock().unwrap() = vec![action.to_owned()];
         let r = c.tool(
             "fill_in_browser",
@@ -802,6 +818,7 @@ fn keylet_agent_signs_in_through_the_app_and_never_sees_a_secret() {
             r["structuredContent"]["error"], "form_refused",
             "{action}: {r}"
         );
+        wait_refused(&rig.browser, i + 1);
     }
     assert_eq!(
         rig.released().len(),

@@ -18,8 +18,8 @@ Rules: `docs/adr/0004-android-platform-security.md` §2, §4, §9 (security-revi
 - [x] 2. `JoinModel` + `AppModel` wiring (background, lock, cancel), tests.
 - [x] 3. Platform: manifest, permissions, NSD + MulticastLock, address filter, `pairHosts`, QR scanner, tests.
 - [x] 4. Compose screens and copy, Compose tests.
-- [ ] 5. Emulator joins the Mac harness; lock/unlock/edit after; kill during a join.
-- [ ] 6. Independent `checker`, fixes, roadmap, README.
+- [x] 5. Emulator joins the Mac harness; lock/unlock/edit after; kill during a join.
+- [x] 6. Independent `checker`, fixes, roadmap, README.
 
 ## Tried and failed
 (none yet)

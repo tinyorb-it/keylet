@@ -88,7 +88,8 @@ struct LanPairingTests {
     }
 
     /// Manual harness: shows a code from a throwaway vault and pairs whichever device types it, over the real
-    /// discovery (Bonjour included). Confirms by itself, so compare nothing: it holds only a made-up login.
+    /// discovery (Bonjour included). Also prints each QR text, to show to a camera.
+    /// Confirms by itself, so compare nothing: it holds only a made-up login.
     /// `KEYLET_NET_TESTS=1 KEYLET_SPONSOR_SECONDS=120 swift test --filter sponsorARealDevice`
     @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYLET_SPONSOR_SECONDS"] != nil, "set KEYLET_SPONSOR_SECONDS"))
     func sponsorARealDevice() async throws {
@@ -102,7 +103,12 @@ struct LanPairingTests {
         defer { pairing.cancel() }
         FileHandle.standardError.write(Data("HARNESS code: \(pairing.code ?? "-")\n".utf8))
         var state = pairing.state()
+        var qr: String?
         for _ in 0..<(seconds * 10) where state.phase == .waiting {
+            if let next = pairing.qr, next != qr {
+                qr = next
+                FileHandle.standardError.write(Data("HARNESS qr: \(next)\n".utf8))
+            }
             try await Task.sleep(for: .milliseconds(100))
             state = pairing.state()
         }

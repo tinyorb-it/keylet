@@ -119,4 +119,14 @@ struct LanPairingTests {
         FileHandle.standardError.write(Data("HARNESS delivered\n".utf8))
         try await Task.sleep(for: .seconds(3))
     }
+
+    /// Manual harness: what the iPhone's search finds while another device shows a code. No code needed.
+    /// `KEYLET_NET_TESTS=1 KEYLET_BROWSE_SECONDS=30 swift test --filter browseForARealDevice`
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["KEYLET_BROWSE_SECONDS"] != nil, "set KEYLET_BROWSE_SECONDS"))
+    func browseForARealDevice() async throws {
+        let seconds = Double(ProcessInfo.processInfo.environment["KEYLET_BROWSE_SECONDS"] ?? "") ?? 30
+        let found = await PairingBrowser.discover(limit: seconds)
+        print("HARNESS bonjour hosts: \(found.hosts) blocked: \(found.blocked)")
+        #expect(!found.hosts.isEmpty)
+    }
 }

@@ -4014,6 +4014,64 @@ mod tests {
         }
     }
 
+    /// The two programs below pair with a real second machine (roadmap 1.5), each with a throwaway
+    /// vault in a temporary folder. Off by default: they need the home network and somebody, or
+    /// `LanPairingTests.swift`, at the other end. They confirm by themselves.
+    fn two_machines_wait(shell: &Collect) {
+        let seconds = std::env::var("KEYLET_PAIR_SECONDS").ok();
+        let seconds = seconds.and_then(|s| s.parse().ok()).unwrap_or(120);
+        let start = std::time::Instant::now();
+        loop {
+            match shell.pair_phase() {
+                Some((p, e)) if p == "confirm" => {
+                    println!("HARNESS found after {:?}: {e}", start.elapsed());
+                    return;
+                }
+                Some((p, e)) if p == "failed" => panic!("HARNESS failed: {e}"),
+                _ => assert!(start.elapsed().as_secs() < seconds, "HARNESS nobody came"),
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    const TWO_MACHINES_PASSWORD: &str = "correct horse battery staple";
+
+    /// `cargo test two_machines_offer -- --ignored --nocapture`, then type the printed words into
+    /// the other device.
+    #[test]
+    #[ignore = "needs a second machine on the home network"]
+    fn two_machines_offer() {
+        let shell = Arc::new(Collect::default());
+        let (_d, s) = state_with(shell.clone());
+        s.create_vault(TWO_MACHINES_PASSWORD.into()).unwrap();
+        s.add_item(draft("From the desktop", "pw-a")).unwrap();
+        println!("HARNESS code: {}", s.pair_start().unwrap());
+        two_machines_wait(&shell);
+        s.pair_confirm(true, TWO_MACHINES_PASSWORD.into()).unwrap();
+        std::thread::sleep(Duration::from_secs(3));
+        assert_eq!(s.devices().unwrap().len(), 2);
+        println!("HARNESS shared");
+    }
+
+    /// `KEYLET_PAIR_CODE="six words" cargo test two_machines_join -- --ignored --nocapture`.
+    /// `KEYLET_PAIR_BONJOUR_ONLY=1` sends no broadcast, to see whether Bonjour alone is enough.
+    #[test]
+    #[ignore = "needs a second machine on the home network"]
+    fn two_machines_join() {
+        let code = std::env::var("KEYLET_PAIR_CODE").expect("set KEYLET_PAIR_CODE");
+        let shell = Arc::new(Collect::default());
+        let (_d, s) = state_with(shell.clone());
+        let mut targets = pair::Targets::default();
+        if std::env::var_os("KEYLET_PAIR_BONJOUR_ONLY").is_some() {
+            targets.fixed.clear();
+        }
+        s.pair_join_net(&code, targets).unwrap();
+        two_machines_wait(&shell);
+        s.pair_confirm(true, TWO_MACHINES_PASSWORD.into()).unwrap();
+        assert_eq!(s.list(false, None, None).unwrap().items.len(), 1);
+        println!("HARNESS joined, {} devices", s.devices().unwrap().len());
+    }
+
     #[test]
     fn cancel_lock_and_a_new_start_take_the_qr_away() {
         let sa = Arc::new(Collect::default());

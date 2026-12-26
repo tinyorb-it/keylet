@@ -64,6 +64,8 @@ class FakeVault(var exists: Boolean = true, val password: String = "pw") : Vault
     var joinGate: CompletableDeferred<Unit>? = null
     var joinCalls = 0
     var cancelJoinCalls = 0
+    /** When set, the calls that check the master password wait on it. */
+    var passwordGate: CompletableDeferred<Unit>? = null
 
     override suspend fun startJoinerPairing(code: String, hosts: List<String>): PairingSession {
         pairingCode = code; pairingHosts = hosts
@@ -128,16 +130,21 @@ class FakeVault(var exists: Boolean = true, val password: String = "pw") : Vault
     var deleteCalls = 0
     override suspend fun deleteForever(id: String, password: String) {
         deleteCalls++
+        passwordGate?.await()
         throttleMs?.let { throw KeyletException.TooManyAttempts(it.toULong()) }
         if (password != this.password) throw KeyletException.WrongPassword()
         items.removeAll { it.id == id }
     }
     override suspend fun totp(id: String, unixSecs: Long): TotpCode? = TotpCode("123456", 30u, 30u)
     override suspend fun changePassword(old: String, new: String): PasswordChangeReport {
+        passwordGate?.await()
         if (old != password) throw KeyletException.WrongPassword()
         return PasswordChangeReport(0u, 0u, false)
     }
-    override suspend fun verifyPassword(password: String) = password == this.password
+    override suspend fun verifyPassword(password: String): Boolean {
+        passwordGate?.await()
+        return password == this.password
+    }
     override suspend fun recover(kit: String, newPassword: String) {
         if (kit != "GOODKIT") throw KeyletException.WrongRecoveryKey()
         unlocked = true

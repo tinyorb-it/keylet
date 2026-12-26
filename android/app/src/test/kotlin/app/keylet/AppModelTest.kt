@@ -10,7 +10,9 @@ import app.keylet.policy.isLogin
 import app.keylet.platform.SecretClipboard
 import app.keylet.policy.InMemoryBackoffStore
 import app.keylet.policy.UnlockBackoff
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
@@ -18,6 +20,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -77,6 +80,25 @@ class AppModelTest {
         assertEquals(AppModel.Phase.Unlocked, e.model.phase.value)
         assertTrue(e.model.isRecentlyAuthenticated())
         assertNull(e.model.errorMessage.value)
+    }
+
+    @Test fun aLockDuringAPasswordCheckStartsNoRecentAuth() = runTest {
+        val calls = listOf<suspend (AppModel) -> Unit>(
+            { assertTrue(it.verifyPassword("pw")) },
+            { assertTrue(it.deleteForever("id1", "pw")) },
+            { assertNotNull(it.changePassword("pw", "new password")) },
+        )
+        for (call in calls) {
+            val e = env()
+            e.model.start(); e.model.unlock("pw")
+            e.vault.passwordGate = CompletableDeferred()
+            val running = launch { call(e.model) }
+            runCurrent()
+            e.model.lock()
+            e.vault.passwordGate!!.complete(Unit)
+            running.join()
+            assertFalse(e.model.isRecentlyAuthenticated())
+        }
     }
 
     @Test fun wrongPasswordSetsMessageAndFifthFailureLocksOut() = runTest {

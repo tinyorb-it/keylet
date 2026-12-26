@@ -20,11 +20,14 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.input.TextFieldState
+import androidx.compose.foundation.text.input.TextObfuscationMode
+import androidx.compose.foundation.text.input.clearText
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedSecureTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -40,6 +43,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -51,6 +55,8 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LifecycleEventEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.keylet.R
 import app.keylet.pairing.JoinModel
@@ -69,7 +75,8 @@ import app.keylet.ui.PasswordField
 fun JoinVaultScreen(join: JoinModel, onClose: () -> Unit) {
     val context = LocalContext.current
     val step by join.step.collectAsStateWithLifecycle()
-    var words by remember { mutableStateOf("") }
+    val words = remember { TextFieldState() }  // not rememberTextFieldState, which saves the text
+    val focusManager = LocalFocusManager.current
     var showWords by remember { mutableStateOf(false) }
     var scanning by remember { mutableStateOf(false) }
     var noCamera by remember { mutableStateOf(false) }
@@ -101,12 +108,13 @@ fun JoinVaultScreen(join: JoinModel, onClose: () -> Unit) {
     }
 
     fun findWords() {
-        if (words.isBlank()) return
-        val code = JoinModel.pairingCode(words)
+        val typed = words.text.toString()
+        if (typed.isBlank()) return
+        val code = JoinModel.pairingCode(typed)
         if (code == null) {
-            join.submit(words)  // says what is missing; the words stay to be fixed
+            join.submit(typed)  // says what is missing; the words stay to be fixed
         } else {
-            words = ""
+            words.clearText()
             find(code)
         }
     }
@@ -117,11 +125,15 @@ fun JoinVaultScreen(join: JoinModel, onClose: () -> Unit) {
         if (granted(Manifest.permission.CAMERA)) scanning = true else askCamera.launch(Manifest.permission.CAMERA)
     }
 
+    // Stays when cancelling left a message to read; cancelling again then closes.
     fun close() {
-        words = ""
+        words.clearText()
         join.cancel()
-        onClose()
+        if (join.step.value == JoinStep.Cancelled) onClose()
     }
+
+    // The words never stay on screen once the app is no longer in front. A permission dialog doesn't stop it.
+    LifecycleEventEffect(Lifecycle.Event.ON_STOP) { words.clearText() }
 
     // While the vault is being written there is no way back.
     BackHandler { if (step != JoinStep.Joining) close() }
@@ -140,7 +152,7 @@ fun JoinVaultScreen(join: JoinModel, onClose: () -> Unit) {
                         QrScanner(
                             onText = { text ->
                                 if (scanning) {
-                                    val code = JoinModel.pairingCode(text)
+                                    val code = JoinModel.scannedCode(text)
                                     if (code == null) {
                                         wrongCode = true
                                     } else {
@@ -164,9 +176,10 @@ fun JoinVaultScreen(join: JoinModel, onClose: () -> Unit) {
                         if (networkRefused) ErrorText(stringResource(R.string.join_network_refused))
                         if (cameraRefused) ErrorText(stringResource(R.string.join_camera_refused))
                         if (showWords || noCamera) {
-                            OutlinedTextField(
-                                value = words,
-                                onValueChange = { words = it },
+                            // A secure field shown as plain text: paste works, copy and cut don't.
+                            OutlinedSecureTextField(
+                                state = words,
+                                textObfuscationMode = TextObfuscationMode.Visible,
                                 modifier = Modifier.fillMaxWidth(),
                                 label = { Text(stringResource(R.string.join_words_label)) },
                                 // The password keyboard type keeps the keyboard from learning or correcting.
@@ -176,9 +189,9 @@ fun JoinVaultScreen(join: JoinModel, onClose: () -> Unit) {
                                     keyboardType = KeyboardType.Password,
                                     imeAction = ImeAction.Go,
                                 ),
-                                keyboardActions = KeyboardActions(onGo = { findWords() }),
+                                onKeyboardAction = { findWords() },
                             )
-                            PrimaryButton(stringResource(R.string.continue_label), enabled = words.isNotBlank()) { findWords() }
+                            PrimaryButton(stringResource(R.string.continue_label), enabled = words.text.isNotBlank()) { findWords() }
                         }
                         if (!noCamera) {
                             if (showWords) SecondaryButton(stringResource(R.string.join_scan), onClick = ::scan)
@@ -220,7 +233,8 @@ fun JoinVaultScreen(join: JoinModel, onClose: () -> Unit) {
                         label = stringResource(R.string.unlock_password_label),
                         revealed = revealed,
                         onRevealedChange = { revealed = it },
-                        keyboardActions = KeyboardActions(onDone = { submit() }),
+                        // Done only closes the keyboard: submitting would say that the pictures match.
+                        keyboardActions = KeyboardActions(onDone = { focusManager.clearFocus() }),
                     )
                     BodyText(stringResource(R.string.join_no_sync))
                     PrimaryButton(stringResource(R.string.join_match), enabled = password.isNotEmpty()) { submit() }

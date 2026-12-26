@@ -152,6 +152,7 @@ class JoinVaultTest {
         assertEquals(JoinStep.Cancelled, model.joinModel!!.step.value)
 
         click(R.string.onboarding_join)
+        waitFor(s(R.string.join_intro))  // back before the screen shows would leave the app
         rule.activityRule.scenario.onActivity { it.onBackPressedDispatcher.onBackPressed() }
         waitFor(s(R.string.onboarding_get_started))
     }
@@ -190,6 +191,16 @@ class JoinVaultTest {
         type(R.string.unlock_password_label, "right")
         click(R.string.join_submit)
         rule.waitUntil(10_000) { model.phase.value == AppModel.Phase.Unlocked }
+    }
+
+    @Test fun cancelAtThePicturesSaysToRemoveTheOtherEntry() {
+        show()
+        toPictures()
+        click(R.string.cancel)
+        waitFor(JoinModel.LEFTOVER_MESSAGE)
+        click(R.string.cancel)
+        waitFor(s(R.string.onboarding_get_started))
+        assertEquals(JoinStep.Cancelled, model.joinModel!!.step.value)
     }
 
     @Test fun failedThenTryAgain() {

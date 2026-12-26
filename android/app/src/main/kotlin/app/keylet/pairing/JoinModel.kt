@@ -121,9 +121,15 @@ class JoinModel(
 
     /** Ends the pairing and drops its secrets. Does nothing while the vault is being written. */
     fun cancel() {
-        val now = _step.value
-        if (now != JoinStep.Joining && now != JoinStep.Cancelled) end(JoinStep.Cancelled)
+        when (_step.value) {
+            JoinStep.Joining, JoinStep.Cancelled -> {}
+            is JoinStep.Confirm, JoinStep.Waiting, is JoinStep.Password -> endAfterPictures()
+            is JoinStep.EnterCode, JoinStep.Searching, is JoinStep.Failed -> end(JoinStep.Cancelled)
+        }
     }
+
+    /** The other device can add this phone once the pictures show, so say how to remove it (ADR 0004 section 9). */
+    private fun endAfterPictures() = end(JoinStep.Failed(LEFTOVER_MESSAGE))
 
     /** Lock or background: ends a running pairing, or has a join that is being written end locked. */
     fun interrupt() {
@@ -214,7 +220,7 @@ class JoinModel(
             throw e
         } catch (e: KeyletException.WrongPassword) {
             // Nothing was written, so a lock or background that arrived meanwhile ends the pairing now.
-            if (lockRequested) end(JoinStep.Cancelled) else move(JoinStep.Password(VaultMessages.WRONG_PASSWORD))
+            if (lockRequested) endAfterPictures() else move(JoinStep.Password(VaultMessages.WRONG_PASSWORD))
             return
         } catch (e: Exception) {
             end(JoinStep.Failed(NOT_SAVED_MESSAGE))
@@ -272,13 +278,19 @@ class JoinModel(
 
         const val SIX_WORDS_MESSAGE = "Enter all six words."
         const val STOPPED_MESSAGE =
-            "Pairing stopped. If the pictures didn't match, someone else may know the code. Start again with a new code."
+            "Pairing stopped. If the pictures didn't match, someone else may know the code. Start again with a new code. " +
+                "If your other device lists this phone, remove it there under Devices."
+        const val LEFTOVER_MESSAGE =
+            "Pairing stopped. If your other device lists this phone, remove it there under Devices."
         const val NO_ANSWER_MESSAGE =
             "Your other device didn't answer. Keep Add a device open there, then scan its code again or check the six words."
         const val GENERIC_MESSAGE = "Pairing stopped. Start again with a new code."
         const val NOT_SAVED_MESSAGE =
             "The vault couldn't be saved on this phone. " +
                 "Your other device may already list this phone, so remove it there under Devices."
+
+        /** A scanned QR code; null for anything else, typed words included. */
+        fun scannedCode(text: String): String? = text.trim().takeIf { it.startsWith(QR_PREFIX) }
 
         /** A scanned QR code as it is, or six typed words, cleaned; null if it is neither. */
         fun pairingCode(text: String): String? {

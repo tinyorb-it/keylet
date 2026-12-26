@@ -19,7 +19,7 @@ class UnlockTest : KeyletUiTest() {
     /** seedDemo creates the vault, unlocks it and adds the demo logins, so the tests lock it first. */
     private fun seededAndLocked() {
         launch(seedDemo = true)
-        waitForText("Acme Mail")
+        waitForText("Elm Games")  // added last; locking earlier would stop the seeding half way
         lock()
     }
 

@@ -37,6 +37,7 @@ class JoinModelTest {
     }
 
     private val words = "one two three four five six"
+    private val leftover = JoinStep.Failed(JoinModel.LEFTOVER_MESSAGE)
     private val pictures = listOf("a", "b", "c", "d")
 
     private class Env(val test: TestScope) {
@@ -204,6 +205,7 @@ class JoinModelTest {
         confirm(e)
         e.join.theyDontMatch(); runCurrent()
         assertEnded(e, JoinStep.Failed(JoinModel.STOPPED_MESSAGE))
+        assertTrue(JoinModel.STOPPED_MESSAGE.contains("remove it there under Devices"))
         e.join.restart()
         assertEquals(JoinStep.EnterCode(), e.step)
     }
@@ -226,19 +228,21 @@ class JoinModelTest {
         val confirming = env()
         confirm(confirming)
         confirming.join.cancel(); runCurrent()
-        assertEnded(confirming, JoinStep.Cancelled)
+        assertEnded(confirming, leftover)
+        confirming.join.cancel(); runCurrent()  // a second cancel closes
+        assertEquals(JoinStep.Cancelled, confirming.step)
 
         val waiting = env()
         confirm(waiting)
         waiting.join.submitPassword("pw"); runCurrent()
         waiting.join.cancel(); runCurrent()
-        assertEnded(waiting, JoinStep.Cancelled)
+        assertEnded(waiting, leftover)
         assertEquals(0, waiting.vault.joinCalls)
 
         val after = env()
         atPassword(after)
         after.join.cancel(); runCurrent()
-        assertEnded(after, JoinStep.Cancelled)
+        assertEnded(after, leftover)
         assertWiped(after)
         assertFalse(after.join.submitPassword("pw"))
     }
@@ -282,18 +286,18 @@ class JoinModelTest {
         val confirming = env()
         confirm(confirming)
         confirming.model.onBackground(); runCurrent()
-        assertEnded(confirming, JoinStep.Cancelled)
+        assertEnded(confirming, leftover)
 
         val waiting = env()
         confirm(waiting)
         waiting.join.submitPassword("pw"); runCurrent()
         waiting.model.onBackground(); runCurrent()
-        assertEnded(waiting, JoinStep.Cancelled)
+        assertEnded(waiting, leftover)
 
         val locked = env()
         atPassword(locked)
         locked.model.lock(); runCurrent()
-        assertEnded(locked, JoinStep.Cancelled)
+        assertEnded(locked, leftover)
         assertWiped(locked)
         assertEquals(AppModel.Phase.NoVault, locked.model.phase.value)
     }
@@ -304,7 +308,7 @@ class JoinModelTest {
         confirm(e)
         AutoLock(e.model, e.settings, e.scope) { testScheduler.currentTime }.onBackground()
         runCurrent()
-        assertEnded(e, JoinStep.Cancelled)
+        assertEnded(e, leftover)
     }
 
     @Test fun backgroundOrLockDuringTheWriteEndsLocked() = runTest {
@@ -329,7 +333,7 @@ class JoinModelTest {
         e.join.submitPassword("bad")
         e.model.onBackground()
         runCurrent()
-        assertEnded(e, JoinStep.Cancelled)
+        assertEnded(e, leftover)
     }
 
     @Test fun doubleSubmitStartsOnce() = runTest {
@@ -381,6 +385,14 @@ class JoinModelTest {
         } finally {
             Locale.setDefault(before)
         }
+    }
+
+    @Test fun onlyAPairingQrIsTakenFromTheCamera() {
+        assertEquals("KEYLET1:AbC-d_e.f", JoinModel.scannedCode(" KEYLET1:AbC-d_e.f \n"))
+        assertNull(JoinModel.scannedCode(words))
+        assertNull(JoinModel.scannedCode("keylet1:abc"))
+        assertNull(JoinModel.scannedCode("https://example.com/KEYLET1:abc"))
+        assertNull(JoinModel.scannedCode(""))
     }
 
     @Test fun aBadCodeShowsTheHintAndStartsNothing() = runTest {

@@ -1,5 +1,6 @@
 package app.keylet.data
 
+import app.keylet.core.ffi.CutoverPhaseRecord
 import app.keylet.core.ffi.KdfClass
 import app.keylet.core.ffi.KeyletException
 import app.keylet.core.ffi.KeyletVault
@@ -17,6 +18,8 @@ import org.junit.After
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.junit.Before
@@ -100,6 +103,62 @@ class VaultJoinTest {
         assertEquals("s3cret", again.login(again.items().single().id).password)
         assertEquals(setOf("device-keys-v1.bin", "pq-mldsa-$id.bin", "pq-xwing-$id.bin"), blobs())
         again.close()
+    }
+
+    @Test fun joinsAVaultWithPostQuantumProtection() = runBlocking {
+        val r = repo()
+        val record = r.beginJoin()
+        val sponsorDir = File(root, "sponsor").apply { mkdirs() }
+        val owner = KeyletVault.create(
+            File(sponsorDir, "sponsor.keyletdb").path, pw, KdfClass.CONSTRAINED, generateDeviceKeys(), newVaultId(),
+        )
+        val chain: ByteArray
+        val bundle: SponsorBundle
+        try {
+            owner.setKeyStore(KeystorePqKeyStore(sponsorDir, { key }, FileDurableFiles, owner.vaultId()))
+            owner.add(LoginInput("Shared", "me", "s3cret", listOf("https://m.example.com"), "", null, false))
+            val preview = owner.upgradePreview()
+            assertNull(preview.blocked)
+            chain = owner.upgradeVaultProtection(pw, preview.invitees)
+            val status = owner.cutoverStatus()
+            assertNotEquals(CutoverPhaseRecord.NOT_STARTED, status.phase)
+            assertFalse(status.upgradeAvailable)
+            assertArrayEquals(chain, status.chainId)
+            bundle = owner.sponsor(pw, record)
+        } finally {
+            owner.lock()
+            owner.destroy()
+        }
+
+        r.join(bundle.welcome, bundle.export, pw)
+        assertEquals(listOf("Shared"), r.items().map { it.title })
+        assertTrue(r.canEdit())
+        val id = r.vaultId()
+        assertTrue(blobs().containsAll(listOf("device-keys-v1.bin", "pq-mldsa-$id.bin", "pq-xwing-$id.bin")))
+        assertFalse("pq-mldsa-pending.bin" in names() || "pq-xwing-pending.bin" in names())
+        r.lock()
+        r.close()
+
+        val again = repo()
+        again.unlock(pw)
+        assertTrue(again.canEdit())
+        assertEquals("s3cret", again.login(again.items().single().id).password)
+        again.lock()
+        again.close()
+
+        // The repository doesn't expose the protection status, so ask the core: this phone is on the chain.
+        val joined = KeyletVault.open(vaultFile.path)
+        try {
+            joined.setKeyStore(KeystorePqKeyStore(dir, { key }, FileDurableFiles, id))
+            joined.unlock(pw, deviceKeys().load()!!)
+            val status = joined.cutoverStatus()
+            assertArrayEquals(chain, status.chainId)
+            assertNotEquals(CutoverPhaseRecord.NOT_STARTED, status.phase)
+            assertFalse(status.upgradeAvailable)
+        } finally {
+            joined.lock()
+            joined.destroy()
+        }
     }
 
     @Test fun joinIsRefusedWhenAVaultExistsAndItsKeysStay() = runBlocking {

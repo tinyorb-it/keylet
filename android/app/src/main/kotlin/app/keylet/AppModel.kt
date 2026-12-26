@@ -331,6 +331,11 @@ class AppModel(
 
     fun isRecentlyAuthenticated(): Boolean = recentAuth.isActive
 
+    /** Not if the vault was locked while the password was being checked. */
+    private fun startRecentAuth(session: Long) {
+        if (_sessionId.value == session) recentAuth.start()
+    }
+
     /** Checks the master password for a sensitive action; same message and back-off as unlock. */
     suspend fun verifyPassword(password: String): Boolean {
         if (_isWorking.value) return false
@@ -338,10 +343,11 @@ class AppModel(
         if (remainingLockoutMs() > 0) return false
         _isWorking.value = true
         try {
+            val session = _sessionId.value
             if (vault.verifyPassword(password)) {
                 backoff.recordSuccess()
                 _lockedOutUntil.value = null
-                recentAuth.start()
+                startRecentAuth(session)
                 return true
             }
             recordWrongPassword()
@@ -363,11 +369,12 @@ class AppModel(
         if (remainingLockoutMs() > 0) return null
         _isWorking.value = true
         try {
+            val session = _sessionId.value
             val report = vault.changePassword(old, new)
             settings.lastPasswordUnlockAtMs = nowMs()
             backoff.recordSuccess()
             _lockedOutUntil.value = null
-            recentAuth.start()
+            startRecentAuth(session)
             onPasswordChanged?.invoke()
             return report
         } catch (e: CancellationException) {
@@ -534,10 +541,11 @@ class AppModel(
         if (remainingLockoutMs() > 0) return false
         _isWorking.value = true
         try {
+            val session = _sessionId.value
             vault.deleteForever(id, password)
             backoff.recordSuccess()
             _lockedOutUntil.value = null
-            recentAuth.start()
+            startRecentAuth(session)
             refresh()
             return true
         } catch (e: CancellationException) {

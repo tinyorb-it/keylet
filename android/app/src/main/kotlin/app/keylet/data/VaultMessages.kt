@@ -25,6 +25,7 @@ object VaultMessages {
         is VaultException.NoVault -> "There's no vault on this device yet."
         is VaultException.AlreadyExists -> "A vault already exists on this device."
         is VaultException.PairingStopped -> "Pairing stopped. Start again with a new code."
+        is VaultException.DeviceMaybeAdded -> "A device may have been added. Check Devices."
         is KeyletException.WrongRecoveryKey -> "That Recovery Kit doesn't match this vault."
         is KeyletException.InvalidRecoveryKey -> "Check the Recovery Kit — a character looks wrong."
         is KeyletException.NoRecovery -> "This vault has no Recovery Kit yet."

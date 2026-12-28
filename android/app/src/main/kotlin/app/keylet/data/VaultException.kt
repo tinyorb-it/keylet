@@ -6,4 +6,7 @@ sealed class VaultException(message: String) : Exception(message) {
     class AlreadyExists : VaultException("vault already exists")
     class Storage(detail: String) : VaultException(detail)
     class PairingStopped : VaultException("pairing stopped")
+
+    /** Admitting a device failed, but [ids] were added to the vault (or, if empty, that can't be ruled out). */
+    class DeviceMaybeAdded(val ids: Set<String>) : VaultException("device may have been added")
 }

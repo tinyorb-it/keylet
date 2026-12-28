@@ -8,7 +8,7 @@ import android.os.Build
 import androidx.annotation.RequiresApi
 import kotlinx.coroutines.delay
 
-private const val SERVICE_TYPE = "_keylet-pair._udp"
+internal const val SERVICE_TYPE = "_keylet-pair._udp"
 private const val MAX_HOSTS = 16
 private const val SEARCH_MS = 1_500L
 private const val SETTLE_MS = 400L

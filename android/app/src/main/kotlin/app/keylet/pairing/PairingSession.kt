@@ -3,6 +3,7 @@ package app.keylet.pairing
 import app.keylet.core.ffi.KeyletException
 import app.keylet.core.ffi.PairPhase
 import app.keylet.core.ffi.PairSession
+import app.keylet.core.ffi.SponsorBundle
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ensureActive
@@ -17,9 +18,11 @@ data class PairingState(
     val sas: List<String> = emptyList(),
     val peer: String? = null,
     val error: String? = null,
-)
+) {
+    override fun toString() = "PairingState(phase=$phase, sas=<redacted>)"
+}
 
-/** What the other device sent. [welcome] carries the vault key: [wipe] both when done with them. */
+/** What the sponsor sends to the joiner. [welcome] carries the vault key: [wipe] both when done with them. */
 class PairingArtifacts(val welcome: ByteArray, val export: ByteArray) {
     fun wipe() {
         welcome.fill(0)
@@ -44,16 +47,36 @@ interface PairingSession : AutoCloseable {
     override fun close()
 }
 
-/** The core's session. It is never destroyed while another call is inside it. */
-class FfiPairingSession(
-    private val native: PairSession,
-    private val io: CoroutineDispatcher = Dispatchers.IO,
-) : PairingSession {
+/** A running pairing on the device that has the vault. [state] is cheap to poll. */
+interface SponsorSession : AutoCloseable {
+    fun state(): PairingState
+
+    /** The six words, while waiting. */
+    fun code(): String?
+
+    /** The current QR text, while waiting; it changes every minute. */
+    fun qr(): String?
+
+    /** The new device's record, from CONFIRM on. */
+    fun joinerRecord(): ByteArray?
+
+    /** Sends the vault; blocks until the other device took it, or throws. [cancel] ends it. */
+    suspend fun deliver(artifacts: PairingArtifacts)
+
+    /** Safe to call twice, from any thread, while another call is running. */
+    fun cancel()
+
+    /** Cancels and destroys the native session. */
+    override fun close()
+}
+
+/** The core's session, never destroyed while another call is inside it. */
+abstract class FfiSession(private val native: PairSession) : AutoCloseable {
     private val lock = Any()
     private var calls = 0
     private var closed = false
 
-    private fun <T> call(ifClosed: () -> T, body: (PairSession) -> T): T {
+    protected fun <T> call(ifClosed: () -> T, body: (PairSession) -> T): T {
         synchronized(lock) {
             if (closed) return ifClosed()
             calls++
@@ -70,7 +93,7 @@ class FfiPairingSession(
         if (destroy) native.destroy()
     }
 
-    override fun state(): PairingState = call({ PairingState(PairingPhase.FAILED, error = CANCELLED) }) {
+    open fun state(): PairingState = call({ PairingState(PairingPhase.FAILED, error = CANCELLED) }) {
         val s = it.status()
         val phase = when (s.phase) {
             PairPhase.WAITING -> PairingPhase.WAITING
@@ -81,6 +104,30 @@ class FfiPairingSession(
         PairingState(phase, s.sas, s.peer, s.error)
     }
 
+    open fun cancel() = call({}) { it.cancel() }
+
+    override fun close() {
+        synchronized(lock) {
+            if (closed) return
+            closed = true
+            calls++
+        }
+        try {
+            native.cancel()
+        } finally {
+            release()
+        }
+    }
+
+    protected companion object {
+        const val CANCELLED = "Pairing was cancelled."
+    }
+}
+
+class FfiPairingSession(
+    native: PairSession,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) : FfiSession(native), PairingSession {
     override suspend fun takeArtifacts(waitSeconds: Int): PairingArtifacts {
         val deadline = System.nanoTime() + waitSeconds * 1_000_000_000L
         while (true) {
@@ -106,24 +153,25 @@ class FfiPairingSession(
 
     override fun finish() = call({}) { it.finish() }
 
-    override fun cancel() = call({}) { it.cancel() }
-
-    override fun close() {
-        synchronized(lock) {
-            if (closed) return
-            closed = true
-            calls++
-        }
-        try {
-            native.cancel()
-        } finally {
-            release()
-        }
-    }
-
     private companion object {
         val SLICE_MS = 500uL
         const val TIMEOUT = "Pairing took too long."  // the core's words (pairing.rs)
-        const val CANCELLED = "Pairing was cancelled."
+    }
+}
+
+class FfiSponsorSession(
+    native: PairSession,
+    private val io: CoroutineDispatcher = Dispatchers.IO,
+) : FfiSession(native), SponsorSession {
+    override fun code(): String? = call({ null }) { it.code() }
+
+    override fun qr(): String? = call({ null }) { it.qr() }
+
+    override fun joinerRecord(): ByteArray? = call({ null }) { it.joinerRecord() }
+
+    override suspend fun deliver(artifacts: PairingArtifacts) = withContext(io) {
+        call({ throw KeyletException.InvalidInput(CANCELLED) }) {
+            it.deliver(SponsorBundle(artifacts.welcome, artifacts.export))
+        }
     }
 }

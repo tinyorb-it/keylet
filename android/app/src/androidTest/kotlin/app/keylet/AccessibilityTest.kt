@@ -17,6 +17,7 @@ import androidx.compose.ui.test.swipeUp
 import androidx.compose.ui.test.tryPerformAccessibilityChecks
 import androidx.compose.ui.text.TextLayoutResult
 import androidx.test.ext.junit.runners.AndroidJUnit4
+import app.keylet.platform.DebugSeed
 import com.google.android.apps.common.testing.accessibility.framework.AccessibilityCheckPreset
 import com.google.android.apps.common.testing.accessibility.framework.AccessibilityCheckResult.AccessibilityCheckResultType
 import com.google.android.apps.common.testing.accessibility.framework.AccessibilityViewCheckResult
@@ -260,6 +261,34 @@ open class AccessibilityTest : KeyletUiTest() {
         click(s(R.string.settings_change_password))
         waitForText(s(R.string.chpw_old), FAST_MS)
         checkpoint("change-password", s(R.string.chpw_old), s(R.string.chpw_submit), scrolling = true)
+    }
+
+    @Test
+    fun devices_listAddConfirmAndRemove() {
+        open(seedDemo = true)
+        waitForText("Acme Mail")
+        openDevices()
+        checkpoint("devices", s(R.string.devices_this), s(R.string.devices_add), scrolling = true)
+        TestJoiner().use { joiner ->
+            val words = openCode()
+            checkpoint("add-code", s(R.string.add_qr), s(R.string.add_waiting), scrolling = true)
+            scaled("07-add-code")
+            joiner.type(words)
+            waitForText(s(R.string.add_confirm_intro))
+            checkpoint("add-confirm", s(R.string.add_match), s(R.string.join_no_match), scrolling = true)
+            joiner.accept(DebugSeed.PASSWORD)
+            type(s(R.string.unlock_password_label), DebugSeed.PASSWORD)
+            click(s(R.string.add_match))
+            waitForText(s(R.string.add_done_title))
+            joiner.awaitJoined()
+            checkpoint("add-done", s(R.string.add_done_body), s(R.string.done), scrolling = true)
+            click(s(R.string.done))
+        }
+        waitForText(s(R.string.devices_remove), FAST_MS)
+        checkpoint("devices-two", s(R.string.devices_remove), s(R.string.devices_add), scrolling = true)
+        click(s(R.string.devices_remove))
+        waitForText(s(R.string.remove_why), FAST_MS)
+        checkpoint("remove-device", s(R.string.remove_why), s(R.string.remove_submit), scrolling = true)
     }
 
     private companion object {

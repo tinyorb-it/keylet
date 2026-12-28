@@ -16,6 +16,7 @@ import androidx.compose.ui.test.hasContentDescription
 import androidx.compose.ui.test.hasSetTextAction
 import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createEmptyComposeRule
+import androidx.compose.ui.test.onAllNodesWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
@@ -25,6 +26,7 @@ import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextReplacement
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.test.core.app.ActivityScenario
+import app.keylet.platform.DebugOptions
 import androidx.test.platform.app.InstrumentationRegistry
 import androidx.test.services.storage.TestStorage
 import androidx.compose.ui.test.printToString
@@ -75,6 +77,15 @@ abstract class KeyletUiTest {
             .putExtra("allowScreenshots", true)
             .putExtra("fontScale", fontScale)
         scenario = ActivityScenario.launch(intent)
+    }
+
+    /** The add-a-device screen as it comes back after process death: its saved state is there, the pairing is not. */
+    protected fun restoreWithoutPairing() {
+        scenario!!.onActivity {
+            val model = (it.application as KeyletApp).model(DebugOptions.from(it.intent, it.cacheDir))
+            model.sponsorModel!!.cancel()
+        }
+        scenario!!.recreate()
     }
 
     protected fun s(@StringRes id: Int, vararg args: Any): String = ctx.getString(id, *args)
@@ -195,6 +206,28 @@ abstract class KeyletUiTest {
             .firstNotNullOf { label.find(it.text) }.groupValues[1].toInt()
         field.performTextReplacement(kit.chunked(4)[n - 1])
     }
+
+    // endregion
+
+    // region Devices
+
+    /** From any tab of the unlocked app to Settings > Devices. */
+    protected fun openDevices() {
+        TestJoiner.allowLocalNetwork()
+        tab(s(R.string.tab_settings))
+        click(s(R.string.devices_title))
+        waitForText(s(R.string.devices_only_this), FAST_MS)
+    }
+
+    /** Opens "Add a device" and waits for the code; returns the six words as shown. */
+    protected fun openCode(): List<String> {
+        click(s(R.string.devices_add))
+        waitForText(s(R.string.add_waiting), FAST_MS)
+        return shownWords()
+    }
+
+    protected fun shownWords(): List<String> = rule.onAllNodesWithTag("add.word").fetchSemanticsNodes()
+        .map { node -> node.config[SemanticsProperties.Text].joinToString("") { it.text }.substringAfter(". ") }
 
     // endregion
 

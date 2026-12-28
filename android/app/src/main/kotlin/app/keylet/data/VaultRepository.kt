@@ -2,6 +2,7 @@ package app.keylet.data
 
 import android.content.Context
 import app.keylet.core.ffi.DeviceMetaRecord
+import app.keylet.core.ffi.DeviceStatusRecord
 import app.keylet.core.ffi.ItemSummary
 import app.keylet.core.ffi.KdfClass
 import app.keylet.core.ffi.LoginInput
@@ -17,11 +18,15 @@ import app.keylet.core.ffi.generateDeviceKeys
 import app.keylet.core.ffi.joinerRecordPq
 import app.keylet.core.ffi.newVaultId
 import app.keylet.core.ffi.pairStartJoinerAt
+import app.keylet.core.ffi.pairStartSponsor
 import app.keylet.core.ffi.vaultExists as coreVaultExists
 import app.keylet.core.ffi.welcomeCheckPassword
 import app.keylet.core.ffi.welcomeVaultId
 import app.keylet.pairing.FfiPairingSession
+import app.keylet.pairing.FfiSponsorSession
+import app.keylet.pairing.PairingArtifacts
 import app.keylet.pairing.PairingSession
+import app.keylet.pairing.SponsorSession
 import java.io.File
 import java.io.IOException
 import java.security.SecureRandom
@@ -270,6 +275,88 @@ class VaultRepository(
     }
 
     override suspend fun cancelJoin() = guarded { dropPending() }
+
+    override suspend fun startSponsorPairing(): SponsorSession {
+        var session: SponsorSession? = null
+        try {
+            guarded {
+                val v = needVault()
+                val keys = deviceKeys.load() ?: throw VaultException.Storage("no device keys")
+                try {
+                    session = FfiSponsorSession(pairStartSponsor(v, keys, "Android"), io)
+                } finally {
+                    keys.fill(0)
+                }
+            }
+        } catch (e: CancellationException) {
+            session?.close()  // nobody will get it, and it holds ports open
+            throw e
+        }
+        return session!!
+    }
+
+    /** Like [guarded], but the caller being cancelled doesn't stop it: what it did must be reported. */
+    private suspend fun <T> toTheEnd(body: () -> T): T = withContext(NonCancellable + io) { mutex.withLock { body() } }
+
+    override suspend fun admitDevice(
+        password: String,
+        joinerRecord: ByteArray,
+        mayAdmit: () -> Boolean,
+    ): Admission = toTheEnd {
+        val v = needVault()
+        val before = deviceIds(v)
+        if (!mayAdmit()) throw VaultException.PairingStopped()
+        val bundle = try {
+            v.sponsor(password, joinerRecord)
+        } catch (e: Exception) {
+            val added = runCatching { deviceIds(v) - before }.getOrNull()
+            // These are refused before anything is written, unless the list shows otherwise.
+            val refused = e is KeyletException.WrongPassword || e is KeyletException.TooManyAttempts ||
+                e is KeyletException.ReadOnly || e is KeyletException.Locked
+            if (refused && added.isNullOrEmpty()) throw e
+            throw VaultException.DeviceMaybeAdded(added.orEmpty())
+        }
+        val artifacts = PairingArtifacts(bundle.welcome, bundle.export)
+        val added = try {
+            deviceIds(v) - before
+        } catch (e: Exception) {
+            artifacts.wipe()
+            throw VaultException.DeviceMaybeAdded(emptySet())
+        }
+        if (added.isEmpty()) {  // it couldn't be marked as unfinished, so nothing is sent
+            artifacts.wipe()
+            throw VaultException.DeviceMaybeAdded(emptySet())
+        }
+        Admission(added, artifacts)
+    }
+
+    private fun deviceIds(v: KeyletVault): Set<String> =
+        (v.devices().map { it.id } + v.chainDevices().map { it.id }).mapTo(HashSet()) { it.toHexString() }
+
+    override suspend fun devices(): List<DeviceEntry> = guarded {
+        val v = needVault()
+        val old = v.devices()
+        val chain = v.chainDevices()  // empty until the vault is upgraded
+        if (chain.isEmpty()) {
+            old.map { deviceEntry(it.id, it.meta, it.thisDevice, it.status) }
+        } else {
+            val names = old.associate { it.id.toHexString() to it.meta }
+            chain.map { deviceEntry(it.id, it.meta ?: names[it.id.toHexString()], it.thisDevice, it.status) }
+        }
+    }
+
+    private fun deviceEntry(id: ByteArray, meta: DeviceMetaRecord?, thisDevice: Boolean, status: DeviceStatusRecord) =
+        DeviceEntry(
+            id.toHexString(), meta?.name, meta?.platform, meta?.model, thisDevice,
+            when (status) {
+                DeviceStatusRecord.ACTIVE -> DeviceState.ACTIVE
+                DeviceStatusRecord.REMOVED -> DeviceState.REMOVED
+                DeviceStatusRecord.LOST -> DeviceState.LOST
+            },
+        )
+
+    override suspend fun removeDevice(id: String, password: String, lost: Boolean) =
+        toTheEnd { needVault().removeDevice(password, id.hexToByteArray(), lost) }
 
     private fun openVault(): KeyletVault {
         recoverAtStart()

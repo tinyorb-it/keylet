@@ -123,6 +123,22 @@ class TalkBackSemanticsTest : KeyletUiTest() {
     }
 
     @Test
+    fun devicesAndTheCodeAreReadable() {
+        seeded()
+        openDevices()
+        assertHeading(s(R.string.devices_title))
+        assertHeading(s(R.string.devices_this))
+        val words = openCode()
+        assertHeading(s(R.string.add_code_title))
+        rule.onNodeWithContentDescription(s(R.string.add_qr)).assertExists()
+        // Each word is read with its number; none can be pressed, so nothing copies it.
+        words.forEachIndexed { i, word ->
+            rule.onNode(hasText(s(R.string.add_word, i + 1, word))).assertExists()
+            assertTrue(rule.onAllNodes(hasText(word, substring = true) and hasClickAction()).fetchSemanticsNodes().isEmpty())
+        }
+    }
+
+    @Test
     fun onboardingTitlesAreHeadings() {
         launch()
         waitForText(s(R.string.onboarding_get_started))

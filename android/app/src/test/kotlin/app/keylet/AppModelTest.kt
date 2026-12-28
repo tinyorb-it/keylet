@@ -4,16 +4,24 @@ import app.keylet.core.ffi.ItemKind
 import app.keylet.core.ffi.LoginInput
 import app.keylet.core.ffi.KeyletException
 import app.keylet.data.InMemoryPrefStore
+import app.keylet.data.DeviceState
 import app.keylet.data.KeyletSettings
 import app.keylet.data.VaultMessages
+import app.keylet.pairing.PairingPhase
+import app.keylet.pairing.PairingState
+import app.keylet.pairing.SponsorModel
+import app.keylet.pairing.SponsorStep
+import app.keylet.platform.AutoLock
 import app.keylet.policy.isLogin
 import app.keylet.platform.SecretClipboard
 import app.keylet.policy.InMemoryBackoffStore
 import app.keylet.policy.UnlockBackoff
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.runCurrent
@@ -335,4 +343,307 @@ class AppModelTest {
         assertEquals("https://sync.example.com", e.model.syncServer.value)
         assertEquals(SyncStatus.Off, e.model.syncStatus.value)
     }
+
+    // region Devices
+
+    private val pictures = listOf("cat", "dog", "owl", "fox")
+
+    /** Unlocked, on virtual time; work runs as soon as it is started, so the order of calls shows. */
+    private class Devices(val test: TestScope) {
+        val vault = FakeVault().apply { deviceList += device("laptop") }
+        val settings = KeyletSettings(InMemoryPrefStore())
+        val backoff = UnlockBackoff(InMemoryBackoffStore())
+        val scope = TestScope(UnconfinedTestDispatcher(test.testScheduler)).backgroundScope
+        val model = AppModel(
+            vault, settings, object : SecretClipboard { override fun copy(text: String, clearAfterSeconds: Int) {} },
+            backoff, test.backgroundScope, nowMs = { test.testScheduler.currentTime },
+            monotonicMs = { test.testScheduler.currentTime },
+        )
+        val sponsor get() = model.sponsorModel!!
+    }
+
+    private suspend fun TestScope.devices(): Devices = Devices(this).also {
+        it.model.start(); it.model.unlock("pw"); it.model.refreshDevices()
+    }
+
+    private fun TestScope.tick(ms: Long = SponsorModel.POLL_MS) { advanceTimeBy(ms); runCurrent() }
+
+    private fun TestScope.showCode(d: Devices): SponsorModel {
+        val sponsor = d.sponsor
+        sponsor.start(); tick()
+        assertTrue(sponsor.step.value is SponsorStep.Code)
+        return sponsor
+    }
+
+    private fun TestScope.showPictures(d: Devices): SponsorStep.Confirm {
+        val sponsor = showCode(d)
+        d.vault.sponsorSession.current = PairingState(PairingPhase.CONFIRM, pictures)
+        tick()
+        return sponsor.step.value as SponsorStep.Confirm
+    }
+
+    private fun Devices.state(id: String) = model.devices.value.single { it.id == id }.state
+
+    @Test fun removingADeviceMarksItAndForgetsIt() = runTest {
+        val d = devices()
+        d.vault.admittedIds = setOf("phone")
+        d.vault.sponsorSession.deliverSetsDone = false
+        val shown = showPictures(d)
+        d.sponsor.submit(shown, "pw"); runCurrent()
+        assertEquals(setOf("phone"), d.model.unfinishedDevices.value)
+        assertEquals(DeviceState.ACTIVE, d.state("phone"))
+
+        assertEquals(AppModel.Removal.Removed, d.model.removeDevice("phone", "pw", lost = true))
+        assertEquals(true, d.vault.removedLost)
+        assertEquals(DeviceState.LOST, d.state("phone"))
+        assertTrue(d.model.unfinishedDevices.value.isEmpty())
+        assertNull(d.model.errorMessage.value)
+        assertFalse(d.model.isWorking.value)
+    }
+
+    @Test fun aRemovalThatBrokeOffSaysSoUntilOneSucceeds() = runTest {
+        val d = devices()
+        d.vault.removeError = KeyletException.Io("disk full")
+        d.vault.removedBeforeError = true
+        assertEquals(AppModel.Removal.Unfinished, d.model.removeDevice("laptop", "pw", false))
+        assertEquals(DeviceState.REMOVED, d.state("laptop"))
+        assertEquals(setOf("laptop"), d.model.unfinishedRemovals.value)
+
+        // It was never saved: after a lock the device is back, still marked, and can be removed again.
+        d.vault.deviceList.replaceAll { it.copy(state = DeviceState.ACTIVE) }
+        d.vault.removeError = null
+        d.model.lock(); d.model.unlock("pw"); d.model.refreshDevices()
+        assertEquals(DeviceState.ACTIVE, d.state("laptop"))
+        assertEquals(setOf("laptop"), d.model.unfinishedRemovals.value)
+        assertEquals(AppModel.Removal.Removed, d.model.removeDevice("laptop", "pw", false))
+        assertTrue(d.model.unfinishedRemovals.value.isEmpty())
+    }
+
+    @Test fun aRemovalThatBreaksOffDuringALockIsSaidAfterTheUnlock() = runTest {
+        for (error in listOf(KeyletException.Io("disk full"), KeyletException.WrongPassword())) {
+            val d = devices()
+            val gate = CompletableDeferred<Unit>()
+            d.vault.removeGate = gate
+            d.vault.removeError = error
+            val removal = async { d.model.removeDevice("laptop", "pw", true) }
+            runCurrent()
+            d.model.lock(); runCurrent()
+            gate.complete(Unit)
+            assertEquals(AppModel.Removal.Failed, removal.await())
+            assertNull(d.model.errorMessage.value)  // nothing on the lock screen
+            // A refusal changed nothing, so there is nothing to say.
+            val expected = if (error is KeyletException.Io) setOf("laptop") else emptySet()
+            assertEquals(expected, d.model.unfinishedRemovals.value)
+            d.model.unlock("pw")
+            assertEquals(expected, d.model.unfinishedRemovals.value)
+        }
+    }
+
+    @Test fun aLockWhileLookingAtABrokenOffRemovalKeepsTheMark() = runTest {
+        val d = devices()
+        val gate = CompletableDeferred<Unit>()
+        d.vault.removeError = KeyletException.Io("disk full")
+        d.vault.removedBeforeError = true
+        d.vault.devicesGate = gate
+        val removal = async { d.model.removeDevice("laptop", "pw", true) }
+        runCurrent()
+        d.model.lock(); runCurrent()
+        gate.complete(Unit)
+        assertEquals(AppModel.Removal.Failed, removal.await())
+        assertNull(d.model.errorMessage.value)
+        assertEquals(setOf("laptop"), d.model.unfinishedRemovals.value)
+    }
+
+    @Test fun aBrokenOffRemovalIsMarkedWhenTheListCantBeRead() = runTest {
+        val d = devices()
+        d.vault.removeError = KeyletException.Io("disk full")
+        d.vault.removedBeforeError = true
+        d.vault.devicesError = KeyletException.Io("disk full")
+        assertEquals(AppModel.Removal.Unfinished, d.model.removeDevice("laptop", "pw", true))
+        assertEquals(setOf("laptop"), d.model.unfinishedRemovals.value)
+    }
+
+    @Test fun aRefusedRemovalIsNotMarkedWhenTheListCantBeRead() = runTest {
+        val d = devices()
+        d.vault.devicesError = KeyletException.Io("disk full")
+        assertEquals(AppModel.Removal.Failed, d.model.removeDevice("laptop", "bad", true))
+        assertEquals(emptySet<String>(), d.model.unfinishedRemovals.value)
+        assertEquals(VaultMessages.WRONG_PASSWORD, d.model.errorMessage.value)
+    }
+
+    @Test fun aRemovalThatFailedKeepsTheDeviceAndSaysWhy() = runTest {
+        val d = devices()
+        val error = KeyletException.Io("disk full")
+        d.vault.removeError = error
+        assertEquals(AppModel.Removal.Failed, d.model.removeDevice("laptop", "pw", false))
+        assertEquals(DeviceState.ACTIVE, d.state("laptop"))
+        assertEquals(VaultMessages.forError(error), d.model.errorMessage.value)
+        assertFalse(d.model.isWorking.value)
+    }
+
+    @Test fun aWrongPasswordOnRemovalCountsOnce() = runTest {
+        val d = devices()
+        assertEquals(AppModel.Removal.Failed, d.model.removeDevice("laptop", "bad", false))
+        assertEquals(1, d.backoff.failures)
+        assertEquals(VaultMessages.WRONG_PASSWORD, d.model.errorMessage.value)
+        assertEquals(AppModel.Removal.Failed, d.model.removeDevice("laptop", "", false))
+        assertEquals(1, d.vault.removeCalls)
+    }
+
+    @Test fun aWrongPasswordWhileAddingCountsOnce() = runTest {
+        val d = devices()
+        val shown = showPictures(d)
+        d.sponsor.submit(shown, "bad"); runCurrent()
+        assertEquals(1, d.backoff.failures)
+        tick(5_000)
+        assertEquals(1, d.backoff.failures)
+    }
+
+    @Test fun aCoreThrottleOnlyExtendsTheWait() = runTest {
+        val d = devices()
+        d.vault.throttleMs = 30_000
+        val now = testScheduler.currentTime
+        assertEquals(AppModel.Removal.Failed, d.model.removeDevice("laptop", "pw", false))
+        assertEquals(now + 30_000, d.model.lockedOutUntil.value)
+        assertEquals(0, d.backoff.failures)
+        tick(30_000)
+
+        // A longer wait that is already running is not cut down by a shorter one.
+        d.vault.removeGate = CompletableDeferred()
+        d.vault.throttleMs = 1_000
+        val pending = async { d.model.removeDevice("laptop", "pw", false) }
+        runCurrent()
+        d.backoff.recordThrottle(600_000, testScheduler.currentTime)
+        val long = d.backoff.lockedUntilMs
+        d.vault.removeGate!!.complete(Unit); runCurrent()
+        assertEquals(AppModel.Removal.Failed, pending.await())
+        assertEquals(long, d.model.lockedOutUntil.value)
+        assertEquals(0, d.backoff.failures)
+    }
+
+    @Test fun aLockoutBlocksARemovalBeforeTheCoreIsAsked() = runTest {
+        val d = devices()
+        repeat(5) { d.model.removeDevice("laptop", "bad", false) }
+        assertTrue(d.model.remainingLockoutMs() > 0)
+        assertEquals(AppModel.Removal.Failed, d.model.removeDevice("laptop", "pw", false))
+        assertEquals(5, d.vault.removeCalls)
+        assertEquals(DeviceState.ACTIVE, d.state("laptop"))
+    }
+
+    @Test fun afterALockARemovalLeavesNoTextOnTheLockScreen() = runTest {
+        val d = devices()
+        d.vault.removeGate = CompletableDeferred()
+        val pending = async { d.model.removeDevice("laptop", "bad", false) }
+        runCurrent()
+        d.model.lock()
+        assertTrue(d.model.devices.value.isEmpty())
+        d.vault.removeGate!!.complete(Unit); runCurrent()
+        assertEquals(AppModel.Removal.Failed, pending.await())
+        assertNull(d.model.errorMessage.value)
+        assertEquals(1, d.backoff.failures)
+        assertTrue(d.model.devices.value.isEmpty())
+    }
+
+    @Test fun aRemovalFinishesAlthoughTheScreenWentAway() = runTest {
+        val d = devices()
+        d.vault.removeGate = CompletableDeferred()
+        val screen = launch { d.model.removeDevice("laptop", "bad", false) }
+        runCurrent()
+        screen.cancel(); runCurrent()
+        d.vault.removeGate!!.complete(Unit); runCurrent()
+        assertEquals(1, d.backoff.failures)
+        assertFalse(d.model.isWorking.value)
+    }
+
+    @Test fun afterALockAWrongPasswordWhileAddingLeavesNoText() = runTest {
+        val d = devices()
+        val shown = showPictures(d)
+        d.vault.admitCheckGate = CompletableDeferred()
+        val sponsor = d.sponsor
+        sponsor.submit(shown, "bad"); runCurrent()
+        d.model.lock(); runCurrent()
+        d.vault.admitCheckGate!!.complete(Unit); runCurrent()
+        assertNull(d.model.errorMessage.value)
+        assertEquals(1, d.backoff.failures)
+        assertEquals(SponsorStep.Failed(SponsorModel.STOPPED_MESSAGE), sponsor.step.value)
+    }
+
+    @Test fun lockCancelsThePairingBeforeItLocksTheVault() = runTest {
+        // With an eager scope the vault's lock runs inside lock(), so the order is visible.
+        val vault = FakeVault()
+        val scope = TestScope(UnconfinedTestDispatcher(testScheduler)).backgroundScope
+        val model = AppModel(
+            vault, KeyletSettings(InMemoryPrefStore()),
+            object : SecretClipboard { override fun copy(text: String, clearAfterSeconds: Int) {} },
+            UnlockBackoff(InMemoryBackoffStore()), scope, monotonicMs = { testScheduler.currentTime },
+        )
+        model.start(); model.unlock("pw")
+        val sponsor = model.sponsorModel!!
+        sponsor.start(); tick()
+        vault.events.clear()
+        model.lock()
+        assertEquals(listOf("sessionCancel", "vaultLock"), vault.events)
+        assertEquals(SponsorStep.Failed(SponsorModel.LEFT_MESSAGE), sponsor.step.value)
+        assertNull(model.sponsorModel)
+    }
+
+    @Test fun leavingTheAppCancelsThePairingBeforeAnyLock() = runTest {
+        for (minutes in listOf(1, 15)) {
+            val d = devices()
+            d.settings.autoLockMinutes = minutes
+            val sponsor = showCode(d)
+            d.vault.events.clear()
+            AutoLock(d.model, d.settings, backgroundScope) { testScheduler.currentTime }.onBackground()
+            runCurrent()
+            assertEquals("sessionCancel", d.vault.events.first())
+            assertEquals(SponsorStep.Failed(SponsorModel.LEFT_MESSAGE), sponsor.step.value)
+            assertEquals(if (minutes == 1) AppModel.Phase.Locked else AppModel.Phase.Unlocked, d.model.phase.value)
+        }
+    }
+
+    @Test fun theIdleLockWaitsForTheCodeButNotForever() = runTest {
+        val d = devices()
+        d.settings.autoLockMinutes = 1
+        val sponsor = showCode(d)
+        tick(3 * 60_000L)
+        assertFalse(d.model.lockIfIdle())
+        tick(2 * 60_000L + 1_000)  // just past five minutes: the code has expired
+        assertEquals(SponsorStep.Failed(SponsorModel.EXPIRED_MESSAGE), sponsor.step.value)
+        assertTrue(d.model.lockIfIdle())
+        assertEquals(AppModel.Phase.Locked, d.model.phase.value)
+    }
+
+    @Test fun theIdleClockRunsNormallyOnceThePicturesShow() = runTest {
+        val d = devices()
+        d.settings.autoLockMinutes = 1
+        val sponsor = showCode(d)
+        tick(3 * 60_000L)
+        d.vault.sponsorSession.current = PairingState(PairingPhase.CONFIRM, pictures)
+        tick()
+        tick(59_000)
+        assertFalse(d.model.lockIfIdle())
+        tick(1_000)
+        assertTrue(d.model.lockIfIdle())
+        assertEquals(SponsorStep.Failed(SponsorModel.LEFT_MESSAGE), sponsor.step.value)
+    }
+
+    @Test fun unfinishedDevicesSurviveLockAndUnlock() = runTest {
+        val d = devices()
+        d.vault.sponsorSession.deliverSetsDone = false
+        val shown = showPictures(d)
+        d.sponsor.submit(shown, "pw"); runCurrent()
+        d.model.lock(); runCurrent()
+        assertEquals(setOf("new-device"), d.model.unfinishedDevices.value)
+        d.model.unlock("pw")
+        assertEquals(setOf("new-device"), d.model.unfinishedDevices.value)
+    }
+
+    @Test fun addingADeviceRefreshesTheList() = runTest {
+        val d = devices()
+        val shown = showPictures(d)
+        d.sponsor.submit(shown, "pw"); runCurrent()
+        assertEquals(DeviceState.ACTIVE, d.state("new-device"))
+    }
+
+    // endregion
 }

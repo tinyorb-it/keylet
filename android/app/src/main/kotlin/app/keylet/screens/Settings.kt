@@ -132,6 +132,7 @@ fun SettingsTab(
     onChangePassword: () -> Unit,
     onRecoveryKit: () -> Unit,
     onTrash: () -> Unit,
+    onDevices: () -> Unit,
 ) {
     val settings = model.settings
     val autoLock by settings.autoLockMinutesFlow.collectAsStateWithLifecycle()
@@ -168,6 +169,13 @@ fun SettingsTab(
         if (biometric != null) BiometricSection(model, biometric)
 
         AutofillSection()
+
+        Section(stringResource(R.string.devices_title)) {
+            BodyText(stringResource(R.string.settings_devices_body))
+            OutlinedButton(onClick = onDevices, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                Text(stringResource(R.string.devices_title))
+            }
+        }
 
         Section(stringResource(R.string.settings_kit_title)) {
             if (hasRecovery) BodyText(stringResource(R.string.settings_kit_have))

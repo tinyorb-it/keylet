@@ -48,6 +48,10 @@ private object Routes {
     const val CHANGE_PASSWORD = "settings/password"
     const val RECOVERY_KIT = "settings/kit"
     const val TRASH = "settings/trash"
+    const val DEVICES = "settings/devices"
+    const val ADD_DEVICE = "settings/devices/add"
+    const val REMOVE_DEVICE = "settings/devices/remove/{id}"
+    fun removeDevice(id: String) = "settings/devices/remove/$id"
     const val ITEM = "item/{id}"
     const val EDITOR = "editor?id={id}"
     fun item(id: String) = "item/$id"
@@ -97,12 +101,26 @@ fun MainNav(model: AppModel, strengthScore: (String) -> Int, biometric: Biometri
                     onChangePassword = { nav.navigate(Routes.CHANGE_PASSWORD) },
                     onRecoveryKit = { nav.navigate(Routes.RECOVERY_KIT) },
                     onTrash = { nav.navigate(Routes.TRASH) },
+                    onDevices = { nav.navigate(Routes.DEVICES) },
                 )
             }
         }
         composable(Routes.CHANGE_PASSWORD) { ChangePasswordScreen(model, strengthScore, onBack = { nav.popBackStack() }) }
         composable(Routes.RECOVERY_KIT) { KitRotationScreen(model, onBack = { nav.popBackStack() }) }
         composable(Routes.TRASH) { TrashScreen(model, onBack = { nav.popBackStack() }) }
+        composable(Routes.DEVICES) {
+            DevicesScreen(
+                model,
+                onBack = { nav.popBackStack() },
+                onAdd = { nav.navigate(Routes.ADD_DEVICE) },
+                onRemove = { nav.navigate(Routes.removeDevice(it)) },
+            )
+        }
+        composable(Routes.ADD_DEVICE) { AddDeviceScreen(model, onBack = { nav.popBackStack(Routes.DEVICES, inclusive = false) }) }
+        composable(Routes.REMOVE_DEVICE, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
+            val id = entry.arguments?.getString("id") ?: return@composable
+            RemoveDeviceScreen(model, id, onBack = { nav.popBackStack(Routes.DEVICES, inclusive = false) })
+        }
         composable(Routes.ITEM, arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
             val id = entry.arguments?.getString("id") ?: return@composable
             ItemDetailScreen(model, id, onBack = { nav.popBackStack() }, onEdit = { nav.navigate(Routes.edit(id)) })

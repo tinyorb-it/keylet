@@ -301,7 +301,7 @@ fun JoinVaultScreen(join: JoinModel, onClose: () -> Unit) {
 
 /** The heading of a step, which takes focus when the step appears. */
 @Composable
-private fun StepHeading(text: String) {
+internal fun StepHeading(text: String) {
     val focus = remember { FocusRequester() }
     Heading(text, modifier = Modifier.focusRequester(focus).focusable())
     LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
@@ -331,7 +331,7 @@ private fun Spinner() {
 
 /** The four pictures to compare, two by two and all the same size, each with its name. */
 @Composable
-private fun Pictures(pictures: List<String>) {
+internal fun Pictures(pictures: List<String>) {
     Column(verticalArrangement = Arrangement.spacedBy(KeyletTokens.SPACE_SM.dp)) {
         pictures.withIndex().chunked(2).forEach { pair ->
             Row(

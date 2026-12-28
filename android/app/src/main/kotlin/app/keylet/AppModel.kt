@@ -6,12 +6,17 @@ import app.keylet.core.ffi.LoginRecord
 import app.keylet.core.ffi.PasswordChangeReport
 import app.keylet.core.ffi.TotpCode
 import app.keylet.core.ffi.KeyletException
+import app.keylet.data.DeviceEntry
+import app.keylet.data.DeviceState
 import app.keylet.data.KeyletSettings
 import app.keylet.data.VaultException
 import app.keylet.data.VaultGateway
 import app.keylet.data.VaultMessages
 import app.keylet.pairing.JoinModel
 import app.keylet.pairing.JoinNetwork
+import app.keylet.pairing.PairingAdvert
+import app.keylet.pairing.PasswordGate
+import app.keylet.pairing.SponsorModel
 import app.keylet.platform.SecretClipboard
 import app.keylet.policy.ItemOrder
 import app.keylet.policy.RecentAuth
@@ -19,6 +24,7 @@ import app.keylet.policy.UnlockBackoff
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -40,6 +46,7 @@ class AppModel(
     private val nowMs: () -> Long = { System.currentTimeMillis() },
     private val monotonicMs: () -> Long,
     joinNetwork: JoinNetwork = JoinNetwork.None,
+    advert: PairingAdvert = PairingAdvert.None,
 ) {
     sealed interface Phase {
         data object Loading : Phase
@@ -55,6 +62,9 @@ class AppModel(
     }
 
     enum class SecretUnlock { Ok, Stale, Failed }
+
+    /** [Unfinished]: the device left the list, but saving that or renewing the vault key failed. */
+    enum class Removal { Removed, Unfinished, Failed }
 
     private val _phase = MutableStateFlow<Phase>(Phase.Loading)
     val phase: StateFlow<Phase> = _phase.asStateFlow()
@@ -103,6 +113,25 @@ class AppModel(
     private val join = JoinModel(scope, vault, joinNetwork, monotonicMs, ::joined)
     /** Joining another device's vault; only while there is no vault. */
     val joinModel: JoinModel? get() = if (_phase.value == Phase.NoVault) join else null
+
+    private val _devices = MutableStateFlow<List<DeviceEntry>>(emptyList())
+    /** The vault's devices, removed ones included. Cleared on lock. */
+    val devices: StateFlow<List<DeviceEntry>> = _devices.asStateFlow()
+
+    private val sponsor = SponsorModel(scope, vault, advert, monotonicMs, object : PasswordGate {
+        override fun remainingLockoutMs() = this@AppModel.remainingLockoutMs()
+        override fun right() = recordRightPassword()
+        override fun refused(e: Exception) = noteRefusal(e)
+        override fun devicesChanged() { scope.launch { refreshDevices() } }
+    })
+    /** Adding a device to this vault; only while it is open. */
+    val sponsorModel: SponsorModel? get() = if (_phase.value == Phase.Unlocked) sponsor else null
+    /** Devices that were added but never confirmed to have joined. */
+    val unfinishedDevices: StateFlow<Set<String>> get() = sponsor.unfinished
+
+    private val _unfinishedRemovals = MutableStateFlow<Set<String>>(emptySet())
+    /** Devices whose removal broke off, until one succeeds. Kept through a lock: nothing may be said while locked. */
+    val unfinishedRemovals: StateFlow<Set<String>> = _unfinishedRemovals.asStateFlow()
 
     private val recentAuth = RecentAuth(monotonicMs)
     private var lastActivityMs = monotonicMs()
@@ -319,10 +348,30 @@ class AppModel(
     /** The core's own password throttle: feeds the back-off so the countdown shows. Returns true if handled. */
     private fun noteThrottle(e: Throwable): Boolean {
         if (e !is KeyletException.TooManyAttempts) return false
-        backoff.recordThrottle(e.retryAfterMs.toLong(), nowMs())
-        _lockedOutUntil.value = backoff.lockedUntilMs
+        recordThrottle(e)
         _errorMessage.value = VaultMessages.forError(e)
         return true
+    }
+
+    private fun recordThrottle(e: KeyletException.TooManyAttempts) {
+        backoff.recordThrottle(e.retryAfterMs.toLong(), nowMs())
+        _lockedOutUntil.value = backoff.lockedUntilMs
+    }
+
+    private fun recordRightPassword() {
+        backoff.recordSuccess()
+        _lockedOutUntil.value = null
+    }
+
+    /** What a refused password or write means for the whole app, without an error text: the vault may be locked by now. */
+    private fun noteRefusal(e: Exception) {
+        when (e) {
+            is KeyletException.WrongPassword -> recordWrongPassword()
+            is KeyletException.TooManyAttempts -> recordThrottle(e)
+            is KeyletException.ReadOnly -> if (_phase.value == Phase.Unlocked) _canEdit.value = false
+            is KeyletException.Locked -> if (_phase.value == Phase.Unlocked) lock()
+            else -> {}
+        }
     }
 
     // endregion
@@ -432,6 +481,8 @@ class AppModel(
     /** Locks the vault and drops every decrypted value this model holds. Clipboard clearing is not touched. */
     fun lock() {
         join.interrupt()
+        sponsor.interrupt()  // before the vault's own lock, which waits for a device that is being added
+        _devices.value = emptyList()
         _items.value = emptyList()
         _trashed.value = emptyList()
         _lastCopy.value = null
@@ -446,15 +497,22 @@ class AppModel(
     }
 
     /** The whole app left the screen (ON_STOP), whatever the auto-lock setting: no pairing stays open behind it. */
-    fun onBackground() = join.interrupt()
+    fun onBackground() {
+        join.interrupt()
+        sponsor.interrupt()
+    }
 
     /** Call on user interaction; resets the idle timer. */
     fun noteActivity() { lastActivityMs = monotonicMs() }
 
-    /** Locks if idle for longer than the setting. Returns true if it locked. */
+    /**
+     * Locks if idle for longer than the setting. Returns true if it locked. A code waiting for the new device counts
+     * as activity, for at most [SponsorModel.LIMIT_MS].
+     */
     fun lockIfIdle(): Boolean {
         if (_phase.value != Phase.Unlocked) return false
-        if (monotonicMs() - lastActivityMs < settings.autoLockMinutes * 60_000L) return false
+        val active = maxOf(lastActivityMs, sponsor.lastWaitingMs)
+        if (monotonicMs() - active < settings.autoLockMinutes * 60_000L) return false
         lock()
         return true
     }
@@ -568,6 +626,80 @@ class AppModel(
             handle(e)
         }
     }
+
+    // endregion
+
+    // region Devices
+
+    suspend fun refreshDevices() { readDevices() }
+
+    /** False if the list couldn't be read, or belongs to a session that is over. */
+    private suspend fun readDevices(): Boolean {
+        if (_phase.value != Phase.Unlocked) return false
+        val session = _sessionId.value
+        try {
+            val all = vault.devices()
+            if (session != _sessionId.value) return false
+            _devices.value = all
+            return true
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            if (session == _sessionId.value) handle(e)
+            return false
+        }
+    }
+
+    /**
+     * Removes a device; needs the master password, with the same message and back-off as unlock. Finishes and is
+     * reported even if the screen goes away or the vault locks meanwhile.
+     */
+    suspend fun removeDevice(id: String, password: String, lost: Boolean): Removal =
+        scope.async { remove(id, password, lost) }.await()
+
+    private suspend fun remove(id: String, password: String, lost: Boolean): Removal {
+        if (_phase.value != Phase.Unlocked || _isWorking.value || password.isEmpty()) return Removal.Failed
+        _errorMessage.value = null
+        if (remainingLockoutMs() > 0) return Removal.Failed
+        _isWorking.value = true
+        val session = _sessionId.value
+        try {
+            vault.removeDevice(id, password, lost)
+            recordRightPassword()
+            sponsor.forget(id)
+            _unfinishedRemovals.value -= id
+            refreshDevices()
+            return Removal.Removed
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            noteRefusal(e)
+            // The core changes its list before it saves and renews the key, so the device can be off the list
+            // although neither happened. Unsaved, it is back after the next unlock.
+            val seen = session == _sessionId.value && readDevices()
+            if (session != _sessionId.value) {  // locked meanwhile, even during that refresh
+                if (!e.refusesRemoval()) _unfinishedRemovals.value += id  // said in Devices after the next unlock
+                return Removal.Failed
+            }
+            // A list that can't be read can't say the device is still there, so assume the worse.
+            val gone = _devices.value.any { it.id == id && it.state != DeviceState.ACTIVE }
+            if (gone || (!seen && !e.refusesRemoval())) {
+                _errorMessage.value = null
+                _unfinishedRemovals.value += id
+                return Removal.Unfinished
+            }
+            _errorMessage.value = VaultMessages.forError(e)
+            return Removal.Failed
+        } finally {
+            _isWorking.value = false
+        }
+    }
+
+    /** Answers the core gives before it changes anything. */
+    private fun Exception.refusesRemoval() =
+        this is KeyletException.WrongPassword || this is KeyletException.TooManyAttempts ||
+            this is KeyletException.ReadOnly || this is KeyletException.Locked ||
+            this is KeyletException.NotFound || this is KeyletException.InvalidInput
 
     // endregion
 

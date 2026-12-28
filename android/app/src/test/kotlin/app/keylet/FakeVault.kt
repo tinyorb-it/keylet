@@ -8,12 +8,16 @@ import app.keylet.core.ffi.PasswordChangeReport
 import app.keylet.core.ffi.RecoveryKitCheck
 import app.keylet.core.ffi.TotpCode
 import app.keylet.core.ffi.KeyletException
+import app.keylet.data.Admission
+import app.keylet.data.DeviceEntry
+import app.keylet.data.DeviceState
 import app.keylet.data.VaultException
 import app.keylet.data.VaultGateway
 import app.keylet.pairing.PairingArtifacts
 import app.keylet.pairing.PairingPhase
 import app.keylet.pairing.PairingSession
 import app.keylet.pairing.PairingState
+import app.keylet.pairing.SponsorSession
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.withContext
@@ -34,6 +38,43 @@ class FakePairingSession : PairingSession {
         artifacts.completeExceptionally(KeyletException.InvalidInput("Pairing was cancelled."))
     }
     override fun close() { closeCalls++; cancel() }
+}
+
+/** A sponsor pairing the test drives. */
+class FakeSponsorSession(private val events: MutableList<String> = mutableListOf()) : SponsorSession {
+    var current = PairingState(PairingPhase.WAITING)
+    var words: String? = "one two three four five six"
+    var qrText: String? = "KEYLET1:first"
+    var record: ByteArray? = byteArrayOf(4, 4, 4)
+    var deliverError: Exception? = null
+    /** When set, [deliver] waits on it; [cancel] fails it. */
+    var deliverGate: CompletableDeferred<Unit>? = null
+    /** Whether a delivery that returns leaves the session DONE. */
+    var deliverSetsDone = true
+    var cancelCalls = 0
+    var closeCalls = 0
+    var deliverCalls = 0
+    /** What [deliver] was given, as it was at that moment. */
+    var delivered: Pair<List<Byte>, List<Byte>>? = null
+
+    override fun state() = current
+    override fun code() = words
+    override fun qr() = qrText
+    override fun joinerRecord() = record
+    override suspend fun deliver(artifacts: PairingArtifacts) {
+        deliverCalls++
+        delivered = artifacts.welcome.toList() to artifacts.export.toList()
+        deliverGate?.await()
+        deliverError?.let { throw it }
+        if (deliverSetsDone) current = current.copy(phase = PairingPhase.DONE)
+    }
+    override fun cancel() {
+        cancelCalls++
+        events += "sessionCancel"
+        current = PairingState(PairingPhase.FAILED, error = "Pairing was cancelled.")
+        deliverGate?.completeExceptionally(KeyletException.InvalidInput("Pairing was cancelled."))
+    }
+    override fun close() { closeCalls++ }
 }
 
 /** In-memory vault for model tests; no native library. */
@@ -66,6 +107,86 @@ class FakeVault(var exists: Boolean = true, val password: String = "pw") : Vault
     var cancelJoinCalls = 0
     /** When set, the calls that check the master password wait on it. */
     var passwordGate: CompletableDeferred<Unit>? = null
+
+    /** Calls that matter for ordering, oldest first. */
+    val events = mutableListOf<String>()
+
+    var sponsorSession = FakeSponsorSession(events)
+    /** Thrown by [startSponsorPairing], one per call, before it succeeds. */
+    val sponsorStartErrors = ArrayDeque<Exception>()
+    var sponsorStartCalls = 0
+    /** When set, [startSponsorPairing] waits on it. */
+    var sponsorStartGate: CompletableDeferred<Unit>? = null
+
+    var admitCalls = 0
+    var saveCalls = 0
+    var admitRecord: ByteArray? = null
+    /** Waited on before mayAdmit is asked. */
+    var admitGate: CompletableDeferred<Unit>? = null
+    /** Waited on after mayAdmit, while the password is checked. */
+    var admitCheckGate: CompletableDeferred<Unit>? = null
+    /** Waited on after the device was saved. */
+    var admitSavedGate: CompletableDeferred<Unit>? = null
+    /** Thrown after mayAdmit, instead of saving. */
+    var admitError: Exception? = null
+    var admittedIds = setOf("new-device")
+    var artifacts = PairingArtifacts(byteArrayOf(5, 6, 7), byteArrayOf(8, 9))
+
+    val deviceList = mutableListOf(device("this-device", thisDevice = true))
+    var devicesError: Exception? = null
+    var devicesGate: CompletableDeferred<Unit>? = null
+    var removeCalls = 0
+    var removeGate: CompletableDeferred<Unit>? = null
+    var removeError: Exception? = null
+    /** With [removeError]: the device leaves the list before the error, as when the key renewal fails. */
+    var removedBeforeError = false
+    var removedLost: Boolean? = null
+
+    fun device(id: String, thisDevice: Boolean = false, state: DeviceState = DeviceState.ACTIVE) =
+        DeviceEntry(id, id, "Android", "Phone", thisDevice, state)
+
+    override suspend fun startSponsorPairing(): SponsorSession {
+        sponsorStartCalls++
+        sponsorStartGate?.await()
+        sponsorStartErrors.removeFirstOrNull()?.let { throw it }
+        return sponsorSession
+    }
+
+    override suspend fun admitDevice(password: String, joinerRecord: ByteArray, mayAdmit: () -> Boolean): Admission =
+        withContext(NonCancellable) {
+            admitCalls++
+            admitRecord = joinerRecord
+            admitGate?.await()
+            if (!mayAdmit()) throw VaultException.PairingStopped()
+            admitCheckGate?.await()
+            throttleMs?.let { throw KeyletException.TooManyAttempts(it.toULong()) }
+            if (password != this@FakeVault.password) throw KeyletException.WrongPassword()
+            admitError?.let { throw it }
+            saveCalls++
+            admittedIds.forEach { deviceList += device(it) }
+            admitSavedGate?.await()
+            Admission(admittedIds, artifacts)
+        }
+
+    override suspend fun devices(): List<DeviceEntry> {
+        devicesGate?.await()
+        devicesError?.let { throw it }
+        return deviceList.toList()
+    }
+
+    override suspend fun removeDevice(id: String, password: String, lost: Boolean) = withContext(NonCancellable) {
+        removeCalls++
+        removedLost = lost
+        removeGate?.await()
+        throttleMs?.let { throw KeyletException.TooManyAttempts(it.toULong()) }
+        if (password != this@FakeVault.password) throw KeyletException.WrongPassword()
+        val mark = {
+            val i = deviceList.indexOfFirst { it.id == id }
+            deviceList[i] = deviceList[i].copy(state = if (lost) DeviceState.LOST else DeviceState.REMOVED)
+        }
+        removeError?.let { if (removedBeforeError) mark(); throw it }
+        mark()
+    }
 
     override suspend fun startJoinerPairing(code: String, hosts: List<String>): PairingSession {
         pairingCode = code; pairingHosts = hosts
@@ -105,7 +226,7 @@ class FakeVault(var exists: Boolean = true, val password: String = "pw") : Vault
     }
     override suspend fun unlockSecret() = luk.copyOf()
     override suspend fun vaultId() = "0123456789abcdef0123456789abcdef"
-    override suspend fun lock() { lockCalls++; unlocked = false }
+    override suspend fun lock() { lockCalls++; events += "vaultLock"; unlocked = false }
     override suspend fun canEdit() = editable
     override suspend fun hasRecovery() = true
     override suspend fun items() = items.toList()

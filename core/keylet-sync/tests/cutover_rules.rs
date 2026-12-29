@@ -1421,3 +1421,219 @@ fn f6b_removal_is_offered_on_a_move_or_once_crossed() {
     );
     assert!(!c.removal_offered(&old, &p.chain_id));
 }
+
+// ---- Build note 1.6d: which earlier chains' names may be shown ---------------------------------
+
+/// `by` (signing as `key`) adds device `target`, holding `held`'s keys, under a sealed name.
+fn add_named(by: u8, key: u8, seq: u64, target: u8, held: u8, name: &[u8]) -> QRec {
+    let d = dev(held);
+    QRec {
+        key: dev(key).fp(),
+        ..rec(
+            by,
+            seq,
+            QBody::Add {
+                device_id: id(target),
+                dpk: d.keys.dpk(),
+                keys: d.qkeys(),
+                meta: name.to_vec(),
+            },
+        )
+    }
+}
+
+/// X: author `author`, invited 1–3. Y, the current chain after a reset: author 1, everyone.
+fn reset_chains(author: u8) -> (ChainInfo, ChainInfo) {
+    (
+        info(1, author, &[1, 2, 3], NOW, &[]),
+        info(2, 1, &[2, 3, 8], NOW + 1000, &[]),
+    )
+}
+
+/// Device 1 on Y, with X still opened, and the names it may show.
+fn names_shown(x: &ChainInfo, y: &ChainInfo, on_x: &[QRec], on_y: &[QRec]) -> Vec<(u8, Vec<u8>)> {
+    let mut c = opened(1, &[x, y]);
+    c.adopt(&y.chain_id);
+    names_in(&mut c, x, y, on_x, on_y)
+}
+
+fn names_in(
+    c: &mut Cutover,
+    x: &ChainInfo,
+    y: &ChainInfo,
+    on_x: &[QRec],
+    on_y: &[QRec],
+) -> Vec<(u8, Vec<u8>)> {
+    for (i, rs) in [(x, on_x), (y, on_y)] {
+        for r in rs {
+            assert!(c.insert(&i.chain_id, r.clone()));
+        }
+    }
+    c.name_adds(&old_view(&[1, 2, 3]))
+        .into_iter()
+        .map(|a| {
+            assert_eq!((a.chain, a.device_id), (x.chain_id, id(8)));
+            (a.sponsor[0], a.meta)
+        })
+        .collect()
+}
+
+#[test]
+fn n16d_a_members_add_on_an_earlier_chain_names_the_device() {
+    let (x, y) = reset_chains(1);
+    let on_x = [enrol(2, 1), add_named(2, 2, 2, 8, 8, b"C")];
+    let c = vec![(2, b"C".to_vec())];
+    assert_eq!(names_shown(&x, &y, &on_x, &[enrol(2, 1)]), c);
+    assert_eq!(
+        names_shown(&x, &y, &on_x, &[]),
+        c,
+        "not enrolled on Y yet: its Ed25519 key matches Y's invite list"
+    );
+    // Before the first crossing the old view says who is a member.
+    let mut fresh = opened(1, &[&x, &y]);
+    assert_eq!(names_in(&mut fresh, &x, &y, &on_x, &[]), c);
+}
+
+#[test]
+fn n16d_a_name_signed_with_someone_elses_key_for_a_member_is_ignored() {
+    // Device 2 was paired onto X, so X's invite list has no row for it. The removed admin 3
+    // backdates its own add of 2, holding a key it chose (9's), and names 8 "as 2".
+    let x = info(1, 1, &[3], NOW, &[]);
+    let y = info(2, 1, &[2, 8], NOW + 1000, &[]);
+    let forged = [
+        enrol(3, 1),
+        add_named(3, 3, 2, 2, 9, b"two"),
+        add_named(2, 9, 4, 8, 8, b"Evil"),
+        remove(1, 9, 3, 5, RemoveOrigin::Chain(x.chain_id)),
+    ];
+    let mut both = forged.to_vec();
+    both.push(add_named(1, 1, 3, 2, 2, b"two"));
+    let shown = |on_x: &[QRec], on_y: &[QRec]| {
+        let mut c = opened(1, &[&x, &y]);
+        c.adopt(&y.chain_id);
+        for r in on_x {
+            c.insert(&x.chain_id, r.clone());
+        }
+        for r in on_y {
+            c.insert(&y.chain_id, r.clone());
+        }
+        let evil = |r: &&QRec| r.author == id(2);
+        let forged = on_x.iter().find(evil).unwrap();
+        assert!(c.reg(&x.chain_id).counts(forged), "the forgery counts on X");
+        c.name_adds(&old_view(&[1, 2, 3]))
+            .into_iter()
+            .any(|a| a.device_id == id(8))
+    };
+    assert!(!shown(&both, &[]), "two keys for 2 on X");
+    assert!(!shown(&both, &[enrol(2, 1)]), "two keys for 2 on X");
+    assert!(!shown(&forged, &[enrol(2, 1)]), "not 2's key on Y");
+}
+
+#[test]
+fn n16d_a_device_that_never_enrolled_is_not_impersonated() {
+    // An ex-member writes X "by" 2 with keys it chose (9's). 2 hasn't enrolled on Y yet.
+    let y = info(2, 1, &[2, 3, 8], NOW + 1000, &[]);
+    let mut x = info(1, 2, &[1, 3], NOW, &[]);
+    x.invitees.insert(id(2), dev(9).row());
+    x.author_key = dev(9).fp();
+    let evil = [add_named(2, 9, 1, 8, 8, b"Evil")];
+    assert!(names_shown(&x, &y, &evil, &[]).is_empty());
+    assert!(names_shown(&x, &y, &evil, &[enrol(2, 1)]).is_empty());
+    // Before the first crossing the old view's key for 2 decides.
+    let mut fresh = opened(1, &[&x, &y]);
+    assert!(names_in(&mut fresh, &x, &y, &evil, &[]).is_empty());
+}
+
+#[test]
+fn n16d_an_add_that_doesnt_count_still_spoils_the_key_match() {
+    // 2 is paired onto X with its real Ed25519 key but 9's signing key. A second add, by a
+    // device that claims no key on X, brings 9's Ed25519 key, so 9 can sign as 2.
+    let x = info(1, 1, &[3], NOW, &[]);
+    let y = info(2, 1, &[2, 3, 8], NOW + 1000, &[]);
+    let add = |by, seq, dpk: u8| QRec {
+        body: QBody::Add {
+            device_id: id(2),
+            dpk: dev(dpk).keys.dpk(),
+            keys: dev(9).qkeys(),
+            meta: vec![],
+        },
+        ..rec(
+            by,
+            seq,
+            QBody::Enrol {
+                keys: dev(by).qkeys(),
+            },
+        )
+    };
+    let shown = |second: Option<QRec>| {
+        let mut c = opened(1, &[&x, &y]);
+        c.adopt(&y.chain_id);
+        for r in [add(1, 1, 2), add_named(2, 9, 2, 8, 8, b"Evil")]
+            .into_iter()
+            .chain(second)
+        {
+            assert!(c.insert(&x.chain_id, r));
+        }
+        c.name_adds(&old_view(&[1, 2, 3]))
+            .iter()
+            .any(|a| a.device_id == id(8))
+    };
+    // Alone, the key matches: only 2 itself could have signed that record.
+    assert!(shown(None));
+    assert!(!shown(Some(add(7, 1, 9))));
+}
+
+#[test]
+fn n16d_a_removed_sponsors_adds_name_nobody() {
+    // Whatever cutoff its removal carries, on X or relayed: an honest device may have copied
+    // that number from a removal the sponsor wrote itself (CU8).
+    let (x, y) = reset_chains(1);
+    for cutoff in [0, 2, u64::MAX] {
+        let on_x = [
+            enrol(3, 1),
+            add_named(3, 3, 2, 8, 8, b"Evil"),
+            remove(1, 9, 3, cutoff, RemoveOrigin::Chain(x.chain_id)),
+        ];
+        assert!(names_shown(&x, &y, &on_x, &[]).is_empty());
+        assert!(names_shown(&x, &y, &on_x, &[enrol(3, 1)]).is_empty());
+    }
+}
+
+#[test]
+fn n16d_a_sponsor_removed_after_the_reset_names_nobody() {
+    let (x, y) = reset_chains(1);
+    let on_x = vec![enrol(3, 1), add_named(3, 3, 2, 8, 8, b"C")];
+    let on_y = [remove(1, 1, 3, 0, RemoveOrigin::Chain(y.chain_id))];
+    assert!(names_shown(&x, &y, &on_x, &on_y).is_empty());
+    let mut relayed = on_x;
+    relayed.push(remove(1, 9, 3, 0, RemoveOrigin::Chain(y.chain_id)));
+    assert!(names_shown(&x, &y, &relayed, &on_y).is_empty());
+}
+
+#[test]
+fn n16d_phantoms_and_chains_that_are_out_name_nobody() {
+    // 9 is on X's list only.
+    let x = info(1, 3, &[1, 2, 9], NOW, &[]);
+    let y = info(2, 1, &[2, 3, 8], NOW + 1000, &[]);
+    let phantom = [enrol(9, 1), add_named(9, 9, 2, 8, 8, b"Evil")];
+    assert!(names_shown(&x, &y, &phantom, &[]).is_empty());
+    // X's author being removed changes nothing for 2, whose own key is on Y's invite list.
+    let on_x = [enrol(2, 1), add_named(2, 2, 2, 8, 8, b"C")];
+    let gone = remove(1, 1, 3, 0, RemoveOrigin::Chain(y.chain_id));
+    assert_eq!(
+        names_shown(&x, &y, &on_x, std::slice::from_ref(&gone)).len(),
+        1
+    );
+    assert_eq!(names_shown(&x, &y, &on_x, &[gone, enrol(2, 1)]).len(), 1);
+    // The owner refused X.
+    let mut c = opened(1, &[&y]);
+    c.adopt(&y.chain_id);
+    let mut parts = c.parts();
+    parts.refused.insert(x.chain_id);
+    let mut c = Cutover::restore(id(1), parts);
+    for i in [&x, &y] {
+        c.open(i.clone(), None, &Byte, NOW).unwrap();
+    }
+    assert_eq!(c.current(), Some(y.chain_id));
+    assert!(names_in(&mut c, &x, &y, &on_x, &[enrol(2, 1)]).is_empty());
+}

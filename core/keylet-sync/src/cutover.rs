@@ -108,6 +108,19 @@ pub struct SeenRemoval {
     pub cutoff: u64,
 }
 
+/// A `device_add` on an earlier chain whose sealed name may be shown (ADR 0013 build note 1.6d).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct NameAdd {
+    /// The chain it sits on (its genesis key opens `meta`).
+    pub chain: ChainId,
+    /// The added device.
+    pub device_id: DeviceId,
+    /// Who added it.
+    pub sponsor: DeviceId,
+    /// The sealed name.
+    pub meta: Vec<u8>,
+}
+
 /// One q-chain the device has opened.
 #[derive(Debug)]
 pub struct QChain {
@@ -315,6 +328,84 @@ pub struct CutoverParts {
     pub accepted: BTreeSet<ChainId>,
     /// F6: chains the owner refused to join.
     pub refused: BTreeSet<ChainId>,
+}
+
+/// The one signing key `d` claimed on a chain, if it claimed exactly one.
+fn one_key(reg: &QReg, d: &DeviceId) -> Option<KeyFp> {
+    let keys = reg.claimed.get(d)?;
+    match keys.len() {
+        1 => keys.first().copied(),
+        _ => None,
+    }
+}
+
+/// `d`'s Ed25519 key on a chain: its invitee row, else the key in the adds of it. Every add held
+/// counts here, claimed or not, because signatures are checked against all of them; if they
+/// differ there is no answer.
+fn dpk_on(ch: &QChain, d: &DeviceId) -> Option<[u8; 32]> {
+    if let Some(row) = ch.info.invitees.get(d) {
+        return Some(row.dpk);
+    }
+    let mut keys = ch.recs.values().filter_map(|r| match &r.body {
+        QBody::Add { device_id, dpk, .. } if device_id == d => Some(*dpk),
+        _ => None,
+    });
+    let first = keys.next()?;
+    keys.all(|k| k == first).then_some(first)
+}
+
+/// Who is in the vault now, for [`Cutover::name_adds`].
+struct Members<'a> {
+    cut: &'a Cutover,
+    /// The frozen old view, or the live one before the first crossing.
+    old: &'a OldView,
+    /// Removed on any opened chain.
+    gone: BTreeSet<DeviceId>,
+    current: Option<(ChainId, Arc<QReg>)>,
+}
+
+impl Members<'_> {
+    fn member(&self, d: &DeviceId) -> bool {
+        if self.gone.contains(d) {
+            return false;
+        }
+        let Some((c, reg)) = &self.current else {
+            return self.old.active.contains(d);
+        };
+        !reg.cut.contains_key(d)
+            && (reg.active.contains(d)
+                || self
+                    .cut
+                    .chain(c)
+                    .is_some_and(|ch| ch.info.author == *d || ch.info.invited(d)))
+    }
+
+    /// The Ed25519 key a member that claimed no key on the current chain must hold: its invitee
+    /// row there or, before the first crossing, its key in the old view.
+    fn reference_dpk(&self, d: &DeviceId) -> Option<[u8; 32]> {
+        match &self.current {
+            Some((c, _)) => Some(self.cut.chain(c)?.info.invitees.get(d)?.dpk),
+            None => Some(self.old.keys.get(d)?.dpk),
+        }
+    }
+
+    /// True if whoever signs as `d` on `ch` is that member: one signing key there, and the same
+    /// one as on the current chain. If it claimed none there yet, its Ed25519 key must match
+    /// instead. A chain's author never vouches for a key: anyone can write a genesis that names
+    /// a live device as its author.
+    fn proven_member(&self, ch: &QChain, reg: &QReg, d: &DeviceId) -> bool {
+        let Some(key) = one_key(reg, d) else {
+            return false;
+        };
+        self.member(d)
+            && match &self.current {
+                Some((_, r)) if r.claimed.contains_key(d) => one_key(r, d) == Some(key),
+                _ => {
+                    let dpk = dpk_on(ch, d);
+                    dpk.is_some() && dpk == self.reference_dpk(d)
+                }
+            }
+    }
 }
 
 impl Cutover {
@@ -621,6 +712,55 @@ impl Cutover {
         let mut gone: BTreeSet<DeviceId> = self.removals().into_iter().map(|s| s.target).collect();
         gone.extend(self.old_removed(old));
         gone
+    }
+
+    /// ADR 0013 build note 1.6d: the adds on chains other than the current one whose names may
+    /// be shown, oldest first (hlc, author, seq). Display only: nothing here makes a device a
+    /// member. An add is eligible if its chain wasn't refused, it counts there, and its sponsor
+    /// is a member proven on that chain. A removed sponsor's adds name nobody: the cutoff on its
+    /// removal can be one it chose itself (CU8 copies it back).
+    pub fn name_adds(&self, old: &OldView) -> Vec<NameAdd> {
+        let who = Members {
+            cut: self,
+            old: self.view(old),
+            gone: self.removed_anywhere(),
+            current: self.current().map(|c| (c, self.reg(&c))),
+        };
+        let mut out: Vec<((Hlc, DeviceId, u64), NameAdd)> = Vec::new();
+        for (x, ch) in &self.chains {
+            if self.current() == Some(*x) || self.refused.contains(x) {
+                continue;
+            }
+            let reg = ch.reg();
+            let mut sponsors: BTreeMap<DeviceId, bool> = BTreeMap::new();
+            for r in ch.recs.values() {
+                let QBody::Add {
+                    device_id, meta, ..
+                } = &r.body
+                else {
+                    continue;
+                };
+                if !reg.counts(r) || ch.info.invited(device_id) {
+                    continue;
+                }
+                let ok = *sponsors
+                    .entry(r.author)
+                    .or_insert_with(|| who.proven_member(ch, &reg, &r.author));
+                if ok {
+                    out.push((
+                        (r.hlc, r.author, r.seq),
+                        NameAdd {
+                            chain: *x,
+                            device_id: *device_id,
+                            sponsor: r.author,
+                            meta: meta.clone(),
+                        },
+                    ));
+                }
+            }
+        }
+        out.sort_by_key(|(k, _)| *k);
+        out.into_iter().map(|(_, a)| a).collect()
     }
 
     /// O2 (ADR 0013 3g): the opened chains whose invite lists count in full, those whose author

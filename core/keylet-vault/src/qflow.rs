@@ -436,6 +436,34 @@ fn seal_q_meta(
     )?)
 }
 
+/// What this device knows about another one's name (ADR 0013 build note 1.6d).
+#[derive(Debug, Default)]
+struct KnownName {
+    meta: Option<DeviceMeta>,
+    sponsor: Option<DeviceId>,
+}
+
+/// One device's adds on earlier chains, oldest first, as sponsor and readable name. Names that
+/// differ prove nothing, so none is shown; with no readable name, the sponsor is kept only if
+/// every add agrees on it.
+fn agreed_name(adds: &[(DeviceId, Option<DeviceMeta>)]) -> KnownName {
+    let mut readable = adds.iter().filter_map(|(s, m)| Some((s, m.as_ref()?)));
+    let Some((sponsor, meta)) = readable.next() else {
+        let first = adds.first().map(|(s, _)| *s);
+        return KnownName {
+            meta: None,
+            sponsor: first.filter(|f| adds.iter().all(|(s, _)| s == f)),
+        };
+    };
+    if readable.any(|(_, m)| m != meta) {
+        return KnownName::default();
+    }
+    KnownName {
+        meta: Some(meta.clone()),
+        sponsor: Some(*sponsor),
+    }
+}
+
 fn open_q_meta(
     b: &[u8],
     vkq: &VaultKey,
@@ -871,39 +899,61 @@ impl UnlockedVault {
         Ok(out)
     }
 
+    /// Device names, and who added each device, from what this device already stores (ADR 0013
+    /// build note 1.6d): the old registry, then the current chain's own counting adds, then the
+    /// eligible adds of earlier chains ([`Cutover::name_adds`]). Earlier chains that disagree
+    /// about a device give it neither a name nor a sponsor.
+    fn q_device_names(&self, q: &QSync) -> BTreeMap<DeviceId, KnownName> {
+        let open = |chain: &ChainId, sealed: &[u8], id: &DeviceId| {
+            open_q_meta(sealed, &q.genesis_key(chain)?, &self.meta.vault_id, id)
+        };
+        let mut out: BTreeMap<DeviceId, KnownName> = BTreeMap::new();
+        if let Some(c) = q.cutover().current() {
+            for a in q.added_devices(&c) {
+                out.insert(
+                    a.device_id,
+                    KnownName {
+                        meta: open(&c, &a.meta, &a.device_id),
+                        sponsor: Some(a.sponsor),
+                    },
+                );
+            }
+        }
+        for d in self.devices() {
+            if d.meta.is_some() {
+                out.entry(d.id).or_default().meta = d.meta;
+            }
+        }
+        // Per device: every earlier add's sponsor and name.
+        let mut earlier: BTreeMap<DeviceId, Vec<(DeviceId, Option<DeviceMeta>)>> = BTreeMap::new();
+        for a in q.cutover().name_adds(&self.engine.old_view()) {
+            let meta = open(&a.chain, &a.meta, &a.device_id);
+            earlier
+                .entry(a.device_id)
+                .or_default()
+                .push((a.sponsor, meta));
+        }
+        for (id, adds) in earlier {
+            let found = agreed_name(&adds);
+            let e = out.entry(id).or_default();
+            if e.meta.is_none() {
+                e.meta = found.meta;
+            }
+            e.sponsor = e.sponsor.or(found.sponsor);
+        }
+        out
+    }
+
     /// ADR 0013 F6: the "Unknown device in this upgrade" question, with names where known.
     fn unknown_invitees_question(&self, q: &QSync) -> Option<UnknownInviteesQuestion> {
         let (c, ids) = q.unknown_invitees_question(&self.engine)?;
         let author = q.cutover().chain(&c)?.info.author;
-        let old_names: BTreeMap<DeviceId, DeviceMeta> = self
-            .devices()
-            .into_iter()
-            .filter_map(|d| d.meta.map(|m| (d.id, m)))
-            .collect();
-        // Every counting q `device_add` this device can read, on any chain it opened.
-        let mut added: BTreeMap<DeviceId, (DeviceId, Option<DeviceMeta>)> = BTreeMap::new();
-        for oc in q.cutover().opened() {
-            let vkq = q.genesis_key(oc);
-            for a in q.added_devices(oc) {
-                let meta = vkq
-                    .as_ref()
-                    .and_then(|k| open_q_meta(&a.meta, k, &self.meta.vault_id, &a.device_id));
-                let e = added.entry(a.device_id).or_insert((a.sponsor, None));
-                if e.1.is_none() {
-                    e.1 = meta;
-                }
-            }
-        }
-        let name = |id: &DeviceId| {
-            old_names
-                .get(id)
-                .cloned()
-                .or_else(|| added.get(id).and_then(|(_, m)| m.clone()))
-        };
+        let names = self.q_device_names(q);
+        let name = |id: &DeviceId| names.get(id).and_then(|n| n.meta.clone());
         let devices = ids
             .into_iter()
             .map(|id| {
-                let added_by = added.get(&id).map_or(author, |(s, _)| *s);
+                let added_by = names.get(&id).and_then(|n| n.sponsor).unwrap_or(author);
                 UnknownInvitee {
                     id,
                     meta: name(&id),
@@ -1915,17 +1965,12 @@ impl UnlockedVault {
             return Vec::new();
         };
         let reg = q.cutover().reg(&c);
-        let vkq = q.genesis_key(&c);
         let added: BTreeMap<DeviceId, AddedDevice> = q
             .added_devices(&c)
             .into_iter()
             .map(|a| (a.device_id, a))
             .collect();
-        let old_names: BTreeMap<DeviceId, DeviceMeta> = self
-            .devices()
-            .into_iter()
-            .filter_map(|d| d.meta.map(|m| (d.id, m)))
-            .collect();
+        let mut names = self.q_device_names(q);
         let mut ids: BTreeSet<DeviceId> = reg.known.clone();
         ids.insert(ch.info.author);
         if let Some(f) = q.cutover().frozen_view() {
@@ -1947,10 +1992,7 @@ impl UnlockedVault {
                 } else {
                     DeviceStatus::Active
                 };
-                let meta = old_names.get(&id).cloned().or_else(|| {
-                    let a = added.get(&id)?;
-                    open_q_meta(&a.meta, vkq.as_ref()?, &self.meta.vault_id, &id)
-                });
+                let meta = names.remove(&id).and_then(|n| n.meta);
                 let wipe = match q.wipe_status(&id) {
                     WipeStatus::None => self.engine.wipe_status(&id),
                     w => w,
@@ -2092,5 +2134,40 @@ impl Vault {
         v.q_refresh_items();
         v.rebuild_view();
         Ok(v)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn earlier_names_that_differ_show_no_name() {
+        let named = |n: &str| {
+            Some(DeviceMeta {
+                name: n.into(),
+                ..Default::default()
+            })
+        };
+        let of = |adds: &[(DeviceId, Option<DeviceMeta>)]| {
+            let k = agreed_name(adds);
+            (k.meta.map(|m| m.name), k.sponsor.map(|s| s[0]))
+        };
+        let (a, b) = ([1; 16], [2; 16]);
+        let phone = || Some("Phone".to_string());
+        assert_eq!(of(&[]), (None, None));
+        assert_eq!(of(&[(a, named("Phone"))]), (phone(), Some(1)));
+        assert_eq!(
+            of(&[(b, None), (a, named("Phone")), (b, named("Phone"))]),
+            (phone(), Some(1)),
+            "the oldest readable add"
+        );
+        assert_eq!(
+            of(&[(a, named("Phone")), (a, named("Mac"))]),
+            (None, None),
+            "even from one sponsor"
+        );
+        assert_eq!(of(&[(a, None), (a, None)]), (None, Some(1)));
+        assert_eq!(of(&[(a, None), (b, None)]), (None, None));
     }
 }

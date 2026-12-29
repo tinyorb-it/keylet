@@ -536,3 +536,145 @@ fn an_unupgraded_vault_is_unchanged() {
     };
     assert_eq!(l.title, "x");
 }
+
+// ---- ADR 0013 build note 1.6d: device names after "Reset vault keys" ------------------------
+
+/// `by` pairs device `n` (named `name`) onto its chain.
+fn pair_chain(by: &mut Dev, dir: &Path, n: u8, name: &str) -> Dev {
+    let meta = DeviceMeta {
+        name: name.into(),
+        platform: "iOS".into(),
+        model: String::new(),
+    };
+    let rec = device_record_q(
+        &keys(n),
+        [n; 16],
+        KdfParams::INSECURE_TEST,
+        Some(&meta),
+        &qdev(n),
+    )
+    .unwrap();
+    let sp = by.v.sponsor_q(PW, &rec).unwrap();
+    let w = Welcome::decode(&sp.welcome).unwrap();
+    let path = dir.join(format!("{n}.db"));
+    let v = Vault::join_chain(
+        &path,
+        &w,
+        PW,
+        KdfParams::INSECURE_TEST,
+        keys(n),
+        qdev(n),
+        &sp.export,
+    )
+    .unwrap();
+    Dev { n, path, v }
+}
+
+/// The name `on` shows for the active device `id`.
+fn name_on(on: &Dev, id: [u8; 16]) -> Option<String> {
+    let d = on.v.chain_devices().into_iter().find(|d| d.id == id);
+    let d = d.expect("listed");
+    assert_eq!(d.status, DeviceStatus::Active);
+    d.meta.map(|m| m.name)
+}
+
+fn reset(a: &mut Dev) {
+    let pre = a.v.reset_preview();
+    assert_eq!(pre.blocked, None, "{pre:?}");
+    a.v.reset_vault_keys(PW, &pre.invitees).unwrap();
+}
+
+/// A and B, upgraded and in sync on one chain.
+fn upgraded_pair(dir: &Path, s: &mut Server) -> (Dev, Dev) {
+    let mut a = create(dir);
+    let mut b = pair_old(&mut a, dir, 2);
+    rounds(&mut [&mut a, &mut b], s, 2);
+    a.v.upgrade_start(PW, &[b.id()]).unwrap();
+    rounds(&mut [&mut a, &mut b], s, 2);
+    b.relock();
+    rounds(&mut [&mut a, &mut b], s, 2);
+    (a, b)
+}
+
+#[test]
+fn device_names_survive_key_resets() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::default();
+    let (mut a, mut b) = upgraded_pair(dir.path(), &mut s);
+    let mut c = pair_chain(&mut a, dir.path(), 3, "Phone C");
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 3);
+    let id = c.id();
+    // Two resets in a row: the add is then two chains back. A and B move; Phone C stays on the
+    // first chain (known fault, roadmap 1.6e), so what it shows there proves nothing about resets.
+    for n in 1..=2 {
+        reset(&mut a);
+        assert_eq!(name_on(&a, id).as_deref(), Some("Phone C"), "reset {n}");
+        rounds(&mut [&mut a, &mut b, &mut c], &mut s, 2);
+        b.relock();
+        c.relock();
+        rounds(&mut [&mut a, &mut b, &mut c], &mut s, 3);
+        for d in [&mut a, &mut b] {
+            assert_eq!(name_on(d, id).as_deref(), Some("Phone C"), "reset {n}");
+            d.quick();
+            assert_eq!(name_on(d, id).as_deref(), Some("Phone C"), "quick {n}");
+            d.relock();
+            assert_eq!(name_on(d, id).as_deref(), Some("Phone C"), "password {n}");
+        }
+    }
+}
+
+/// Known fault, roadmap 1.6e: a reset posts its genesis and invites on the old mailbox only, which
+/// a device paired onto a chain neither reads nor writes. It must follow a reset like any other.
+fn a_reset_reaches_everyone(by_chain_paired: bool) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::default();
+    let (mut a, mut b) = upgraded_pair(dir.path(), &mut s);
+    let mut c = pair_chain(&mut a, dir.path(), 3, "Phone C");
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 3);
+    reset(if by_chain_paired { &mut c } else { &mut a });
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 2);
+    for d in [&mut a, &mut b, &mut c] {
+        d.relock();
+    }
+    let by = if by_chain_paired { &mut c } else { &mut a };
+    by.v.add(Login::new("after reset", "me", "pw")).unwrap();
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 3);
+    let got = [&a, &b, &c].map(|d| (d.v.cutover_status(now()).chain_id, d.titles()));
+    assert!(got.iter().all(|g| *g == got[0]), "{got:?}");
+    assert_eq!(got[0].1, vec!["after reset"]);
+}
+
+#[test]
+#[ignore = "known fault, roadmap 1.6e: a device paired after the upgrade gets no reset invite"]
+fn a_device_paired_onto_a_chain_follows_a_reset() {
+    a_reset_reaches_everyone(false);
+}
+
+#[test]
+#[ignore = "known fault, roadmap 1.6e: a reset by a device paired after the upgrade reaches nobody"]
+fn a_reset_by_a_device_paired_onto_a_chain_reaches_the_others() {
+    a_reset_reaches_everyone(true);
+}
+
+#[test]
+fn a_removed_sponsors_device_stays_listed_without_a_name_after_a_reset() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::default();
+    let (mut a, mut b) = upgraded_pair(dir.path(), &mut s);
+    let mut c = pair_chain(&mut b, dir.path(), 3, "Phone C");
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 3);
+    let id = c.id();
+    a.v.remove_device(PW, b.id(), false).unwrap();
+    rounds(&mut [&mut a, &mut c], &mut s, 2);
+    assert_eq!(name_on(&a, id).as_deref(), Some("Phone C"));
+    reset(&mut a);
+    rounds(&mut [&mut a, &mut c], &mut s, 2);
+    c.relock();
+    a.relock();
+    rounds(&mut [&mut a, &mut c], &mut s, 3);
+    // Known gap (ADR 0013, build note 1.6d): only the removed sponsor's record carries the name.
+    // Phone C itself is not checked: it never reaches the new chain (roadmap 1.6e).
+    assert_eq!(name_on(&a, id), None);
+    a.relock();
+    assert_eq!(name_on(&a, id), None);
+}

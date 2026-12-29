@@ -178,6 +178,28 @@ private func tempDir() -> URL {
         #expect(try await b.protectionStatus().hasDeviceKeys)
     }
 
+    /// ADR 0013 build note 1.6d: "Reset vault keys" makes a new list without names; the device
+    /// list still shows the name the earlier list held.
+    @Test func aDeviceKeepsItsNameAfterAKeyReset() async throws {
+        let dir = tempDir()
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let a = try VaultService(pqKeys: .memory(), url: dir.appending(path: "v.keyletdb"), kdfClass: .constrained)
+        _ = try await a.create(password: "pw-one")
+        try await a.startProtection(reset: false, password: "pw-one", confirmed: [])
+        let req = try VaultService.makeJoinRequest(
+            pqKeys: .memory(), kdfClass: .constrained, meta: DeviceMeta(name: "iPad", platform: "iPadOS", model: "iPad"))
+        _ = try await a.sponsor(password: "pw-one", joinerRecord: req.record)
+        let iPad = try #require(try await a.chainDevices().first { $0.name == "iPad" })
+
+        let preview = try await a.protectionPreview(reset: true)
+        #expect(preview.blocked == nil)
+        try await a.startProtection(reset: true, password: "pw-one", confirmed: preview.invitees)
+
+        let after = try #require(try await a.chainDevices().first { $0.id == iPad.id })
+        #expect(!after.joined) // invited to the new list, so this is not the old one
+        #expect(after.name == "iPad")
+    }
+
     /// ADR 0013 build note 3e-4: the seeds move under the vault id before the join, replacing
     /// leftovers of an earlier membership, so the joined vault signs with the keys its record named.
     @Test func aJoinerMovesItsSeedsBeforeJoiningAndReplacesLeftovers() async throws {

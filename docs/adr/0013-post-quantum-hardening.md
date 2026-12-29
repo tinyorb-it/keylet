@@ -2114,3 +2114,42 @@ Independent review of Phase 5 (merge `e989af3`: session v2, X25519 + ML-KEM-768)
 **frodo-kem 0.2.0, 2026-12-19.** Upstream answered RustCrypto/KEMs#471. Items 1 and 3 (unwiped `fin_k`, no `Drop` on the secret types) are fixed in `frodo-kem 0.2.0`, which also drops the `Debug` that printed secrets and the panic on a wrong salt length. Item 4 is gone: 0.2.0 `decapsulate` no longer returns `mu'`. Item 2 (wiping SHAKE state) is in an open contributor PR (#494: `zeroize` optional and forwarded to `shake`), which we did not duplicate. `keylet-crypto` now pins `frodo-kem =0.2.0`. API changes: the runtime API moved to `frodo_kem::dynamic`, and key generation returns `(secret, public)`, the reverse of 0.1.0. Checked: the 100 reference KATs (`tests/frodo_kat.rs`) and the Recovery Kit vector still pass, so keys from existing Recovery Keys are unchanged. The core tests (1,054) and the desktop Rust tests (141) pass, and clippy is clean. Our wrapper still wipes the secret key and the shared secret itself.
 
 **S3 fixed, 2026-12-19.** `open` now re-checks the pairing under the state lock before it installs the session. `remove_paired` writes the list before it takes that lock, so a removal is either seen by `open` (it answers `unpaired` and closes) or finds the installed connection and closes it. The regression test `removing_a_browser_mid_open_never_installs_the_session` runs `remove_paired` inside `open` through a test-only hook. It fails without the fix.
+
+## Build note 1.6d (device names after "Reset vault keys", 2026-12-30)
+
+**Problem.** A device paired onto a chain has its name only in that chain's `device_add` (build note 3e-1, deviation 2). After a reset it is an *invitee* of the new chain, and a genesis lists ids and keys, not names. `chain_devices` read names from the old registry and the current chain only, so the device stayed active without a name.
+
+**Decision: look the name up on the earlier chains.** Nothing is written, sent or re-sealed, and no format changes. This device already stores every chain it opened with its records, and holds each chain's VKq after a password unlock and after a quick unlock. One lookup serves both the Devices list and the "Unknown device in this upgrade" question. In order:
+1. The old registry's name, if there is one (as before).
+2. The name in the current chain's own counting `device_add` (as before).
+3. Otherwise the `device_add`s on the other opened chains that are *eligible* (below). The AAD binds the vault and the device id, so a name can't be moved to another device. If the readable names differ, **no name** is shown: an HLC can be backdated, so no order between them can be trusted.
+
+**Which adds are eligible.** A *member* is, on the current chain, its author, an invitee or an active device, and not cut there; before the first crossing, an active device in this device's old view. A device removed on any opened chain is never a member. An add on chain X counts for a name only if:
+- X was not refused by the owner (F6), and the add counts on X (strict rule, so within its author's cutoff); and
+- X did not itself invite the device: an add of a device X invites is never needed there, so it names nobody; and
+- its sponsor is a member that is *proven on X*.
+
+**Proven on X.** Member M claimed exactly one signing key on X, and:
+- if M claimed any key on the current chain, it claimed exactly one there, and it is the same key (a device's ML-DSA key is the same on every chain);
+- otherwise M's Ed25519 key (DPK) on X equals its reference DPK: the current chain's invitee row or, before the first crossing, the old view's key for M. M's DPK on X is its invitee row if X invites it. Otherwise it is the DPK in the `device_add` records of M held on X, *counting or not*: there must be at least one, and all must be the same.
+
+If either side is missing, M is not proven. X's author never vouches for another device's key.
+
+**Why these tests (security review, three rounds, and the independent check after the build).**
+- *One key.* A removed admin can backdate an add of a member's id under its own key and write records "by" that member.
+- *X's author doesn't vouch.* An earlier version trusted X's author for a member that hadn't enrolled on the current chain yet. But a genesis is signed only with keys it carries itself, so an ex-member with the password can write one "authored by" that member. The check reproduced a false name this way.
+- *Adds that don't count are compared too.* Record signatures are checked against the keys in every held add, so an add that doesn't count can still bring a key that signs as M.
+- *A removed sponsor's adds name nobody.* The usual order is "remove a device, then reset the keys", so an earlier version accepted adds within the cutoff of the removal on X. That cutoff can't be trusted: a sponsor can, before it is removed, write its own removal with a huge cutoff on another chain and name X as the origin. An honest device then copies that cutoff onto X under its own name (CU8). It would be safe only if CU8 always wrote cutoff 0 back to the origin chain. That changes a sync rule, so it is a question for the owner (roadmap, "Waiting for the owner").
+
+**Why not simply "it counts on X".** A removed device keeps the earlier chain's VKq and may hold its admin key (O6). If an earlier chain has no cutoff for it, it could still write a backdated add there that gives a live device a false name.
+
+**What it doesn't change.** Names are display only: status, keys, membership, removal and the admin-key warning (O8) use the same data as before. `ChainDevice.added_by` still means "added on the current chain". The question's `added_by` comes from the same eligible adds; without one it is the chain's author, as before.
+
+**Residuals.**
+- **If the device that added it has been removed, before or after the reset, the name is not shown.** The device stays listed and active, without a name.
+- A device that is a member can give a device it adds a false name, or add a second name so that none is shown. That is a label, not a right; the id shown and removed is unaffected.
+- If the current chain's own author listed a false DPK for M among its invitees, it can later write names "by M". It is the device whose list the owner accepted.
+- **A device paired onto a chain doesn't follow a later reset at all** (roadmap 1.6e, a fault older than this change). A reset sends its genesis and invites on the old mailbox only, and a device paired onto a chain neither reads nor writes that mailbox. So such a device stays on the earlier chain and goes on showing the names it had there; the lookup is proven only on devices that do move.
+- **A device paired after the reset** never held the earlier chains, so it can't read these names. The same is true for a device paired after a plain upgrade: it sees no names for the devices that were there before.
+
+The removed-sponsor case and the device paired later need names that travel with the vault, a format change, so they are a separate roadmap item (1.6g).

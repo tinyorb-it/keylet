@@ -54,7 +54,7 @@ final class AccessibilityAuditTests: XCTestCase {
 
     private func audit(_ screen: String, _ types: XCUIAccessibilityAuditType) {
         // Sheets cover the tab bar, so its frame only matters on the tab screens and views pushed from them.
-        let onSheet = ["settings", "changePassword", "editor", "removeDevice", "restoreVault", "export", "import"].contains(where: screen.hasPrefix)
+        let onSheet = ["settings", "changePassword", "editor", "removeDevice", "unfinishedRemoval", "restoreVault", "export", "import"].contains(where: screen.hasPrefix)
         let tabBar = app.tabBars.firstMatch
         let tabBarTop = !onSheet && tabBar.exists ? tabBar.frame.minY : .infinity
         do {
@@ -75,6 +75,7 @@ final class AccessibilityAuditTests: XCTestCase {
                 // Text on the lining-violet glass button and on Fill capsules or rows: the audit cannot see through glass or
                 // vibrancy; tools/check-contrast.mjs verifies these pairs (lining-on/lining, ink and ink-2 on fill).
                 if type == .contrast, ["Get started", "Copy password", "Copy", "Edit", "2-step", "Done", "Choose a File…"].contains(label)
+                    || element?.identifier == "devices.removalUnfinished.close"
                     || label.hasPrefix("•") || label.range(of: #"^\d{3} \d{3}$"#, options: .regularExpression) != nil { return true }
                 // Glass buttons pair an SF Symbol with text styled from text styles; the symbol alone trips this check.
                 // Their text uses Dynamic Type text styles (checked on screen at AX XXXL); the audit flags the glass or symbol part.
@@ -87,6 +88,8 @@ final class AccessibilityAuditTests: XCTestCase {
                 // see the tab filter above) or list text scrolled behind the floating glass, which the audit samples as its
                 // background. Scrolling brings the row clear of the bar (at default size the vault list's next row sits under it).
                 if type == .contrast, let element, element.frame.midY > tabBarTop { return true }
+                // The other end: a row scrolled past the top of the screen is not visible, so there is nothing to sample.
+                if type == .contrast, let element, element.frame.midY < 0 { return true }
                 // List section headers self-size; at AX XXXL they wrap in full (checked on screen), so this guess is wrong.
                 if type == .textClipped, screen.hasPrefix("devices"), ["THIS DEVICE", "OTHER DEVICES"].contains(label) { return true }
                 // Since the device map sits above it, the audit also calls the second header fixed-size. It is the same
@@ -108,6 +111,10 @@ final class AccessibilityAuditTests: XCTestCase {
                 // The Import & Export and Vault Protection headers are the same label style as the other Settings
                 // headers; the audit's clipping guess is wrong (they wrap in full at AX XXXL, checked on screen, and testAuditSettingsAXXXL covers it).
                 if type == .textClipped, screen == "settings", ["IMPORT & EXPORT", "VAULT PROTECTION"].contains(label) { return true }
+                // The broken-off removal's title and words wrap in full and scroll at AX XXXL (checked on screen;
+                // testUnfinishedRemovalNoticeAXXXL covers reaching both ends), so the audit's guess is wrong.
+                if type == .textClipped, screen == "unfinishedRemoval",
+                   label == "Check your devices" || element?.identifier == "devices.removalUnfinished" { return true }
                 // Text and secure fields report their placeholder frame as clipped; the system draws and sizes the field.
                 if type == .textClipped, kind == .textField || kind == .secureTextField { return true }
                 // Detail rows show user data (emails, URLs); the audit's readability heuristic cannot judge them.
@@ -262,6 +269,59 @@ final class AccessibilityAuditTests: XCTestCase {
         app.buttons["Remove…"].firstMatch.tap()
         XCTAssertTrue(exists(app.secureTextFields["removeDevice.password"]), "remove sheet")
         audit("removeDevice")
+    }
+
+    private func openUnfinished(extra: [String] = []) {
+        openDevices(extra: ["--seed-unfinished-join"] + extra)
+        let row = app.otherElements.matching(NSPredicate(format: "label == %@", "Kitchen iPad")).firstMatch
+        // The list is lazy: at large text the row doesn't exist until it is scrolled near.
+        if !exists(row, 10) { for _ in 0..<8 where !row.exists { app.swipeUp() } }
+        XCTAssertTrue(exists(row), "unfinished row")
+    }
+
+    func testAuditUnfinishedJoin() throws {
+        openUnfinished()
+        audit("devicesUnfinishedJoin")
+    }
+
+    func testAuditUnfinishedJoinAXXXL() throws {
+        openUnfinished(extra: Self.xxxl)
+        audit("devicesUnfinishedJoin-AXXXL")
+    }
+
+    func testAuditUnfinishedRemoval() throws {
+        openUnfinishedRemoval()
+        audit("unfinishedRemoval")
+    }
+
+    /// At the largest text the notice has to scroll: its words and its button must all be reachable.
+    func testUnfinishedRemovalNoticeAXXXL() throws {
+        openUnfinishedRemoval(extra: Self.xxxl)
+        XCTAssertTrue(app.staticTexts["Check your devices"].firstMatch.isHittable, "opens at its title")
+        attachScreenshot("removal-notice-AXXXL-top")
+        let close = app.buttons["devices.removalUnfinished.close"].firstMatch
+        for _ in 0..<8 where !close.exists || !close.isHittable { app.swipeUp() }
+        XCTAssertTrue(close.isHittable, "Close can be reached")
+        attachScreenshot("removal-notice-AXXXL-end")
+        close.tap()
+        XCTAssertTrue(close.waitForNonExistence(timeout: 15), "closed")
+    }
+
+    private func openUnfinishedRemoval(extra: [String] = []) {
+        openDevices(extra: ["--break-next-removal"] + extra)
+        let row = app.otherElements.matching(NSPredicate(format: "label == %@", "Sam's iPad")).firstMatch
+        for _ in 0..<8 where !row.exists || !row.isHittable { app.swipeUp() }
+        XCTAssertTrue(exists(row))
+        row.swipeLeft()
+        app.buttons["Remove…"].firstMatch.tap()
+        let field = app.secureTextFields["removeDevice.password"]
+        XCTAssertTrue(exists(field), "remove sheet")
+        field.tap()
+        field.typeText("correct horse battery staple")
+        let submit = app.buttons["removeDevice.submit"]
+        for _ in 0..<4 where !submit.isHittable { app.swipeUp() }
+        submit.tap()
+        XCTAssertTrue(exists(app.descendants(matching: .any)["devices.removalUnfinished"].firstMatch, 60), "notice")
     }
 
     private func openRestoreVault(extra: [String] = []) {

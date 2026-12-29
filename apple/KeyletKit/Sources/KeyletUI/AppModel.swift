@@ -147,6 +147,14 @@ public final class AppModel {
     public private(set) var earlierPasswordDismissed = false
     /// ADR 0013 3g (O3): a device was removed this session and the "change your master password" notice is up.
     public private(set) var passwordChangeSuggested = false
+    /// ADR 0003 §9: devices let into the vault that weren't seen to finish joining. Kept across a lock, until the
+    /// device finishes or is removed, or this device opens another vault.
+    public private(set) var unfinishedJoins: Set<Data> = []
+    /// ADR 0003 §9: devices whose removal began and may not have been saved. Kept across a lock, until a removal
+    /// succeeds or an unlock shows that it was saved.
+    public private(set) var unfinishedRemovals: Set<Data> = []
+    /// ADR 0003 §9: adding a device broke off and the vault couldn't say which device, if any, it added.
+    public private(set) var deviceMayHaveBeenAdded = false
     /// True while Argon2 or another vault call is running off the main actor.
     public private(set) var isWorking = false
     public private(set) var errorMessage: String?
@@ -426,6 +434,7 @@ public final class AppModel {
         defer { isWorking = false }
         do {
             let kit = try await service.create(password: password)
+            forgetDeviceMarks()
             sessionHeld = true
             hasRecovery = true
             authenticatedAt = monotonic()
@@ -747,6 +756,12 @@ public final class AppModel {
         addDevice = nil
     }
 
+    /// Cancel or Esc on the step: closes it, or while a device is being added stops that and stays open to say
+    /// how it ended.
+    public func cancelAddDevice() {
+        if let flow = addDevice, flow.isBusy { flow.cancel() } else { endAddDevice() }
+    }
+
     /// Re-reads the device list. A failure keeps the list on screen.
     public func refreshDevices() async {
         guard phase == .unlocked else { return }
@@ -758,63 +773,100 @@ public final class AppModel {
             devices = fresh
             noteSeen(fresh)
         } catch {
+            guard session == sessionID else { return }
             handle(error)
         }
     }
 
     /// Removes another device and rotates the vault key. Same back-off rules as `changePassword`; on success
     /// the removal goes out promptly (ADR 0003 section 13).
-    public func removeDevice(id: Data, password: String, lost: Bool) async -> Bool {
-        guard !isWorking else { return false }
-        errorMessage = nil
-        guard remainingLockout() == 0 else { return false }
-        isWorking = true
-        defer { isWorking = false }
-        do {
-            try await service.removeDevice(id: id, password: password, lost: lost)
-            backoff.recordSuccess()
-            lockedOutUntil = nil
-            authenticatedAt = monotonic()
-            passwordChangeSuggested = true
-            await refreshDevices()
-            scheduleSync()
-            return true
-        } catch VaultError.wrongPassword {
-            backoff.recordFailure(at: now())
-            lockedOutUntil = backoff.lockedUntil
-            errorMessage = VaultError.wrongPassword.errorDescription
-        } catch {
-            handle(error)
-        }
-        return false
+    public func removeDevice(id: Data, password: String, lost: Bool) async -> DeviceRemoval {
+        await remove([id]) { try await $0.removeDevice(id: id, password: password, lost: lost) }
     }
 
     /// Removes the devices `ids`, orders each to erase its copy and rotates the vault key, in one transaction
     /// (ADR 0008 §3). Same back-off rules as `removeDevice`; on success the order goes out promptly.
-    public func wipeDevices(ids: [Data], password: String) async -> Bool {
-        guard !isWorking, !ids.isEmpty else { return false }
+    public func wipeDevices(ids: [Data], password: String) async -> DeviceRemoval {
+        guard !ids.isEmpty else { return .refused }
+        return await remove(Set(ids)) { try await $0.wipeDevices(ids: ids, password: password) }
+    }
+
+    /// The one way a device is removed. ADR 0003 §9: a removal that broke off is marked and never called done or
+    /// undone, and an answer that comes after a lock changes only the back-off and the marks.
+    private func remove(_ ids: Set<Data>, _ call: (VaultService) async throws -> Void) async -> DeviceRemoval {
+        guard !isWorking else { return .refused }
         errorMessage = nil
-        guard remainingLockout() == 0 else { return false }
+        guard remainingLockout() == 0 else { return .refused }
         isWorking = true
         defer { isWorking = false }
+        let session = sessionID
+        let result: DeviceRemoval
         do {
-            try await service.wipeDevices(ids: ids, password: password)
-            backoff.recordSuccess()
-            lockedOutUntil = nil
-            authenticatedAt = monotonic()
-            passwordChangeSuggested = true
-            await refreshDevices()
-            scheduleSync()
-            return true
-        } catch VaultError.wrongPassword {
-            backoff.recordFailure(at: now())
-            lockedOutUntil = backoff.lockedUntil
-            errorMessage = VaultError.wrongPassword.errorDescription
+            try await call(service)
+            passwordAccepted(session: session)
+            unfinishedJoins.subtract(ids)
+            unfinishedRemovals.subtract(ids)
+            if session == sessionID { passwordChangeSuggested = true }
+            result = .removed
+        } catch DeviceChangeError.removalUnfinished(let broken) {
+            unfinishedRemovals.formUnion(broken)
+            result = .unfinished
+        } catch VaultError.notFound where !unfinishedRemovals.isDisjoint(with: ids) {
+            // Already gone from the list in memory, but the removal that did that may not be saved.
+            result = .unfinished
         } catch {
-            handle(error)
+            passwordCallFailed(error, session: session)
+            result = .refused
         }
-        return false
+        guard session == sessionID else { return result }
+        // Every error too: what is on screen must be what the vault says now. No sync after a broken-off
+        // removal: an unlock has to show first what was saved.
+        let shown = errorMessage
+        await refreshDevices()
+        await refreshProtection()
+        if session == sessionID, errorMessage == nil { errorMessage = shown }
+        if result == .removed { scheduleSync() }
+        return result
     }
+
+    /// The vault took the master password. After a lock only the back-off changes.
+    private func passwordAccepted(session: UUID) {
+        backoff.recordSuccess()
+        lockedOutUntil = nil
+        if session == sessionID { authenticatedAt = monotonic() }
+    }
+
+    /// A call that checks the master password failed. After a lock only the back-off changes: an old answer must
+    /// not put words on, or lock, the session that came after.
+    private func passwordCallFailed(_ error: any Error, session: UUID) {
+        guard session != sessionID else { return handle(error) }
+        switch error as? VaultError {
+        case .wrongPassword?: backoff.recordFailure(at: now())
+        case .tooManyAttempts(let ms)?: backoff.recordThrottle(retryAfter: TimeInterval(ms) / 1000, at: now())
+        default: return
+        }
+        lockedOutUntil = backoff.lockedUntil
+    }
+
+    /// After an unlock the list is what was saved: a marked device that is no longer active was removed after
+    /// all, so it is time for the master-password advice; one that still is keeps its mark.
+    private func settleDeviceMarks() {
+        guard !devices.isEmpty else { return }
+        let active = Set(devices.lazy.filter { $0.status == .active }.map(\.id))
+        if !unfinishedRemovals.isSubset(of: active) { passwordChangeSuggested = true }
+        unfinishedRemovals.formIntersection(active)
+        unfinishedJoins.formIntersection(active)
+    }
+
+    /// The marks belong to the vault that was open.
+    private func forgetDeviceMarks() {
+        unfinishedJoins = []
+        unfinishedRemovals = []
+        deviceMayHaveBeenAdded = false
+    }
+
+    /// "OK" on "A device may have been added."
+    public func dismissDeviceMayHaveBeenAdded() { deviceMayHaveBeenAdded = false }
 
     /// Locks every other device (ADR 0008 §2): queues the request, sends it in a sync round now, then locks this
     /// device too when `includeSelf` ("Lock this device too", on by default). No password. At most once per 30 s.
@@ -896,6 +948,7 @@ public final class AppModel {
         await pendingLock?.value
         if retry { try? await service.wipeThisDevice() }
         remoteLockNotice = nil
+        forgetDeviceMarks()
         phase = .removed
         if let server = syncServer { await service.postWipedReport(server: server, transport: syncTransport) }
     }
@@ -1038,6 +1091,7 @@ public final class AppModel {
         await refreshRecovery()
         await refresh()
         await refreshDevices()
+        if session == sessionID { settleDeviceMarks() }
         await refreshProtection()
         await refreshPreviousVaults()
         startIdleWatch()
@@ -1069,6 +1123,7 @@ public final class AppModel {
     /// For a vault just made by joining another device's vault: the service is already unlocked.
     public func vaultJoined() async {
         guard phase == .noVault else { return }
+        forgetDeviceMarks()
         let session = sessionID
         // A joiner seals its own recovery wrap to the vault's Recovery Kit (ADR 0003 §11), so the
         // kit the sponsor's owner saved opens this device too; ask the vault rather than assume.
@@ -1087,6 +1142,7 @@ public final class AppModel {
         lock()
         await pendingLock?.value
         devicesLastSeen = [:]
+        forgetDeviceMarks()
         await unlock(password: password)
     }
 
@@ -1153,6 +1209,7 @@ public final class AppModel {
             return false
         }
         restoreBackoffs[key] = nil
+        forgetDeviceMarks()
         let message = RestoreVaultCopy.doneMessage(made)
         // Locked while the swap ran: the restored vault must be locked too.
         let lockedMeanwhile = session != sessionID
@@ -2078,6 +2135,15 @@ public final class AppModel {
     }
 }
 
+/// How removing a device ended.
+public enum DeviceRemoval: Equatable, Sendable {
+    case removed
+    /// It began and may not have been saved; Devices marks the device (ADR 0003 §9).
+    case unfinished
+    /// Nothing changed. The reason is `errorMessage`, or the back-off is running.
+    case refused
+}
+
 /// A quick-unlock PIN is 4 to 8 ASCII digits.
 public enum QuickUnlockPIN {
     public static func isValid(_ pin: String) -> Bool {
@@ -2093,28 +2159,39 @@ extension AppModel: SponsorPairingHost {
     }
 
     /// The master password is re-checked in the core (ADR 0003 §11); a wrong one counts toward the same
-    /// back-off as unlock and leaves the pairing open.
-    public func admit(joinerRecord: Data, password: String) async -> (welcome: Data, export: Data)? {
-        guard !isWorking else { return nil }
+    /// back-off as unlock and leaves the pairing open. A device that was, or may have been, let in is marked
+    /// here, before anything else can happen to the flow (ADR 0003 §9).
+    public func admit(
+        joinerRecord: Data, password: String, mayAdmit: @escaping @Sendable () -> Bool
+    ) async -> AdmitOutcome {
+        guard !isWorking else { return .refused }
         errorMessage = nil
-        guard remainingLockout() == 0 else { return nil }
+        guard remainingLockout() == 0 else { return .refused }
         isWorking = true
         defer { isWorking = false }
+        let session = sessionID
         do {
-            let bundle = try await service.sponsor(password: password, joinerRecord: joinerRecord)
-            backoff.recordSuccess()
-            lockedOutUntil = nil
-            authenticatedAt = monotonic()
-            return bundle
-        } catch VaultError.wrongPassword {
-            backoff.recordFailure(at: now())
-            lockedOutUntil = backoff.lockedUntil
-            errorMessage = VaultError.wrongPassword.errorDescription
+            let admission = try await service.admitDevice(
+                password: password, joinerRecord: joinerRecord, mayAdmit: mayAdmit)
+            unfinishedJoins.formUnion(admission.ids)
+            passwordAccepted(session: session)
+            return .admitted(admission)
+        } catch DeviceChangeError.stopped {
+            return .stopped
+        } catch DeviceChangeError.maybeAdded(let ids) {
+            if ids.isEmpty { deviceMayHaveBeenAdded = true } else { unfinishedJoins.formUnion(ids) }
+            if session == sessionID { await refreshDevices() }
+            return .maybeAdded(marked: !ids.isEmpty)
         } catch {
-            handle(error)
+            passwordCallFailed(error, session: session)
+            switch error as? VaultError {
+            case .wrongPassword?, .tooManyAttempts?: return .refused
+            default: return .failed(message(for: error))
+            }
         }
-        return nil
     }
+
+    public func finishedJoining(_ ids: Set<Data>) { unfinishedJoins.subtract(ids) }
 
     public func didPair() async {
         await refreshDevices()
@@ -2279,32 +2356,12 @@ extension AppModel {
     }
 
     /// ADR 0013 F6b: "Remove this device" on "Unknown device in this upgrade". Same back-off rules as `removeDevice`;
-    /// on success the "Change your master password" row shows, as after any removal. True on success.
-    public func removeUnknownInvitee(deviceID: Data, password: String) async -> Bool {
-        guard !isWorking, let chain = protection?.unknownInvitees?.chainID else { return false }
-        errorMessage = nil
-        guard remainingLockout() == 0 else { return false }
-        isWorking = true
-        defer { isWorking = false }
-        do {
-            try await service.removeUnknownInvitee(chainID: chain, deviceID: deviceID, password: password)
-            backoff.recordSuccess()
-            lockedOutUntil = nil
-            authenticatedAt = monotonic()
-            passwordChangeSuggested = true
-        } catch VaultError.wrongPassword {
-            backoff.recordFailure(at: now())
-            lockedOutUntil = backoff.lockedUntil
-            errorMessage = VaultError.wrongPassword.errorDescription
-            return false
-        } catch {
-            handle(error)
-            return false
+    /// on success the "Change your master password" row shows, as after any removal.
+    public func removeUnknownInvitee(deviceID: Data, password: String) async -> DeviceRemoval {
+        guard let chain = protection?.unknownInvitees?.chainID else { return .refused }
+        return await remove([deviceID]) {
+            try await $0.removeUnknownInvitee(chainID: chain, deviceID: deviceID, password: password)
         }
-        await refreshProtection()
-        await refreshDevices()
-        Task { await syncNow() }
-        return true
     }
 
     /// ADR 0013 3g (O1): "Not now" on the previous-password prompt; it comes back at the next password unlock.

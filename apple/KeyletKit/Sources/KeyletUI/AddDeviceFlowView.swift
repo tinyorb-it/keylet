@@ -10,7 +10,9 @@ enum AddDeviceCopy {
     static let confirmIntro = "Check that the new device shows these four pictures, then enter your master password to let it in."
     static let confirmNote = "If the pictures are different, someone else may have your code. Don't continue."
     static let submitTitle = "They Match, Add Device"
+    static let addingTitle = "Adding…"
     static let sendingTitle = "Sending your vault…"
+    static let stoppingTitle = "Stopping…"
     static let doneTitle = "Device added"
     static let doneBody = "Your passwords are on their way. It shows up in the list once it finishes syncing."
 
@@ -18,6 +20,16 @@ enum AddDeviceCopy {
     static func peerLine(_ peer: String?) -> String {
         guard let peer, !peer.isEmpty else { return "A new device wants to join" }
         return "A new \(peer) device wants to join"
+    }
+
+    /// What the button says while the device is being added; nil when nothing is running.
+    static func progress(_ step: AddDeviceModel.Step) -> String? {
+        switch step {
+        case .adding: addingTitle
+        case .sending: sendingTitle
+        case .stopping: stoppingTitle
+        default: nil
+        }
     }
 
     /// The code one word per line for VoiceOver: "acid, acorn, acre".
@@ -58,6 +70,11 @@ struct AddDeviceFlowView: View {
         .onChange(of: flow.step) { old, new in
             // Only on arrival: after a wrong password the reason must stay.
             if case .confirm = new, case .code = old { password = ""; model.clearError(); focused = true }
+            // The password is needed only while the pictures are on screen and it is being checked.
+            switch new {
+            case .confirm, .adding: break
+            default: password = ""
+            }
             if new == .cancelled { close() }
         }
         .onDisappear { password = "" }
@@ -73,12 +90,14 @@ struct AddDeviceFlowView: View {
             cancelButton
         case .code(let words):
             codeStep(words)
-        case .confirm, .sending:
+        case .confirm, .adding, .sending, .stopping:
             confirmStep
         case .done:
             doneStep
         case .failed(let message):
             failedStep(message)
+        case .unfinished(let message):
+            unfinishedStep(message)
         case .cancelled:
             EmptyView()
         }
@@ -151,7 +170,7 @@ struct AddDeviceFlowView: View {
                 .keyletType(KeyletTokens.Typography.input)
                 .focused($focused)
                 .keyletField(focused: focused)
-                .disabled(flow.step == .sending)
+                .disabled(flow.isBusy)
                 .accessibilityLabel("Master password")
                 .accessibilityIdentifier("addDevice.password")
                 .onSubmit { if canSubmit { submit() } }
@@ -160,16 +179,19 @@ struct AddDeviceFlowView: View {
             }
             LockoutAware(model: model) { state in
                 AdaptiveButtonRow {
-                    Button("They Don't Match") { flow.theyDontMatch() }
-                        .buttonStyle(KeyletButtonStyle()).fixedSize()
-                        .disabled(flow.step == .sending)
-                        .accessibilityIdentifier("addDevice.noMatch")
+                    if flow.isBusy {
+                        cancelButton.disabled(flow.step == .stopping)
+                    } else {
+                        Button("They Don't Match") { flow.theyDontMatch() }
+                            .buttonStyle(KeyletButtonStyle()).fixedSize()
+                            .accessibilityIdentifier("addDevice.noMatch")
+                    }
                 } trailing: {
                     Button(action: submit) {
-                        if flow.step == .sending {
+                        if let progress = AddDeviceCopy.progress(flow.step) {
                             HStack(spacing: KeyletTokens.Spacing.sm) {
                                 ProgressView().controlSize(.small)
-                                Text(AddDeviceCopy.sendingTitle)
+                                Text(progress)
                             }
                         } else if case .waiting(let seconds) = state {
                             Text("Try again in \(seconds) s")
@@ -217,6 +239,20 @@ struct AddDeviceFlowView: View {
         }
     }
 
+    /// The device is, or may be, in the vault. No "Try Again" here: Devices comes first.
+    private func unfinishedStep(_ message: String) -> some View {
+        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
+            Text(message)
+                .keyletType(KeyletTokens.Typography.body)
+                .foregroundStyle(KeyletTokens.Colors.warn)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("addDevice.unfinished")
+            Button("Close", action: close)
+                .keyletPrimaryButton()
+                .accessibilityIdentifier("addDevice.close")
+        }
+    }
+
     private var cancelButton: some View {
         Button("Cancel") { flow.cancel() }
             .buttonStyle(KeyletButtonStyle()).fixedSize()
@@ -227,7 +263,8 @@ struct AddDeviceFlowView: View {
         guard canSubmit else { return }
         let pw = password
         Task {
-            if await flow.submit(password: pw) { password = "" } else { focused = true }
+            await flow.submit(password: pw)
+            if case .confirm = flow.step { focused = true }
         }
     }
 }

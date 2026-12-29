@@ -75,13 +75,13 @@ import KeyletKit
         await model.createVault(password: password)
         let id = try await addDevice(model, name: "Sam's iPad")
         let ok = await model.removeDevice(id: id, password: "not the password", lost: false)
-        #expect(!ok)
+        #expect(ok == .refused)
         #expect(model.errorMessage == VaultError.wrongPassword.errorDescription)
         #expect(model.devices.first { $0.id == id }?.status == .active)
         for _ in 0..<4 { _ = await model.removeDevice(id: id, password: "still wrong", lost: false) }
         #expect(model.lockedOutUntil != nil)
         // While locked out the right password is refused too.
-        #expect(await model.removeDevice(id: id, password: password, lost: false) == false)
+        #expect(await model.removeDevice(id: id, password: password, lost: false) == .refused)
     }
 
     @Test(arguments: [false, true])
@@ -93,7 +93,7 @@ import KeyletKit
         await model.createVault(password: password)
         let id = try await addDevice(model, name: "Work MacBook")
         let ok = await model.removeDevice(id: id, password: password, lost: lost)
-        #expect(ok)
+        #expect(ok == .removed)
         #expect(model.errorMessage == nil)
         #expect(model.devices.first { $0.id == id }?.status == (lost ? .lost : .removed))
         #expect(DeviceCopy.summary(model.devices) == "Only this device")
@@ -116,7 +116,7 @@ import KeyletKit
         await second.start()
         await second.unlock(password: password)
         #expect(!second.canEdit)
-        #expect(await second.removeDevice(id: id, password: password, lost: false) == false)
+        #expect(await second.removeDevice(id: id, password: password, lost: false) == .refused)
         #expect(second.devices.first { $0.id == id }?.status == .active)
     }
 

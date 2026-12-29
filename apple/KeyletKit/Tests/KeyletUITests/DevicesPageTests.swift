@@ -30,24 +30,30 @@ import KeyletKit
 
     // MARK: Admitting a device
 
+    private func refused(_ outcome: AdmitOutcome) -> Bool {
+        if case .refused = outcome { true } else { false }
+    }
+
     @Test func aWrongPasswordAdmitsNobodyAndCountsTowardTheBackoff() async throws {
         let (model, dir) = try await newModel()
         defer { try? FileManager.default.removeItem(at: dir) }
         let request = try VaultService.makeJoinRequest(pqKeys: .memory(), meta: DeviceMeta(name: "New iPad", platform: "iPadOS", model: "iPad14,1"))
-        #expect(await model.admit(joinerRecord: request.record, password: "not it") == nil)
+        #expect(refused(await model.admit(joinerRecord: request.record, password: "not it", mayAdmit: { true })))
         #expect(model.errorMessage == VaultError.wrongPassword.errorDescription)
         #expect(model.devices.count == 1)
-        for _ in 0..<4 { _ = await model.admit(joinerRecord: request.record, password: "still not") }
+        for _ in 0..<4 { _ = await model.admit(joinerRecord: request.record, password: "still not", mayAdmit: { true }) }
         #expect(model.lockedOutUntil != nil)
         // While locked out the right password is refused too.
-        #expect(await model.admit(joinerRecord: request.record, password: password) == nil)
+        #expect(refused(await model.admit(joinerRecord: request.record, password: password, mayAdmit: { true })))
     }
 
     @Test func theRightPasswordAdmitsTheDeviceAndThePairedRefreshShowsIt() async throws {
         let (model, dir) = try await newModel()
         defer { try? FileManager.default.removeItem(at: dir) }
         let request = try VaultService.makeJoinRequest(pqKeys: .memory(), meta: DeviceMeta(name: "New iPad", platform: "iPadOS", model: "iPad14,1"))
-        let bundle = try #require(await model.admit(joinerRecord: request.record, password: password))
+        guard case .admitted(let bundle) = await model.admit(
+            joinerRecord: request.record, password: password, mayAdmit: { true })
+        else { Issue.record("not admitted"); return }
         #expect(!bundle.welcome.isEmpty && !bundle.export.isEmpty)
         #expect(model.errorMessage == nil)
         await model.didPair()
@@ -95,6 +101,8 @@ import KeyletKit
         #expect(DeviceCopy.lastSeen(me, seen: now, now: now, locale: us) == nil)
         #expect(DeviceCopy.lastSeen(gone, seen: now, now: now, locale: us) == nil)
         #expect(DeviceCopy.lastSeen(other, seen: nil, now: now, locale: us) == "Not seen yet")
+        let unknown = DeviceSummary(id: Data(repeating: 4, count: 16), name: "iPad", syncKnown: false)
+        #expect(DeviceCopy.lastSeen(unknown, seen: nil, now: now, locale: us) == nil)
         #expect(DeviceCopy.lastSeen(other, seen: now.addingTimeInterval(-20), now: now, locale: us) == "Last seen just now")
         #expect(DeviceCopy.lastSeen(other, seen: now.addingTimeInterval(-300), now: now, locale: us) == "Last seen 5 minutes ago")
         #expect(DeviceCopy.lastSeen(other, seen: now.addingTimeInterval(-7200), now: now, locale: us) == "Last seen 2 hours ago")

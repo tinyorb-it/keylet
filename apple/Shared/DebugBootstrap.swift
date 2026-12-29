@@ -2,6 +2,7 @@
 import Foundation
 import KeyletKit
 import KeyletUI
+import SQLite3
 
 /// DEBUG-only: creates or unlocks a throwaway vault and fills it with obviously fake logins.
 enum DebugBootstrap {
@@ -26,6 +27,8 @@ enum DebugBootstrap {
             await seedLogins(model: model, from: url)
         }
         await seedDevices(model: model, launch: launch)
+        await seedUnfinishedJoin(model: model, launch: launch)
+        breakNextRemoval(model: model, launch: launch)
         await seedPreviousVault(model: model, launch: launch)
         await pair(model: model, launch: launch)
         if launch.showDevices, model.phase == .unlocked {
@@ -71,6 +74,49 @@ enum DebugBootstrap {
             print("DEBUG seeded demo devices")
         } catch {
             print("DEBUG --seed-demo-devices failed: \(String(reflecting: error))")
+        }
+    }
+
+    /// `--seed-unfinished-join`: the real sponsor flow against a stand-in connection that breaks after the device was
+    /// let in, so Devices shows it as added but not finished (ADR 0003 §9).
+    @MainActor
+    private static func seedUnfinishedJoin(model: AppModel, launch: LaunchOptions) async {
+        guard launch.seedUnfinishedJoin, model.phase == .unlocked, model.canEdit else { return }
+        do {
+            let request = try VaultService.makeJoinRequest(
+                meta: DeviceMeta(name: "Kitchen iPad", platform: "iPadOS", model: "iPad14,1"))
+            let flow = AddDeviceModel(host: BrokenPairingHost(model: model, record: request.record), pollInterval: .milliseconds(20))
+            await flow.start()
+            let deadline = ContinuousClock.now + .seconds(10)
+            while ContinuousClock.now < deadline {
+                if case .confirm = flow.step { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            _ = await flow.submit(password: password)
+            print("DEBUG unfinished join: \(flow.step)")
+        } catch {
+            print("DEBUG --seed-unfinished-join failed: \(String(reflecting: error))")
+        }
+    }
+
+    /// `--break-next-removal`: holds the throwaway vault file's write lock from a second connection until a removal
+    /// has failed on it, so the core's real "couldn't save" path runs. Only with `--vault-path`.
+    @MainActor
+    private static func breakNextRemoval(model: AppModel, launch: LaunchOptions) {
+        guard launch.breakNextRemoval, let vault = launch.vaultURL, model.phase == .unlocked else { return }
+        var db: OpaquePointer?
+        guard sqlite3_open_v2(vault.path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK,
+            sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK
+        else {
+            print("DEBUG --break-next-removal: can't lock the vault file")
+            sqlite3_close(db)
+            return
+        }
+        print("DEBUG the next removal can't be saved")
+        Task { @MainActor in
+            while model.unfinishedRemovals.isEmpty { try? await Task.sleep(for: .milliseconds(50)) }
+            sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
+            sqlite3_close(db)
         }
     }
 
@@ -216,5 +262,40 @@ enum DebugBootstrap {
         login("Willow Travel", "travel.willow.example.com", user: "sam.rivers@example.com"),
         login("Elm Games", "play.elm.example.com", user: "samr_99"),
     ]
+}
+
+/// DEBUG-only: the vault behind "Add a device", with a connection that never delivers.
+@MainActor
+private final class BrokenPairingHost: SponsorPairingHost {
+    private let model: AppModel
+    private let record: Data
+
+    init(model: AppModel, record: Data) {
+        self.model = model
+        self.record = record
+    }
+
+    func startSponsorPairing() async throws -> any PairingSession { BrokenPairing(record: record) }
+    func admit(
+        joinerRecord: Data, password: String, mayAdmit: @escaping @Sendable () -> Bool
+    ) async -> AdmitOutcome {
+        await model.admit(joinerRecord: joinerRecord, password: password, mayAdmit: mayAdmit)
+    }
+    func finishedJoining(_ ids: Set<Data>) { model.finishedJoining(ids) }
+    func didPair() async { await model.didPair() }
+}
+
+private final class BrokenPairing: PairingSession {
+    let code: String? = "demo"
+    private let record: Data
+
+    init(record: Data) { self.record = record }
+
+    func state() -> PairingState { PairingState(phase: .confirm, sas: ["🐶", "🔑", "🌵", "🚀"], peer: "Kitchen iPad") }
+    func joinerRecord() -> Data? { record }
+    func deliver(welcome: Data, export: Data) async throws { throw CancellationError() }
+    func takeArtifacts(waitSeconds: Int) async throws -> (welcome: Data, export: Data) { throw CancellationError() }
+    func finish() {}
+    func cancel() {}
 }
 #endif

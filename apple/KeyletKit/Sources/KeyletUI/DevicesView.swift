@@ -18,6 +18,23 @@ enum DeviceCopy {
     /// The offline limit, in one sentence (ADR 0008 §1, review: "the next time it is unlocked online").
     static let wipeBody = "They stop getting your changes now, and each one erases its vault, keys and quick unlock the next time it is unlocked online. A device that is never unlocked online again keeps what it already had, protected by your master password."
     static let wipeWord = "wipe"
+    // A join or removal that broke off (ADR 0003 §9).
+    static let unfinishedJoin = "Didn't finish joining. Remove it if you don't recognize it or didn't finish."
+    static let unfinishedRemovalActive = "Removing this device didn't finish. Remove it again."
+    static let unfinishedRemovalGone = "Removing this device didn't finish, so your vault key may be unchanged. If it was lost or stolen, change your master password and your most important passwords."
+    static let unfinishedRemovalTitle = "Check your devices"
+    static let unfinishedRemovalBody = "Keylet couldn't finish removing this device. Lock Keylet, unlock it and look at Devices again: if the device is still listed as one of your other devices, remove it again. If it was lost or stolen, change your master password and your most important passwords."
+    static let unfinishedWipeBody = "Keylet couldn't finish removing these devices. Lock Keylet, unlock it and look at Devices again: if any of them is still listed as one of your other devices, remove it again. If one was lost or stolen, change your master password and your most important passwords."
+    static let maybeAdded = "A device may have been added. Check the list below."
+
+    /// What a device's row says about a join or removal that didn't finish; nil when nothing is open. The removal
+    /// comes first: it is the one that needs doing.
+    static func mark(_ d: DeviceSummary, unfinishedJoin join: Bool, unfinishedRemoval removal: Bool) -> String? {
+        let active = d.status == .active
+        if removal { return active ? unfinishedRemovalActive : unfinishedRemovalGone }
+        return join && active ? unfinishedJoin : nil
+    }
+
     static let cantReceiveLockAll = "Can't receive Lock all yet"
 
     /// The wipe sheet's title.
@@ -44,6 +61,8 @@ enum DeviceCopy {
     static func summary(_ devices: [DeviceSummary]) -> String {
         let active = devices.filter { $0.status == .active }
         guard active.count > 1 else { return "Only this device" }
+        // Never a count that can't be right: some devices don't tell.
+        guard active.allSatisfy({ $0.isThisDevice || $0.syncKnown }) else { return "\(active.count) devices" }
         let current = active.filter { $0.isThisDevice || $0.upToDate }.count
         return "\(current) of \(active.count) up to date"
     }
@@ -73,7 +92,9 @@ enum DeviceCopy {
         case (_, .reported(let at)): "Device reported wiped on \(at.formatted(date: .abbreviated, time: .omitted))"
         case (.removed, _): "Removed"
         case (.lost, _): "Lost"
-        case (.active, _): d.isThisDevice ? "This device" : (d.upToDate ? "Up to date" : "Waiting to sync")
+        case (.active, _) where d.isThisDevice: "This device"
+        case (.active, _) where !d.syncKnown: "Sync status unknown"
+        case (.active, _): d.upToDate ? "Up to date" : "Waiting to sync"
         }
     }
 
@@ -91,14 +112,17 @@ enum DeviceCopy {
         return out
     }
 
-    static func accessibilityValue(_ d: DeviceSummary, seen: String? = nil, syncOn: Bool = false) -> String {
-        ([platform(d), status(d)] + [seen].compactMap { $0 } + notes(d, syncOn: syncOn) + warnings(d))
+    static func accessibilityValue(
+        _ d: DeviceSummary, seen: String? = nil, syncOn: Bool = false, mark: String? = nil
+    ) -> String {
+        ([platform(d), status(d)] + [mark].compactMap { $0 } + [seen].compactMap { $0 } + notes(d, syncOn: syncOn) + warnings(d))
             .joined(separator: ", ")
     }
 
-    /// "Last seen 5 minutes ago" for another active device. `seen` is the last time this device saw it up to date.
+    /// "Last seen 5 minutes ago" for another active device. `seen` is the last time this device saw it up to date,
+    /// so a device whose sync status isn't known has none, rather than "Not seen yet".
     static func lastSeen(_ d: DeviceSummary, seen: Date?, now: Date = .now, locale: Locale = .current) -> String? {
-        guard !d.isThisDevice, d.status == .active else { return nil }
+        guard !d.isThisDevice, d.status == .active, d.syncKnown else { return nil }
         guard let seen else { return "Not seen yet" }
         guard now.timeIntervalSince(seen) >= 60 else { return "Last seen just now" }
         let f = RelativeDateTimeFormatter()
@@ -128,7 +152,14 @@ struct DevicesView: View {
 
     private var thisDevice: DeviceSummary? { model.devices.first(where: \.isThisDevice) }
     private var others: [DeviceSummary] { model.devices.filter { !$0.isThisDevice && $0.status == .active } }
-    private var removed: [DeviceSummary] { model.devices.filter { !$0.isThisDevice && $0.status != .active } }
+    /// The "Other devices" section: also a device that is off the list while its removal may not have been saved.
+    /// It must not disappear into the folded "Removed" group.
+    private var listed: [DeviceSummary] {
+        others + model.devices.filter { !$0.isThisDevice && $0.status != .active && model.unfinishedRemovals.contains($0.id) }
+    }
+    private var removed: [DeviceSummary] {
+        model.devices.filter { !$0.isThisDevice && $0.status != .active && !model.unfinishedRemovals.contains($0.id) }
+    }
     private var hues: [Data: Int] { DeviceCopy.hueIndices(model.devices) }
 
     var body: some View {
@@ -137,6 +168,8 @@ struct DevicesView: View {
                 await model.refreshDevices()
                 await model.refreshPreviousVaults()
             }
+            // A broken-off wipe can leave picked devices that are no longer active.
+            .onChange(of: others.map(\.id)) { _, ids in selected.formIntersection(ids) }
             .onChange(of: model.sessionID) { removing = nil; confirmation = nil; wiping = nil; endSelecting() }
             .onDisappear { confirmation = nil; model.endAddDevice() }
             #if os(iOS)
@@ -245,15 +278,16 @@ struct DevicesView: View {
                     .listRowBackground(Color.clear)
                     .listRowSeparator(.hidden)
                 summaryLine
+                maybeAddedLine
                 confirmationLine
             }
             .listRowBackground(Color.clear)
             Section {
                 if let thisDevice { row(thisDevice) }
             } header: { sectionHeader("This device") }
-            if !others.isEmpty {
+            if !listed.isEmpty {
                 Section {
-                    ForEach(others) { row($0) }
+                    ForEach(listed) { row($0) }
                     selectionBar
                 } header: { sectionHeader("Other devices") }
             }
@@ -303,11 +337,12 @@ struct DevicesView: View {
                 }
                 constellation
                 summaryLine
+                maybeAddedLine
                 confirmationLine
                 if let thisDevice { section("This device") { row(thisDevice) } }
-                if !others.isEmpty {
+                if !listed.isEmpty {
                     section("Other devices") {
-                        ForEach(others) { row($0) }
+                        ForEach(listed) { row($0) }
                         selectionBar.padding(.top, KeyletTokens.Spacing.xs)
                     }
                 }
@@ -348,6 +383,22 @@ struct DevicesView: View {
             .frame(maxWidth: .infinity)
             .multilineTextAlignment(.center)
             .accessibilityIdentifier("devices.summary")
+    }
+
+    @ViewBuilder private var maybeAddedLine: some View {
+        if model.deviceMayHaveBeenAdded {
+            HStack(alignment: .firstTextBaseline, spacing: KeyletTokens.Spacing.sm) {
+                Text(DeviceCopy.maybeAdded)
+                    .keyletType(KeyletTokens.Typography.body)
+                    .foregroundStyle(KeyletTokens.Colors.warn)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("devices.maybeAdded")
+                Spacer(minLength: 0)
+                Button("OK") { model.dismissDeviceMayHaveBeenAdded() }
+                    .buttonStyle(KeyletButtonStyle()).fixedSize()
+                    .accessibilityIdentifier("devices.maybeAdded.ok")
+            }
+        }
     }
 
     @ViewBuilder private var confirmationLine: some View {
@@ -392,7 +443,9 @@ struct DevicesView: View {
     @ViewBuilder private func row(_ d: DeviceSummary) -> some View {
         let seen = DeviceCopy.lastSeen(d, seen: model.devicesLastSeen[d.id])
         let syncOn = model.syncServer != nil
-        let base = DeviceRow(device: d, compact: compact || page, hue: hues[d.id], seen: seen, syncOn: syncOn)
+        let mark = mark(d)
+        let base = DeviceRow(
+            device: d, compact: compact || page, hue: hues[d.id], seen: seen, syncOn: syncOn, mark: mark)
         if selecting, canRemove(d) {
             Button { toggle(d) } label: {
                 HStack(spacing: KeyletTokens.Spacing.sm) {
@@ -406,18 +459,26 @@ struct DevicesView: View {
             .buttonStyle(.plain)
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(DeviceCopy.name(d))
-            .accessibilityValue(DeviceCopy.accessibilityValue(d, seen: seen, syncOn: syncOn))
+            .accessibilityValue(DeviceCopy.accessibilityValue(d, seen: seen, syncOn: syncOn, mark: mark))
             .accessibilityAddTraits(selected.contains(d.id) ? [.isButton, .isSelected] : .isButton)
         } else {
-            plainRow(d, base: base, seen: seen)
+            plainRow(d, base: base, seen: seen, mark: mark)
         }
     }
 
-    @ViewBuilder private func plainRow(_ d: DeviceSummary, base: DeviceRow, seen: String?) -> some View {
+    private func mark(_ d: DeviceSummary) -> String? {
+        DeviceCopy.mark(
+            d, unfinishedJoin: model.unfinishedJoins.contains(d.id),
+            unfinishedRemoval: model.unfinishedRemovals.contains(d.id))
+    }
+
+    @ViewBuilder private func plainRow(
+        _ d: DeviceSummary, base: DeviceRow, seen: String?, mark: String?
+    ) -> some View {
         let base = base
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(DeviceCopy.name(d))
-            .accessibilityValue(DeviceCopy.accessibilityValue(d, seen: seen, syncOn: model.syncServer != nil))
+            .accessibilityValue(DeviceCopy.accessibilityValue(d, seen: seen, syncOn: model.syncServer != nil, mark: mark))
             #if os(macOS)
             // A bare element has no AppKit role there: VoiceOver and the audit see a nameless type, and the value drops.
             .accessibilityAddTraits(.isStaticText)
@@ -458,8 +519,10 @@ private struct DeviceRow: View {
     let hue: Int?
     var seen: String?
     var syncOn = false
+    /// A join or removal that didn't finish.
+    var mark: String?
 
-    private var warnings: [String] { DeviceCopy.warnings(device) }
+    private var warnings: [String] { [mark].compactMap { $0 } + DeviceCopy.warnings(device) }
 
     var body: some View {
         HStack(spacing: KeyletTokens.Spacing.md) {
@@ -547,6 +610,7 @@ struct RemoveDeviceSheet: View {
     let cancel: () -> Void
     let done: () -> Void
 
+    @State private var unfinished = false
     @State private var lost = false
     @State private var password = ""
     @FocusState private var focused: Bool
@@ -555,56 +619,11 @@ struct RemoveDeviceSheet: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
-                Text("Remove \(DeviceCopy.name(device))?")
-                    .keyletType(KeyletTokens.Typography.headline)
-                    .accessibilityAddTraits(.isHeader)
-
-                Picker("Why you're removing it", selection: $lost) {
-                    Text("Replacing or retiring it").tag(false)
-                    Text("Lost or stolen").tag(true)
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-
-                Text(DeviceCopy.removeBody)
-                    .keyletType(KeyletTokens.Typography.body)
-                    .foregroundStyle(KeyletInk2())
-                    .fixedSize(horizontal: false, vertical: true)
-
-                SecureField("Master password", text: $password)
-                    .textFieldStyle(.plain)
-                    .keyletType(KeyletTokens.Typography.input)
-                    .focused($focused)
-                    .keyletField(focused: focused)
-                    .disabled(model.isWorking)
-                    .accessibilityLabel("Master password")
-                    .accessibilityIdentifier("removeDevice.password")
-                    .onSubmit { if canSubmit { submit() } }
-                LockoutAware(model: model) { state in
-                    LockoutNotice(state: state, error: model.errorMessage)
-                }
-
-                LockoutAware(model: model) { state in
-                    AdaptiveButtonRow {
-                        Button("Cancel", action: cancel).buttonStyle(KeyletButtonStyle()).fixedSize()
-                    } trailing: {
-                        Button(role: .destructive, action: submit) {
-                            if model.isWorking {
-                                HStack(spacing: KeyletTokens.Spacing.sm) {
-                                    ProgressView().controlSize(.small)
-                                    Text("Removing…")
-                                }
-                            } else if case .waiting(let seconds) = state {
-                                Text("Try again in \(seconds) s")
-                            } else {
-                                Text("Remove Device")
-                            }
-                        }
-                        .keyletPrimaryButton()
-                        .disabled(!canSubmit || state.isWaiting)
-                        .accessibilityIdentifier("removeDevice.submit")
-                    }
+            Group {
+                if unfinished {
+                    UnfinishedRemovalNotice(message: DeviceCopy.unfinishedRemovalBody, close: cancel)
+                } else {
+                    form
                 }
             }
             #if os(iOS)
@@ -617,6 +636,8 @@ struct RemoveDeviceSheet: View {
             #endif
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // A fresh scroll view for the notice, so it opens at its title and not where the form was scrolled to.
+        .id(unfinished)
         .task { model.clearError(); focused = true }
         .adminSheet(model)
         .onChange(of: model.sessionID) { password = ""; cancel() }
@@ -627,16 +648,92 @@ struct RemoveDeviceSheet: View {
         #endif
     }
 
+    private var form: some View {
+        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
+            Text("Remove \(DeviceCopy.name(device))?")
+                .keyletType(KeyletTokens.Typography.headline)
+                .accessibilityAddTraits(.isHeader)
+
+            Picker("Why you're removing it", selection: $lost) {
+                Text("Replacing or retiring it").tag(false)
+                Text("Lost or stolen").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+
+            Text(DeviceCopy.removeBody)
+                .keyletType(KeyletTokens.Typography.body)
+                .foregroundStyle(KeyletInk2())
+                .fixedSize(horizontal: false, vertical: true)
+
+            SecureField("Master password", text: $password)
+                .textFieldStyle(.plain)
+                .keyletType(KeyletTokens.Typography.input)
+                .focused($focused)
+                .keyletField(focused: focused)
+                .disabled(model.isWorking)
+                .accessibilityLabel("Master password")
+                .accessibilityIdentifier("removeDevice.password")
+                .onSubmit { if canSubmit { submit() } }
+            LockoutAware(model: model) { state in
+                LockoutNotice(state: state, error: model.errorMessage)
+            }
+
+            LockoutAware(model: model) { state in
+                AdaptiveButtonRow {
+                    Button("Cancel", action: cancel).buttonStyle(KeyletButtonStyle()).fixedSize()
+                } trailing: {
+                    Button(role: .destructive, action: submit) {
+                        if model.isWorking {
+                            HStack(spacing: KeyletTokens.Spacing.sm) {
+                                ProgressView().controlSize(.small)
+                                Text("Removing…")
+                            }
+                        } else if case .waiting(let seconds) = state {
+                            Text("Try again in \(seconds) s")
+                        } else {
+                            Text("Remove Device")
+                        }
+                    }
+                    .keyletPrimaryButton()
+                    .disabled(!canSubmit || state.isWaiting)
+                    .accessibilityIdentifier("removeDevice.submit")
+                }
+            }
+        }
+    }
+
     private func submit() {
         guard canSubmit, model.remainingLockout() == 0 else { return }
         let (pw, wasLost, id) = (password, lost, device.id)
         Task {
-            if await model.removeDevice(id: id, password: pw, lost: wasLost) {
-                password = ""
-                done()
-            } else {
-                focused = true
+            switch await model.removeDevice(id: id, password: pw, lost: wasLost) {
+            case .removed: password = ""; done()
+            case .unfinished: password = ""; unfinished = true
+            case .refused: focused = true
             }
+        }
+    }
+}
+
+/// In place of a remove or wipe form whose removal broke off: neither "Removed" nor "nothing changed" would be true.
+private struct UnfinishedRemovalNotice: View {
+    let message: String
+    let close: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
+            Text(DeviceCopy.unfinishedRemovalTitle)
+                .keyletType(KeyletTokens.Typography.headline)
+                .accessibilityAddTraits(.isHeader)
+            Text(message)
+                .keyletType(KeyletTokens.Typography.body)
+                .foregroundStyle(KeyletTokens.Colors.warn)
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("devices.removalUnfinished")
+            Button("Close", action: close)
+                .keyletPrimaryButton()
+                .accessibilityIdentifier("devices.removalUnfinished.close")
         }
     }
 }
@@ -657,6 +754,7 @@ struct WipeDevicesSheet: View {
     let cancel: () -> Void
     let done: () -> Void
 
+    @State private var unfinished = false
     @State private var typed = ""
     @State private var password = ""
     @FocusState private var focus: Field?
@@ -667,76 +765,11 @@ struct WipeDevicesSheet: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
-                Text(DeviceCopy.wipeTitle(devices))
-                    .keyletType(KeyletTokens.Typography.headline)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityIdentifier("wipeDevices.title")
-                if devices.count > 1 {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(devices) { d in
-                            Text("\u{2022} \(DeviceCopy.name(d))").keyletType(KeyletTokens.Typography.body)
-                        }
-                    }
-                }
-                Text(DeviceCopy.wipeBody)
-                    .keyletType(KeyletTokens.Typography.body)
-                    .foregroundStyle(KeyletInk2())
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityIdentifier("wipeDevices.offlineLimit")
-
-                Text(DeviceCopy.wipePrompt(devices))
-                    .keyletType(KeyletTokens.Typography.label)
-                    .foregroundStyle(KeyletInk2())
-                    .fixedSize(horizontal: false, vertical: true)
-                    .accessibilityHidden(true)
-                TextField(DeviceCopy.wipePrompt(devices), text: $typed)
-                    .textFieldStyle(.plain)
-                    .keyletType(KeyletTokens.Typography.input)
-                    .focused($focus, equals: .confirm)
-                    .keyletField(focused: focus == .confirm)
-                    .autocorrectionDisabled()
-                    #if os(iOS)
-                    .textInputAutocapitalization(.never)
-                    #endif
-                    .disabled(model.isWorking)
-                    .accessibilityLabel(DeviceCopy.wipePrompt(devices))
-                    .accessibilityIdentifier("wipeDevices.confirm")
-                    .onSubmit { focus = .password }
-
-                SecureField("Master password", text: $password)
-                    .textFieldStyle(.plain)
-                    .keyletType(KeyletTokens.Typography.input)
-                    .focused($focus, equals: .password)
-                    .keyletField(focused: focus == .password)
-                    .disabled(model.isWorking)
-                    .accessibilityLabel("Master password")
-                    .accessibilityIdentifier("wipeDevices.password")
-                    .onSubmit { if canSubmit { submit() } }
-                LockoutAware(model: model) { state in
-                    LockoutNotice(state: state, error: model.errorMessage)
-                }
-
-                LockoutAware(model: model) { state in
-                    AdaptiveButtonRow {
-                        Button("Cancel", action: cancel).buttonStyle(KeyletButtonStyle()).fixedSize()
-                    } trailing: {
-                        Button(role: .destructive, action: submit) {
-                            if model.isWorking {
-                                HStack(spacing: KeyletTokens.Spacing.sm) {
-                                    ProgressView().controlSize(.small)
-                                    Text("Removing\u{2026}")
-                                }
-                            } else if case .waiting(let seconds) = state {
-                                Text("Try again in \(seconds) s")
-                            } else {
-                                Text("Remove and Wipe")
-                            }
-                        }
-                        .keyletPrimaryButton()
-                        .disabled(!canSubmit || state.isWaiting)
-                        .accessibilityIdentifier("wipeDevices.submit")
-                    }
+            Group {
+                if unfinished {
+                    UnfinishedRemovalNotice(message: devices.count == 1 ? DeviceCopy.unfinishedRemovalBody : DeviceCopy.unfinishedWipeBody, close: cancel)
+                } else {
+                    form
                 }
             }
             #if os(iOS)
@@ -749,6 +782,8 @@ struct WipeDevicesSheet: View {
             #endif
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // A fresh scroll view for the notice, so it opens at its title and not where the form was scrolled to.
+        .id(unfinished)
         .task { model.clearError(); focus = .confirm }
         .adminSheet(model)
         .onChange(of: model.sessionID) { password = ""; typed = ""; cancel() }
@@ -759,15 +794,89 @@ struct WipeDevicesSheet: View {
         #endif
     }
 
+    private var form: some View {
+        VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
+            Text(DeviceCopy.wipeTitle(devices))
+                .keyletType(KeyletTokens.Typography.headline)
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("wipeDevices.title")
+            if devices.count > 1 {
+                VStack(alignment: .leading, spacing: 2) {
+                    ForEach(devices) { d in
+                        Text("\u{2022} \(DeviceCopy.name(d))").keyletType(KeyletTokens.Typography.body)
+                    }
+                }
+            }
+            Text(DeviceCopy.wipeBody)
+                .keyletType(KeyletTokens.Typography.body)
+                .foregroundStyle(KeyletInk2())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityIdentifier("wipeDevices.offlineLimit")
+
+            Text(DeviceCopy.wipePrompt(devices))
+                .keyletType(KeyletTokens.Typography.label)
+                .foregroundStyle(KeyletInk2())
+                .fixedSize(horizontal: false, vertical: true)
+                .accessibilityHidden(true)
+            TextField(DeviceCopy.wipePrompt(devices), text: $typed)
+                .textFieldStyle(.plain)
+                .keyletType(KeyletTokens.Typography.input)
+                .focused($focus, equals: .confirm)
+                .keyletField(focused: focus == .confirm)
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                #endif
+                .disabled(model.isWorking)
+                .accessibilityLabel(DeviceCopy.wipePrompt(devices))
+                .accessibilityIdentifier("wipeDevices.confirm")
+                .onSubmit { focus = .password }
+
+            SecureField("Master password", text: $password)
+                .textFieldStyle(.plain)
+                .keyletType(KeyletTokens.Typography.input)
+                .focused($focus, equals: .password)
+                .keyletField(focused: focus == .password)
+                .disabled(model.isWorking)
+                .accessibilityLabel("Master password")
+                .accessibilityIdentifier("wipeDevices.password")
+                .onSubmit { if canSubmit { submit() } }
+            LockoutAware(model: model) { state in
+                LockoutNotice(state: state, error: model.errorMessage)
+            }
+
+            LockoutAware(model: model) { state in
+                AdaptiveButtonRow {
+                    Button("Cancel", action: cancel).buttonStyle(KeyletButtonStyle()).fixedSize()
+                } trailing: {
+                    Button(role: .destructive, action: submit) {
+                        if model.isWorking {
+                            HStack(spacing: KeyletTokens.Spacing.sm) {
+                                ProgressView().controlSize(.small)
+                                Text("Removing\u{2026}")
+                            }
+                        } else if case .waiting(let seconds) = state {
+                            Text("Try again in \(seconds) s")
+                        } else {
+                            Text("Remove and Wipe")
+                        }
+                    }
+                    .keyletPrimaryButton()
+                    .disabled(!canSubmit || state.isWaiting)
+                    .accessibilityIdentifier("wipeDevices.submit")
+                }
+            }
+        }
+    }
+
     private func submit() {
         guard canSubmit, model.remainingLockout() == 0 else { return }
         let (pw, ids) = (password, devices.map(\.id))
         Task {
-            if await model.wipeDevices(ids: ids, password: pw) {
-                password = ""
-                done()
-            } else {
-                focus = .password
+            switch await model.wipeDevices(ids: ids, password: pw) {
+            case .removed: password = ""; done()
+            case .unfinished: password = ""; unfinished = true
+            case .refused: focus = .password
             }
         }
     }

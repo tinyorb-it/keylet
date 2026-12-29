@@ -8,7 +8,7 @@ struct UnknownInviteesSheet: View {
     let model: AppModel
     let close: () -> Void
 
-    private enum Outcome { case joined, refused, removed }
+    private enum Outcome { case joined, refused, removed, unfinished }
 
     @State private var result: Outcome?
     /// F6b: the device whose removal asks for the master password.
@@ -21,10 +21,9 @@ struct UnknownInviteesSheet: View {
             VStack(alignment: .leading, spacing: KeyletTokens.Spacing.md) {
                 Text(VaultProtectionText.unknownTitle).keyletType(KeyletTokens.Typography.headline)
                 if let result {
-                    Label(message(result), systemImage: result == .refused ? "xmark.shield" : "checkmark.shield")
+                    Label(message(result), systemImage: symbol(result))
                         .keyletType(KeyletTokens.Typography.body)
-                        .foregroundStyle(
-                            result == .refused ? AnyShapeStyle(KeyletInk2()) : AnyShapeStyle(KeyletTokens.Colors.ok))
+                        .foregroundStyle(tint(result))
                         .fixedSize(horizontal: false, vertical: true)
                     Button("Done", action: close).keyletPrimaryButton()
                         .accessibilityIdentifier("unknownInvitees.done")
@@ -49,6 +48,23 @@ struct UnknownInviteesSheet: View {
         case .joined: VaultProtectionText.unknownJoined
         case .refused: VaultProtectionText.unknownRefused
         case .removed: VaultProtectionText.unknownRemoved
+        case .unfinished: DeviceCopy.unfinishedRemovalBody
+        }
+    }
+
+    private func symbol(_ o: Outcome) -> String {
+        switch o {
+        case .joined, .removed: "checkmark.shield"
+        case .refused: "xmark.shield"
+        case .unfinished: "exclamationmark.shield"
+        }
+    }
+
+    private func tint(_ o: Outcome) -> AnyShapeStyle {
+        switch o {
+        case .joined, .removed: AnyShapeStyle(KeyletTokens.Colors.ok)
+        case .refused: AnyShapeStyle(KeyletInk2())
+        case .unfinished: AnyShapeStyle(KeyletTokens.Colors.warn)
         }
     }
 
@@ -158,13 +174,11 @@ struct UnknownInviteesSheet: View {
         guard let id = removing, !password.isEmpty, !model.isWorking, model.remainingLockout() == 0 else { return }
         let pw = password
         Task {
-            if await model.removeUnknownInvitee(deviceID: id, password: pw) {
-                password = ""
-                removing = nil
-                result = .removed
-            } else {
-                passwordFocused = true
-            }
+            let outcome = await model.removeUnknownInvitee(deviceID: id, password: pw)
+            guard outcome != .refused else { passwordFocused = true; return }
+            password = ""
+            removing = nil
+            result = outcome == .removed ? .removed : .unfinished
         }
     }
 }

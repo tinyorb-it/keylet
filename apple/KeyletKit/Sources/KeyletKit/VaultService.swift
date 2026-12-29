@@ -33,8 +33,8 @@ public actor VaultService {
     /// The app adds its extension pairing files with `addFiles`.
     public nonisolated let wipeExecutor: LocalWipeExecutor
     private var vault: KeyletVault?
-    /// Bumped whenever the vault is locked, unlocked, joined or created, so a sync round that
-    /// awaited the network can tell the vault it started with is gone.
+    /// Bumped whenever the vault is locked, unlocked, joined or created, or a device change broke off, so a sync round
+    /// that awaited the network can tell that what it started with is gone.
     private var generation = 0
     private var restoreHooks = RestoreHooks()
 
@@ -170,6 +170,26 @@ public actor VaultService {
     public func sponsor(password: String, joinerRecord: Data) throws -> (welcome: Data, export: Data) {
         let bundle = try call { try $0.sponsor(password: password, joinerRecord: joinerRecord) }
         return (bundle.welcome, bundle.export)
+    }
+
+    /// `sponsor` for a person at the screen (ADR 0003 §9): says which device was added, and what happened when the
+    /// core failed. `mayAdmit` is asked right before the core is, in the same turn of this actor; `false` throws
+    /// `DeviceChangeError.stopped` with nothing checked or saved.
+    public func admitDevice(
+        password: String, joinerRecord: Data, mayAdmit: @Sendable () -> Bool
+    ) throws -> Admission {
+        let before = try readDevices()
+        guard mayAdmit() else { throw DeviceChangeError.stopped }
+        let bundle: (welcome: Data, export: Data)
+        do {
+            bundle = try sponsor(password: password, joinerRecord: joinerRecord)
+        } catch {
+            throw endingRound(DeviceChangeRules.addFailed(VaultError(error), before: before, after: try? readDevices()))
+        }
+        // Without an id it couldn't be marked as unfinished, so nothing may be sent.
+        let added = (try? readDevices())?.activeAnywhere.subtracting(before.activeAnywhere) ?? []
+        guard !added.isEmpty else { throw DeviceChangeError.maybeAdded([]) }
+        return Admission(ids: added, welcome: bundle.welcome, export: bundle.export)
     }
 
     /// Sponsor side, step one: opens this network for one new device and returns the pairing, whose
@@ -650,15 +670,52 @@ public actor VaultService {
 
     // MARK: Devices
 
-    /// Every device the vault knows, this device first.
+    /// Every device the vault knows, this device first. On an upgraded vault the post-quantum list decides who is in
+    /// it: devices added after the upgrade are only there. Devices removed before it are only on the old list and stay
+    /// listed, so a wipe that is still waiting isn't lost from sight.
     public func devices() throws -> [DeviceSummary] {
-        try call { try $0.devices().map(DeviceSummary.init) }
+        try call {
+            let old = try $0.devices().map(DeviceSummary.init)
+            let chain = try $0.chainDevices()
+            guard !chain.isEmpty else { return old }
+            let known = Dictionary(old.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            let merged = chain.map { DeviceSummary($0, known: known[$0.id]) }
+            let listed = Set(merged.map(\.id))
+            return merged.filter(\.isThisDevice) + merged.filter { !$0.isThisDevice }
+                + old.filter { !listed.contains($0.id) }
+        }
+    }
+
+    private func readDevices() throws -> DeviceReading {
+        try call {
+            DeviceReading(
+                old: Dictionary(try $0.devices().map { ($0.id, DeviceStatus($0.status)) }, uniquingKeysWith: { a, _ in a }),
+                chain: Dictionary(
+                    try $0.chainDevices().map { ($0.id, DeviceStatus($0.status)) }, uniquingKeysWith: { a, _ in a }))
+        }
+    }
+
+    /// Runs a removal and says whether a failure left it half done.
+    private func removing(_ ids: Set<Data>, _ body: () throws -> Void) throws {
+        let before = try? readDevices()
+        do { try body() } catch {
+            throw endingRound(DeviceChangeRules.removalFailed(
+                VaultError(error), ids: ids, before: before, after: try? readDevices()))
+        }
+    }
+
+    /// The open vault may now hold a change it couldn't save. A sync round that is waiting for the network would send
+    /// that without saving it first, so the round ends here; a new round saves before it sends.
+    private func endingRound(_ error: any Error) -> any Error {
+        if error is DeviceChangeError { generation += 1 }
+        return error
     }
 
     /// Removes a device (`lost` marks it lost) and rotates the vault key. Needs the master
-    /// password. Removing this device throws `VaultError.invalidInput`.
+    /// password. Removing this device throws `VaultError.invalidInput`; a removal that broke off throws
+    /// `DeviceChangeError.removalUnfinished`.
     public func removeDevice(id: Data, password: String, lost: Bool) throws {
-        try call { try $0.removeDevice(password: password, deviceId: id, lost: lost) }
+        try removing([id]) { try call { try $0.removeDevice(password: password, deviceId: id, lost: lost) } }
     }
 
     // MARK: Vault protection (ADR 0013 clean cutover)
@@ -702,8 +759,11 @@ public actor VaultService {
     /// ADR 0013 F6b: "Remove this device" on "Unknown device in this upgrade" for `chainID` (when `canRemove`).
     /// Needs the master password; this device joins that upgrade first if it hasn't yet.
     public func removeUnknownInvitee(chainID: Data, deviceID: Data, password: String) throws {
-        try refusing {
-            try $0.removeUnknownInvitee(password: password, chainId: chainID, deviceId: deviceID)
+        do {
+            try refusing { try $0.removeUnknownInvitee(password: password, chainId: chainID, deviceId: deviceID) }
+        } catch {
+            throw endingRound(DeviceChangeRules.inviteeRemovalFailed(
+                VaultError(error), id: deviceID, after: try? readDevices()))
         }
     }
 
@@ -757,7 +817,7 @@ public actor VaultService {
     /// Removes the devices `ids`, orders each to wipe itself and rotates the vault key, in one
     /// transaction. Needs the master password. This device can't be among them.
     public func wipeDevices(ids: [Data], password: String) throws {
-        try call { try $0.wipeDevices(deviceIds: ids, masterPassword: password) }
+        try removing(Set(ids)) { try call { try $0.wipeDevices(deviceIds: ids, masterPassword: password) } }
     }
 
     /// True once this device wiped itself: the app shows "This device was removed from the vault".

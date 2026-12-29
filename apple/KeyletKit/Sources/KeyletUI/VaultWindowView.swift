@@ -142,7 +142,7 @@ private struct VaultBrowser: View {
         // Esc with an item open closes it (back to "Select an item"). A sheet (the editor) takes Esc first, and the
         // search field uses it to clear itself before it gets here.
         .onExitCommand {
-            if model.addDeviceRequested { model.endAddDevice() }
+            if model.addDeviceRequested { model.cancelAddDevice() }
             else if model.devicesPageRequested { model.devicesPageRequested = false }
             else if bulk.isActive { endBulk(animated: false) }
             else if selection != nil { selection = nil }

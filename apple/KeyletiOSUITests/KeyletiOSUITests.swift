@@ -296,6 +296,64 @@ final class KeyletiOSUITests: XCTestCase {
         XCTAssertTrue(String(describing: gone.value ?? "").contains("Lost"), "value: \(String(describing: gone.value))")
     }
 
+    private func waitForValue(_ row: XCUIElement, _ words: String, _ what: String) {
+        let p = NSPredicate(format: "value CONTAINS %@", words)
+        let done = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: p, object: row)], timeout: 30)
+        XCTAssertEqual(done, .completed, "\(what); value: \(row.exists ? String(describing: row.value) : "no row")")
+    }
+
+    /// ADR 0003 §9: a removal the vault couldn't save says so, survives a lock, and can be done again.
+    func testRemovalThatCouldntBeSavedSaysSo() throws {
+        openDevices(extra: ["--break-next-removal"])
+        let row = deviceRow("Sam's iPad")
+        func submitRemoval() {
+            XCTAssertTrue(exists(row, 30), "row")
+            row.swipeLeft()
+            let remove = app.buttons["Remove…"].firstMatch
+            XCTAssertTrue(exists(remove), "swipe action")
+            remove.tap()
+            typeIntoSecure(app.secureTextFields["removeDevice.password"], Self.demoPassword)
+            app.buttons["removeDevice.submit"].tap()
+        }
+        submitRemoval()
+        let notice = app.descendants(matching: .any)["devices.removalUnfinished"].firstMatch
+        XCTAssertTrue(exists(notice, 60), "the sheet says it wasn't finished")
+        keepShot("removal-notice")
+        app.buttons["devices.removalUnfinished.close"].firstMatch.tap()
+        XCTAssertFalse(app.descendants(matching: .any)["devices.removed"].firstMatch.exists, "not called removed")
+        waitForValue(row, "Removing this device didn't finish", "marked before the lock")
+        keepShot("removal-mark-before-lock")
+
+        lockViaSettings()
+        unlock(with: Self.demoPassword)
+        app.tabBars.buttons["Devices"].tap()
+        waitForValue(row, "Removing this device didn't finish", "marked after the lock")
+        keepShot("removal-mark-after-lock")
+
+        submitRemoval()
+        XCTAssertTrue(exists(app.descendants(matching: .any)["devices.removed"].firstMatch, 60), "removed the second time")
+    }
+
+    /// ADR 0003 §9: a device that was let in but never got the vault is marked, also after a lock.
+    func testUnfinishedJoinIsMarked() throws {
+        openDevices(extra: ["--seed-unfinished-join"])
+        let row = deviceRow("Kitchen iPad")
+        XCTAssertTrue(exists(row, 30), "the device was added")
+        waitForValue(row, "Didn't finish joining", "marked")
+        keepShot("join-mark")
+        lockViaSettings()
+        unlock(with: Self.demoPassword)
+        app.tabBars.buttons["Devices"].tap()
+        waitForValue(row, "Didn't finish joining", "marked after the lock")
+    }
+
+    private func keepShot(_ name: String) {
+        let shot = XCTAttachment(screenshot: app.screenshot())
+        shot.name = name
+        shot.lifetime = .keepAlways
+        add(shot)
+    }
+
     /// Backgrounding locks (auto-lock 1 minute); the open remove sheet closes and the typed password is gone.
     func testLockClosesRemoveSheet() throws {
         openDevices(extra: ["-keylet.autoLockMinutes", "1"])

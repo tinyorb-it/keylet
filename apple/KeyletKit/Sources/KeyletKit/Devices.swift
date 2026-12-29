@@ -52,6 +52,14 @@ private func machineIdentifier() -> String {
 /// A device's standing in the vault.
 public enum DeviceStatus: Equatable, Sendable {
     case active, removed, lost
+
+    init(_ r: DeviceStatusRecord) {
+        self = switch r {
+        case .active: .active
+        case .removed: .removed
+        case .lost: .lost
+        }
+    }
 }
 
 /// Where a removed device's remote wipe stands (ADR 0008 §3).
@@ -62,6 +70,15 @@ public enum DeviceWipeStatus: Equatable, Sendable {
     case pending(since: Date)
     /// "Device reported wiped on <date>". A report, not proof.
     case reported(at: Date)
+
+    init(_ r: DeviceWipeRecord) {
+        func date(_ ms: UInt64) -> Date { Date(timeIntervalSince1970: TimeInterval(ms) / 1000) }
+        self = switch r {
+        case .none: .none
+        case .pending(let ms): .pending(since: date(ms))
+        case .reported(let ms): .reported(at: date(ms))
+        }
+    }
 }
 
 /// One row of the device list.
@@ -80,6 +97,9 @@ public struct DeviceSummary: Equatable, Sendable, Identifiable {
     public let equivocation: Bool
     /// This device holds everything the other device has acknowledged.
     public let upToDate: Bool
+    /// Whether `upToDate` can be told at all. Not for a device added after the upgrade: the core reports no
+    /// acknowledgements for it.
+    public let syncKnown: Bool
     /// Its remote wipe, if one was ordered.
     public let wipe: DeviceWipeStatus
     /// It can receive "Lock all devices"; false shows "Can't receive Lock all yet".
@@ -88,7 +108,7 @@ public struct DeviceSummary: Equatable, Sendable, Identifiable {
     /// For building values directly, e.g. in tests.
     public init(id: Data, isThisDevice: Bool = false, status: DeviceStatus = .active, trusted: Bool = true,
                 name: String? = nil, platform: String? = nil, model: String? = nil,
-                clockDrift: Bool = false, equivocation: Bool = false, upToDate: Bool = false,
+                clockDrift: Bool = false, equivocation: Bool = false, upToDate: Bool = false, syncKnown: Bool = true,
                 wipe: DeviceWipeStatus = .none, receivesLockAll: Bool = true) {
         self.id = id
         self.isThisDevice = isThisDevice
@@ -100,6 +120,7 @@ public struct DeviceSummary: Equatable, Sendable, Identifiable {
         self.clockDrift = clockDrift
         self.equivocation = equivocation
         self.upToDate = upToDate
+        self.syncKnown = syncKnown
         self.wipe = wipe
         self.receivesLockAll = receivesLockAll
     }
@@ -107,11 +128,7 @@ public struct DeviceSummary: Equatable, Sendable, Identifiable {
     init(_ r: DeviceSummaryRecord) {
         id = r.id
         isThisDevice = r.thisDevice
-        status = switch r.status {
-        case .active: .active
-        case .removed: .removed
-        case .lost: .lost
-        }
+        status = DeviceStatus(r.status)
         trusted = r.trusted
         name = r.meta?.name
         platform = r.meta?.platform
@@ -119,11 +136,20 @@ public struct DeviceSummary: Equatable, Sendable, Identifiable {
         clockDrift = r.clockDrift
         equivocation = r.equivocation
         upToDate = r.upToDate
-        wipe = switch r.wipe {
-        case .none: .none
-        case .pending(let ms): .pending(since: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
-        case .reported(let ms): .reported(at: Date(timeIntervalSince1970: TimeInterval(ms) / 1000))
-        }
+        syncKnown = true
+        wipe = DeviceWipeStatus(r.wipe)
         receivesLockAll = r.receivesLockAll
+    }
+
+    /// A device on the post-quantum list, with what the sync engine's list knows about it. A device that
+    /// is only on the chain was added after the upgrade: "Lock all devices" goes to every active device there.
+    init(_ r: ChainDeviceRecord, known: DeviceSummary?) {
+        self.init(
+            id: r.id, isThisDevice: r.thisDevice, status: DeviceStatus(r.status), trusted: known?.trusted ?? true,
+            name: r.meta?.name ?? known?.name, platform: r.meta?.platform ?? known?.platform,
+            model: r.meta?.model ?? known?.model, clockDrift: known?.clockDrift ?? false,
+            equivocation: known?.equivocation ?? false, upToDate: known?.upToDate ?? false,
+            syncKnown: known != nil || r.thisDevice, wipe: DeviceWipeStatus(r.wipe),
+            receivesLockAll: known?.receivesLockAll ?? true)
     }
 }

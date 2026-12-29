@@ -215,14 +215,8 @@ public struct ChainDevice: Equatable, Sendable, Identifiable {
     }
 
     init(_ r: ChainDeviceRecord) {
-        let status: DeviceStatus =
-            switch r.status {
-            case .active: .active
-            case .removed: .removed
-            case .lost: .lost
-            }
         self.init(
-            id: r.id, isThisDevice: r.thisDevice, name: r.meta?.name, status: status,
+            id: r.id, isThisDevice: r.thisDevice, name: r.meta?.name, status: DeviceStatus(r.status),
             joined: r.joined, addedBy: r.addedBy, addedAt: r.addedAtMs.map(date))
     }
 }

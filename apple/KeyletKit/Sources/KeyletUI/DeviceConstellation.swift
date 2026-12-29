@@ -43,7 +43,7 @@ extension DeviceCopy {
     static func stateWords(_ d: DeviceSummary) -> String {
         switch state(d) {
         case .upToDate: return "up to date"
-        case .waiting: return "waiting to sync"
+        case .waiting: return d.syncKnown ? "waiting to sync" : "sync status unknown"
         case .warning:
             guard let first = warnings(d).first else { return "needs attention" }
             return "needs attention: " + first.prefix(1).lowercased() + first.dropFirst()

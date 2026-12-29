@@ -188,8 +188,8 @@ private extension Data {
         let (a, b, dirs) = try await pair()
         defer { dirs.forEach { try? FileManager.default.removeItem(at: $0) } }
         let target = try #require(a.devices.first { !$0.isThisDevice })
-        #expect(await a.wipeDevices(ids: [target.id], password: "wrong") == false)
-        #expect(await a.wipeDevices(ids: [target.id], password: password))
+        #expect(await a.wipeDevices(ids: [target.id], password: "wrong") == .refused)
+        #expect(await a.wipeDevices(ids: [target.id], password: password) == .removed)
         #expect(DeviceCopy.status(try #require(a.devices.first { $0.id == target.id })) == "Removed \u{2014} wipe pending")
         await round(a)
         await round(b)

@@ -1,4 +1,5 @@
 import Foundation
+import SQLite3
 import Testing
 @testable import KeyletKit
 
@@ -172,6 +173,40 @@ private func pairedServices() async throws -> (VaultService, VaultService, [URL]
         gate.open()
         await #expect(throws: (any Error).self) { _ = try await task.value }
         #expect(gate.calls == 1, "the stale round sent nothing more")
+    }
+
+    /// ADR 0003 §9: the waiting round would send an unsaved removal, so it ends. A wrong password ends nothing.
+    @Test(arguments: [true, false])
+    func aRemovalThatCouldntBeSavedEndsTheWaitingRound(broken: Bool) async throws {
+        let (a, b, dirs) = try await pairedServices()
+        defer { dirs.forEach { try? FileManager.default.removeItem(at: $0) } }
+        let other = try #require(try await b.devices().first(where: \.isThisDevice)).id
+        let gate = GateTransport()
+        let task = Task { try await a.sync(server: server, transport: gate) }
+        for _ in 0..<500 where gate.calls == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        #expect(gate.calls == 1)
+        if broken {
+            var db: OpaquePointer?
+            #expect(sqlite3_open_v2(dirs[0].appending(path: "vault.keyletdb").path, &db, SQLITE_OPEN_READWRITE, nil) == SQLITE_OK)
+            #expect(sqlite3_exec(db, "BEGIN IMMEDIATE", nil, nil, nil) == SQLITE_OK)
+            await #expect(throws: DeviceChangeError.removalUnfinished([other])) {
+                try await a.removeDevice(id: other, password: "pw-one", lost: false)
+            }
+            sqlite3_exec(db, "ROLLBACK", nil, nil, nil)
+            sqlite3_close(db)
+        } else {
+            await #expect(throws: VaultError.wrongPassword) {
+                try await a.removeDevice(id: other, password: "nope", lost: false)
+            }
+        }
+        gate.open()
+        let result = await task.result
+        if broken {
+            #expect(throws: CancellationError.self) { _ = try result.get() }
+            #expect(gate.calls == 1, "the stale round sent nothing more")
+        } else {
+            if case .failure(let e) = result { #expect(!(e is CancellationError)) }
+        }
     }
 
     @Test func joinWhereVaultExistsFails() async throws {

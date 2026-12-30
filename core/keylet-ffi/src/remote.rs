@@ -19,6 +19,7 @@ use crate::{
 };
 use keylet_vault::keylet_sync::{PlannedUpload, WipeStatus};
 use keylet_vault::{HttpMethod, UnlockedVault, delete_vault_files, wiped_report_requests};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -107,12 +108,11 @@ impl KeyletVault {
     /// Obeys an accepted `LockAll` from `sender`: locks now, or after the admin sheet closes.
     /// Returns true if the vault locked.
     pub(crate) fn obey_remote_lock(&self, sender: [u8; 16]) -> Result<bool, KeyletError> {
+        // Only a label: whatever goes wrong while looking it up, the lock must still happen.
         let name = self
             .with_unlocked(|v| {
-                Ok(v.devices()
-                    .into_iter()
-                    .find(|d| d.id == sender)
-                    .and_then(|d| d.meta.map(|m| m.name)))
+                let names = catch_unwind(AssertUnwindSafe(|| v.device_names()));
+                Ok(names.ok().and_then(|mut n| n.remove(&sender)))
             })
             .unwrap_or(None);
         let rec = RemoteLockRecord {

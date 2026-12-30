@@ -2152,7 +2152,7 @@ If either side is missing, M is not proven. X's author never vouches for another
 - **A device paired onto a chain doesn't follow a later reset at all** (roadmap 1.6e, a fault older than this change). A reset sends its genesis and invites on the old mailbox only, and a device paired onto a chain neither reads nor writes that mailbox. So such a device stays on the earlier chain and goes on showing the names it had there; the lookup is proven only on devices that do move.
 - **A device paired after the reset** never held the earlier chains, so it can't read these names. The same is true for a device paired after a plain upgrade: it sees no names for the devices that were there before.
 
-The removed-sponsor case and the device paired later need names that travel with the vault, a format change, so they are a separate roadmap item (1.6g).
+The removed-sponsor case and the device paired later need names that travel with the vault, a format change, so they are a separate roadmap item (1.6j).
 
 ## Build note 1.6f (who really wrote a new chain, 2026-12-31): proposed, NOT built
 
@@ -2195,3 +2195,18 @@ On a chain, `d`'s key is its invitee row, else the DPK in its *counting* `device
 7. `enrolled_anywhere` also reads impostor chains; it feeds the 90-day expiry (V9) and retiring the old mailbox.
 
 **For the owner** (roadmap, "Waiting for the owner"): what a device that lost its keys may do, and whether removals written on an impostor chain keep counting.
+
+## Build note 1.6g (names in item history and the remote-lock notice, 2026-12-31)
+
+**Problem.** Two places show another device's name without going through the lookup of build note 1.6d: item history (`item_history`, which device wrote the old value) and the notice after "Lock all devices" (`obey_remote_lock`, "Locked from …"). Both read the old registry only. A device paired onto a chain was never in it, so both show no name, though the Devices list has one.
+
+**Decision: one lookup for all of them.** A read-only `UnlockedVault::device_names()` returns id → name. If the vault has a post-quantum part it is the names of `q_device_names` (1.6d, rules unchanged); otherwise the old registry's, as before. An empty name counts as no name. Both places use it. Nothing is written, sent or re-sealed, and no format changes.
+
+**What it doesn't change.** Which entries history has, their order, and their device id come from the signed content as before. The remote lock is obeyed on the same proof as before, whether or not a name is found: the name is looked up after the order was accepted, and a missing name never stops the lock. Neither does a fault in the lookup: a panic there is caught and gives no name.
+
+**Residuals.**
+- Those of 1.6d apply here too: a device whose name is only on an earlier chain, in an add by a since removed sponsor, has no name, and neither do devices from before this one was paired (1.6j), and a member can give a device it adds a false name. In history and in the notice that label has no id next to it, so a false name says a little more here than in the Devices list. It is still only a label from a member of the vault, and the old registry had the same limit.
+- After a reset, a lock order from a device paired onto the earlier chain isn't obeyed at all until that device follows the reset (roadmap 1.6e): only the chain a device is on can lock it. So the notice after a reset is tested with a device paired after it, and the lookup on earlier chains through item history.
+- The name kept in the lock notice is the one known at that moment. A chain-paired device's name can now stand on the locked screen and stay in memory while locked, as the names from the old registry already do.
+
+**Security review (independent, before the code):** OK with changes, all in the text above (caught panic, empty names, exact residuals). It also found that the "Other devices may not show this yet" notice on Windows and Linux takes its *device list*, not only the names, from the old registry. That is a different fault and has its own roadmap item (1.6k).

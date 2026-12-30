@@ -17,7 +17,6 @@ use keylet_sync::{
     Engine, HistoryPolicy, Hlc, MAX_PURGE_ITEMS, PurgeScope, SETTING_ACCOUNT_HISTORY,
     SETTINGS_ITEM_ID, SETTINGS_ITEM_TYPE,
 };
-use std::collections::HashMap;
 
 /// A login field that keeps history.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -74,7 +73,7 @@ pub struct HistoryEntry {
     pub write_hlc: u64,
     /// The device that wrote it.
     pub device: DeviceId,
-    /// That device's name, when the registry knows one.
+    /// That device's name, when this device knows one ([`UnlockedVault::device_names`]).
     pub device_name: Option<String>,
     /// The write came from this device.
     pub this_device: bool,
@@ -119,11 +118,7 @@ impl UnlockedVault {
         }
         let state = self.item_state(item).ok_or(Error::NotFound)?;
         let me = *self.engine.device_id();
-        let names: HashMap<DeviceId, String> = self
-            .devices()
-            .into_iter()
-            .filter_map(|d| d.meta.map(|m| (d.id, m.name)))
-            .collect();
+        let names = self.device_names();
         let mut out = Vec::new();
         for field in HistoryField::ALL {
             let Some(reg) = state.field(field.field_id()) else {

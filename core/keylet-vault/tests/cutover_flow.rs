@@ -13,8 +13,8 @@ use keylet_crypto::{DevicePqKey, KdfParams, XWingKeyPair};
 use keylet_vault::keylet_sync::mailbox::{decode_download_body, encode_ack_body};
 use keylet_vault::keylet_sync::{Download, ReceiveReport};
 use keylet_vault::{
-    CutoverPhase, DeviceKeys, DeviceMeta, DeviceStatus, Error, ItemData, LockedVault, Login,
-    MemQKeyStore, QDevice, QKeySlot, QKeyStore, UnlockedVault, UpgradeBlock, Vault, Welcome,
+    CutoverPhase, DeviceKeys, DeviceMeta, DeviceStatus, Error, HistoryField, ItemData, LockedVault,
+    Login, MemQKeyStore, QDevice, QKeySlot, QKeyStore, UnlockedVault, UpgradeBlock, Vault, Welcome,
     device_record, device_record_q,
 };
 use mbserver::Server;
@@ -621,6 +621,86 @@ fn device_names_survive_key_resets() {
             assert_eq!(name_on(d, id).as_deref(), Some("Phone C"), "password {n}");
         }
     }
+}
+
+/// Who the history of the one login on `on` says wrote each old password, newest first.
+fn history_names(on: &Dev) -> Vec<(String, Option<String>)> {
+    let list = on.v.list();
+    let item = list.first().expect("one login");
+    let id = item.id;
+    let h = on.v.item_history(&id).unwrap();
+    h.into_iter()
+        .filter(|e| e.field == HistoryField::Password)
+        .map(|e| (e.value, e.device_name))
+        .collect()
+}
+
+fn set_password(d: &mut Dev, pw: &str) {
+    let id = d.v.list().first().expect("one login").id;
+    let mut l = d.v.get(&id).unwrap().as_login().unwrap().clone();
+    l.password = pw.into();
+    d.v.update(&id, l).unwrap();
+}
+
+/// ADR 0013 build note 1.6g: item history names devices the way the Devices list does.
+#[test]
+fn item_history_names_a_device_paired_onto_a_chain() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::default();
+    let (mut a, mut b) = upgraded_pair(dir.path(), &mut s);
+    let mut c = pair_chain(&mut a, dir.path(), 3, "Phone C");
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 3);
+    c.v.add(Login::new("Site", "me", "by C")).unwrap();
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 3);
+    set_password(&mut b, "by B");
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 3);
+    set_password(&mut a, "by A");
+
+    let by_c = ("by C".to_string(), Some("Phone C".to_string()));
+    // B was there before the upgrade: its name comes from the old list, as before.
+    let by_b = ("by B".to_string(), Some("dev 2".to_string()));
+    assert_eq!(history_names(&a), [by_b.clone(), by_c.clone()]);
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 3);
+    assert_eq!(history_names(&b), [by_b.clone(), by_c.clone()]);
+    // On C itself: its own name; B was there before C, so C has no name for it (1.6j).
+    assert_eq!(
+        history_names(&c),
+        [("by B".to_string(), None), by_c.clone()]
+    );
+
+    // Quick unlock, then a reset: the name is then on an earlier chain only.
+    a.quick();
+    assert_eq!(history_names(&a), [by_b.clone(), by_c.clone()]);
+    reset(&mut a);
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 2);
+    b.relock();
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 3);
+    for d in [&mut a, &mut b] {
+        assert_eq!(history_names(d), [by_b.clone(), by_c.clone()]);
+        d.quick();
+        assert_eq!(history_names(d), [by_b.clone(), by_c.clone()]);
+    }
+}
+
+#[test]
+fn a_removed_device_keeps_its_name_in_history_and_an_empty_name_is_none() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Server::default();
+    let (mut a, mut b) = upgraded_pair(dir.path(), &mut s);
+    let mut c = pair_chain(&mut a, dir.path(), 3, "Phone C");
+    let e = pair_chain(&mut a, dir.path(), 4, " ");
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 3);
+    c.v.add(Login::new("Site", "me", "by C")).unwrap();
+    rounds(&mut [&mut a, &mut b, &mut c], &mut s, 3);
+    a.v.remove_device(PW, c.id(), false).unwrap();
+    set_password(&mut a, "by A");
+    assert_eq!(
+        history_names(&a),
+        [("by C".to_string(), Some("Phone C".to_string()))]
+    );
+    let names = a.v.device_names();
+    assert_eq!(names.get(&c.id()).map(String::as_str), Some("Phone C"));
+    assert_eq!(names.get(&e.id()), None);
 }
 
 /// Known fault, roadmap 1.6e: a reset posts its genesis and invites on the old mailbox only, which

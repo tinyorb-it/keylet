@@ -202,6 +202,71 @@ fn lock_all_locks_the_other_device_and_this_one_after_the_round() {
     assert_eq!(p.b.take_remote_lock(), None);
 }
 
+/// Pairs a device onto the chain `a` is on; returns it with its keys.
+fn chain_paired(a: &KeyletVault, path: String, name: &str) -> (Arc<KeyletVault>, Vec<u8>) {
+    let (keys, store) = (generate_device_keys().unwrap(), MemoryPqKeyStore::new(true));
+    let class = KdfClass::Constrained;
+    let rec = joiner_record_pq(keys.clone(), class, meta(name), store.clone()).unwrap();
+    let b = a.sponsor(PW.into(), rec).unwrap();
+    let (pw, k) = (PW.into(), keys.clone());
+    let v = KeyletVault::join_with_key_store(path, b.welcome, pw, class, k, b.export, store);
+    (v.unwrap(), keys)
+}
+
+/// ADR 0013 build note 1.6g: "Locked from …" names a device paired after the upgrade, also once
+/// this one is quick-unlocked and once the keys are reset; one without a name still locks.
+#[test]
+fn a_remote_lock_from_a_device_paired_onto_a_chain_names_it() {
+    for (given, shown) in [("Phone C", Some("Phone C")), (" ", None)] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+        let a_keys = generate_device_keys().unwrap();
+        let a = KeyletVault::create(
+            path("a.db"),
+            PW.into(),
+            KdfClass::Constrained,
+            a_keys.clone(),
+            new_vault_id().unwrap(),
+            meta("Office Mac"),
+        )
+        .unwrap();
+        a.set_key_store(MemoryPqKeyStore::new(true)).unwrap();
+        a.upgrade_vault_protection(PW.into(), vec![]).unwrap();
+        let luk = a.unlock_secret().unwrap();
+        // One sender per lock: a device may ask only once per 30 seconds.
+        let [c, e] = ["c.db", "e.db"].map(|n| chain_paired(&a, path(n), given));
+        let mut s = Server::default();
+        let mut locked_by = |(from, keys): &(Arc<KeyletVault>, Vec<u8>), shown: Option<&str>| {
+            for _ in 0..3 {
+                s.round(&a);
+                // An earlier sender's order locked this one too.
+                from.unlock(PW.into(), keys.clone()).unwrap();
+                s.round(from);
+            }
+            from.lock_all_devices(false).unwrap();
+            s.round(from);
+            let lock = s.round(&a).locked_from.expect("A obeyed");
+            assert_eq!(lock.device_name.as_deref(), shown);
+            assert!(!a.is_unlocked());
+            assert_eq!(a.take_remote_lock(), Some(lock));
+        };
+        // Pairing looks up its own name there, so a chain-paired device must be in its old list.
+        assert!(c.0.devices().unwrap().iter().any(|d| d.this_device));
+        locked_by(&c, shown);
+
+        a.unlock_with_secret(luk, a_keys.clone()).unwrap();
+        locked_by(&e, shown);
+
+        a.unlock(PW.into(), a_keys).unwrap();
+        let invited = a.reset_preview().unwrap().invitees;
+        a.reset_vault_keys(PW.into(), invited).unwrap();
+        // C and E can't lock A now: they don't follow a reset yet (roadmap 1.6e), and only the
+        // chain A is on can lock it. A device paired after the reset can.
+        let d = chain_paired(&a, path("d.db"), "Phone D");
+        locked_by(&d, Some("Phone D"));
+    }
+}
+
 #[test]
 fn an_open_admin_sheet_defers_the_remote_lock() {
     let p = pair();

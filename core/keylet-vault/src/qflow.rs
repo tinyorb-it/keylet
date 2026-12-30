@@ -944,6 +944,26 @@ impl UnlockedVault {
         out
     }
 
+    /// Every device name this device knows, as the Devices list shows them (ADR 0013 build note
+    /// 1.6g). Display only: an empty or unreadable name is left out, and nothing may depend on
+    /// one being there.
+    pub fn device_names(&self) -> BTreeMap<DeviceId, String> {
+        let named = |(id, meta): (DeviceId, Option<DeviceMeta>)| {
+            let name = meta?.name;
+            (!name.trim().is_empty()).then_some((id, name))
+        };
+        match &self.q {
+            Some(q) => {
+                let all = self.q_device_names(q).into_iter();
+                all.map(|(id, n)| (id, n.meta)).filter_map(named).collect()
+            }
+            None => {
+                let old = self.devices().into_iter().map(|d| (d.id, d.meta));
+                old.filter_map(named).collect()
+            }
+        }
+    }
+
     /// ADR 0013 F6: the "Unknown device in this upgrade" question, with names where known.
     fn unknown_invitees_question(&self, q: &QSync) -> Option<UnknownInviteesQuestion> {
         let (c, ids) = q.unknown_invitees_question(&self.engine)?;

@@ -2153,3 +2153,45 @@ If either side is missing, M is not proven. X's author never vouches for another
 - **A device paired after the reset** never held the earlier chains, so it can't read these names. The same is true for a device paired after a plain upgrade: it sees no names for the devices that were there before.
 
 The removed-sponsor case and the device paired later need names that travel with the vault, a format change, so they are a separate roadmap item (1.6g).
+
+## Build note 1.6f (who really wrote a new chain, 2026-12-31): proposed, NOT built
+
+**Status.** The gap is confirmed by reading the code; no test reproduces it yet. The design below went to a security review, which found that it must change first and that the owner has to decide. The findings are at the end. No code follows this note yet.
+
+**Problem.** A genesis is signed by its author, but the check uses the author's row in the genesis's *own* invitee table (`QGenesis::verify`). An enrolment's Ed25519 half is checked against the same table (V3). Nothing compares those rows with the Ed25519 key (DPK) already known for the device. So anyone who knows the master password and can still write to the mailbox, a removed device for example, can write a chain "by" a member, with a key of its own in that member's row, and then enrol there as that member. The list check passes, F6 asks nothing (every id is known), and the author isn't removed, so the newest such chain wins. The threat analysis above assumes the opposite ("each device still enrols under its own Ed25519 key").
+
+**Rule K1: an invitee table must agree with the keys already known.** The design assumed that a device's DPK never changes for a given device id, so that an honest chain never disagrees. **That is false in one case** (finding 1). Chain `c` is an **impostor** for this device if *any* row of its invitee table, the author's or another's, carries a DPK other than the one known for that id. The known DPK of `d`, first answer wins:
+1. the old view's key for `d` (V2: frozen at the first crossing, live before it);
+2. `d`'s key on the current chain, if that isn't `c` and doesn't itself disagree with 1;
+3. `d`'s key on a chain whose question the owner answered with "Continue" (F6), if that isn't `c` and doesn't disagree with 1 or 2.
+
+On a chain, `d`'s key is its invitee row, else the DPK in its *counting* `device_add`s if they all agree. A device with no known key proves nothing either way; F6 already asks about it. Two sources in 3 that disagree with each other give no answer.
+
+**What an impostor chain is worth:** the same as one the owner refused (F6), but without a question. It is at level 0, so it is never joined, and a device already sitting on one moves or re-cuts at its next password entry. Its list vouches only for devices known elsewhere. Nothing is relayed into it and this device doesn't enrol there. No names come from it. It isn't a trusted source for F6. If it is the current chain, a re-cut treats its list like a removed author's (O2). Its removals still count (CU8: removals count whoever writes them); this is an existing power of a password holder and doesn't change.
+
+**V1 is tightened.** `invite_keys` never takes keys from an impostor chain, and never a record whose DPK differs from the known one. Otherwise a re-cut could seal the new vault keys to a key the thief chose.
+
+**Derived, not stored.** The answer is worked out from the opened chains and the old view each time. No format, record or wire change, and an existing install gets the check with the update.
+
+**Why every row.** With only the author's row checked, a member's own valid chain could still carry another member's id with a false key, and its writer could enrol as that member.
+
+**Residuals.**
+- *The post-quantum encryption key (DKPK) in a row isn't compared.* It is fresh at enrolment, so it honestly changes. With the right DPK, a false DKPK only makes that device unable to open its invite, or lets the genesis's writer (who already holds the vault keys it wrote) read it.
+- *A device nobody here knows* is still only covered by the F6 question.
+- *Different knowledge.* Two devices that know different keys for the same id, or where only one knows a key, can judge a chain differently and stay on different chains. Another reset doesn't end it: each side repeats the key it knows. It takes a dishonest chain to get there.
+- *A forged old registry* (R1 legacy, before the first crossing) can put a false key into the old view. K1 is as good as that view.
+- *A device paired onto a chain* has no old view. It relies on the chain it was paired onto.
+- *`device_add` by an admin on the current chain* isn't covered by K1. An admin can add devices anyway; V1 above keeps such a key out of the next chain when the real one is known.
+- *A quantum forger of Ed25519* passes K1: the ML-DSA key in a genesis is supplied by its writer.
+- *An unopened genesis* still marks its author as "on another chain" in the Devices list. Display only.
+
+**Security review, 2026-12-31: change before building.** Findings 1 and 2 were checked again in the code; the others are the reviewer's reading. None is reproduced by a test.
+1. **It would lock out an honest device.** If a device's stored keys are gone, the app makes new ones under the same device id (`VaultService.keys(for:)`, `VaultRepository.keysFor`), and the vault then opens read-only (ADR 0003 §10). But "Reset vault keys" on an upgraded vault doesn't check that (`upgrade_block` with `recut`), so such a device can write a genesis with its new key in its own row. Under K1 every device that knows the old key would refuse that chain. Keys can't tell this device from a thief. The reviewer's fix: a device whose own DPK differs from the known one may not reset or enrol; it must be paired again under a new id. Chains already made this way would be refused after the update.
+2. **Wipes and purges.** `relays` copies them from every other opened chain, and `wipe_order` and `wiped_on_q` read every opened chain. So a device enrolled under a false key on an impostor chain can have another device wiped, whether or not that chain is joined. This is true today as well. Impostor and refused chains must not be a source there.
+3. **Source 3 can be poisoned.** F6 asks about ids, not keys, and its answer is final. A chain accepted with a false key for a real device would then condemn honest chains. An accepted chain may raise a question, but never condemn.
+4. **Ambiguity fails open.** Adds that disagree silence K1, while F6 still counts the device as known. K1, F6 and V1 need one shared known-key function, where ambiguous means unknown.
+5. **DKPK.** The last step of `invite_keys` copies a whole table row, so an insider's false DKPK can reach an honest re-cut, and that insider, once removed, could open that invite if it knows the password. This is worse than the residual above says.
+6. The device's own DPK should be the first source, once finding 1 is settled.
+7. `enrolled_anywhere` also reads impostor chains; it feeds the 90-day expiry (V9) and retiring the old mailbox.
+
+**For the owner** (roadmap, "Waiting for the owner"): what a device that lost its keys may do, and whether removals written on an impostor chain keep counting.

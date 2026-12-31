@@ -24,13 +24,14 @@ use crate::engine::{
 };
 use crate::hlc::{Clock, DRIFT_LIMIT_MS, Hlc};
 use crate::mailbox::{
-    MAX_CONTROLS, MAX_READERS, MAX_SEGMENT, QObject, QSegment, open_segment_v3,
+    MAX_CONTROLS, MAX_READERS, MAX_SEGMENT, OpenedQSegment, QObject, QSegment, open_segment_v3,
     open_segment_v3_any, seal_segment_v3,
 };
 use crate::op::{OpBody, OpKind, PurgeScope};
 use crate::qbody::{QBody, RemoveOrigin};
 use crate::qchain::{
-    ChainId, GenesisBody, Invitee, QGenesis, QInvite, QKeys, QSlot, kind as qkind, verify_enrolment,
+    ChainId, GenesisBody, Invitee, QGenesis, QInvite, QKeys, QSignerKeys, QSlot, kind as qkind,
+    verify_enrolment,
 };
 use crate::qcontrol::{QControl, SignedQControl};
 use crate::ring::KeyId;
@@ -54,10 +55,80 @@ pub const ARCHIVE_KEEP_MS: u64 = 90 * 24 * 3600 * 1000;
 /// Format version of the persisted state (2 adds the control and wipe state of step 3d, 3 the
 /// chain key rings, record keys and per-key cursors of the VK rotation; versions 1 and 2 still
 /// load).
-const STATE_VERSION: u64 = 3;
+const STATE_VERSION: u64 = 4;
 
 /// Most invites kept per chain (each costs an Argon2 run to try at a password entry).
 pub const MAX_INVITES_PER_CHAIN: usize = 4;
+
+/// Build note 1.6i: unverified copies kept per record slot. The oldest goes first.
+const MAX_WAITING: usize = 4;
+
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+/// Build note 1.6i: how long a device waits, attempt by attempt, before it sends removals and key
+/// changes again to a peer whose own signed state doesn't show them. The last one repeats.
+const PRESS_WAITS_MS: [u64; 6] = [
+    DAY_MS,
+    2 * DAY_MS,
+    4 * DAY_MS,
+    8 * DAY_MS,
+    16 * DAY_MS,
+    30 * DAY_MS,
+];
+/// Build note 1.6i: at most one segment sent only to answer a given writer per this long.
+const ANSWER_INTERVAL_MS: u64 = 12 * 60 * 60 * 1000;
+
+/// Build note 1.6i: what must reach every member, or a removed device stays trusted there.
+fn must_arrive(b: &QBody) -> bool {
+    matches!(
+        b,
+        QBody::Enrol { .. }
+            | QBody::Add { .. }
+            | QBody::Remove { .. }
+            | QBody::Taint { .. }
+            | QBody::Wipe { .. }
+            | QBody::Rotate { .. }
+            | QBody::Grant { .. }
+    )
+}
+
+/// Build note 1.6i: the ones that still do something here, so are worth sending again. Removals,
+/// taints and what proves their signer count whatever their author's cutoff (CU3, M15). So a
+/// removed device can't stop its own removal by removing the device that wrote it.
+fn send_again(reg: &crate::qreg::QReg, r: &crate::qbody::QRec) -> bool {
+    match r.body {
+        QBody::Enrol { .. } | QBody::Add { .. } | QBody::Remove { .. } | QBody::Taint { .. } => {
+            reg.claims(r)
+        }
+        _ => must_arrive(&r.body) && reg.within(&r.author, r.seq),
+    }
+}
+
+/// When the records a peer hasn't shown are sent to it again, and how often that was done.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Press {
+    due_ms: u64,
+    step: usize,
+}
+
+impl Press {
+    fn first(now: u64) -> Self {
+        Self {
+            due_ms: now.saturating_add(DAY_MS),
+            step: 0,
+        }
+    }
+
+    fn wait(self) -> u64 {
+        PRESS_WAITS_MS[self.step.min(PRESS_WAITS_MS.len() - 1)]
+    }
+
+    /// Something new must arrive, or the peer showed it is alive: the short waits again, never
+    /// later than already due.
+    fn restart(&mut self, now: u64) {
+        self.step = 0;
+        self.due_ms = self.due_ms.min(now.saturating_add(DAY_MS));
+    }
+}
 
 /// Orders q password changes on one chain: `(hlc, author, seq)` (ADR 0003 §13).
 pub type QChangeKey = (Hlc, DeviceId, u64);
@@ -249,12 +320,30 @@ struct Side {
     tags: BTreeMap<(DeviceId, u64), KeyId>,
     /// Per mailbox (one per held key): the last segment id read.
     after_k: BTreeMap<KeyId, u64>,
+    /// Build note 1.6i: records whose signature doesn't verify yet (the signer may still be
+    /// unknown), with the key each arrived under. They never take the slot in `signed`, which
+    /// only holds verified records.
+    waiting: BTreeMap<(DeviceId, u64), Copies>,
+    /// Build note 1.6i: the state each peer signed itself, with the fingerprint of the one key it
+    /// signed under. Unlike `acks`, nobody else's key can add to it.
+    shown: BTreeMap<DeviceId, ([u8; 32], VersionVector)>,
+    /// Build note 1.6i: peers that haven't shown a removal or key change they were sent.
+    press: BTreeMap<DeviceId, Press>,
+    /// Build note 1.6i: when a segment was last sent only to show a writer our state.
+    answered: BTreeMap<DeviceId, u64>,
+    /// In memory only: writers of removals and key changes that haven't seen our state since.
+    owed: BTreeSet<DeviceId>,
     /// In memory only: key ops whose delivery to this device was opened (or failed for good).
     opened_ops: BTreeSet<(DeviceId, u64)>,
 }
 
+/// Copies of one record, each with the key it arrived under.
+type Copies = Vec<(KeyId, Vec<u8>)>;
 /// Record slots `(author, seq)`.
 type Slots = Vec<(DeviceId, u64)>;
+/// One stream of a plan: key, records, with the snapshot, `again` (a re-send) and `fresh` (it has
+/// removals or key changes that weren't sent before).
+type Stream = (KeyId, Slots, bool, bool, bool);
 /// A segment to seal, the record slots it carries and whether it is a snapshot part.
 type Planned = (QSegment, Slots, bool);
 
@@ -278,6 +367,15 @@ enum Flight {
         to: Vec<DeviceId>,
         slots: Vec<(DeviceId, u64)>,
         snapshot: bool,
+        again: bool,
+        fresh: bool,
+        /// The last segment of its stream.
+        last: bool,
+    },
+    /// Only our state, for writers of removals and key changes.
+    Answer {
+        chain: ChainId,
+        to: Vec<DeviceId>,
     },
     Control {
         chain: ChainId,
@@ -320,6 +418,8 @@ pub struct QSync {
     last_lock_sent_ms: Option<u64>,
     /// When this device was unlocked (a q `LockAll` from well before is stale).
     unlocked_at_ms: u64,
+    /// The time of the last round ([`QSync::receive_q`]). In memory only.
+    round_ms: u64,
 }
 
 impl core::fmt::Debug for QSync {
@@ -374,6 +474,7 @@ impl QSync {
             outbox: Vec::new(),
             last_lock_sent_ms: None,
             unlocked_at_ms: 0,
+            round_ms: 0,
         }
     }
 
@@ -933,7 +1034,8 @@ impl QSync {
             other => other,
         };
         let signed = b.sign(&slot, side.ask.as_ref(), signer.keys, signer.pq)?;
-        self.cut.ingest(c, &signed)?;
+        let added = self.cut.ingest_verified(c, &signed)?;
+        self.take_slots(c, &added);
         if !self
             .cut
             .chain(c)
@@ -2160,6 +2262,7 @@ impl QSync {
             s.after_k.clear();
             s.sent.clear();
             s.snap_sent.clear();
+            s.press.clear();
         }
         self.uploads.clear();
     }
@@ -2181,6 +2284,7 @@ impl QSync {
     /// checked after every record is in (step 3d). Returns, per mailbox, the highest id that
     /// opened (to ack), and what the control messages said.
     pub fn receive_q(&mut self, downloads: &[Download], now_ms: u64) -> QReceived {
+        self.round_ms = now_ms;
         let mut out = QReceived::default();
         let mut controls: Vec<(ChainId, Vec<u8>)> = Vec::new();
         for d in downloads {
@@ -2199,6 +2303,7 @@ impl QSync {
                 for r in &seg.segment.records {
                     self.take_record_at(&c, r, d.key);
                 }
+                self.take_shown(&c, &seg, now_ms);
                 if !genesis {
                     // Snapshot parts and control messages travel under the genesis key only.
                     let ok = self
@@ -2245,8 +2350,62 @@ impl QSync {
         out
     }
 
+    /// The one key `d` can sign with on chain `c`: `None` while anything names a second one.
+    fn sole_signer(&self, c: &ChainId, d: &DeviceId) -> Option<([u8; 32], QSignerKeys)> {
+        let k = self.keyed_signer(c, d)?;
+        let all = self.cut.chain(c)?.signer_keys(d);
+        all.iter()
+            .all(|x| *x == k)
+            .then(|| (Sha256::digest(&k.mldsa[..]).into(), k))
+    }
+
+    /// The state `d` showed under the one key it still signs with.
+    fn shown(&self, c: &ChainId, d: &DeviceId) -> Option<&VersionVector> {
+        let (fp, vv) = self.sides.get(c)?.shown.get(d)?;
+        (self.sole_signer(c, d)?.0 == *fp).then_some(vv)
+    }
+
+    /// Build note 1.6i: keeps the state a segment's writer signed under its one key, and notes
+    /// that a writer of removals or key changes waits to see ours.
+    fn take_shown(&mut self, c: &ChainId, seg: &OpenedQSegment, now: u64) {
+        let w = seg.segment.writer;
+        if w == self.me {
+            return;
+        }
+        let Some((fp, _)) = self.sole_signer(c, &w).filter(|(_, k)| seg.verify(k)) else {
+            return;
+        };
+        let old = self.shown(c, &w).cloned().unwrap_or_default();
+        let mut new = old.clone();
+        new.merge(&seg.segment.vv);
+        let recs = self.cut.chain(c).map(|ch| ch.records());
+        let news = recs.is_some_and(|r| {
+            r.iter().any(|((a, n), r)| {
+                *a != w && *n > old.get(a) && *n <= new.get(a) && must_arrive(&r.body)
+            })
+        });
+        let owed = recs.is_some_and(|recs| {
+            seg.segment.records.iter().any(|b| {
+                crate::qchain::split_qop(b).is_ok_and(|(op, _, _)| {
+                    recs.get(&(op.device_id, op.seq))
+                        .is_some_and(|r| must_arrive(&r.body))
+                })
+            })
+        });
+        let Some(side) = self.sides.get_mut(c) else {
+            return;
+        };
+        side.shown.insert(w, (fp, new));
+        if news && let Some(p) = side.press.get_mut(&w) {
+            p.restart(now);
+        }
+        if owed {
+            side.owed.insert(w);
+        }
+    }
+
     /// The signer keys of `d`'s one content key on chain `c` (the strict rule's key).
-    fn keyed_signer(&self, c: &ChainId, d: &DeviceId) -> Option<crate::qchain::QSignerKeys> {
+    fn keyed_signer(&self, c: &ChainId, d: &DeviceId) -> Option<QSignerKeys> {
         let ch = self.cut.chain(c)?;
         let fp = *ch.reg().keyed.get(d)?;
         ch.signer_keys(d)
@@ -2343,11 +2502,42 @@ impl QSync {
         if side.signed.contains_key(&slot) {
             return;
         }
-        side.signed.insert(slot, r.to_vec());
-        if !genesis {
-            side.tags.insert(slot, key);
+        let wait = side.waiting.entry(slot).or_default();
+        if wait.iter().any(|(_, b)| b == r) {
+            return;
         }
-        let _ = self.cut.ingest(c, r);
+        wait.push((key, r.to_vec()));
+        let old = (wait.len() > MAX_WAITING).then(|| wait.remove(0));
+        if let Some((_, b)) = old {
+            self.cut.forget(c, &b);
+        }
+        if let Ok(added) = self.cut.ingest_verified(c, r) {
+            self.take_slots(c, &added);
+        }
+    }
+
+    /// Gives each record that just verified its slot and drops the other copies that waited for
+    /// it (build note 1.6i: a junk record must never keep a genuine one out).
+    fn take_slots(&mut self, c: &ChainId, added: &[Vec<u8>]) {
+        for b in added {
+            let Ok((op, _, _)) = crate::qchain::split_qop(b) else {
+                continue;
+            };
+            let slot = (op.device_id, op.seq);
+            let Some(side) = self.sides.get_mut(c) else {
+                return;
+            };
+            let wait = side.waiting.remove(&slot).unwrap_or_default();
+            if let Some((k, _)) = wait.iter().find(|(_, w)| w == b)
+                && *k != q_key(c)
+            {
+                side.tags.insert(slot, *k);
+            }
+            side.signed.insert(slot, b.clone());
+            for (_, w) in wait.iter().filter(|(_, w)| w != b) {
+                self.cut.forget(c, w);
+            }
+        }
     }
 
     fn take_parts(&mut self, c: &ChainId, parts: Vec<(u64, u64, Vec<u8>)>) {
@@ -2471,10 +2661,17 @@ impl QSync {
         let now = self.clock.last().ms();
         self.maintain_all_keys(signer, now)?;
         let chains: Vec<ChainId> = self.sides.keys().copied().collect();
+        let mut told_on: BTreeSet<(ChainId, DeviceId)> = BTreeSet::new();
+        let at = if self.round_ms == 0 {
+            now
+        } else {
+            self.round_ms
+        };
         for c in chains {
             if self.sides[&c].vkq.is_none() {
                 continue;
             }
+            let mut outstanding = self.press(&c, at);
             let Some(ch) = self.cut.chain(&c) else {
                 continue;
             };
@@ -2491,23 +2688,36 @@ impl QSync {
             let key_of = |slot: &(DeviceId, u64)| side.tags.get(slot).copied().unwrap_or(k0);
             // QK8: per key, the records a peer hasn't had at that key, sent only once the peer
             // holds the key (it is granted it otherwise); the snapshot under the genesis key.
-            let mut groups: BTreeMap<(KeyId, Slots, bool), Vec<DeviceId>> = BTreeMap::new();
+            let mut groups: BTreeMap<Stream, Vec<DeviceId>> = BTreeMap::new();
             for p in peers {
                 let ack = side.acks.get(&p);
+                let shown = self.shown(&c, &p);
+                let mut fresh = false;
                 let mut by_key: BTreeMap<KeyId, Slots> = BTreeMap::new();
                 for slot in side.signed.keys() {
                     let (d, q) = slot;
-                    if *d == p || !verified.contains_key(slot) {
+                    let Some(rec) = verified.get(slot).filter(|_| *d != p) else {
                         continue;
-                    }
+                    };
                     let k = key_of(slot);
-                    let floor = ack
+                    // Build note 1.6i: `acks` may come from a key a rogue named for `p`. That
+                    // must not stop a removal from being sent.
+                    let must = must_arrive(&rec.body);
+                    let floor = if must { shown } else { ack }
                         .map_or(0, |v| v.get(d))
                         .max(side.sent.get(&(p, k)).map_or(0, |v| v.get(d)));
                     if *q <= floor || (k != k0 && !view.holds(&p, &k)) || !self.holds_key(&c, &k) {
                         continue;
                     }
+                    fresh |= send_again(&reg, rec);
                     by_key.entry(k).or_default().push(*slot);
+                }
+                let again = outstanding.remove(&p);
+                if let Some(slots) = &again {
+                    let k = by_key.entry(k0).or_default();
+                    k.extend(slots);
+                    k.sort_unstable();
+                    k.dedup();
                 }
                 let snap = author && side.snapshot.is_some() && !side.snap_sent.contains(&p);
                 if snap {
@@ -2518,11 +2728,15 @@ impl QSync {
                     if need.is_empty() && !snap_here {
                         continue;
                     }
-                    groups.entry((k, need, snap_here)).or_default().push(p);
+                    let (again, fresh) = (k == k0 && again.is_some(), k == k0 && fresh);
+                    groups
+                        .entry((k, need, snap_here, again, fresh))
+                        .or_default()
+                        .push(p);
                 }
             }
             let vv = self.vv(&c);
-            for ((key, need, snap), to) in groups {
+            for ((key, need, snap, again, fresh), to) in groups {
                 let Some((_, vk)) = self.key_vk(&key) else {
                     continue;
                 };
@@ -2569,8 +2783,9 @@ impl QSync {
                     size += len;
                 }
                 flush(&mut cur, &mut segs);
+                told_on.extend(to.iter().map(|d| (c, *d)));
                 for group in to.chunks(MAX_READERS) {
-                    for (seg, slots, is_snap) in &segs {
+                    for (i, (seg, slots, is_snap)) in segs.iter().enumerate() {
                         debug_assert!(seg.controls.len() <= MAX_CONTROLS);
                         let wire = seal_segment_v3(
                             &olk,
@@ -2590,6 +2805,9 @@ impl QSync {
                                 to: group.to_vec(),
                                 slots: slots.clone(),
                                 snapshot: *is_snap,
+                                again,
+                                fresh,
+                                last: i + 1 == segs.len(),
                             },
                         );
                         out.push(PlannedUpload {
@@ -2605,8 +2823,125 @@ impl QSync {
                 }
             }
         }
+        self.plan_answers(signer, at, &told_on, ticket, out)?;
         self.plan_controls(signer, ticket, out)?;
         self.plan_wipes(signer, ticket, out)
+    }
+
+    /// Build note 1.6i: per peer whose wait is over, the removals and key changes it was sent and
+    /// hasn't shown. Starts, keeps or ends each peer's wait.
+    fn press(&mut self, c: &ChainId, now: u64) -> BTreeMap<DeviceId, Slots> {
+        let mut out = BTreeMap::new();
+        let (Some(ch), Some(side)) = (self.cut.chain(c), self.sides.get(c)) else {
+            return out;
+        };
+        let reg = ch.reg();
+        let must: Slots = side
+            .signed
+            .keys()
+            .filter(|s| ch.records().get(s).is_some_and(|r| send_again(&reg, r)))
+            .copied()
+            .collect();
+        let mut press = BTreeMap::new();
+        for ((p, k), sent) in &side.sent {
+            if *k != q_key(c) || reg.cut.contains_key(p) || ch.signer_keys(p).is_empty() {
+                continue;
+            }
+            let shown = self.shown(c, p);
+            let open: Slots = must
+                .iter()
+                .filter(|(a, n)| a != p && *n <= sent.get(a) && *n > shown.map_or(0, |v| v.get(a)))
+                .copied()
+                .collect();
+            if open.is_empty() {
+                continue;
+            }
+            let mut e = side.press.get(p).copied().unwrap_or(Press::first(now));
+            // A clock that was wrong once must not put the next attempt off for years.
+            e.due_ms = e.due_ms.min(now.saturating_add(e.wait()));
+            if e.due_ms <= now {
+                out.insert(*p, open);
+            }
+            press.insert(*p, e);
+        }
+        if let Some(side) = self.sides.get_mut(c) {
+            side.press = press;
+        }
+        out
+    }
+
+    /// Build note 1.6i: a segment with only our state for each writer of removals and key changes
+    /// that gets nothing else from us in this plan. `told`: who does.
+    fn plan_answers(
+        &mut self,
+        signer: &QSigner<'_>,
+        now: u64,
+        told: &BTreeSet<(ChainId, DeviceId)>,
+        ticket: &mut u64,
+        out: &mut Vec<PlannedUpload>,
+    ) -> Result<(), Error> {
+        for (c, side) in &self.sides {
+            let Some(ch) = self.cut.chain(c).filter(|_| side.vkq.is_some()) else {
+                continue;
+            };
+            let (reg, view) = (ch.reg(), ch.keys());
+            let newest = self.write_key(c);
+            let mut by_key: BTreeMap<KeyId, Vec<DeviceId>> = BTreeMap::new();
+            for w in &side.owed {
+                let recent = side
+                    .answered
+                    .get(w)
+                    .is_some_and(|t| t.abs_diff(now) < ANSWER_INTERVAL_MS);
+                if recent || reg.cut.contains_key(w) || told.contains(&(*c, *w)) {
+                    continue;
+                }
+                let key = newest
+                    .filter(|k| view.holds(w, k) && self.holds_key(c, k))
+                    .unwrap_or(q_key(c));
+                by_key.entry(key).or_default().push(*w);
+            }
+            for (key, to) in by_key {
+                let Some((_, vk)) = self.key_vk(&key) else {
+                    continue;
+                };
+                let (olk, mbid, mbt) = q_mailbox_keys(vk, &self.vault_id, c, key.0);
+                for group in to.chunks(MAX_READERS) {
+                    let seg = QSegment {
+                        writer: self.me,
+                        vv: self.vv(c),
+                        records: Vec::new(),
+                        controls: Vec::new(),
+                    };
+                    let wire = seal_segment_v3(
+                        &olk,
+                        &self.vault_id,
+                        c,
+                        key,
+                        &seg,
+                        signer.keys,
+                        signer.pq,
+                    )?;
+                    *ticket += 1;
+                    self.uploads.insert(
+                        *ticket,
+                        Flight::Answer {
+                            chain: *c,
+                            to: group.to_vec(),
+                        },
+                    );
+                    out.push(PlannedUpload {
+                        ticket: *ticket,
+                        key,
+                        mbid: mbid.0,
+                        token: Zeroizing::new(*keylet_crypto::AeadKey::as_bytes(&mbt)),
+                        writer: mailbox_reader_id(&mbt, &self.me),
+                        readers: group.iter().map(|d| mailbox_reader_id(&mbt, d)).collect(),
+                        segment: wire,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Queued q `LockAll`s, each to the members it hasn't reached that are still active.
@@ -2767,6 +3102,11 @@ impl QSync {
 
     /// The server stored the planned upload `ticket`. An unknown ticket does nothing.
     pub fn uploaded(&mut self, ticket: u64, _id: u64) {
+        let now = if self.round_ms == 0 {
+            self.clock.last().ms()
+        } else {
+            self.round_ms
+        };
         match self.uploads.remove(&ticket) {
             Some(Flight::Old { id, to }) => {
                 if let Some(o) = self.old_out.iter_mut().find(|o| o.id == id) {
@@ -2782,11 +3122,30 @@ impl QSync {
                 to,
                 slots,
                 snapshot,
+                again,
+                fresh,
+                last,
             }) => {
                 let Some(s) = self.sides.get_mut(&chain) else {
                     return;
                 };
                 for p in to {
+                    s.owed.remove(&p);
+                    if again || fresh {
+                        let e = s.press.entry(p).or_insert(Press::first(now));
+                        if fresh {
+                            e.restart(now);
+                        }
+                        if again {
+                            // A re-send that stops halfway is tried again tomorrow.
+                            if last && !fresh {
+                                e.step = (e.step + 1).min(PRESS_WAITS_MS.len() - 1);
+                                e.due_ms = now.saturating_add(e.wait());
+                            } else {
+                                e.due_ms = now.saturating_add(DAY_MS);
+                            }
+                        }
+                    }
                     if snapshot {
                         s.snap_sent.insert(p);
                     }
@@ -2795,6 +3154,14 @@ impl QSync {
                         if sent.get(d) < *q {
                             sent.set(*d, *q);
                         }
+                    }
+                }
+            }
+            Some(Flight::Answer { chain, to }) => {
+                if let Some(s) = self.sides.get_mut(&chain) {
+                    for p in to {
+                        s.owed.remove(&p);
+                        s.answered.insert(p, now);
                     }
                 }
             }
@@ -2822,6 +3189,54 @@ impl QSync {
             }
             None => {}
         }
+    }
+
+    /// The build-note-1.6i part of a saved chain.
+    fn take_arrival(&mut self, c: &ChainId, v: &Value) -> Result<(), Error> {
+        let bad = || Error::Malformed("cutover state");
+        let [waiting, shown, press, answered] = codec::items(v)? else {
+            return Err(bad());
+        };
+        for x in codec::items(waiting)? {
+            let [e, m, b] = codec::items(x)? else {
+                return Err(bad());
+            };
+            let e = u32::try_from(codec::int(e)?).map_err(|_| bad())?;
+            self.take_record_at(c, codec::bytes(b)?, (e, codec::array(m)?));
+        }
+        let side = self.sides.get_mut(c).ok_or_else(bad)?;
+        for x in codec::items(shown)? {
+            let [d, fp, vv] = codec::items(x)? else {
+                return Err(bad());
+            };
+            side.shown.insert(
+                codec::array(d)?,
+                (codec::array(fp)?, VersionVector::from_value(vv)?),
+            );
+        }
+        for x in codec::items(press)? {
+            let [d, due, step] = codec::items(x)? else {
+                return Err(bad());
+            };
+            let step = usize::try_from(codec::int(step)?)
+                .ok()
+                .filter(|s| *s < PRESS_WAITS_MS.len())
+                .ok_or_else(bad)?;
+            side.press.insert(
+                codec::array(d)?,
+                Press {
+                    due_ms: codec::int(due)?,
+                    step,
+                },
+            );
+        }
+        for x in codec::items(answered)? {
+            let [d, t] = codec::items(x)? else {
+                return Err(bad());
+            };
+            side.answered.insert(codec::array(d)?, codec::int(t)?);
+        }
+        Ok(())
     }
 
     // ---- persistence ------------------------------------------------------------------------
@@ -2900,6 +3315,39 @@ impl QSync {
                         })
                         .collect(),
                 ),
+                Value::Array(vec![
+                    Value::Array(
+                        s.waiting
+                            .values()
+                            .flatten()
+                            .map(|((e, m), b)| {
+                                Value::Array(vec![int(u64::from(*e)), bytes(m), bytes(b)])
+                            })
+                            .collect(),
+                    ),
+                    Value::Array(
+                        s.shown
+                            .iter()
+                            .map(|(d, (fp, v))| {
+                                Value::Array(vec![bytes(d), bytes(fp), v.to_value()])
+                            })
+                            .collect(),
+                    ),
+                    Value::Array(
+                        s.press
+                            .iter()
+                            .map(|(d, p)| {
+                                Value::Array(vec![bytes(d), int(p.due_ms), int(p.step as u64)])
+                            })
+                            .collect(),
+                    ),
+                    Value::Array(
+                        s.answered
+                            .iter()
+                            .map(|(d, t)| Value::Array(vec![bytes(d), int(*t)]))
+                            .collect(),
+                    ),
+                ]),
             ]));
         }
         let mut v = vec![
@@ -3014,7 +3462,7 @@ impl QSync {
         };
         let version = codec::int(ver)?;
         match (version, control) {
-            (1, None) | (2 | STATE_VERSION, Some(_)) => {}
+            (1, None) | (2 | 3 | STATE_VERSION, Some(_)) => {}
             _ => return Err(bad()),
         }
         let parts = CutoverParts {
@@ -3081,9 +3529,10 @@ impl QSync {
         }
         for ch in codec::items(chains)? {
             let items = codec::items(ch)?;
-            let (base, keyed) = match (items.len(), version) {
-                (9, 1 | 2) => (&items[..9], None),
-                (13, STATE_VERSION) => (&items[..9], Some(&items[9..])),
+            let (base, keyed, arrival) = match (items.len(), version) {
+                (9, 1 | 2) => (&items[..9], None, None),
+                (13, 3) => (&items[..9], Some(&items[9..13]), None),
+                (14, STATE_VERSION) => (&items[..9], Some(&items[9..13]), Some(&items[13])),
                 _ => return Err(bad()),
             };
             let [
@@ -3173,9 +3622,13 @@ impl QSync {
                 let b = codec::bytes(r)?;
                 let key = crate::qchain::split_qop(b)
                     .ok()
+                    .filter(|(op, _, _)| op.epoch != 0)
                     .and_then(|(op, _, _)| tags.get(&(op.device_id, op.seq)).copied())
                     .unwrap_or(k0);
                 q.take_record_at(&c, b, key);
+            }
+            if let Some(a) = arrival {
+                q.take_arrival(&c, a)?;
             }
         }
         if let Some(ctl) = control {

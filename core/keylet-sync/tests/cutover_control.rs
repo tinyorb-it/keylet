@@ -13,14 +13,18 @@ use keylet_crypto::{
     XWingKeyPair, q_mailbox_keys,
 };
 use keylet_sync::engine::Archive;
-use keylet_sync::mailbox::{decode_download_body, encode_ack_body, open_segment_v3};
+use keylet_sync::mailbox::{
+    QSegment, decode_download_body, encode_ack_body, open_segment_v3, seal_segment_v3,
+};
 use keylet_sync::op::OpKind;
-use keylet_sync::qbody::QBody;
-use keylet_sync::qchain::{ChainId, QKeys, kind as qkind, split_qop};
+use keylet_sync::qbody::{QBody, RemoveOrigin};
+use keylet_sync::qchain::{ChainId, QKeys, QSlot, kind as qkind, split_qop};
 use keylet_sync::qsync::{
     QReceived, QRemoveWipe, QSigner, QSponsored, QSync, QWipeOrder, SponsorMode,
 };
-use keylet_sync::{DeviceRecord, Download, Engine, Error, KeyId, PlannedUpload, WipeStatus};
+use keylet_sync::{
+    DeviceRecord, Download, Engine, Error, KeyId, PlannedUpload, VersionVector, WipeStatus,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 const V: VaultId = [7; 16];
@@ -1074,4 +1078,587 @@ fn qk_the_ring_round_trips_in_the_state() {
         q2.add_ring_keys(&c, vec![(e, VaultKey::from_bytes([1; 32]))]),
         0
     );
+}
+
+// ---- build note 1.6i: a false "arrived" or a junk record can't keep a removal away -------------
+
+/// Seals `records` for the genesis mailbox of `c` as `from`, whose signature on the segment is
+/// genuine: what any holder of the genesis key can post.
+fn genesis_segment(from: &Dev, vkq: &VaultKey, c: &ChainId, records: Vec<Vec<u8>>) -> Vec<u8> {
+    let (olk, _, _) = q_mailbox_keys(vkq, &V, c, 0);
+    seal_segment_v3(
+        &olk,
+        &V,
+        c,
+        (0, *c),
+        &QSegment {
+            writer: id(from.n),
+            vv: VersionVector::new(),
+            records,
+            controls: vec![],
+        },
+        &from.keys,
+        &from.pq,
+    )
+    .unwrap()
+}
+
+/// Every record in genesis-mailbox segments the server took, with its author and kind.
+fn genesis_records(vkq: &VaultKey, c: &ChainId, s: &Server) -> Vec<(DeviceId, u64, u8, Vec<u8>)> {
+    let (olk, _, _) = q_mailbox_keys(vkq, &V, c, 0);
+    let mut out = vec![];
+    for seg in &s.log {
+        if let Ok(o) = open_segment_v3(&olk, &V, c, (0, *c), seg) {
+            for r in &o.segment.records {
+                let (op, _, _) = split_qop(r).unwrap();
+                out.push((op.device_id, op.seq, op.kind, r.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// A removed device posts junk in the slot of the removal before it arrives. The genuine record
+/// still gets the slot, also after the state was saved and loaded with the junk in it.
+#[test]
+fn a_junk_record_never_takes_the_place_of_a_removal() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    rounds(&mut g[..3], &mut s, 3, t);
+    g[0].rw(&[3], false, t + SEC).unwrap();
+    round(&mut g[0], &mut s, t + 2 * SEC);
+    let (_, vkq, _) = g[2].q.chain_keys().unwrap();
+    let (a, seq, _, real) = genesis_records(&vkq, &c, &s)
+        .into_iter()
+        .find(|(_, _, k, _)| *k == OpKind::DeviceRemove.code())
+        .unwrap();
+    // More junk copies than the slot keeps, each a well-formed record with a broken signature.
+    let junk: Vec<Vec<u8>> = (0..9)
+        .map(|i| {
+            let mut r = real.clone();
+            let n = r.len();
+            r[n - 1 - i] ^= 1;
+            r
+        })
+        .collect();
+    let feed = |q: &mut QSync, id: u64, seg: Vec<u8>| {
+        q.receive_q(
+            &[Download {
+                key: (0, c),
+                held: vec![],
+                segments: vec![(id, seg)],
+            }],
+            t + 3 * SEC,
+        );
+    };
+    let bad = genesis_segment(&g[2], &vkq, &c, junk);
+    feed(&mut g[1].q, 500, bad.clone());
+    assert!(!g[1].q.cutover().reg(&c).cut.contains_key(&id(3)));
+    let state = g[1].q.encode();
+    let (_, k, ask) = g[1].q.chain_keys().unwrap();
+    let mut back = QSync::decode(V, id(2), &state).unwrap();
+    back.set_chain_keys(&c, k, Some(ask));
+    assert_eq!(*back.encode(), *state);
+    let good = genesis_segment(&g[0], &vkq, &c, vec![real.clone()]);
+    for q in [&mut g[1].q, &mut back] {
+        feed(q, 501, good.clone());
+        assert!(q.cutover().reg(&c).cut.contains_key(&id(3)));
+        // Junk that comes later changes nothing.
+        feed(q, 502, bad.clone());
+        let ch = q.cutover().chain(&c).unwrap();
+        assert!(ch.records().contains_key(&(a, seq)));
+    }
+    assert_eq!(*g[1].q.encode(), *back.encode());
+}
+
+/// Someone who knows a device's genesis mailboxes (any removed device, or the server) says "I
+/// have it" in its name for everything there. That needs only the reader token.
+fn false_ack(d: &Dev, s: &mut Server) {
+    for r in d.q.reads() {
+        s.ack(&r.mbid, &r.token, &encode_ack_body(&r.rid, u64::MAX));
+    }
+}
+
+/// How many of `ups` carry `d`'s removal under the chain's genesis key.
+fn removals_in(ups: &[PlannedUpload], vkq: &VaultKey, c: &ChainId) -> usize {
+    let (olk, _, _) = q_mailbox_keys(vkq, &V, c, 0);
+    ups.iter()
+        .filter_map(|p| open_segment_v3(&olk, &V, c, (0, *c), &p.segment).ok())
+        .filter(|o| {
+            o.segment
+                .records
+                .iter()
+                .any(|r| split_qop(r).unwrap().0.kind == OpKind::DeviceRemove.code())
+        })
+        .count()
+}
+
+/// Whether `d` counts device 3 as removed.
+fn knows_removal(d: &Dev, c: &ChainId) -> bool {
+    d.q.cutover().reg(c).cut.contains_key(&id(3))
+}
+
+/// The done-check of 1.6i: a false answer takes the removal off the server before device 2 reads
+/// it. It is sent again a day later, and again after longer waits, until 2 itself shows it.
+#[test]
+fn a_false_answer_no_longer_stops_a_removal() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    rounds(&mut g[..3], &mut s, 3, t);
+    let (_, vkq, _) = g[2].q.chain_keys().unwrap();
+    g[0].rw(&[3], false, t + SEC).unwrap();
+    assert!(removals_in(&round(&mut g[0], &mut s, t + 2 * SEC).posted, &vkq, &c) > 0);
+    false_ack(&g[1], &mut s);
+    round(&mut g[1], &mut s, t + 3 * SEC);
+    assert!(
+        !knows_removal(&g[1], &c),
+        "the answer took it off the server"
+    );
+
+    // Not before a day is over, however often the devices sync and whatever else is written.
+    for h in 1..24 {
+        put(&mut g[0], &c, 100 + h as u8, t + h * DAY / 24);
+        let up = round(&mut g[0], &mut s, t + h * DAY / 24).posted;
+        assert_eq!(removals_in(&up, &vkq, &c), 0, "hour {h}");
+        false_ack(&g[1], &mut s);
+    }
+    // The state is saved and loaded in between: the wait goes on.
+    let state = g[0].q.encode();
+    let (_, k, ask) = g[0].q.chain_keys().unwrap();
+    let ring = g[0].q.chain_ring(&c);
+    let mut back = QSync::decode(V, id(1), &state).unwrap();
+    back.set_chain_keys(&c, k, Some(ask));
+    back.add_ring_keys(&c, ring.into_iter().map(|(k, v)| (k.0, v)).collect());
+    back.set_unlocked_at(T0);
+    g[0].q = back;
+    assert_eq!(*g[0].q.encode(), *state);
+
+    // The waits between copies grow, and each false answer costs the attacker another race.
+    let mut days = vec![];
+    for day in 1..=62 {
+        let now = t + day * DAY + 10 * SEC;
+        let up = round(&mut g[0], &mut s, now).posted;
+        if removals_in(&up, &vkq, &c) > 0 {
+            days.push(day);
+        }
+        if day < 62 {
+            false_ack(&g[1], &mut s);
+        }
+    }
+    assert_eq!(days, vec![1, 3, 7, 15, 31, 61]);
+    // The last copy was lost too. The next one arrives.
+    let now = t + 91 * DAY + 20 * SEC;
+    assert!(!knows_removal(&g[1], &c));
+    assert!(removals_in(&round(&mut g[0], &mut s, now).posted, &vkq, &c) > 0);
+    let seen = round(&mut g[1], &mut s, now + SEC);
+    assert!(knows_removal(&g[1], &c), "the removal arrived");
+    // 2 says so in its own signed state, and nothing more is sent.
+    assert!(!seen.posted.is_empty(), "2 shows its state");
+    round(&mut g[0], &mut s, now + 2 * SEC);
+    for day in 1..=70 {
+        let up = round(&mut g[0], &mut s, now + day * DAY).posted;
+        assert_eq!(removals_in(&up, &vkq, &c), 0, "day {day}");
+    }
+}
+
+/// With nobody interfering: devices that are up to date fall silent (answers don't start
+/// answers), a removed device gets neither copies nor answers, and nothing is sent twice.
+#[test]
+fn quiet_devices_send_no_copies_and_no_answers() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    rounds(&mut g[..3], &mut s, 3, t);
+    let (_, vkq, _) = g[2].q.chain_keys().unwrap();
+    g[0].rw(&[3], false, t + SEC).unwrap();
+    rounds(&mut g[..2], &mut s, 4, t + 2 * SEC);
+    assert!(knows_removal(&g[1], &c));
+    let gone: BTreeSet<[u8; 16]> = g[2].q.reads().iter().map(|r| r.rid).collect();
+    for day in 1..=40 {
+        for d in &mut g[..2] {
+            let up = round(d, &mut s, t + day * DAY).posted;
+            assert_eq!(removals_in(&up, &vkq, &c), 0, "day {day}");
+            assert!(
+                up.iter()
+                    .all(|p| p.readers.iter().all(|r| !gone.contains(r)))
+            );
+            // Day 1 may bring the one answer that was held back for 12 hours.
+            assert!(
+                up.len() <= usize::from(day == 1),
+                "day {day}: device {}",
+                d.n
+            );
+        }
+    }
+}
+
+/// 2's answer is lost (someone acks it in 1's name). 1 sends the removal again, and 2 answers
+/// again, though it has nothing new to say.
+#[test]
+fn a_lost_answer_is_given_again() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    rounds(&mut g[..3], &mut s, 3, t);
+    let (_, vkq, _) = g[2].q.chain_keys().unwrap();
+    g[0].rw(&[3], false, t + SEC).unwrap();
+    round(&mut g[0], &mut s, t + 2 * SEC);
+    round(&mut g[1], &mut s, t + 3 * SEC);
+    assert!(knows_removal(&g[1], &c));
+    false_ack(&g[0], &mut s);
+    assert_eq!(
+        removals_in(&round(&mut g[0], &mut s, t + 4 * SEC).posted, &vkq, &c),
+        0
+    );
+    let now = t + DAY + 10 * SEC;
+    assert!(removals_in(&round(&mut g[0], &mut s, now).posted, &vkq, &c) > 0);
+    assert!(!round(&mut g[1], &mut s, now + SEC).posted.is_empty());
+    round(&mut g[0], &mut s, now + 2 * SEC);
+    for day in 1..=40 {
+        let up = round(&mut g[0], &mut s, now + day * DAY).posted;
+        assert_eq!(removals_in(&up, &vkq, &c), 0, "day {day}");
+    }
+}
+
+/// Whether one of `ups` carries a removal of device 3 written by device 1.
+fn removes_3(ups: &[PlannedUpload], d: &Dev, vkq: &VaultKey, c: &ChainId) -> bool {
+    let (olk, _, _) = q_mailbox_keys(vkq, &V, c, 0);
+    let recs = d.q.cutover().chain(c).unwrap().records();
+    ups.iter()
+        .filter_map(|p| open_segment_v3(&olk, &V, c, (0, *c), &p.segment).ok())
+        .flat_map(|o| o.segment.records)
+        .any(|r| {
+            let (op, _, _) = split_qop(&r).unwrap();
+            op.device_id == id(1)
+                && recs.get(&(id(1), op.seq)).is_some_and(
+                    |r| matches!(r.body, QBody::Remove { target, .. } if target == id(3)),
+                )
+        })
+}
+
+/// The removed device removes the device that removed it, with a cutoff before that removal. The
+/// removal still counts, so it is still sent again: by its writer and by a third device.
+#[test]
+fn removing_the_remover_does_not_stop_the_copies() {
+    for sender in [0, 3] {
+        let (mut g, mut s, c, t) = crossed(&[1, 2, 3]);
+        rounds(&mut g, &mut s, 3, t);
+        let (_, vkq, _) = g[2].q.chain_keys().unwrap();
+        g[0].rw(&[3], false, t + SEC).unwrap();
+        round(&mut g[0], &mut s, t + 2 * SEC);
+        g[2].write(
+            &c,
+            &[QBody::Remove {
+                target: id(1),
+                cutoff: 0,
+                origin: RemoveOrigin::Chain(c),
+                lost: false,
+            }],
+            t + 2 * SEC,
+        );
+        round(&mut g[2], &mut s, t + 3 * SEC);
+        // Both removals are known to the sender (an honest build doesn't tell device 1 about its
+        // own, so the attacker does). Device 2 is kept from everything.
+        let theirs: Vec<Vec<u8>> = genesis_records(&vkq, &c, &s)
+            .into_iter()
+            .filter(|(a, _, k, _)| *a == id(3) && *k == OpKind::DeviceRemove.code())
+            .map(|(.., r)| r)
+            .collect();
+        let seg = genesis_segment(&g[2], &vkq, &c, theirs);
+        g[sender].q.receive_q(
+            &[Download {
+                key: (0, c),
+                held: vec![],
+                segments: vec![(1000, seg)],
+            }],
+            t + 3 * SEC,
+        );
+        round(&mut g[sender], &mut s, t + 4 * SEC);
+        round(&mut g[sender], &mut s, t + 5 * SEC);
+        let reg = g[sender].q.cutover().reg(&c);
+        assert!(reg.cut.contains_key(&id(3)) && reg.cut.get(&id(1)) == Some(&0));
+        false_ack(&g[1], &mut s);
+        round(&mut g[1], &mut s, t + 6 * SEC);
+        assert!(!knows_removal(&g[1], &c), "sender {sender}");
+
+        let now = t + 2 * DAY;
+        let up = round(&mut g[sender], &mut s, now).posted;
+        assert!(removes_3(&up, &g[sender], &vkq, &c), "sender {sender}");
+        round(&mut g[1], &mut s, now + SEC);
+        assert!(knows_removal(&g[1], &c), "sender {sender}");
+    }
+}
+
+/// Device 3, still an admin, names key 9 for device `n`.
+fn second_key(d: &mut Dev, c: &ChainId, n: u8, now: u64) {
+    d.write(
+        c,
+        &[QBody::Add {
+            device_id: id(n),
+            dpk: keys(9).dpk(),
+            keys: qkeys(9),
+            meta: vec![],
+        }],
+        now,
+    );
+}
+
+/// The months, one round in each, that carry `g[0]`'s removal of 3 while everyone answers honestly.
+fn months_with_copies(
+    g: &mut [Dev],
+    s: &mut Server,
+    vkq: &VaultKey,
+    c: &ChainId,
+    t: u64,
+) -> Vec<u64> {
+    (1..=4)
+        .filter(|m| {
+            let now = t + m * 30 * DAY;
+            let up = round(&mut g[0], s, now).posted;
+            rounds(g, s, 2, now + SEC);
+            removals_in(&up, vkq, c) > 0
+        })
+        .collect()
+}
+
+/// The chain's genesis names one key for an invited device. A second one named for it (here by
+/// the removed device, still an admin when it wrote it) counts for nothing: 2's own state,
+/// sent as the answer to the first copy, still ends them.
+#[test]
+fn a_second_key_for_an_invited_device_counts_for_nothing() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    g.truncate(3);
+    rounds(&mut g, &mut s, 3, t);
+    let (_, vkq, _) = g[2].q.chain_keys().unwrap();
+    second_key(&mut g[2], &c, 2, t + SEC);
+    rounds(&mut g, &mut s, 2, t + 2 * SEC);
+    g[0].rw(&[3], false, t + 3 * SEC).unwrap();
+    rounds(&mut g, &mut s, 3, t + 4 * SEC);
+    assert!(knows_removal(&g[1], &c));
+    assert_eq!(months_with_copies(&mut g, &mut s, &vkq, &c, t), [1]);
+}
+
+/// A device paired after the upgrade isn't in the genesis. With two keys named for it, no state
+/// counts as its own, so the copies go on; nothing is lost.
+#[test]
+fn a_later_device_with_two_keys_never_ends_the_copies() {
+    for two_keys in [false, true] {
+        let (mut g, mut s, c, t) = crossed(&[1, 2]);
+        g.truncate(3);
+        rounds(&mut g, &mut s, 3, t);
+        let sp = g[0].sponsor(6, t).unwrap();
+        let q6 = QSync::join_sponsored(
+            V,
+            id(6),
+            &c,
+            VaultKey::from_bytes(*sp.vkq.expose()),
+            AdminKeyQ::from_bytes(sp.ask.expose(), &V),
+            &qkeys(6),
+            &sp.export,
+            t,
+        )
+        .unwrap();
+        g.push(Dev::new(6, None, q6));
+        rounds(&mut g, &mut s, 3, t + SEC);
+        let (_, vkq, _) = g[2].q.chain_keys().unwrap();
+        if two_keys {
+            second_key(&mut g[2], &c, 6, t + 5 * SEC);
+        }
+        rounds(&mut g, &mut s, 2, t + 6 * SEC);
+        g[0].rw(&[3], false, t + 9 * SEC).unwrap();
+        rounds(&mut g, &mut s, 3, t + 10 * SEC);
+        assert!(knows_removal(&g[1], &c) && knows_removal(&g[3], &c));
+        let months = months_with_copies(&mut g, &mut s, &vkq, &c, t);
+        assert_eq!(months, if two_keys { vec![1, 2, 3, 4] } else { vec![1] });
+    }
+}
+
+/// The removed device names a second key for the remover and signs a record with it in the slot
+/// of the removal. Both reach device 2 before the removal does. The key counts for nothing, so
+/// the slot stays free and the removal lands, also after a save and load in between.
+#[test]
+fn a_second_key_for_the_remover_never_takes_its_slots() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    rounds(&mut g[..3], &mut s, 3, t);
+    let (_, vkq, _) = g[2].q.chain_keys().unwrap();
+    second_key(&mut g[2], &c, 1, t + SEC);
+    round(&mut g[2], &mut s, t + 2 * SEC);
+    let add = genesis_records(&vkq, &c, &s)
+        .into_iter()
+        .find(|(a, _, k, _)| *a == id(3) && *k == OpKind::DeviceAdd.code())
+        .unwrap()
+        .3;
+    g[0].rw(&[3], false, t + 3 * SEC).unwrap();
+    round(&mut g[0], &mut s, t + 4 * SEC);
+    let (a, seq, _, real) = genesis_records(&vkq, &c, &s)
+        .into_iter()
+        .find(|(a, _, k, _)| *a == id(1) && *k == OpKind::DeviceRemove.code())
+        .unwrap();
+    let hlc = split_qop(&real).unwrap().0.hlc;
+    let slot = QSlot {
+        chain_id: c,
+        epoch: 0,
+        device_id: a,
+        seq,
+        hlc,
+    };
+    let squat = QBody::ItemPurge { item_id: [5; 16] }
+        .sign(&slot, None, &keys(9), &pq(9))
+        .unwrap();
+    let feed = |q: &mut QSync, i: u64, seg: Vec<u8>| {
+        q.receive_q(
+            &[Download {
+                key: (0, c),
+                held: vec![],
+                segments: vec![(i, seg)],
+            }],
+            t + 5 * SEC,
+        );
+    };
+    let first = genesis_segment(&g[2], &vkq, &c, vec![add, squat]);
+    feed(&mut g[1].q, 500, first);
+    let ch = g[1].q.cutover().chain(&c).unwrap();
+    assert!(
+        ch.records()
+            .values()
+            .any(|r| matches!(r.body, QBody::Add { device_id, .. } if device_id == id(1))),
+        "2 holds the second key"
+    );
+    assert!(!ch.records().contains_key(&(a, seq)));
+    let state = g[1].q.encode();
+    let (_, k, ask) = g[1].q.chain_keys().unwrap();
+    let mut back = QSync::decode(V, id(2), &state).unwrap();
+    back.set_chain_keys(&c, k, Some(ask));
+    let good = genesis_segment(&g[0], &vkq, &c, vec![real]);
+    for q in [&mut g[1].q, &mut back] {
+        feed(q, 501, good.clone());
+        assert!(q.cutover().reg(&c).cut.contains_key(&id(3)));
+    }
+}
+
+/// A writer that keeps sending removals gets one answer in 12 hours, not one per segment.
+#[test]
+fn a_writer_gets_one_answer_in_twelve_hours() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    rounds(&mut g[..3], &mut s, 3, t);
+    let (_, vkq, _) = g[2].q.chain_keys().unwrap();
+    g[0].rw(&[3], false, t + SEC).unwrap();
+    round(&mut g[0], &mut s, t + 2 * SEC);
+    rounds(&mut g[1..2], &mut s, 2, t + 3 * SEC);
+    let removal: Vec<Vec<u8>> = genesis_records(&vkq, &c, &s)
+        .into_iter()
+        .filter(|(a, _, k, _)| *a == id(1) && *k == OpKind::DeviceRemove.code())
+        .map(|(.., r)| r)
+        .take(1)
+        .collect();
+    let mut answers = vec![];
+    for h in 1..=26 {
+        let now = t + DAY + h * DAY / 24;
+        let seg = genesis_segment(&g[0], &vkq, &c, removal.clone());
+        g[1].q.receive_q(
+            &[Download {
+                key: (0, c),
+                held: vec![],
+                segments: vec![(1000 + h, seg)],
+            }],
+            now,
+        );
+        let d = &mut g[1];
+        let signer = signer!(d);
+        let ups = d.q.plan(d.e.as_mut().unwrap(), &signer).unwrap();
+        for p in &ups {
+            let i = s.post_upload(p);
+            d.q.uploaded(p.ticket, i);
+        }
+        if !ups.is_empty() {
+            answers.push(h);
+        }
+    }
+    assert_eq!(answers, vec![1, 13, 25]);
+}
+
+/// Only 2's own signature shows what 2 has: a state signed by the removed device, or one that
+/// names 2 as its writer but was signed by another, ends nothing. A clock that was years ahead
+/// once doesn't put the next copy off.
+#[test]
+fn only_the_peers_own_state_ends_the_copies() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    rounds(&mut g[..3], &mut s, 3, t);
+    let (_, vkq, _) = g[2].q.chain_keys().unwrap();
+    g[0].rw(&[3], false, t + SEC).unwrap();
+    round(&mut g[0], &mut s, t + 2 * SEC);
+    false_ack(&g[1], &mut s);
+    let (olk, _, _) = q_mailbox_keys(&vkq, &V, &c, 0);
+    let mut vv = VersionVector::new();
+    for (a, n, ..) in genesis_records(&vkq, &c, &s) {
+        vv.set(a, vv.get(&a).max(n));
+    }
+    let forged: Vec<(u64, Vec<u8>)> = [2, 3]
+        .into_iter()
+        .map(|w| {
+            let seg = QSegment {
+                writer: id(w),
+                vv: vv.clone(),
+                records: vec![],
+                controls: vec![],
+            };
+            // Always signed with 3's keys.
+            let b = seal_segment_v3(&olk, &V, &c, (0, c), &seg, &g[2].keys, &g[2].pq).unwrap();
+            (900 + u64::from(w), b)
+        })
+        .collect();
+    g[0].q.receive_q(
+        &[Download {
+            key: (0, c),
+            held: vec![],
+            segments: forged,
+        }],
+        t + 3 * SEC,
+    );
+    let now = t + DAY + 10 * SEC;
+    assert!(removals_in(&round(&mut g[0], &mut s, now).posted, &vkq, &c) > 0);
+    // A round with the clock five years ahead sends one copy; back at the right time, the next
+    // one is due within the normal wait (four days), not in five years.
+    false_ack(&g[1], &mut s);
+    let up = round(&mut g[0], &mut s, now + 5 * 365 * DAY).posted;
+    assert!(removals_in(&up, &vkq, &c) > 0);
+    false_ack(&g[1], &mut s);
+    round(&mut g[0], &mut s, now + 3 * DAY);
+    let up = round(&mut g[0], &mut s, now + 7 * DAY + SEC).posted;
+    assert!(removals_in(&up, &vkq, &c) > 0);
+}
+
+/// A state saved by the build before 1.6i (version 3, no list of copies and waits) loads: the
+/// peers' own states are unknown then, so a removal sent earlier is sent again after a day.
+#[test]
+fn a_state_from_the_build_before_loads_and_starts_the_waits() {
+    let (mut g, mut s, c, t) = crossed(&[1, 2]);
+    rounds(&mut g[..3], &mut s, 3, t);
+    let (_, vkq, _) = g[2].q.chain_keys().unwrap();
+    g[0].rw(&[3], false, t + SEC).unwrap();
+    round(&mut g[0], &mut s, t + 2 * SEC);
+    false_ack(&g[1], &mut s);
+    let Value::Array(mut v) = keylet_cbor::decode(&g[0].q.encode()).unwrap() else {
+        panic!("a list");
+    };
+    v[0] = Value::Int(3.into());
+    let Value::Array(chains) = &mut v[4] else {
+        panic!("chains");
+    };
+    for ch in chains {
+        let Value::Array(items) = ch else {
+            panic!("a chain");
+        };
+        assert_eq!(items.len(), 14);
+        items.pop();
+    }
+    let old = keylet_cbor::encode(&Value::Array(v));
+    let ring = g[0].q.chain_ring(&c);
+    let (_, k, ask) = g[0].q.chain_keys().unwrap();
+    let mut back = QSync::decode(V, id(1), &old).unwrap();
+    back.set_chain_keys(&c, k, Some(ask));
+    back.add_ring_keys(&c, ring.into_iter().map(|(k, v)| (k.0, v)).collect());
+    back.set_unlocked_at(T0);
+    g[0].q = back;
+    let now = t + 10 * SEC;
+    let up = round(&mut g[0], &mut s, now).posted;
+    assert_eq!(removals_in(&up, &vkq, &c), 0);
+    let up = round(&mut g[0], &mut s, now + DAY + SEC).posted;
+    assert!(removals_in(&up, &vkq, &c) > 0);
+    round(&mut g[1], &mut s, now + DAY + 2 * SEC);
+    assert!(knows_removal(&g[1], &c));
 }

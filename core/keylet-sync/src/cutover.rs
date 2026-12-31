@@ -213,7 +213,11 @@ impl QChain {
         true
     }
 
-    /// ML-DSA keys `author` could sign with here: its enrolments, the genesis (author), adds.
+    /// ML-DSA keys `author` could sign with here: for an invitee its enrolments and the genesis
+    /// (author), for any other device the adds of it. An add that names an invitee never counts
+    /// in the registry, so its key must not verify anything either: whoever held the admin key
+    /// could otherwise sign junk as that invitee and take the slot of a genuine record (build
+    /// note 1.6i).
     fn signers(&self, author: &DeviceId) -> Vec<QSignerKeys> {
         let mut out = Vec::new();
         if let Some(row) = self.info.invitees.get(author) {
@@ -233,6 +237,7 @@ impl QChain {
                     });
                 }
             }
+            return out;
         }
         for r in self.recs.values() {
             if let QBody::Add {
@@ -586,6 +591,16 @@ impl Cutover {
     /// Verifies and adds a signed q-op of chain `c`. A record whose author's key isn't known yet
     /// waits and is retried whenever a record is added. Returns how many records were added.
     pub fn ingest(&mut self, c: &ChainId, signed: &[u8]) -> Result<usize, Error> {
+        Ok(self.ingest_verified(c, signed)?.len())
+    }
+
+    /// [`Cutover::ingest`], returning the signed bytes of every record it added (this one, and any
+    /// that waited for its signer).
+    pub(crate) fn ingest_verified(
+        &mut self,
+        c: &ChainId,
+        signed: &[u8],
+    ) -> Result<Vec<Vec<u8>>, Error> {
         let ch = self
             .chains
             .get_mut(c)
@@ -595,7 +610,7 @@ impl Cutover {
             return Err(Error::Malformed("other chain"));
         }
         ch.pending.push(signed.to_vec());
-        let mut added = 0;
+        let mut added = Vec::new();
         loop {
             let mut progress = false;
             let pending = std::mem::take(&mut ch.pending);
@@ -604,7 +619,7 @@ impl Cutover {
                     Some(r) => {
                         progress = true;
                         if ch.insert(r) {
-                            added += 1;
+                            added.push(p);
                         }
                     }
                     None => ch.pending.push(p),
@@ -615,6 +630,13 @@ impl Cutover {
             }
         }
         Ok(added)
+    }
+
+    /// Stops waiting for the signer of `signed` (a copy that lost its place, build note 1.6i).
+    pub(crate) fn forget(&mut self, c: &ChainId, signed: &[u8]) {
+        if let Some(ch) = self.chains.get_mut(c) {
+            ch.pending.retain(|p| p != signed);
+        }
     }
 
     /// The registry of an opened chain.
